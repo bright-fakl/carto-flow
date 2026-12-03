@@ -45,9 +45,14 @@ tiles of the largest part.
 `components` sets how land parts relate:
 
 - `"separate"`: each part sits at its own position.
-- `"connected"`: smaller parts are placed against the block of the largest part, on the side of
-  their real position.
-- `"spaced"`: as connected, with one unused tile between each part and the block.
+- `"connected"`: smaller parts are placed against the tiles that the earlier parts need, on the side
+  of their real position. All parts then take their spare tiles in turn, so the distance between
+  parts does not grow with the number of spare tiles.
+- `"spaced"`: as connected, with one unused tile between the parts.
+
+A geometry with a part far from its largest one, such as an overseas territory, has its centroid
+between the two and widens the lattice window. The layout warns when that moves the centroid by
+more than one tile step.
 
 A region may only use tiles of its own land part, in every mode. Land parts always come from the
 input geometries, also with `pre_morph`. With `"separate"`, the smaller land parts choose their

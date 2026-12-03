@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -156,6 +157,56 @@ def _attach_anchor(
     return centers[seed] + direction * step * np.sqrt(quota / np.pi), seed, free
 
 
+def _add_spare(
+    chosen: NDArray[np.bool_],
+    owner: NDArray[np.intp],
+    orders: dict[int, NDArray[np.intp]],
+    quota: NDArray[np.intp],
+    adjacency: csr_array,
+    spaced: bool,
+) -> None:
+    """Grow the attached land parts to their quotas, in place.
+
+    The part that has the smallest share of its quota takes, among the free
+    tiles next to it, the one that comes first in its order, until every part
+    has its quota or no tile to grow into. Each part stays in one piece. With
+    *spaced* tiles next to another part are left free.
+    """
+    indptr, indices = adjacency.indptr, adjacency.indices
+    count = np.bincount(owner[owner >= 0], minlength=len(quota))
+    rank: dict[int, NDArray[np.intp]] = {}
+    frontier: dict[int, list[tuple[int, int]]] = {}
+
+    def push(j: int, tile: int) -> None:
+        for u in indices[indptr[tile] : indptr[tile + 1]].tolist():
+            if not chosen[u] and rank[j][u] >= 0:
+                heapq.heappush(frontier[j], (int(rank[j][u]), u))
+
+    for j, order in orders.items():
+        rank[j] = np.full(len(chosen), -1, dtype=np.intp)
+        rank[j][order] = np.arange(len(order))
+        frontier[j] = []
+        for t in np.flatnonzero(owner == j).tolist():
+            push(j, t)
+    growing = [(count[j] / quota[j], j) for j in orders if count[j] < quota[j]]
+    heapq.heapify(growing)
+    while growing:
+        _, j = heapq.heappop(growing)
+        while frontier[j]:
+            _, t = heapq.heappop(frontier[j])
+            if chosen[t]:
+                continue
+            near = owner[indices[indptr[t] : indptr[t + 1]]]
+            if spaced and np.any((near >= 0) & (near != j)):
+                continue
+            chosen[t], owner[t] = True, j
+            count[j] += 1
+            push(j, t)
+            if count[j] < quota[j]:
+                heapq.heappush(growing, (count[j] / quota[j], j))
+            break
+
+
 def _connect_patch(
     chosen: NDArray[np.bool_],
     owner: NDArray[np.intp],
@@ -282,22 +333,26 @@ def allocate_tiles(
     owner = np.full(m, -1, dtype=np.intp)
     patches: list[tuple[int, NDArray[np.intp], NDArray[np.intp]]] = []
     # Separate parts are placed at their own position: the smaller parts choose their tiles first, so the first
-    # part flows around them and a small part is not pushed away by the tiles of a large neighbor.
-    sequence = [*range(1, len(outlines)), 0] if components == "separate" else range(len(outlines))
+    # part flows around them and a small part is not pushed away by the tiles of a large neighbor. Attached
+    # parts are put against the tiles the earlier parts need, and every part takes its spare tiles afterwards, so
+    # the distance between parts does not grow with the number of spare tiles.
+    attached = components != "separate"
+    first = need if attached else quota
+    sequence = range(len(outlines)) if attached else [*range(1, len(outlines)), 0]
     for j in sequence:
         outline = outlines[j]
         anchor = np.asarray(outline.centroid.coords[0], dtype=float)
-        take = int(quota[j])
+        take = int(first[j])
         free: NDArray[np.bool_] = ~chosen
         seeds: list[int] = []
-        if components != "separate" and j > 0:
+        if attached and j > 0:
             anchor, seed, free = _attach_anchor(anchor, chosen, centers, step, take, adj, components == "spaced")
             if seed is not None:
                 chosen[seed], owner[seed], take = True, j, take - 1
                 seeds.append(seed)
                 free[seed] = False
         free_idx = np.flatnonzero(free)
-        if quota[j] == 1 and components == "separate":
+        if quota[j] == 1 and not attached:
             # smaller than a tile: the free tile nearest the part
             near = shapely.distance(shapely.points(centers[free_idx]), outline)
             order = free_idx[np.lexsort((np.hypot(*(centers[free_idx] - anchor).T), near))]
@@ -308,5 +363,9 @@ def allocate_tiles(
         patches.append((j, np.concatenate([seeds, order[:take]]).astype(np.intp), order))
     for j, tiles, order in patches:
         _connect_patch(chosen, owner, j, tiles, order, adj)
+    if attached:
+        # the silhouette order of each part covers the tiles that were free when it was placed
+        orders = {j: order for j, _, order in patches}
+        _add_spare(chosen, owner, orders, quota, adj, components == "spaced")
     _close_pockets(chosen, owner, owner == 0, adj)
     return Allocation(tiles=np.flatnonzero(chosen).astype(np.intp), part_of_tile=owner)

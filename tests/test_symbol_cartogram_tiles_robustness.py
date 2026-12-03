@@ -5,11 +5,12 @@ from __future__ import annotations
 import geopandas as gpd
 import numpy as np
 import pytest
-from shapely.geometry import box
+from shapely.geometry import MultiPolygon, box
 
 from carto_flow.data import load_us_census, load_world
 from carto_flow.geo_utils.adjacency import find_bordering_pairs
 from carto_flow.symbol_cartogram import SquareTiling, TileLayout, create_symbol_cartogram
+from carto_flow.symbol_cartogram.layouts.tiles._descent import contact_descent
 
 
 def _grid(nx: int, ny: int) -> list:
@@ -113,3 +114,57 @@ def test_metrics_report_the_tiling_name():
     for tiling, name in ((SquareTiling(), "SquareTiling"), ("square", "square")):
         r = create_symbol_cartogram(gdf, layout=TileLayout(tiling=tiling), show_progress=False)
         assert r.layout_result.metrics.algorithm.tiling == name
+
+
+def test_descent_counts_the_pocket_a_move_leaves_behind():
+    # 5 x 5 square lattice with edge neighbors; five regions in a plus around the center tile 12.
+    xy = np.array([(i, j) for j in range(5) for i in range(5)], dtype=float)
+    nbrs = [[v for v in range(25) if np.abs(xy[v] - xy[u]).sum() == 1] for u in range(25)]
+    tile_of = np.array([12, 7, 11, 13, 17])
+
+    def only_the_center_region_to_tile_2(tile: int, region: int) -> bool:
+        return region == 0 and tile in (2, 12)
+
+    # No region borders another, so tile 2 has fewer false contacts than the center, which would become a pocket.
+    out = contact_descent(
+        tile_of,
+        np.arange(25),
+        xy,
+        nbrs,
+        xy[tile_of] + 0.01,
+        [],
+        1.0,
+        tile_ok=only_the_center_region_to_tile_2,
+        pocket_weight=10.0,
+        max_total=1e9,
+        max_move=1e9,
+    )
+    assert out[0] == 12
+
+
+@pytest.mark.parametrize("components", ["connected", "spaced"])
+def test_attached_parts_stay_near_with_many_spare_tiles(components):
+    # Two blocks of squares with water between them, in a window widened by a far third block.
+    left = [box(i, j, i + 1, j + 1) for j in range(3) for i in range(3)]
+    right = [box(i, j, i + 1, j + 1) for j in range(2) for i in (5, 6)]
+    far = [box(30, 20, 31, 21)]
+    gdf = gpd.GeoDataFrame(geometry=left + right + far)
+    spread = {}
+    for c in (0.0, 1.0):
+        lr = create_symbol_cartogram(
+            gdf, layout=TileLayout(compactness=c, components=components), show_progress=False
+        ).layout_result
+        pos = (
+            np.array([t.position for t in lr.transforms])[np.argsort(lr.source_indices)]
+            if lr.source_indices is not None
+            else np.array([t.position for t in lr.transforms])
+        )
+        spread[c] = float(np.hypot(*(pos[9:13].mean(0) - pos[:9].mean(0))))
+    assert spread[0.0] <= spread[1.0] + 2.0
+
+
+def test_warns_about_a_part_far_from_the_rest():
+    squares = _grid(3, 3)
+    squares[0] = MultiPolygon([squares[0], box(-30, 0, -29, 1)])
+    with pytest.warns(UserWarning, match="part far from the largest"):
+        create_symbol_cartogram(gpd.GeoDataFrame(geometry=squares), layout=TileLayout(), show_progress=False)

@@ -144,6 +144,7 @@ def transport_labels(
     step: float,
     neighbor_iterations: int,
     beta: float = 1.0,
+    extra_reserve: NDArray[np.floating] | None = None,
 ) -> tuple[NDArray[np.intp], NDArray[np.floating]]:
     """Assign the allowed tiles to groups, with unused tiles pushed to the hull.
 
@@ -171,6 +172,8 @@ def transport_labels(
         Number of additional solves with the neighbor term.
     beta : float
         Weight of the hull term. Default: 1.
+    extra_reserve : NDArray[np.floating], optional
+        Added cost of leaving each lattice tile unused, shape ``(m,)``.
 
     Returns
     -------
@@ -181,6 +184,8 @@ def transport_labels(
     """
     m = len(centers)
     base = beta * hull_cost(centers[allowed], step)
+    if extra_reserve is not None:
+        base = base + extra_reserve[allowed]
     local_cost = cost[:, allowed]
     reserve = base
     label = np.full(m, UNUSABLE, dtype=np.intp)

@@ -97,6 +97,12 @@ The breaking changes below make the next release 3.0.0.
   `carto_flow.geo_utils.find_bordering_pairs` finds neighbors by shared border length. See
   [Tile Layout Algorithm](explanations/symbol-cartogram-tile-layout.md).
 
+- **`max_hole_tiles` and `anchors` options of `TileLayout`.** `max_hole_tiles=N` fills holes (unused tiles enclosed by used
+  tiles) of more than `N` tiles, with the tile counts unchanged. `anchors` sets positions of selected regions, as a point in
+  data coordinates or as `{"relative_to": label, "offset": (dx, dy)}` in tile steps: a region of one tile is fixed to the
+  nearest lattice tile, a region or group of more tiles has its geometry moved there. Both are off by default.
+  `TileMetrics` reports `n_holes` and `n_hole_tiles`.
+
 - **`rotation` and `offset` options of `GridBasedLayout` and `MosaicLayout`.** `rotation` is in degrees, counter-clockwise, about
   the center of the covered region (the mosaic layout had no rotation). `offset=(u, v)` shifts the lattice by `u` and `v` times
   its two translation vectors; it is periodic, and the default `(0, 0)` is the lattice anchored at the region center. The

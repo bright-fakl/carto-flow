@@ -11,7 +11,8 @@ those tiles to the regions.
 Source: [layouts/tiles/\_\_init\_\_.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/__init__.py),
 [layouts/tiles/\_allocation.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_allocation.py),
 [layouts/tiles/\_assignment.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_assignment.py),
-[layouts/tiles/\_descent.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_descent.py)
+[layouts/tiles/\_descent.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_descent.py),
+[layouts/tiles/\_constraints.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_constraints.py)
 
 ```python
 from carto_flow.symbol_cartogram import create_symbol_cartogram, TileLayout
@@ -36,7 +37,7 @@ The number of usable tiles follows the `compactness` option on a geometric scale
 `n_allowed = round(n * (m / n) ** (1 - compactness))`,
 
 with `n` tiles needed and `m` lattice tiles in the window. Compactness 1 uses exactly `n` tiles,
-compactness 0 uses all `m`. Each land part receives tiles in proportion to the tiles it needs. The
+compactness 0 uses `m` tiles. Each land part receives tiles in proportion to the tiles it needs. The
 tiles are taken in the order of the smallest scaled copy of the part's outline that contains
 their centers, so the allowed set follows the silhouette. Each part is then made one connected
 piece, and tiles that leave a pocket (an unused tile with most neighbors used) are filled by moving
@@ -102,6 +103,47 @@ to it, and a lattice offset can leave a group in two pieces at lower values. The
 groups remain in more than one piece. Below that range the repair normally finds a contiguous
 solution.
 
+## Constraints
+
+Both options are off by default.
+
+### Holes
+
+A **hole** is a connected set of unused tiles, enclosed by used tiles, that does not reach the edge
+of the lattice window. The result metrics report `n_holes` and `n_hole_tiles`.
+
+`max_hole_tiles=N` limits the size of a hole to `N` tiles; with `0` no hole is left. After the
+assignment, the tiles of each larger hole become usable, including tiles outside the allocation,
+and receive a cost on being left unused. The assignment is then solved again, repeatedly while
+larger holes remain, and the solution with the fewest tiles in such holes is kept. The tile counts
+do not change, so the tiles that a hole gains are given up elsewhere, normally on the outline. The
+contact descent rejects a move that creates a larger hole. Filling holes can raise displacements,
+and the layout warns when larger holes remain.
+
+### Anchors
+
+`anchors` sets the position of selected regions, keyed by the index label of the input:
+
+```python
+TileLayout(anchors={
+    "Alaska": (-2.4e6, -1.3e6),  # a point in data coordinates
+    "Hawaii": {"relative_to": "Alaska", "offset": (4, 0)},  # tile steps from another region
+})
+```
+
+An offset is counted in tile steps, the distance between neighboring tile centers, along the data
+axes. It starts at the anchored position of the other region, or at the centroid of its geometry if
+that region is not anchored.
+
+A region of one tile is fixed to the lattice tile nearest to the anchor, and no other region can
+use that tile. A region or group of more tiles has its geometry moved so that its centroid lies at
+the anchor; the assignment then draws its tiles to the moved geometry, so the tiles are close to
+the anchor but not fixed. Land parts and allocation follow the moved geometry.
+
+The lattice window grows to hold anchors outside it, up to the longer side of the window beyond
+each edge. It grows equally on opposite sides, so the tiles of the original window keep their
+positions. `compactness` keeps referring to the window of the input geometries.
+
 ## Pre-morph
 
 `pre_morph=True` morphs the geometries with the flow cartogram to equal area per tile before the
@@ -126,3 +168,4 @@ region sizes differ widely. The land parts stay those of the input.
 | Exact tile counts per region | `mosaic` or `tiles` |
 | Groups of tiles kept together | `mosaic` or `tiles` |
 | Control of how far tiles may spread from the outline | `tiles` (`compactness`) |
+| A limit on holes, or fixed positions for selected regions | `tiles` (`max_hole_tiles`, `anchors`) |

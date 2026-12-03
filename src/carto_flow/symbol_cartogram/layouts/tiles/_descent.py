@@ -10,6 +10,8 @@ from numpy.typing import NDArray
 from scipy.sparse import csr_array
 from scipy.sparse.csgraph import shortest_path
 
+from ._constraints import border_tiles, count_large_holes
+
 _FALSE_CONTACT = 0.5  # energy of a touching pair of regions that are not neighbors
 _HOP_CAP = 9.0  # cap of the squared hop gap of a neighboring pair that does not touch
 _RELOCATE_REACH = 2  # hops a region may move to a free tile
@@ -26,6 +28,7 @@ def contact_descent(
     step: float,
     tile_ok: Callable[[int, int], bool] | None = None,
     protect_contacts: bool = False,
+    max_hole: int | None = None,
     pocket_weight: float = 1.0,
     max_move: float = 2.0,
     max_total: float = 1.2,
@@ -64,6 +67,10 @@ def contact_descent(
     protect_contacts : bool
         Reject a move or swap that lowers the number of touching neighbor
         pairs among the regions it moves.
+    max_hole : int, optional
+        Reject a move to a free tile that leaves more holes (enclosed sets of
+        unused tiles) larger than this around the tiles it touches. Default:
+        None, no limit.
     pocket_weight : float
         Weight of a pocket. Default: 1.
     max_move : float
@@ -86,6 +93,7 @@ def contact_descent(
     occupant[allowed] = -1
     occupant[tile_of] = np.arange(n)
     k_pocket = max(len(x) for x in nbrs) // 2 + 1
+    border = border_tiles(nbrs)
 
     pairs = sorted({(int(a), int(b)) for a, b in neighbor_pairs})
     neighbors_of: dict[int, list[int]] = defaultdict(list)
@@ -153,6 +161,9 @@ def contact_descent(
         if tile_ok is not None and any(not tile_ok(t, g) for g, t in moves):
             return False
         old = [(g, int(tile_of[g])) for g in regions]
+        if max_hole is not None and len(moves) == 1:
+            touched = [old[0][1], moves[0][1]]
+            holes_before = count_large_holes(touched, occupant, nbrs, border, max_hole)
         around = {t for _, t in old} | {t for _, t in moves}  # pockets are compared on the same tiles
         before, true_before = local_energy(regions, around)
         total_before = sum(displacement(g) for g in regions)
@@ -169,6 +180,8 @@ def contact_descent(
         if ok:
             after, true_after = local_energy(regions, around)
             ok = after < before - 1e-9 and not (protect_contacts and true_after < true_before)
+            if ok and max_hole is not None and len(moves) == 1:
+                ok = count_large_holes(touched, occupant, nbrs, border, max_hole) <= holes_before
             if ok:
                 state["total"] += total_after - total_before
         if ok:

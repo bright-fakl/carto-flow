@@ -201,7 +201,7 @@ def test_unknown_labels():
 def test_two_anchors_on_one_tile_and_on_one_region():
     gdf = _islands()
     with pytest.raises(ValueError, match="same lattice tile"):
-        _run(gdf, anchors={"isle": (-1.0, 1.5), "m0": (-1.1, 1.4)})
+        _run(gdf, anchors={"isle": (-1.0, 1.5), "m0": (-1.0, 1.5)})
     gdf2 = gdf.copy()
     gdf2["g"] = ["a"] * 6 + ["b"] * 7
     with pytest.raises(ValueError, match="same region or group"):
@@ -224,6 +224,16 @@ def test_window_growth_does_not_change_the_number_of_usable_tiles():
     grown = _run(gdf, compactness=0.5, anchors={"isle": (-5.0, 1.5)}).metrics.algorithm
     assert grown.n_tiles > base.n_tiles
     assert grown.n_allowed <= base.n_allowed + 1  # the pinned tile may be added
+
+
+@pytest.mark.parametrize("tiling", ["square", "hexagon"])
+def test_window_growth_keeps_the_lattice_in_place(tiling):
+    gdf = _islands()
+    base = np.asarray(_run(gdf, tiling=tiling).tiling_result.centers)
+    grown = np.asarray(_run(gdf, tiling=tiling, anchors={"isle": (-5.0, 1.5)}).tiling_result.centers)
+    assert len(grown) > len(base)
+    gap = np.abs(base[:, None, :] - grown[None, :, :]).sum(-1).min(1)
+    assert gap.max() < 1e-6
 
 
 def test_duplicate_index_labels_are_rejected():

@@ -357,8 +357,11 @@ class TileLayout(Layout):
                     raise ValueError(f"anchor {key!r} at {where} lies outside the lattice window")
             lo, hi = np.minimum(xy.min(0), (minx, miny)), np.maximum(xy.max(0), (maxx, maxy))
             if (lo < (minx, miny)).any() or (hi > (maxx, maxy)).any():
-                minx, miny = lo - 2 * step
-                maxx, maxy = hi + 2 * step
+                # grow equally on opposite sides: the lattice is anchored at the window center, so its tiles stay put
+                mid = np.array([minx + maxx, miny + maxy]) / 2
+                half = np.maximum(mid - lo, hi - mid) + 2 * step
+                minx, miny = mid - half
+                maxx, maxy = mid + half
                 tiling_result = tiling_obj.generate(bounds=(minx, miny, maxx, maxy), tile_size=tile_size)
                 centers = np.asarray(tiling_result.centers, dtype=float)
         n_lattice = len(centers)

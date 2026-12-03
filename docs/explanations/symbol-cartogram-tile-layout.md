@@ -136,8 +136,8 @@ the anchor; the assignment then draws its tiles to the moved geometry, so the ti
 the anchor but not fixed. Land parts and allocation follow the moved geometry.
 
 The lattice window grows to hold anchors outside it, up to the longer side of the window beyond
-each edge. `compactness` keeps referring to the window of the input geometries. A grown window can
-shift the lattice, which changes the tiles of regions that are not anchored.
+each edge. It grows equally on opposite sides, so the tiles of the original window keep their
+positions. `compactness` keeps referring to the window of the input geometries.
 
 ## Pre-morph
 

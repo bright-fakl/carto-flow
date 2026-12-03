@@ -20,6 +20,7 @@ from ._constraints import anchor_points, border_tiles, find_holes, resolve_ancho
 __all__ = ["TileLayout", "TileLayoutOptions", "TileMetrics"]
 
 _COMPONENTS = ("separate", "connected", "spaced")
+_FAR_PART_GAP = 3.0  # gap to the largest part, in tile steps, above which a part counts as far
 _REPAIR_ROUNDS = 5  # swap and chain searches repeated while they reduce the number of split groups
 _CHAIN_DEPTH = 4  # groups in a chain move
 _HOLE_ROUNDS = 8  # solves repeated while holes larger than max_hole_tiles remain
@@ -195,6 +196,27 @@ def _part_key(part: shapely.Geometry) -> tuple[float, float, float]:
     """Sort key of a part: largest first, ties by position."""
     c = part.centroid
     return (-round(part.area, 6), round(c.x, 6), round(c.y, 6))
+
+
+def _warn_far_parts(geometries: list, step: float) -> None:
+    """Warn about geometries with a distant part that moves their centroid by more than one tile step."""
+    rows = []
+    for i, g in enumerate(geometries):
+        pieces = list(getattr(g, "geoms", [g]))
+        if len(pieces) < 2:
+            continue
+        main = max(pieces, key=lambda p: p.area)
+        if g.centroid.distance(main.centroid) > step and max(main.distance(p) for p in pieces) > _FAR_PART_GAP * step:
+            rows.append(i)
+    if rows:
+        listed = ", ".join(map(str, rows[:5])) + (", ..." if len(rows) > 5 else "")
+        warnings.warn(
+            f"{len(rows)} geometr{'y has' if len(rows) == 1 else 'ies have'} a part far from the largest one "
+            f"(row {listed}). It shifts the position of the region and widens the lattice window; "
+            "consider removing or separating such parts",
+            UserWarning,
+            stacklevel=4,
+        )
 
 
 def _canonical_order(geometries: list, bounds: tuple[float, float, float, float]) -> NDArray[np.intp]:
@@ -431,6 +453,8 @@ class TileLayout(Layout):
             shapes_j = [working[p] for p in np.flatnonzero(piece_part == j)]
             outline = shapely.union_all(shapes_j).buffer(0)
             outlines.append(outline if not outline.is_empty else parts[order[j]])
+
+        _warn_far_parts(geometries, step)
 
         size = allocation_size(n, n_window, opts.compactness)
         allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)

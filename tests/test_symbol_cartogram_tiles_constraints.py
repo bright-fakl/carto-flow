@@ -98,13 +98,6 @@ def test_find_holes_and_count_large_holes():
 
 
 @pytest.fixture(scope="module")
-def states() -> gpd.GeoDataFrame:
-    from carto_flow.data import load_us_census
-
-    return load_us_census(population=True, contiguous_only=True).reset_index(drop=True)
-
-
-@pytest.fixture(scope="module")
 def africa() -> gpd.GeoDataFrame:
     from carto_flow.data import load_world
 
@@ -112,31 +105,31 @@ def africa() -> gpd.GeoDataFrame:
     return world[world.continent == "Africa"].to_crs("ESRI:102022").reset_index(drop=True)
 
 
-def test_forbid_fills_a_hole_and_keeps_counts(states):
-    base = _run(states, tiling="hexagon", compactness=0.25)
+def test_forbid_fills_a_hole_and_keeps_counts(africa):
+    base = _run(africa, tiling="hexagon", compactness=0.25)
     assert base.metrics.algorithm.n_holes == 1
-    lr = _run(states, tiling="hexagon", compactness=0.25, max_hole_tiles=0)
+    lr = _run(africa, tiling="hexagon", compactness=0.25, max_hole_tiles=0)
     alg = lr.metrics.algorithm
     assert alg.n_holes == 0 and alg.n_hole_tiles == 0
-    assert alg.regions_correct == alg.regions_total == len(states)
-    assert np.bincount(lr.source_indices, minlength=len(states)).tolist() == [1] * len(states)
+    assert alg.regions_correct == alg.regions_total == len(africa)
+    assert np.bincount(lr.source_indices, minlength=len(africa)).tolist() == [1] * len(africa)
     assert alg.n_allowed >= base.metrics.algorithm.n_allowed
 
 
-def test_hole_up_to_the_limit_is_allowed(states):
-    base = _run(states, tiling="hexagon", compactness=0.25)
-    kept = _run(states, tiling="hexagon", compactness=0.25, max_hole_tiles=1)
+def test_hole_up_to_the_limit_is_allowed(africa):
+    base = _run(africa, tiling="hexagon", compactness=0.25)
+    kept = _run(africa, tiling="hexagon", compactness=0.25, max_hole_tiles=1)
     assert kept.metrics.algorithm.n_holes == 1
     assert np.array_equal(kept.source_indices, base.source_indices)
     assert np.array_equal([t.position for t in kept.transforms], [t.position for t in base.transforms])
 
 
-def test_hole_larger_than_the_limit_is_filled(africa):
-    kw = {"tiling": "hexagon", "compactness": 0.25, "components": "connected"}
-    assert _run(africa, **kw).metrics.algorithm.n_hole_tiles == 2
-    alg = _run(africa, max_hole_tiles=1, **kw).metrics.algorithm
+def test_hole_larger_than_the_limit_is_filled():
+    gdf = _ring(inner=2)
+    assert _run(gdf, compactness=0.8).metrics.algorithm.n_hole_tiles == 3
+    assert _run(gdf, compactness=0.8, max_hole_tiles=3).metrics.algorithm.n_hole_tiles == 3
+    alg = _run(gdf, compactness=0.8, max_hole_tiles=1).metrics.algorithm
     assert alg.n_hole_tiles == alg.n_holes  # only holes of one tile are left
-    assert _run(africa, max_hole_tiles=2, **kw).metrics.algorithm.n_hole_tiles == 2
     assert alg.regions_correct == alg.regions_total
 
 

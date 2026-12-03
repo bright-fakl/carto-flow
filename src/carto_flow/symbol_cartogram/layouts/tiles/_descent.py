@@ -111,8 +111,11 @@ def contact_descent(
 
     nbr_sets = [set(x) for x in nbrs]
 
-    def local_energy(regions: Iterable[int]) -> tuple[float, int]:
-        """Energy of the terms involving *regions*, and the number of touching neighbor pairs among them."""
+    def local_energy(regions: Iterable[int], around: Iterable[int]) -> tuple[float, int]:
+        """Energy of the terms involving *regions*, and the number of touching neighbor pairs among them.
+
+        Pockets are counted at and next to the tiles *around*.
+        """
         regions = sorted(set(regions))
         energy = 0.0
         pairs_seen: set[tuple[int, int]] = set()
@@ -135,7 +138,7 @@ def contact_descent(
                         energy += 0.5 * min(gap * gap, _HOP_CAP)
                 elif touch:
                     energy += _FALSE_CONTACT
-        tiles = set(tile_of[regions].tolist())
+        tiles = set(around)
         for t in list(tiles):
             tiles.update(nbrs[t])
         n_pockets = sum(
@@ -161,7 +164,8 @@ def contact_descent(
         if max_hole is not None and len(moves) == 1:
             touched = [old[0][1], moves[0][1]]
             holes_before = count_large_holes(touched, occupant, nbrs, border, max_hole)
-        before, true_before = local_energy(regions)
+        around = {t for _, t in old} | {t for _, t in moves}  # pockets are compared on the same tiles
+        before, true_before = local_energy(regions, around)
         total_before = sum(displacement(g) for g in regions)
         # swap or relocation: release all tiles first so that exchanges work
         for g, _ in moves:
@@ -174,7 +178,7 @@ def contact_descent(
             total_after = sum(displacement(g) for g in regions)
             ok = state["total"] + total_after - total_before <= max_total * total_start
         if ok:
-            after, true_after = local_energy(regions)
+            after, true_after = local_energy(regions, around)
             ok = after < before - 1e-9 and not (protect_contacts and true_after < true_before)
             if ok and max_hole is not None and len(moves) == 1:
                 ok = count_large_holes(touched, occupant, nbrs, border, max_hole) <= holes_before

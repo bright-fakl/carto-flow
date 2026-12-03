@@ -218,6 +218,14 @@ def test_anchor_outside_window():
         _run(_islands(), anchors={"isle": (1000.0, 1000.0)})
 
 
+def test_window_growth_does_not_change_the_number_of_usable_tiles():
+    gdf = _islands()
+    base = _run(gdf, compactness=0.5).metrics.algorithm
+    grown = _run(gdf, compactness=0.5, anchors={"isle": (-5.0, 1.5)}).metrics.algorithm
+    assert grown.n_tiles > base.n_tiles
+    assert grown.n_allowed <= base.n_allowed + 1  # the pinned tile may be added
+
+
 def test_duplicate_index_labels_are_rejected():
     gdf = _grid(3, 3)
     gdf.index = ["x"] * 9

@@ -137,14 +137,17 @@ class TileLayoutOptions:
         tile centers, along the data axes) from the anchored position of the
         region *label*, or from the centroid of its geometry if it is not
         anchored. A region of one tile is fixed to the lattice tile nearest to
-        its position, and the other regions are placed around it. A region or
+        its position, and the other regions are placed around it. The lattice
+        window grows to hold positions outside it, up to the longer side of
+        the window beyond each edge; ``compactness`` keeps referring to the
+        window of the geometries. A region or
         group of more tiles has its geometry moved so that its centroid lies at
         the position, and its tiles follow it, so its tile count and shape
         come from the assignment as usual. The land masses and the usable
         tiles follow the moved geometry. Raises ``ValueError`` for unknown
         labels, two anchors for one region or group, relative anchors that form
-        a cycle, positions outside the lattice window, and two regions of one
-        tile on the same tile. Default None.
+        a cycle, positions farther outside the lattice window than it may grow,
+        and two regions of one tile on the same tile. Default None.
     spacing : float
         Gap between drawn symbols as a fraction of tile size (0-1). It does
         not change the assignment. Default 0.05.
@@ -341,11 +344,17 @@ class TileLayout(Layout):
             miny, maxy = cy - height * grow / 2, cy + height * grow / 2
         tiling_result = tiling_obj.generate(bounds=(minx, miny, maxx, maxy), tile_size=tile_size)
         centers = np.asarray(tiling_result.centers, dtype=float)
+        n_window = len(centers)  # tiles of the window of the geometries, which compactness refers to
         unit_centroid = np.array([g.centroid.coords[0] for g in unit_geom], dtype=float)
         if opts.anchors:  # the window grows to hold the anchored positions
             step = tile_step(centers)
             pts, _ = anchor_points(opts.anchors, list(source_gdf.index), unit_of_geom, unit_cap, unit_centroid, step)
             xy = np.array(list(pts.values()))
+            reach = max(maxx - minx, maxy - miny)  # farthest an anchor may lie outside the window
+            for key, point in pts.items():
+                if (point < np.array([minx, miny]) - reach).any() or (point > np.array([maxx, maxy]) + reach).any():
+                    where = tuple(float(v) for v in point)
+                    raise ValueError(f"anchor {key!r} at {where} lies outside the lattice window")
             lo, hi = np.minimum(xy.min(0), (minx, miny)), np.maximum(xy.max(0), (maxx, maxy))
             if (lo < (minx, miny)).any() or (hi > (maxx, maxy)).any():
                 minx, miny = lo - 2 * step
@@ -420,7 +429,7 @@ class TileLayout(Layout):
             outline = shapely.union_all(shapes_j).buffer(0)
             outlines.append(outline if not outline.is_empty else parts[order[j]])
 
-        size = allocation_size(n, n_lattice, opts.compactness)
+        size = allocation_size(n, n_window, opts.compactness)
         allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)
         allowed = allocation.tiles
         part_of_tile = allocation.part_of_tile.copy()

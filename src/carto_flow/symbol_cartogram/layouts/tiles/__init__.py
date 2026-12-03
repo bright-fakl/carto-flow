@@ -15,12 +15,15 @@ from scipy.optimize import linear_sum_assignment
 from ..base import Layout, _apply_kwargs_to_options, _orient_tiling, _validate_lattice_options
 from ..data_prep import LayoutData
 from ..layout_result import AlgorithmMetrics, LayoutResult, TileLayoutResult
+from ._constraints import anchor_points, border_tiles, find_holes, resolve_anchors, validate_anchors
 
 __all__ = ["TileLayout", "TileLayoutOptions", "TileMetrics"]
 
 _COMPONENTS = ("separate", "connected", "spaced")
 _REPAIR_ROUNDS = 5  # swap and chain searches repeated while they reduce the number of split groups
 _CHAIN_DEPTH = 4  # groups in a chain move
+_HOLE_ROUNDS = 8  # solves repeated while holes larger than max_hole_tiles remain
+_HOLE_PENALTY = 50.0  # reserve cost added to the tiles of a hole, so that a region takes them
 _MEMORY_WARNING_BYTES = 2.0e9  # estimated size of the dense matrices above which the layout warns
 
 
@@ -53,6 +56,11 @@ class TileMetrics:
         Unused tiles with more than half of their neighbors used.
     pre_morphed : bool
         Whether the assignment used pre-morphed geometries.
+    n_holes : int
+        Holes: sets of unused tiles, enclosed by used tiles, that do not reach
+        the edge of the lattice window.
+    n_hole_tiles : int
+        Tiles in all holes.
     """
 
     tiling: str = ""
@@ -66,6 +74,8 @@ class TileMetrics:
     n_stray_tiles: int = 0
     n_pockets: int = 0
     pre_morphed: bool = False
+    n_holes: int = 0
+    n_hole_tiles: int = 0
 
 
 @dataclass
@@ -106,6 +116,35 @@ class TileLayoutOptions:
         as many neighbor pairs touching as the unprotected descent. This keeps
         more neighbors in contact and can allow more false contacts and larger
         displacement. Default False.
+    max_hole_tiles : int or None
+        Largest hole, in tiles, that the layout leaves. A hole is a connected
+        set of unused tiles, enclosed by used tiles, that does not reach the
+        edge of the lattice window; holes show mostly at low compactness. None
+        (default) leaves holes as the assignment produces them. With 0 the
+        layout fills every hole, with N it fills holes of more than N tiles. A
+        hole is filled by making its tiles usable (also tiles outside the
+        allocation) and solving the assignment again with a cost on leaving
+        them unused, so the tile counts do not change and the unused tiles
+        move to the outline; this can raise displacements. The layout warns when
+        larger holes remain after the repeated solves, and the contact descent
+        does not make a move that creates one.
+    anchors : dict or None
+        Positions that override the geometry. Keys are index labels of the
+        input GeoDataFrame (with ``group_by`` the label of any row of the
+        group, and one anchor per group); values are either a point
+        ``(x, y)`` in data coordinates, or ``{"relative_to": label, "offset":
+        (dx, dy)}`` with the offset in tile steps (the distance of neighboring
+        tile centers, along the data axes) from the anchored position of the
+        region *label*, or from the centroid of its geometry if it is not
+        anchored. A region of one tile is fixed to the lattice tile nearest to
+        its position, and the other regions are placed around it. A region or
+        group of more tiles has its geometry moved so that its centroid lies at
+        the position, and its tiles follow it, so its tile count and shape
+        come from the assignment as usual. The land masses and the usable
+        tiles follow the moved geometry. Raises ``ValueError`` for unknown
+        labels, two anchors for one region or group, relative anchors that form
+        a cycle, positions outside the lattice window, and two regions of one
+        tile on the same tile. Default None.
     spacing : float
         Gap between drawn symbols as a fraction of tile size (0-1). It does
         not change the assignment. Default 0.05.
@@ -125,6 +164,8 @@ class TileLayoutOptions:
     pre_morph: bool = False
     morph_options: object = None  # MorphOptions | None, imported lazily
     protect_contacts: bool = False
+    max_hole_tiles: int | None = None
+    anchors: dict | None = None
     spacing: float = 0.05
     rotation: float = 0.0
     offset: tuple[float, float] = (0.0, 0.0)
@@ -136,6 +177,13 @@ class TileLayoutOptions:
             raise ValueError(f"compactness must be between 0 and 1, got {self.compactness}")
         if self.components not in _COMPONENTS:
             raise ValueError(f"components must be one of {_COMPONENTS}, got {self.components!r}")
+        if self.max_hole_tiles is not None and (
+            isinstance(self.max_hole_tiles, bool)
+            or not isinstance(self.max_hole_tiles, (int, np.integer))
+            or self.max_hole_tiles < 0
+        ):
+            raise ValueError(f"max_hole_tiles must be None or an integer >= 0, got {self.max_hole_tiles!r}")
+        validate_anchors(self.anchors)
         if not 0 <= self.spacing <= 1:
             raise ValueError(f"spacing must be between 0 and 1, got {self.spacing}")
 
@@ -293,11 +341,29 @@ class TileLayout(Layout):
             miny, maxy = cy - height * grow / 2, cy + height * grow / 2
         tiling_result = tiling_obj.generate(bounds=(minx, miny, maxx, maxy), tile_size=tile_size)
         centers = np.asarray(tiling_result.centers, dtype=float)
+        unit_centroid = np.array([g.centroid.coords[0] for g in unit_geom], dtype=float)
+        if opts.anchors:  # the window grows to hold the anchored positions
+            step = tile_step(centers)
+            pts, _ = anchor_points(opts.anchors, list(source_gdf.index), unit_of_geom, unit_cap, unit_centroid, step)
+            xy = np.array(list(pts.values()))
+            lo, hi = np.minimum(xy.min(0), (minx, miny)), np.maximum(xy.max(0), (maxx, maxy))
+            if (lo < (minx, miny)).any() or (hi > (maxx, maxy)).any():
+                minx, miny = lo - 2 * step
+                maxx, maxy = hi + 2 * step
+                tiling_result = tiling_obj.generate(bounds=(minx, miny, maxx, maxy), tile_size=tile_size)
+                centers = np.asarray(tiling_result.centers, dtype=float)
         n_lattice = len(centers)
         if n_lattice < n:
             raise ValueError(f"The lattice window has {n_lattice} tiles for {n} needed")
         nbrs = neighbor_lists(tiling_result.adjacency)
         step = tile_step(centers)
+
+        # Anchors: shift of the anchored units and the lattice tile of the units of one tile.
+        shifts: dict[int, tuple[NDArray[np.floating], int | None]] = {}
+        if opts.anchors:
+            shifts = resolve_anchors(
+                opts.anchors, list(source_gdf.index), unit_of_geom, unit_cap, unit_centroid, centers, step
+            )
 
         # Canonical order of the units (by position, then area) so that the result does not depend on row order.
         unit_order = _canonical_order(unit_geom, data.bounds)
@@ -330,6 +396,17 @@ class TileLayout(Layout):
 
         # Land parts of the input geometries; outlines for the silhouette come from the working geometries.
         working, morphed = self._working_geometries(piece_geom, capacity)
+        pin_tile = np.full(n_pieces, -1, dtype=np.intp)
+        if shifts:
+            from shapely import affinity
+
+            for p, u in enumerate(piece_unit):
+                if u in shifts:
+                    (dx, dy), tile = shifts[u][0], shifts[u][1]
+                    piece_geom[p] = affinity.translate(piece_geom[p], dx, dy)
+                    working[p] = affinity.translate(working[p], dx, dy)
+                    if tile is not None and piece_unit.count(u) == 1:
+                        pin_tile[p] = tile
         parts, piece_part = land_parts(piece_geom)
         need = np.bincount(piece_part, weights=capacity, minlength=len(parts)).astype(np.intp)
         order = np.argsort(-need, kind="stable")
@@ -346,6 +423,11 @@ class TileLayout(Layout):
         size = allocation_size(n, n_lattice, opts.compactness)
         allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)
         allowed = allocation.tiles
+        part_of_tile = allocation.part_of_tile.copy()
+        pinned = np.flatnonzero(pin_tile >= 0)
+        if len(pinned):
+            allowed = np.union1d(allowed, pin_tile[pinned]).astype(np.intp)
+            part_of_tile[pin_tile[pinned]] = piece_part[pinned]
 
         dense_bytes = 8.0 * (n_pieces * n_lattice + 3.0 * len(allowed) ** 2)
         if dense_bytes > _MEMORY_WARNING_BYTES:
@@ -357,34 +439,85 @@ class TileLayout(Layout):
                 stacklevel=3,
             )
 
-        # Transport of the allowed tiles to the pieces, restricted to the land part of each piece.
-        cost = np.full((n_pieces, n_lattice), FORBIDDEN)
-        foreign = allocation.part_of_tile[allowed][None, :] != piece_part[:, None]
-        cost[:, allowed] = group_cost(working, centers[allowed], step) + foreign * FORBIDDEN
         plain = data.group_ids_G is None and bool(np.all(capacity == 1)) and n_pieces == n_geoms
-        label, reserve_cost = transport_labels(
-            cost, capacity, allowed, centers, nbrs, step, neighbor_iterations=0 if plain else 3
-        )
-        if plain:
-            label = self._contact_descent(
-                label,
+        border = border_tiles(nbrs)
+        max_hole = opts.max_hole_tiles
+
+        def solve(allowed, part_of_tile, penalty):
+            """Cost, labels and reserve cost of the assignment over the allowed tiles."""
+            # Transport of the allowed tiles to the pieces, restricted to the land part of each piece.
+            cost = np.full((n_pieces, n_lattice), FORBIDDEN)
+            foreign = part_of_tile[allowed][None, :] != piece_part[:, None]
+            cost[:, allowed] = group_cost(working, centers[allowed], step) + foreign * FORBIDDEN
+            for p in pinned:  # the tile of an anchored region is for that region only
+                cost[:, pin_tile[p]] = FORBIDDEN
+                cost[p, pin_tile[p]] = -FORBIDDEN
+            label, reserve_cost = transport_labels(
+                cost,
+                capacity,
                 allowed,
                 centers,
                 nbrs,
-                working,
-                geometries,
-                piece_unit_arr,
-                allocation.part_of_tile,
-                piece_part,
                 step,
+                neighbor_iterations=0 if plain else 3,
+                extra_reserve=penalty,
             )
-        else:
-            for _ in range(_REPAIR_ROUNDS):
-                before = split_groups(label, n_pieces, nbrs)
-                label = swap_search(label, cost, reserve_cost, nbrs)
-                label = chain_search(label, cost, reserve_cost, nbrs, depth=_CHAIN_DEPTH)
-                if split_groups(label, n_pieces, nbrs) >= before:
+            if plain:
+                label = self._contact_descent(
+                    label,
+                    allowed,
+                    centers,
+                    nbrs,
+                    working,
+                    geometries,
+                    piece_unit_arr,
+                    part_of_tile,
+                    piece_part,
+                    step,
+                    pin_tile,
+                    max_hole,
+                )
+            else:
+                for _ in range(_REPAIR_ROUNDS):
+                    before = split_groups(label, n_pieces, nbrs)
+                    label = swap_search(label, cost, reserve_cost, nbrs)
+                    label = chain_search(label, cost, reserve_cost, nbrs, depth=_CHAIN_DEPTH)
+                    if split_groups(label, n_pieces, nbrs) >= before:
+                        break
+            return cost, label
+
+        penalty = np.zeros(n_lattice) if max_hole is not None else None
+        cost, label = solve(allowed, part_of_tile, penalty)
+        if max_hole is not None and penalty is not None:
+            best = (cost, label, allowed, 10**9)
+            for _ in range(_HOLE_ROUNDS):
+                holes = [h for h in find_holes(label >= 0, nbrs, border) if len(h) > max_hole]
+                size_now = sum(len(h) for h in holes)
+                if size_now < best[3]:
+                    best = (cost, label, allowed, size_now)
+                if not holes:
                     break
+                for hole in holes:
+                    penalty[hole] = _HOLE_PENALTY
+                    usable = set(allowed.tolist())
+                    for t in hole:
+                        owners = [int(label[u]) for u in nbrs[t] if label[u] >= 0]
+                        if t not in usable and owners:  # a tile outside the allocation joins the part around it
+                            part_of_tile[t] = np.bincount(piece_part[owners]).argmax()
+                    allowed = np.union1d(allowed, hole).astype(np.intp)
+                cost, label = solve(allowed, part_of_tile, penalty)
+            else:
+                holes = [h for h in find_holes(label >= 0, nbrs, border) if len(h) > max_hole]
+                size_now = sum(len(h) for h in holes)
+                if size_now < best[3]:
+                    best = (cost, label, allowed, size_now)
+            cost, label, allowed, size_now = best
+            if size_now:
+                warnings.warn(
+                    f"Holes larger than {max_hole} tile(s) remain ({size_now} tiles in holes)",
+                    UserWarning,
+                    stacklevel=3,
+                )
         used = np.flatnonzero(label >= 0)
         n_split_pieces = split_groups(label, n_pieces, nbrs)[0]
         if n_split_pieces:
@@ -426,6 +559,7 @@ class TileLayout(Layout):
         per_region = np.bincount(assignment[assignment >= 0], minlength=n_geoms)
         regions_correct = int(np.sum(per_region == counts))
         n_split, n_stray = split_groups(label, n_pieces, nbrs)
+        final_holes = find_holes(label >= 0, nbrs, border)
         unused = np.flatnonzero(label < 0)
         k_pocket = max(len(x) for x in nbrs) // 2 + 1
         n_pockets = int(sum(1 for t in unused if sum(1 for u in nbrs[t] if label[u] >= 0) >= k_pocket))
@@ -445,6 +579,8 @@ class TileLayout(Layout):
                 n_stray_tiles=n_stray,
                 n_pockets=n_pockets,
                 pre_morphed=morphed,
+                n_holes=len(final_holes),
+                n_hole_tiles=sum(len(h) for h in final_holes),
             ),
         )
         return TileLayoutResult(
@@ -505,6 +641,8 @@ class TileLayout(Layout):
         part_of_tile: NDArray[np.intp],
         piece_part: NDArray[np.intp],
         step: float,
+        pin_tile: NDArray[np.intp],
+        max_hole: int | None,
     ) -> NDArray[np.intp]:
         """Improve the contacts of regions with one tile each; return the updated labels.
 
@@ -527,6 +665,8 @@ class TileLayout(Layout):
             for i, j, _ in find_bordering_pairs(geometries)
         )
 
+        held = set(pin_tile[pin_tile >= 0].tolist())  # tiles fixed by anchors, usable only by their region
+
         def descend(protect: bool) -> NDArray[np.intp]:
             return contact_descent(
                 tile_of,
@@ -536,8 +676,10 @@ class TileLayout(Layout):
                 targets,
                 pairs,
                 step,
-                tile_ok=lambda t, g: bool(part_of_tile[t] == piece_part[g]),
+                tile_ok=lambda t, g: bool(part_of_tile[t] == piece_part[g])
+                and (t == pin_tile[g] if pin_tile[g] >= 0 else t not in held),
                 protect_contacts=protect,
+                max_hole=max_hole,
             )
 
         result = descend(self._options.protect_contacts)

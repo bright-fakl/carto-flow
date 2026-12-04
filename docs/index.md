@@ -15,6 +15,7 @@ Carto-flow provides tools to transform geographic data into meaningful cartograp
 - **Voronoi cartograms**: Represent regions as Voronoi cells whose areas are proportional to a data variable
 - **Non-contiguous cartograms**: Scale every region about its own center to an area proportional to a data variable
 - **Proportional cartograms**: Split and shrink shapes to show proportions within regions
+- **Compaction**: Make the regions of a map or cartogram rounder while each keeps its area
 - **Dot density cartograms**: Visualize data through randomly distributed points
 
 The library uses advanced diffusion-based algorithms for smooth morphing, force-based simulation for optimal symbol placement, and provides plot styles that set the look of every plot and animation in one place, and tools for multi-resolution processing and batch operations.

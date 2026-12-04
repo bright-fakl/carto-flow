@@ -88,7 +88,7 @@ The breaking changes below make the next release 3.0.0.
 
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
   move as if under surface tension; `strength`, `coast_weight` and `stickiness` set how far. Very short borders are
-  released and thin arms cut back, so some neighbors change; the last land connection between two regions is kept unless
+  released and thin arms cut back (`cut_thin_arms=False` keeps them), so some neighbors change; the last land connection between two regions is kept unless
   `allow_split=True`. The keyword `target_areas` adjusts areas that are already close, for example after a flow
   cartogram. The module is `carto_flow.compaction`.
 - **`rotation` and `offset` options of `GridBasedLayout` and `MosaicLayout`.** `rotation` is in degrees, counter-clockwise, about

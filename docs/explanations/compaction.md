@@ -46,7 +46,7 @@ Compaction cannot keep every neighbor relation: some borders shrink to nothing, 
 
 **Thin arms.** Where the boundary of a region folds back on itself within a short distance, the region has a thin arm. If a releasable border runs along the arm, it is released; otherwise the arm is drawn back and the space goes to the neighbors. The region keeps its area elsewhere.
 
-The thin-arm test looks at the current shape and does not depend on `strength`. With weak compaction (a low `strength` or a high `coast_weight`), thin parts that the input already has, such as a panhandle, are cut before tension has widened them, so a gentle setting can change more neighbors than a moderate one.
+The thin-arm test looks at the current shape and does not depend on `strength`. With weak compaction (a low `strength` or a high `coast_weight`), thin parts that the input already has, such as a panhandle, are cut before tension has widened them, so a gentle setting can change more neighbors than a moderate one. `cut_thin_arms=False` switches the test off: thin parts then stay as far as tension leaves them thin, and neighbors change only where a border becomes very short.
 
 Some borders are never released:
 

@@ -27,6 +27,7 @@ def compact_coverage(
     coast_weight: float = 30.0,
     stickiness: float = 1.0,
     allow_split: bool = False,
+    cut_thin_arms: bool = True,
     *,
     target_areas: str | ArrayLike | None = None,
 ) -> gpd.GeoDataFrame:
@@ -52,6 +53,9 @@ def compact_coverage(
         stretch of coast; lower values raise the cost of shared borders, so that they shorten and are released sooner.
     allow_split : bool, default=False
         Whether the last land connection between two regions may be broken.
+    cut_thin_arms : bool, default=True
+        Whether thin arms are cut: a releasable border along the arm is released, or the arm is drawn back. With
+        False, thin parts stay as far as tension leaves them thin, and only borders that become very short are released.
     target_areas : str or array-like, optional
         Advanced. Column name, or one positive value per row, to which the areas are made proportional; the total
         area stays that of the input. For adjustments of areas that are already close, such as the remaining errors
@@ -82,7 +86,8 @@ def compact_coverage(
     of regions.
 
     Thin arms are cut whatever the strength. With weak compaction, thin parts that the input already has are cut
-    before tension has widened them, so a gentle setting can change more neighbors than a moderate one.
+    before tension has widened them, so a gentle setting can change more neighbors than a moderate one;
+    ``cut_thin_arms=False`` prevents this.
 
     Examples
     --------
@@ -124,7 +129,7 @@ def compact_coverage(
                 stacklevel=2,
             )
 
-    result = compact(list(geometries), targets, strength, coast_weight, stickiness, allow_split)
+    result = compact(list(geometries), targets, strength, coast_weight, stickiness, allow_split, cut_thin_arms)
 
     errors = np.abs(shapely.area(np.asarray(result.geometries, dtype=object)) / targets - 1)
     if errors.max() > _AREA_TOLERANCE:

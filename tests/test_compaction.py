@@ -6,7 +6,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import LineString, MultiPolygon, box
+from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from carto_flow import compact_coverage
 
@@ -94,6 +94,20 @@ def test_coast_weight_keeps_outline():
         return result.geometry[0].symmetric_difference(gdf.geometry[0]).area
 
     assert moved(300.0) < moved(30.0) < moved(0.0)
+
+
+def test_thin_arms_can_be_kept():
+    # the top region reaches along the right one in an arm 120 wide
+    left = Polygon([(0, 0), (S, 0), (S, S), (2.2 * S, S), (2.2 * S, 1.12 * S), (S, 1.12 * S), (0, 1.12 * S)])
+    gdf = frame([left, box(S, 0, 2.2 * S, S)])
+
+    def shared(result):
+        return result.geometry[0].intersection(result.geometry[1]).length
+
+    cut = compact_coverage(gdf, strength=0.05)
+    kept = compact_coverage(gdf, strength=0.05, cut_thin_arms=False)
+    check_coverage(kept, gdf.area.values)
+    assert shared(kept) > shared(cut) + 0.3 * S
 
 
 def test_enclave():

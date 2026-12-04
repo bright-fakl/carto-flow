@@ -40,10 +40,12 @@ def _outline_segments(mesh: Mesh) -> tuple:
     return shapely.STRtree(shapely.linestrings(np.stack([A, B], axis=1))), A, B
 
 
-def _plan(problem: Problem, X: np.ndarray, releases: list, retractions: dict) -> list:
+def _plan(problem: Problem, X: np.ndarray, releases: list, retractions: dict, cut_thin_arms: bool) -> list:
     """The topology changes of a round: ("exchange", arc, fallback tip or None) and ("retract", tip)."""
     if releases:
         return [("exchange", int(a), None) for a in releases]
+    if not cut_thin_arms:
+        return []
     operations: list = []
     for ri, junction, forward, backward, stops in find_tips(problem, X):
         # a releasable border from the tip to a junction within reach is released
@@ -145,6 +147,7 @@ def compact(
     coast_weight: float,
     stickiness: float,
     allow_split: bool,
+    cut_thin_arms: bool = True,
 ) -> EngineResult:
     """Compact a coverage so that region i has area targets[i]."""
     original = list(geometries)
@@ -168,7 +171,7 @@ def compact(
         solution = solve(problem, ITERATIONS_AFTER_RETRACTION if retracted else MAX_ITERATIONS)
         iterations += solution.iterations
         X = solution.X
-        operations = _plan(problem, X, solution.releases, retractions)
+        operations = _plan(problem, X, solution.releases, retractions, cut_thin_arms)
         if not operations:
             finished = True
             if not retracted:

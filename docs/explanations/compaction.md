@@ -6,7 +6,7 @@
 
 The borders of the coverage become a mesh whose vertices are shared by all regions that meet there. Moving a vertex moves every border through it, so neighbors cannot separate or overlap along a border.
 
-Borders and coasts are resampled at a spacing of about 1/20 of the square root of the mean region area. Detail finer than that is lost. Small detached parts, below 1 % of the area of their region, are not meshed: they keep their shape, follow the nearby land, and are moved aside if they would overlap it.
+Borders and coasts are resampled at a spacing of about 1/20 of the square root of the mean region area. Detail finer than that is lost. Small detached parts, below 1 % of the area of their region, are not meshed: they keep their shape, follow the nearby land, and are placed in the nearest free water, apart from land and from each other.
 
 ## What is minimized
 
@@ -56,7 +56,7 @@ Some borders are never released:
 
 ## Areas
 
-The areas are constraints, not a term of the energy: after every step the vertices are projected back onto the target areas. By default the targets are the input areas. With `target_areas` they are proportional to the given values at an unchanged total area; the mesh first moves to the new areas in small steps. This is meant for differences of the size of the remaining errors of a flow cartogram. Larger differences distort the shapes and can open holes, because compaction has no mechanism that distributes area change over the whole map as a cartogram does.
+The areas are constraints, not a term of the energy: after every step the vertices are projected back onto the target areas. By default the targets are the input areas. With `target_areas` they are proportional to the given values at an unchanged total area; the mesh first moves to the new areas in small steps. This is meant for differences of the size of the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does.
 
 ## No crossings
 
@@ -67,4 +67,4 @@ A step is accepted only if no two parts of the boundary move toward each other b
 - The input must be a clean coverage. Borders that do not match are treated as separate coasts.
 - The method is meant for maps of the size of countries or states. Run time grows faster than linearly with the number of regions, and maps with hundreds of regions may stop at the maximum number of mesh changes while thin strips remain.
 - A region that misses its target area by more than 1 % is reported in a warning.
-- Small holes can appear where a coast closes around a bay.
+- Very large changes of target areas can open small holes.

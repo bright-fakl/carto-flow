@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 __all__ = ["compact_coverage"]
 
 _AREA_TOLERANCE = 0.01
-_MAX_AREA_CHANGE = 1.25  # larger requested changes of a region's area distort the shapes
+_MAX_AREA_CHANGE = 1.5  # larger requested changes of a region's area distort the shapes and change neighbors
 
 
 def compact_coverage(
@@ -59,8 +59,8 @@ def compact_coverage(
     target_areas : str or array-like, optional
         Advanced. Column name, or one positive value per row, to which the areas are made proportional; the total
         area stays that of the input. For adjustments of areas that are already close, such as the remaining errors
-        of a flow cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and can open
-        holes between regions. By default every region keeps its area.
+        of a flow cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
+        neighbors. By default every region keeps its area.
 
     Returns
     -------
@@ -76,12 +76,12 @@ def compact_coverage(
     -----
     UserWarning
         If the input is not a clean coverage or in geographic coordinates, if ``target_areas`` changes the area of a
-        region by more than a factor of 1.25, or if a region misses its area by more than 1 %.
+        region by more than a factor of 1.5, or if a region misses its area by more than 1 %.
 
     Notes
     -----
     Coastlines and borders are resampled at about 1/20 of the square root of the mean region area, so finer detail is
-    lost. Small detached parts (below 1 % of their region) keep their shape and are moved aside where needed. The
+    lost. Small detached parts (below 1 % of their region) keep their shape and follow the nearby land, to the nearest free water. The
     method is meant for maps of the size of countries or states; run time grows faster than linearly with the number
     of regions.
 
@@ -123,7 +123,7 @@ def compact_coverage(
             warnings.warn(
                 f"target_areas changes the area of {int((change > _MAX_AREA_CHANGE).sum())} of {len(gdf)} regions by "
                 f"more than a factor of {_MAX_AREA_CHANGE} (most: row {gdf.index[worst]!r}, "
-                f"{targets[worst] / areas[worst]:.2f} times its area). Expect distorted shapes and holes; "
+                f"{targets[worst] / areas[worst]:.2f} times its area). Expect distorted shapes and changed neighbors; "
                 "compact_coverage is meant for areas that are already close, for example after a flow cartogram.",
                 UserWarning,
                 stacklevel=2,

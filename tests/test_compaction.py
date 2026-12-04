@@ -127,6 +127,21 @@ def test_islands_keep_their_shape():
     assert small.area == pytest.approx(island.area)
 
 
+def test_crowded_islands_do_not_overlap_or_enclose_water():
+    # two columns of small islands just off the coast, closer to it and to each other than the usual water gap
+    islands = [box(S + 0.5 + 12 * i, 45 * j + 5, S + 10.5 + 12 * i, 45 * j + 45) for j in range(20) for i in range(2)]
+    gdf = frame([MultiPolygon([box(0, 0, S, S), *islands])])
+    result = compact_coverage(gdf).geometry[0]
+    assert result.is_valid
+    parts = list(result.geoms)
+    assert len(parts) == len(islands) + 1
+    union = shapely.union_all(parts)
+    assert union.area == pytest.approx(sum(p.area for p in parts), rel=1e-9)
+    assert sum(len(p.interiors) for p in shapely.get_parts(union)) == 0
+    distances = [parts[i].distance(parts[j]) for i in range(len(parts)) for j in range(i)]
+    assert min(distances) > 0
+
+
 def test_region_of_many_small_parts():
     gdf = frame([MultiPolygon([box(3 * i * S, 0, 3 * i * S + S, S) for i in range(150)])])
     result = compact_coverage(gdf)
@@ -146,7 +161,7 @@ def test_target_areas():
 
 def test_distant_target_areas_warn():
     gdf = frame([box(0, 0, S, S), box(S, 0, 2 * S, S)])
-    with pytest.warns(UserWarning, match="factor of 1.25"):
+    with pytest.warns(UserWarning, match="factor of 1.5"):
         compact_coverage(gdf, target_areas=[1.0, 3.0])
 
 

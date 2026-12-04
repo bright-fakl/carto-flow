@@ -8,7 +8,6 @@ from typing import Any
 import numpy as np
 import shapely
 import shapely.affinity
-import shapely.ops
 
 from .mesh import Mesh, polygon_parts, signed_area
 
@@ -16,9 +15,11 @@ from .mesh import Mesh, polygon_parts, signed_area
 def assemble(mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[Any], gap_rel: float = 0.02) -> list:
     """One geometry per region.
 
-    Islands keep their shape. Each moves with the mesh vertex whose original position is nearest, and is then pushed
-    away from other regions and islands until a water gap of ``gap_rel * sqrt(mean region area)`` remains, or the
-    gap it had in the input if that was smaller.
+    Islands keep their shape. Each moves with the mesh vertex whose original position is nearest, and from there to
+    the nearest position at which it keeps a water gap of ``gap_rel * sqrt(mean region area)`` from other regions and
+    their islands, or the gap it had in the input if that was smaller. A twentieth of the full gap is kept in any
+    case, also toward the land of its own region: an island that touches land can pinch off specks of water. An island
+    with no such position within reach stays where the vertex took it.
     """
     loops: dict = {}
     for region, part, ids in mesh.rings:
@@ -40,6 +41,13 @@ def assemble(mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[A
     return out
 
 
+def _search_offsets(step: float, rings: int = 60, directions: int = 16) -> np.ndarray:
+    """Offsets of increasing length: the origin, then circles of radius step, 2 step, ... ."""
+    angles = 2 * np.pi * np.arange(directions) / directions
+    circle = np.column_stack([np.cos(angles), np.sin(angles)])
+    return np.concatenate([np.zeros((1, 2)), *(circle * (step * k) for k in range(1, rings + 1))])
+
+
 def _place_islands(
     mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[Any], gap_rel: float, regions: list
 ) -> None:
@@ -47,8 +55,12 @@ def _place_islands(
     everything = shapely.union_all(originals)
     others = {r: everything.difference(originals[r].buffer(0)) for r in {r for r, _ in mesh.islands}}
     gap = gap_rel * np.sqrt(sum(p.area for g in regions for p in g) / mesh.n_regions)
+    floor = 0.05 * gap
+    offsets = _search_offsets(0.5 * gap)
+    reach = float(np.abs(offsets).max())
     land = np.asarray([p for g in regions for p in g], dtype=object)
     land_region = np.asarray([r for r, g in enumerate(regions) for _ in g])
+    shapely.prepare(land)
     tree = shapely.STRtree(land)
     placed: list = []
     bounds: list = []
@@ -56,49 +68,32 @@ def _place_islands(
     for region, polygon in sorted(mesh.islands, key=lambda t: -t[1].area):
         c = np.asarray(polygon.representative_point().coords)[0]
         v = int(np.argmin(np.sum((anchor - c) ** 2, axis=1)))
-        q = shapely.affinity.translate(polygon, *(X[v] - anchor[v]))
+        start = shapely.affinity.translate(polygon, *(X[v] - anchor[v]))
         distance = shapely.distance(polygon, others[region])
-        wanted = min(gap, float(distance)) if np.isfinite(distance) else gap
-        for _ in range(60):
-            x0, y0, x1, y1 = q.bounds
-            near = tree.query(shapely.box(x0 - 2 * gap, y0 - 2 * gap, x1 + 2 * gap, y1 + 2 * gap))
-            foreign = [land[i] for i in near if land_region[i] != region]
-            own = [land[i] for i in near if land_region[i] == region]
-            if bounds:
-                B = np.asarray(bounds)
-                near = np.where(
-                    (B[:, 0] < x1 + 2 * gap)
-                    & (B[:, 2] > x0 - 2 * gap)
-                    & (B[:, 1] < y1 + 2 * gap)
-                    & (B[:, 3] > y0 - 2 * gap)
-                )[0]
-                foreign += [placed[i] for i in near if placed_region[i] != region]
-                own += [placed[i] for i in near if placed_region[i] == region]
-            obstacle = None
-            if foreign:
-                o = np.asarray(foreign, dtype=object)
-                d = shapely.distance(q, o)
-                if d.min() < wanted or (
-                    wanted == 0 and d.min() == 0 and shapely.area(shapely.intersection(q, o)).max() > 0
-                ):
-                    obstacle, dist, need = shapely.union_all(o[d < wanted + gap]), d.min(), wanted
-            if obstacle is None and own:
-                o = np.asarray(own, dtype=object)
-                if shapely.area(shapely.intersection(q, o)).max() > 0:
-                    obstacle, dist, need = shapely.union_all(o[shapely.intersects(q, o)]), 0.0, 0.0
-            if obstacle is None:
-                break
-            if dist > 0:  # straight away from the nearest obstacle point
-                a, b = shapely.ops.nearest_points(q, obstacle)
-                direction = np.array([a.x - b.x, a.y - b.y])
-                step = need - dist + 0.05 * gap
-            else:  # overlapping: away from the nearest boundary point of the obstacle, seen from the centroid
-                a, b = shapely.ops.nearest_points(q.centroid, obstacle.boundary)
-                direction = np.array([a.x - b.x, a.y - b.y]) * (-1 if obstacle.contains(q.centroid) else 1)
-                step = np.linalg.norm(direction) + need + 0.1 * np.sqrt(polygon.area)
-            length = np.linalg.norm(direction)
-            direction = direction / length if length > 0 else np.array([1.0, 0.0])
-            q = shapely.affinity.translate(q, *(direction * step))
+        wanted = max(floor, min(gap, float(distance)) if np.isfinite(distance) else gap)
+
+        # everything the island could meet within the search distance, with the gap it has to keep from it
+        x0, y0, x1, y1 = start.bounds
+        pad = reach + gap
+        near = tree.query(shapely.box(x0 - pad, y0 - pad, x1 + pad, y1 + pad))
+        obstacles = [land[i] for i in near]
+        required = [floor if land_region[i] == region else wanted for i in near]
+        if bounds:
+            B = np.asarray(bounds)
+            near = np.where((B[:, 0] < x1 + pad) & (B[:, 2] > x0 - pad) & (B[:, 1] < y1 + pad) & (B[:, 3] > y0 - pad))[
+                0
+            ]
+            obstacles += [placed[i] for i in near]
+            required += [floor if placed_region[i] == region else wanted for i in near]
+        q = start
+        if obstacles:
+            o = np.asarray(obstacles, dtype=object)
+            need = np.asarray(required)
+            for offset in offsets:  # the nearest free position
+                candidate = shapely.affinity.translate(start, *offset)
+                if not shapely.dwithin(o, candidate, need * (1 - 1e-9)).any():
+                    q = candidate
+                    break
         placed.append(q)
         bounds.append(q.bounds)
         placed_region.append(region)

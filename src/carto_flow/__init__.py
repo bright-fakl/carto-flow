@@ -27,6 +27,12 @@ High-performance geometry processing utilities:
 - GeometryCoordinateInfo: Efficient coordinate storage and processing
 - compute_polygon_area_numba: Fast area computation using Numba optimization
 
+Compaction
+~~~~~~~~~~
+Make the regions of a polygon coverage rounder at unchanged areas:
+
+- compact_coverage: Move borders and coasts as if under surface tension
+
 Symbol Cartogram
 ~~~~~~~~~~~~~~~~
 Create cartograms where each region is represented by a single symbol:
@@ -67,9 +73,13 @@ Multi-resolution cartogram with refinement:
 """
 
 # ============================================================================
+# Compaction
+# ============================================================================
+from .compaction import compact_coverage
+
+# ============================================================================
 # Flow-Based Cartogram Generation
 # ============================================================================
-
 # Core morphing functions
 # ============================================================================
 # Geometry Optimization
@@ -154,6 +164,7 @@ __all__ = [
     "SymbolShape",
     # Cartogram sub-modules
     "anisotropy",
+    "compact_coverage",
     "compute_complex_polygon_areas_numba",
     "compute_polygon_area_numba",
     "create_flow_cartogram",

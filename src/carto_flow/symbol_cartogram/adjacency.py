@@ -85,8 +85,9 @@ def compute_adjacency(
     elif mode == AdjacencyMode.WEIGHTED:
         perimeters = np.array([g.length for g in gdf.geometry])
         for i, j, shared_length in pairs:
-            adjacency[i, j] = shared_length / perimeters[i]
-            adjacency[j, i] = shared_length / perimeters[j]
+            # the border is measured along one of the two, so it can slightly exceed the other's outline
+            adjacency[i, j] = min(shared_length / perimeters[i], 1.0)
+            adjacency[j, i] = min(shared_length / perimeters[j], 1.0)
 
     elif mode == AdjacencyMode.AREA_WEIGHTED:
         # First build binary adjacency, then weight by neighbor area fraction

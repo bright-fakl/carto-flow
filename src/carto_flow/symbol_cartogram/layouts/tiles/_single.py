@@ -1,20 +1,20 @@
-"""Assignment of one tile per region: a shape-aware linear assignment, then an integer program."""
+"""Assignment of one tile per region: a shape-aware linear assignment, then simulated annealing."""
 
 from __future__ import annotations
 
 import math
-import time
-import warnings
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import shapely
 from numpy.typing import NDArray
-from scipy.optimize import Bounds, LinearConstraint, linear_sum_assignment, milp
-from scipy.sparse import coo_array, csr_array
+from scipy.optimize import linear_sum_assignment
+from scipy.sparse import csr_array
 from scipy.sparse.csgraph import connected_components, shortest_path
 
 from ....geo_utils.adjacency import find_bordering_pairs
+from ._anneal import Terms, anneal
 
 # Weights, in units of one squared tile step of displacement.
 _LAND = 1.5  # tiles over the land mass of the region (reward) or over another one (cost)
@@ -24,15 +24,17 @@ _BRIDGE = 10.0  # a lost border that alone connects two groups of regions
 _FALSE = 2.0  # contact of regions that are far apart in the input
 _FOREIGN = 4.0  # contact of regions of different land masses
 _COAST = 4.0  # times the coast share: a used tile on the side of the coast of a coastal region
-_CUT = 20.0  # a stray piece of a land mass that stays apart
+_SPLIT = 20.0  # a piece of a land mass beyond the first
+_HOLE = 10.0  # times the land share: an unused tile surrounded by used tiles
 
 _COAST_SHARE = 0.2  # share of the outline without a neighbor from which a region counts as coastal
 _COAST_SAMPLES = 400  # points on each outline
 _NEAR = 0.5  # gap in tile steps below which two regions, or two small land masses, count as near
 _FAR_HOPS = 3  # steps in the graph of neighbors and near regions from which two regions are far apart
-_CUT_ROUNDS = 2  # solves with added connectivity constraints
-_NODE_LIMIT = 1  # branch-and-bound nodes: the root node and its heuristics, which is deterministic
-_TIME_LIMIT = 120.0  # safety limit of one solve in seconds
+_REACH = 3  # steps from its tile in the linear assignment that a region may move
+_MOVES = 50_000  # tried moves per region in one run
+_RUNS = 4  # independent runs, side by side on threads; the best is taken
+_TEMPERATURE = (3.0, 0.15)  # first and last temperature
 
 
 def _pairs_matrix(n: int, pairs: Sequence[tuple[int, int]]) -> NDArray[np.bool_]:
@@ -88,6 +90,24 @@ def _island_groups(geometries: list, part: NDArray[np.intp], step: float) -> NDA
     return out
 
 
+def _straight(centers: NDArray[np.floating], nbrs: list[list[int]]) -> NDArray[np.int64]:
+    """Tile one step along each direction that occurs between neighbors of the lattice, or -1."""
+    directions: list[float] = []
+    found: list[tuple[int, int, int]] = []
+    for t, around in enumerate(nbrs):
+        for u in around:
+            offset = centers[u] - centers[t]
+            angle = math.atan2(offset[1], offset[0])
+            k = next((i for i, other in enumerate(directions) if math.cos(angle - other) > 0.999), len(directions))
+            if k == len(directions):
+                directions.append(angle)
+            found.append((t, k, u))
+    out = np.full((len(nbrs), len(directions)), -1, dtype=np.int64)
+    for t, k, u in found:
+        out[t, k] = u
+    return out
+
+
 class _Problem:
     """Everything about one input that the solves share."""
 
@@ -135,6 +155,7 @@ class _Problem:
         target = np.array([g.centroid.coords[0] for g in working], dtype=float)
         distance = ((target[:, None, :] - centers[None, :, :]) ** 2).sum(axis=2) / step**2
         self.cost = distance + _LAND * (1.0 - 2.0 * own + 2.0 * other)
+        self.land_share = np.minimum(cover.sum(axis=0), 1.0)
 
     def contact_weight(self, a: int, b: int) -> float:
         """Cost of a contact of two regions that are not neighbors."""
@@ -144,137 +165,73 @@ class _Problem:
         together = self.islands[a] >= 0 and self.islands[a] == self.islands[b]
         return 0.0 if near and together else _FOREIGN
 
-    def solve(
-        self, start: NDArray[np.intp], cuts: list[list[int]], widen: set[int]
-    ) -> tuple[NDArray[np.intp] | None, float]:
-        """Best tiles found near *start*, and the seconds the solver took; None without a solution."""
-        candidates: list[list[int]] = []
-        for r in range(self.n):
-            tiles = {int(start[r]), *self.nbrs[start[r]]}
-            if r in widen:  # also tiles two steps away and tiles next to the neighbors of the region
-                tiles |= {u for t in list(tiles) for u in self.nbrs[t]}
-                for b in np.flatnonzero(self.neighbor[r]):
-                    tiles |= {int(start[b]), *self.nbrs[start[b]]}
-            candidates.append(sorted(tiles))
-        var: dict[tuple[int, int], int] = {}
-        for r in range(self.n):
-            for t in candidates[r]:
-                var[r, t] = len(var)
-        at_tile: dict[int, list[tuple[int, int]]] = {}
-        for (r, t), k in var.items():
-            at_tile.setdefault(t, []).append((r, k))
+    def terms(self) -> Terms:
+        """Arrays of the energy."""
+        n, m = self.n, len(self.centers)
+        degree = max(len(x) for x in self.nbrs)
+        nbr = np.full((m, degree), -1, dtype=np.int64)
+        for t, around in enumerate(self.nbrs):
+            nbr[t, : len(around)] = around
 
-        rows: list[int] = []
-        cols: list[int] = []
-        values: list[float] = []
-        lower: list[float] = []
-        upper: list[float] = []
-        slack: list[float] = []
-
-        def new_slack(weight: float) -> int:
-            slack.append(weight)
-            return len(var) + len(slack) - 1
-
-        def add(entries: list[tuple[int, float]], low: float, high: float) -> None:
-            for k, v in entries:
-                rows.append(len(lower))
-                cols.append(k)
-                values.append(v)
-            lower.append(low)
-            upper.append(high)
-
-        for r in range(self.n):
-            add([(var[r, t], 1.0) for t in candidates[r]], 1, 1)
-        for t in sorted(at_tile):
-            if len(at_tile[t]) > 1:
-                add([(k, 1.0) for _, k in at_tile[t]], 0, 1)
-
-        # Borders: a region on a tile needs its neighbor on an adjacent tile in the right direction.
-        lost: list[int] = []
+        border = np.zeros((n, n))
         for (a, b), share in zip(self.pairs, self.share, strict=True):
-            weight = _BRIDGE if (a, b) in self.bridges else _BORDER * (1.0 + 3.0 * min(share / _FULL_SHARE, 1.0))
-            s = new_slack(weight)
-            lost.append(s)
-            true = self.position[b] - self.position[a]
-            for t in candidates[a]:
-                ok = [u for u in self.nbrs[t] if (b, u) in var and np.dot(self.centers[u] - self.centers[t], true) > 0]
-                add([(var[a, t], 1.0), *[(var[b, u], -1.0) for u in ok], (s, -1.0)], -np.inf, 0)
-
-        # Contacts that the input does not have.
-        contacts: dict[tuple[int, int], dict[int, list[int]]] = {}
-        for (a, t), _ in var.items():
-            for u in self.nbrs[t]:
-                for b, kb in at_tile.get(u, []):
-                    if b > a and not self.neighbor[a, b]:
-                        contacts.setdefault((a, b), {}).setdefault(t, []).append(kb)
-        for a, b in sorted(contacts):
-            weight = self.contact_weight(a, b)
-            if weight == 0:
-                continue
-            s = new_slack(weight)
-            for t, others in contacts[a, b].items():
-                add([(var[a, t], 1.0), *[(k, 1.0) for k in others], (s, -1.0)], -np.inf, 1)
+            long = _BORDER * (1.0 + 3.0 * min(share / _FULL_SHARE, 1.0))
+            border[a, b] = border[b, a] = _BRIDGE if (a, b) in self.bridges else long
+        friends = np.full((n, max(1, int(self.neighbor.sum(axis=1).max()))), -1, dtype=np.int64)
+        for a in range(n):
+            mine = np.flatnonzero(self.neighbor[a])
+            friends[a, : len(mine)] = mine
+        contact = np.zeros((n, n))
+        for a in range(n):
+            for b in range(n):
+                if a != b and not self.neighbor[a, b]:
+                    contact[a, b] = self.contact_weight(a, b)
 
         # Coast: the tile next to a coastal region on the side of its coast stays unused.
-        degree = max(len(x) for x in self.nbrs)
         aligned = math.cos(math.radians(180.0 / degree + 5.0))
-        for r in np.flatnonzero(self.coast_share >= _COAST_SHARE):
-            s = new_slack(_COAST * float(self.coast_share[r]))
-            for t in candidates[r]:
-                around = self.nbrs[t]
-                offset = self.centers[around] - self.centers[t]
-                cosine = offset @ self.coast_direction[r] / np.linalg.norm(offset, axis=1)
-                k = int(np.argmax(cosine))
-                if cosine[k] < aligned:
-                    continue  # the lattice has no neighbor on that side
-                occupied = [(j, 1.0) for other, j in at_tile.get(around[k], []) if other != r]
-                if occupied:
-                    add([(var[int(r), t], 1.0), *occupied, (s, -1.0)], -np.inf, 1)
-
-        # Connectivity: at least one of the borders between a stray piece and the rest is kept.
-        for border in cuts:
-            s = new_slack(_CUT)
-            add([*[(lost[k], 1.0) for k in border], (s, -float(len(border)))], -np.inf, len(border) - 1)
-
-        n_vars = len(var) + len(slack)
-        matrix = coo_array((values, (rows, cols)), shape=(len(lower), n_vars)).tocsr()
-        objective = np.concatenate([[self.cost[r, t] for r, t in var], slack])
-        integrality = np.concatenate([np.ones(len(var)), np.zeros(len(slack))])
-        began = time.perf_counter()
-        result = milp(
-            objective,
-            constraints=LinearConstraint(matrix, lower, upper),
-            integrality=integrality,
-            bounds=Bounds(0, 1),
-            options={"node_limit": _NODE_LIMIT, "time_limit": _TIME_LIMIT, "mip_rel_gap": 1e-3},
-        )
-        seconds = time.perf_counter() - began
-        if result.x is None:
-            return None, seconds
-        tile_of = np.full(self.n, -1, dtype=np.intp)
-        for (r, t), k in var.items():
-            if result.x[k] > 0.5:
-                tile_of[r] = t
-        if np.any(tile_of < 0) or len(np.unique(tile_of)) < self.n:
-            return None, seconds
-        return tile_of, seconds
-
-    def stray_pieces(self, tile_of: NDArray[np.intp]) -> list[list[int]]:
-        """Regions of each piece of a land mass that is apart from its largest piece."""
-        out: list[list[int]] = []
-        for j in range(int(self.part.max()) + 1):
-            members = np.flatnonzero(self.part == j)
-            if len(members) < 2:
+        side = np.full((n, m), -1, dtype=np.int64)
+        coast = np.where(self.coast_share >= _COAST_SHARE, _COAST * self.coast_share, 0.0)
+        for t, around in enumerate(self.nbrs):
+            if not around:
                 continue
-            at = {int(tile_of[r]): k for k, r in enumerate(members)}
-            adjacency = np.zeros((len(members), len(members)), dtype=bool)
-            for tile, k in at.items():
-                for u in self.nbrs[tile]:
-                    if u in at:
-                        adjacency[k, at[u]] = True
-            labels = connected_components(csr_array(adjacency), directed=False)[1]
-            pieces = sorted((members[labels == x].tolist() for x in range(labels.max() + 1)), key=len, reverse=True)
-            out.extend(pieces[1:])
+            offset = self.centers[around] - self.centers[t]
+            cosine = self.coast_direction @ offset.T / np.linalg.norm(offset, axis=1)
+            k = np.argmax(cosine, axis=1)
+            facing = (coast > 0) & (cosine[np.arange(n), k] >= aligned)  # else no neighbor on that side
+            side[facing, t] = np.asarray(around)[k[facing]]
+
+        touching = np.zeros((m, m), dtype=bool)
+        for t, around in enumerate(self.nbrs):
+            touching[t, around] = True
+        full = np.array([len(x) == degree for x in self.nbrs])
+        return Terms(
+            ahead=_straight(self.centers, self.nbrs),
+            cost=np.ascontiguousarray(self.cost, dtype=np.float64),
+            nbr=nbr,
+            centers=np.ascontiguousarray(self.centers, dtype=np.float64),
+            position=np.ascontiguousarray(self.position),
+            border=border,
+            friends=friends,
+            contact=contact,
+            side=side,
+            coast=coast,
+            hole=np.where(full, _HOLE * self.land_share, 0.0),
+            part=np.ascontiguousarray(self.part, dtype=np.int64),
+            touching=touching,
+            members=np.argsort(self.part, kind="stable").astype(np.int64),
+            first=np.r_[0, np.cumsum(np.bincount(self.part))].astype(np.int64),
+            split=_SPLIT,
+        )
+
+    def reach(self, start: NDArray[np.intp]) -> NDArray[np.bool_]:
+        """Tiles that each region may use: those within reach of its tile in *start*."""
+        out = np.zeros((self.n, len(self.centers)), dtype=bool)
+        for r in range(self.n):
+            seen = front = {int(start[r])}
+            for _ in range(_REACH):
+                front = {u for t in front for u in self.nbrs[t]} - seen
+                seen = seen | front
+            out[r, list(seen)] = True
         return out
 
 
@@ -290,11 +247,12 @@ def assign_single(
     """Tile of each region, one tile per region.
 
     A linear assignment places the regions by distance and by the land under
-    the tiles. An integer program then chooses, among the assigned tile of each
-    region and its neighbors, the tiles that best keep borders between
-    neighbors, avoid contacts that the input does not have and leave the coast
-    of coastal regions open. Where a land mass ends up in pieces, a constraint
-    that joins the piece to the rest is added and the program is solved again.
+    the tiles. Simulated annealing then moves regions to nearby tiles to keep
+    borders between neighbors, avoid contacts that the input does not have,
+    leave the coast of coastal regions open, avoid enclosed unused tiles over
+    land and keep each land mass in one piece. Of several independent runs the
+    one with the lowest energy is taken. The random numbers are seeded, so
+    equal input gives equal output.
 
     Parameters
     ----------
@@ -320,37 +278,16 @@ def assign_single(
     """
     problem = _Problem(geometries, working, part, centers, nbrs, polygons, step)
     regions, tiles = linear_sum_assignment(problem.cost)
-    start = np.empty(problem.n, dtype=np.intp)
+    start = np.empty(problem.n, dtype=np.int64)
     start[regions] = tiles
+    if problem.n < 2:
+        return start.astype(np.intp)
+    terms, reach = problem.terms(), problem.reach(start)
 
-    best = start
-    cuts: list[list[int]] = []
-    widen: set[int] = set()
-    for _ in range(_CUT_ROUNDS + 1):
-        found, seconds = problem.solve(start, cuts, widen)
-        if seconds >= _TIME_LIMIT:
-            warnings.warn(
-                "TileLayout stopped the solver at its time limit; the result may differ between runs",
-                UserWarning,
-                stacklevel=4,
-            )
-        if found is None:
-            warnings.warn(
-                "TileLayout found no solution of the contact program; the result keeps the previous assignment",
-                UserWarning,
-                stacklevel=4,
-            )
-            break
-        best = found
-        added = False
-        for piece in problem.stray_pieces(found):
-            inside = np.zeros(problem.n, dtype=bool)
-            inside[piece] = True
-            border = [k for k, (a, b) in enumerate(problem.pairs) if inside[a] != inside[b] and part[a] == part[b]]
-            if border:
-                cuts.append(border)
-                widen |= {r for k in border for r in problem.pairs[k]}
-                added = True
-        if not added:
-            break
-    return best
+    def run(seed: int) -> tuple[NDArray[np.int64], float]:
+        found, energy = anneal(terms, start, reach, _MOVES * problem.n, *_TEMPERATURE, seed)
+        return found, energy
+
+    with ThreadPoolExecutor(_RUNS) as pool:
+        best = min(pool.map(run, range(_RUNS)), key=lambda x: x[1])[0]  # the first of equals
+    return best.astype(np.intp)

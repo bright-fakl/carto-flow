@@ -5,7 +5,7 @@
 The tile layout (`layout="tiles"`, class `TileLayout`) places every region on tiles of a regular
 lattice, one tile per region or an exact number with `tile_count`, and keeps the tiles of a
 `group_by` group together. Both cases share the lattice. With one tile per region and no grouping,
-an integer program places the regions. With `tile_count` or `group_by`, **allocation** decides
+simulated annealing places the regions. With `tile_count` or `group_by`, **allocation** decides
 which lattice tiles may be used and **assignment** gives those tiles to the regions.
 
 Source: [layouts/tiles/\_\_init\_\_.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/__init__.py),
@@ -41,8 +41,8 @@ part of its outline without another region alongside.
    tile steps, from its center to the centroid of the region, minus a reward of up to 1.5 for the
    share of the tile that lies on the region's land part, plus a cost of 3 times the share that
    lies on other land parts.
-2. An integer program chooses for every region the tile of step 1 or one of its neighbors. It
-   minimizes the same tile cost plus these penalties:
+2. Simulated annealing starts from step 1 and moves regions to tiles at most three steps from
+   their tile of step 1. It lowers the sum of the same tile cost and these penalties:
 
     | Penalty | Weight |
     |---|---|
@@ -51,18 +51,19 @@ part of its outline without another region alongside.
     | Contact of regions of one land part that are three or more steps apart in the input | 2 |
     | Contact of regions of different land parts | 4 |
     | A used tile on the coast side of a region with at least a fifth of its outline on the coast | 4 times that share |
+    | An unused tile surrounded by used tiles | 10 times the share of the tile that lies on land |
+    | Each piece of a land part beyond the first | 20 |
 
     Steps in the input are counted over neighbors and regions closer than half a tile. Small land
     parts, all but the one with the most regions, that lie within half a tile of each other may
     touch without penalty where their regions are fewer than three steps apart.
-3. Where a land part is in pieces, a constraint asks for at least one border between the piece and
-   the rest, the regions at that border get a wider choice of tiles, and the program is solved
-   again, at most twice.
 
-The program is solved with SciPy's `milp` up to its first branch-and-bound node. The solution is
-usually not optimal. It is the same for every row order of one input, but a small change of the
-input or of the SciPy version can give a noticeably different layout of similar quality. If the
-solver finds no solution, the result of step 1 is kept, and a warning says so.
+A move sends a region one or two steps, or next to one of its neighbors. A region found on the new
+tile swaps places or is pushed on, straight along the direction of the move or along a turning
+path. Four independent runs of 50,000 tried moves per region run side by side on threads, and the
+result with the lowest sum is taken. The random numbers are seeded, so equal input gives equal
+output, for every row order. The result is not guaranteed to have the lowest possible sum; on
+inputs with many regions, a small change of the input can change many tiles.
 
 ## Tile counts and groups
 
@@ -132,9 +133,9 @@ region sizes differ widely. The land parts stay those of the input.
 
 ## Cost and limits
 
-- One tile per region: run time grows quickly with the number of regions, from a few seconds for 50
-  to minutes for several hundred. Each solve stops after 120 seconds; a result cut off there can
-  differ between runs, and the layout warns.
+- One tile per region: run time grows in proportion to the number of regions, about 2 seconds for
+  50 and about 25 seconds for 400 on a machine with four or more cores. The first run after
+  installation also compiles the annealing code, which takes several seconds.
 - Tile counts and groups: the assignment is dense in the number of usable tiles, so time and memory
   grow with its square. The layout warns when the dense matrices are estimated to exceed 2 GB,
   which is `8 * (pieces * lattice tiles + 3 * usable tiles ** 2)` bytes.

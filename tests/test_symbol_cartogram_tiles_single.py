@@ -1,4 +1,4 @@
-"""One tile per region in TileLayout: the integer program around the shape-aware assignment."""
+"""One tile per region in TileLayout: simulated annealing from the shape-aware assignment."""
 
 from __future__ import annotations
 
@@ -7,11 +7,14 @@ import warnings
 import geopandas as gpd
 import numpy as np
 import pytest
-from scipy.optimize import OptimizeResult
+from scipy.optimize import linear_sum_assignment
+from scipy.sparse import csr_array
+from scipy.sparse.csgraph import connected_components
 from shapely.geometry import box
 
-from carto_flow.symbol_cartogram import TileLayout, create_symbol_cartogram
-from carto_flow.symbol_cartogram.layouts.tiles import _single
+from carto_flow.symbol_cartogram import HexagonTiling, SquareTiling, TileLayout, create_symbol_cartogram
+from carto_flow.symbol_cartogram.layouts.tiles import _anneal, _single
+from carto_flow.symbol_cartogram.layouts.tiles._assignment import neighbor_lists
 
 
 def _grid(nx: int, ny: int, x0: float = 0.0, y0: float = 0.0) -> list:
@@ -89,15 +92,70 @@ def test_default_options_do_not_warn():
         _tiles(_grid(3, 3))
 
 
-def test_without_a_solution_the_linear_assignment_is_kept(monkeypatch):
-    monkeypatch.setattr(_single, "milp", lambda *a, **k: OptimizeResult(x=None, status=1))
-    with pytest.warns(UserWarning, match="no solution"):
-        tile_of, _ = _tiles(_grid(4, 3))
-    assert len(set(tile_of.tolist())) == 12
+def _problem(geoms, tiling) -> _single._Problem:
+    result = tiling.generate(bounds=(-3, -3, 9, 9), tile_size=1.0)
+    nbrs = neighbor_lists(result.adjacency)
+    centers = np.asarray(result.centers)
+    step = float(np.linalg.norm(centers[nbrs[0][0]] - centers[0]))
+    return _single._Problem(geoms, geoms, np.zeros(len(geoms), dtype=np.intp), centers, nbrs, result.polygons, step)
 
 
-def test_a_solve_at_the_time_limit_warns(monkeypatch):
-    monkeypatch.setattr(_single, "_TIME_LIMIT", 0.0)
-    monkeypatch.setattr(_single, "milp", lambda *a, **k: OptimizeResult(x=None, status=1))
-    with pytest.warns(UserWarning, match="time limit"):
-        _tiles(_grid(3, 3))
+def _energy(terms: _anneal.Terms, tiles: np.ndarray) -> float:
+    """The energy evaluated from scratch."""
+    n, m = terms.cost.shape
+    occupant = np.full(m, -1)
+    occupant[tiles] = np.arange(n)
+    total = terms.cost[np.arange(n), tiles].sum()
+    touch = terms.touching[np.ix_(tiles, tiles)]
+    offset = terms.centers[tiles][None] - terms.centers[tiles][:, None]
+    true = terms.position[None] - terms.position[:, None]
+    kept = touch & ((offset * true).sum(-1) > 0)
+    total += np.triu(terms.border * ~kept, 1).sum() + np.triu(terms.contact * touch, 1).sum()
+    side = terms.side[np.arange(n), tiles]
+    total += terms.coast[(side >= 0) & (occupant[side] >= 0)].sum()
+    used = (occupant[terms.nbr] >= 0) & (terms.nbr >= 0)
+    total += terms.hole[(occupant < 0) & used.all(axis=1)].sum()
+    for part in range(terms.part.max() + 1):
+        mine = np.flatnonzero(terms.part == part)
+        total += terms.split * (connected_components(csr_array(touch[np.ix_(mine, mine)]), directed=False)[0] - 1)
+    return float(total)
+
+
+@pytest.mark.parametrize("tiling", [HexagonTiling(), SquareTiling()])
+def test_annealing_lowers_the_energy_and_returns_the_best_state_it_counted(tiling):
+    problem = _problem(_grid(4, 3), tiling)
+    terms = problem.terms()
+    regions, tiles = linear_sum_assignment(problem.cost)
+    start = np.empty(problem.n, dtype=np.int64)
+    start[regions] = tiles
+    # a scrambled start gives moves of every kind something to repair
+    scrambled = np.random.default_rng(0).permutation(start)
+    anywhere = np.ones_like(terms.cost, dtype=bool)
+    found, energy = _anneal.anneal(terms, scrambled, anywhere, 200_000, 3.0, 0.15, 0)
+    again, _ = _anneal.anneal(terms, scrambled, anywhere, 200_000, 3.0, 0.15, 0)
+    assert np.array_equal(found, again)
+    assert energy == pytest.approx(_energy(terms, found) - _energy(terms, scrambled))
+    assert len(set(found.tolist())) == problem.n
+    assert _energy(terms, found) <= _energy(terms, start) + 1e-9
+
+
+def test_regions_stay_within_reach_of_their_start():
+    problem = _problem(_grid(4, 3), HexagonTiling())
+    terms = problem.terms()
+    start = linear_sum_assignment(problem.cost)[1].astype(np.int64)
+    reach = problem.reach(start)
+    found, _ = _anneal.anneal(terms, start, reach, 50_000, 3.0, 0.15, 0)
+    assert reach[np.arange(problem.n), found].all()
+
+
+def test_straight_directions_of_a_hexagon_lattice():
+    result = HexagonTiling().generate(bounds=(0, 0, 8, 8), tile_size=1.0)
+    nbrs = neighbor_lists(result.adjacency)
+    ahead = _single._straight(np.asarray(result.centers), nbrs)
+    assert ahead.shape == (len(nbrs), 6)
+    assert [sorted(row[row >= 0].tolist()) for row in ahead] == [sorted(x) for x in nbrs]
+
+
+def test_one_region():
+    tile_of, _ = _tiles(_grid(1, 1))
+    assert len(tile_of) == 1

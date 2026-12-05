@@ -53,18 +53,24 @@ def _touching(tile_of, tiling, pairs) -> int:
     return sum(bool(adjacency[tile_of[a], tile_of[b]]) for a, b in pairs)
 
 
-def test_strengths_are_symmetric_and_relative_to_the_median_pair():
-    # pairs of value 4, 2 and 1: the median is 2
-    matrix = np.array([[7.0, 4.0, 0.0], [3.0, 0.0, 0.0], [2.0, 1.0, 0.0]])
+def test_strengths_are_symmetric_and_full_from_a_quarter():
+    matrix = np.array([[7.0, 0.5, 0.0], [0.1, 0.0, 0.0], [0.125, 0.05, 0.0]])
     got = _links.link_strengths(matrix, 3)
-    assert np.array_equal(got, [[0.0, 1.0, 1.0], [1.0, 0.0, 0.5], [1.0, 0.5, 0.0]])
+    assert np.allclose(got, [[0.0, 1.0, 0.5], [1.0, 0.0, 0.2], [0.5, 0.2, 0.0]])
     assert matrix[0, 0] == 7.0  # the input is not changed
 
 
-@pytest.mark.parametrize("scale", [1.0, 0.001, 250.0])
-def test_a_binary_matrix_of_any_scale_has_full_strength(scale):
-    matrix = scale * _matrix(4, [(0, 1), (2, 3)])
-    assert np.array_equal(_links.link_strengths(matrix, 4), _matrix(4, [(0, 1), (2, 3)]))
+def test_a_binary_matrix_has_full_strength():
+    matrix = _matrix(4, [(0, 1), (2, 3)])
+    assert np.array_equal(_links.link_strengths(matrix, 4), matrix)
+
+
+def test_the_built_in_adjacency_modes_are_accepted():
+    from carto_flow.symbol_cartogram.adjacency import compute_adjacency
+
+    gdf = gpd.GeoDataFrame(geometry=[box(0, 0, 3, 3).difference(box(1, 1, 2, 2)), box(1, 1, 2, 2), box(3, 0, 4, 3)])
+    for mode in ("binary", "weighted", "area_weighted"):
+        assert _links.link_strengths(compute_adjacency(gdf, mode=mode), 3).max() <= 1.0
 
 
 def test_strengths_of_an_empty_matrix_are_zero():
@@ -76,8 +82,9 @@ def test_strengths_of_an_empty_matrix_are_zero():
     [
         (np.zeros((2, 3)), "shape"),
         (np.full((3, 3), np.nan), "NaN"),
-        (np.full((3, 3), np.inf), "infinite"),
-        (-np.eye(3), "negative"),
+        (np.full((3, 3), np.inf), "between 0 and 1"),
+        (np.eye(3) - 1.0, "between 0 and 1"),
+        (np.full((3, 3), 1.5), "between 0 and 1"),
     ],
 )
 def test_invalid_matrices_are_rejected(matrix, message):
@@ -88,7 +95,7 @@ def test_invalid_matrices_are_rejected(matrix, message):
 def test_invalid_matrix_raises_from_the_layout():
     matrix = _matrix(3, [(0, 1)])
     matrix[1, 2] = -1.0
-    with pytest.raises(ValueError, match="negative"):
+    with pytest.raises(ValueError, match="between 0 and 1"):
         _layout(_grid(3, 1), adjacency=matrix)
 
 

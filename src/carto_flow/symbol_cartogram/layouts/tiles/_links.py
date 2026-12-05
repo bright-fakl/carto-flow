@@ -6,35 +6,35 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._anneal import Terms
-from ._single import _best_of_runs, _lattice_terms, _pair_terms
+from ._single import _FULL_SHARE, _best_of_runs, _lattice_terms, _pair_terms
 
 
 def link_strengths(adjacency: NDArray, n: int) -> NDArray[np.float64]:
     """Symmetric strength in [0, 1] of every pair of a user-supplied adjacency matrix.
 
     The value of a pair is the larger of its two entries, and the pairs are
-    those with a value above 0. The strength of a pair is its value divided by
-    the median value of the pairs, at most 1. The diagonal is ignored.
+    those with a value above 0. The strength of a pair rises in proportion to
+    its value and is 1 from the value at which a shared border of that share of
+    an outline has the full weight. The diagonal is ignored.
 
     Raises
     ------
     ValueError
-        If the matrix does not have shape ``(n, n)``, or holds NaN, infinite
-        or negative values.
+        If the matrix does not have shape ``(n, n)``, or holds NaN or values
+        outside [0, 1].
     """
-    matrix = np.asarray(adjacency, dtype=np.float64)
+    matrix = np.array(adjacency, dtype=np.float64)
     if matrix.shape != (n, n):
         raise ValueError(f"adjacency must have shape ({n}, {n}), got {matrix.shape}")
     if np.isnan(matrix).any():
         raise ValueError("adjacency contains NaN; use 0 for pairs that are not neighbors")
-    if np.isinf(matrix).any():
-        raise ValueError("adjacency contains infinite values")
-    if (matrix < 0).any():
-        raise ValueError("adjacency contains negative values; use 0 for pairs that are not neighbors")
-    out = np.maximum(matrix, matrix.T)
-    np.fill_diagonal(out, 0.0)
-    values = out[np.triu(out, 1) > 0]
-    return np.minimum(out / np.median(values), 1.0) if len(values) else out
+    np.fill_diagonal(matrix, 0.0)
+    if (matrix < 0).any() or (matrix > 1 + 1e-9).any():
+        raise ValueError(
+            f"adjacency values must lie between 0 and 1, got {matrix.min():g} to {matrix.max():g}; "
+            "use 0 for pairs that are not neighbors and scale other values to at most 1"
+        )
+    return np.minimum(np.maximum(matrix, matrix.T) / _FULL_SHARE, 1.0)
 
 
 def arrange_members(

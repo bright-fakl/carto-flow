@@ -95,14 +95,13 @@ result = create_symbol_cartogram(states, layout="tiles", adjacency=matrix)
 ```
 
 Every nonzero entry off the diagonal makes its two regions a pair, in either direction. The value
-of a pair is the larger of its two entries. The pair weighs `1 + 3 * min(value / median, 1)`, with
-`median` the median value of all pairs: from 1 to 4, the range of the weights of geometric borders,
-with at least half of the pairs at 4. A pair that alone connects two groups of regions weighs 10.
-All other pairs of a matrix of zeros and ones weigh 4. Scaling the matrix does not change the
-result.
-The matrix must have shape `(n, n)` with finite values that are not negative. Every nonzero entry
-counts, however small, so a matrix that links most regions with each other, such as a table of
-flows, should be thresholded first.
+of a pair is the larger of its two entries. The pair weighs `1 + 3 * min(value / 0.25, 1)`: from 1
+to 4, as a geometric border weighs by its share of the shorter outline. A pair that alone connects
+two groups of regions weighs 10. All other pairs of a matrix of zeros and ones weigh 4.
+The matrix must have shape `(n, n)` with values between 0 and 1 off the diagonal, which all
+modes of [`compute_adjacency`][carto_flow.symbol_cartogram.compute_adjacency] give. Scale other
+measures, such as counts or flows, to that range. Every nonzero entry counts, however small, so a
+matrix that links most regions with each other should be thresholded first.
 
 Without `group_by`, the supplied pairs replace the neighbors in the energy of
 [one tile per region](#one-tile-per-region): lost and skewed borders, the pairs of weight 10, the

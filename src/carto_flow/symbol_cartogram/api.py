@@ -109,7 +109,8 @@ def create_symbol_cartogram(
         may instead have one row per tile. If provided, adjacency_mode is
         ignored. With one tile per region, the tiles layout
         takes its neighbor pairs and their weights from this matrix instead of
-        from the geometries (see ``TileLayout``); with other tile counts it
+        from the geometries (values between 0 and 1, see ``TileLayout``); with
+        other tile counts it
         ignores the matrix and warns.
     distance_tolerance : float, optional
         Buffer distance for adjacency detection.
@@ -289,7 +290,8 @@ def create_layout(
         may instead have one row per tile. If provided, adjacency_mode is
         ignored. With one tile per region, the tiles layout
         takes its neighbor pairs and their weights from this matrix instead of
-        from the geometries (see ``TileLayout``); with other tile counts it
+        from the geometries (values between 0 and 1, see ``TileLayout``); with
+        other tile counts it
         ignores the matrix and warns.
     distance_tolerance : float, optional
         Buffer distance for adjacency detection.

@@ -236,8 +236,8 @@ class TileLayout(Layout):
     An adjacency matrix supplied to :func:`create_layout` is used with one
     tile per region. Its nonzero pairs, in either direction, replace the
     neighbor pairs derived from the geometries. The value of a pair is the
-    larger of its two entries; its weight rises from 1 to 4 in proportion to
-    the value up to the median value of the pairs, and is 4 above it. A pair
+    larger of its two entries, between 0 and 1; its weight rises from 1 to 4
+    in proportion to the value up to 0.25, and is 4 above it. A pair
     that alone connects two groups of regions weighs 10. Directions, coasts
     and land masses still come from the geometries. With ``group_by``, groups
     are placed without the matrix; the members of each group then exchange

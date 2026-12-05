@@ -103,7 +103,13 @@ def create_symbol_cartogram(
     adjacency_mode : AdjacencyMode
         How to compute adjacency: BINARY, WEIGHTED, or AREA_WEIGHTED.
     adjacency : np.ndarray, optional
-        Pre-computed adjacency matrix. If provided, adjacency_mode is ignored.
+        Pre-computed adjacency matrix of shape (N, N), in the row order of the
+        items placed (rows with a null ``size`` value are dropped; with
+        ``tile_count`` there is one item per tile). If provided,
+        adjacency_mode is ignored. With one tile per region, the tiles layout
+        takes its neighbor pairs and their weights from this matrix instead of
+        from the geometries (see ``TileLayout``); with other tile counts it
+        ignores the matrix and warns.
     distance_tolerance : float, optional
         Buffer distance for adjacency detection.
     pre_scale : bool
@@ -261,7 +267,13 @@ def create_layout(
     adjacency_mode : AdjacencyMode
         How to compute adjacency: BINARY, WEIGHTED, or AREA_WEIGHTED.
     adjacency : np.ndarray, optional
-        Pre-computed adjacency matrix. If provided, adjacency_mode is ignored.
+        Pre-computed adjacency matrix of shape (N, N), in the row order of the
+        items placed (rows with a null ``size`` value are dropped; with
+        ``tile_count`` there is one item per tile). If provided,
+        adjacency_mode is ignored. With one tile per region, the tiles layout
+        takes its neighbor pairs and their weights from this matrix instead of
+        from the geometries (see ``TileLayout``); with other tile counts it
+        ignores the matrix and warns.
     distance_tolerance : float, optional
         Buffer distance for adjacency detection.
     pre_scale : bool
@@ -332,7 +344,7 @@ def create_layout(
             raise ValueError(f"adjacency must have shape ({n}, {n}), got {adj_matrix.shape}")
         import dataclasses
 
-        data = dataclasses.replace(data, adjacency=adj_matrix)
+        data = dataclasses.replace(data, adjacency=adj_matrix, user_adjacency=True)
 
     # Compute
     return layout.compute(data, show_progress=show_progress, save_history=save_history)

@@ -11,7 +11,8 @@ which lattice tiles may be used and **assignment** gives those tiles to the regi
 Source: [layouts/tiles/\_\_init\_\_.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/__init__.py),
 [layouts/tiles/\_allocation.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_allocation.py),
 [layouts/tiles/\_assignment.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_assignment.py),
-[layouts/tiles/\_single.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_single.py)
+[layouts/tiles/\_single.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_single.py),
+[layouts/tiles/\_links.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_links.py)
 
 ```python
 from carto_flow.symbol_cartogram import create_symbol_cartogram, TileLayout
@@ -35,7 +36,8 @@ The inputs are the neighbors of each region, those whose shared border is longer
 typical region diameter (see
 [`find_bordering_pairs`][carto_flow.geo_utils.adjacency.find_bordering_pairs]), the **land
 parts** (connected components of the union of the regions), and the **coast** of each region, the
-part of its outline without another region alongside.
+part of its outline without another region alongside. A [supplied adjacency](#supplied-adjacency)
+matrix replaces the neighbors.
 
 1. A linear assignment gives every region one tile. The cost of a tile is the squared distance, in
    tile steps, from its center to the centroid of the region, minus a reward of up to 1.5 for the
@@ -70,6 +72,50 @@ path. Four independent runs of 12,000 tried moves per region run side by side on
 result with the lowest sum is taken. The random numbers are seeded, so equal input gives equal
 output, for every row order. The result is not guaranteed to have the lowest possible sum; on
 inputs with many regions, a small change of the input can change many tiles.
+
+## Supplied adjacency
+
+The `adjacency` argument of `create_symbol_cartogram` and `create_layout` describes which regions
+are neighbors, as a matrix with one row and column per region in the row order of the input (rows
+with a null `size` value are dropped). The tile layout uses it with one tile per region, which
+includes a `tile_count` column that is 1 everywhere. With any other `tile_count` it ignores the
+matrix and warns.
+
+```python
+result = create_symbol_cartogram(states, layout="tiles", adjacency=matrix)
+```
+
+Every nonzero entry off the diagonal makes its two regions a pair, in either direction. The value
+of a pair is the larger of its two entries. The pair weighs `1 + 3 * min(value / median, 1)`, with
+`median` the median value of all pairs: from 1 to 4, the range of the weights of geometric borders,
+with at least half of the pairs at 4. A pair that alone connects two groups of regions weighs 10.
+All other pairs of a matrix of zeros and ones weigh 4. Scaling the matrix does not change the
+result.
+The matrix must have shape `(n, n)` with finite values that are not negative. Every nonzero entry
+counts, however small, so a matrix that links most regions with each other, such as a table of
+flows, should be thresholded first.
+
+Without `group_by`, the supplied pairs replace the neighbors in the energy of
+[one tile per region](#one-tile-per-region): lost and skewed borders, the pairs of weight 10, the
+moves next to a neighbor, and the steps that decide which contacts are false. The matrix does not
+change the linear assignment of step 1, the directions between regions, the coasts or the land
+parts. As a consequence:
+
+- Regions only move up to three tiles from their tile of step 1, so a pair of regions that are far
+  apart in the input may stay apart.
+- A pair that is left out of the matrix is not rewarded for touching. It may still touch without
+  penalty when the two regions lie within half a tile of each other.
+- A pair across separate land parts does not merge them. Each land part is still placed by its own
+  position and kept in one piece, the two linked regions may touch without penalty, and other
+  contacts between the parts still cost.
+
+With `group_by`, groups are allocated and assigned without the matrix, so every group receives the
+same tiles with and without it, and the members are matched to those tiles by their centroids. The
+members of each group then exchange tiles: seeded simulated annealing lowers the weight of the
+supplied pairs that do not touch or touch in a skewed direction, within and across groups, plus the
+squared distance in tile steps of every region from its matched tile. A pair whose regions lie in
+groups whose tiles do not touch cannot be brought into contact. Contacts of regions that are not a
+pair are not penalized.
 
 ## Tile counts and groups
 
@@ -124,7 +170,8 @@ two steps, repeated while they reduce the number of split groups:
 2. Chain moves shift a stray tile along up to three groups.
 
 Within a group, tiles go to the group's geometries by matching their centroids, after fitting the
-centroids to the tiles by translation and uniform scaling.
+centroids to the tiles by translation and uniform scaling. With `group_by`, a
+[supplied adjacency](#supplied-adjacency) matrix then rearranges the members of each group.
 
 Contiguity is not guaranteed at `compactness=1`, where no tile is spare, nor for compactness close
 to it, and a lattice offset can leave a group in two pieces at lower values. The layout warns when

@@ -1,0 +1,104 @@
+"""Neighbor pairs supplied by the user, and the arrangement of group members by them."""
+
+from __future__ import annotations
+
+import numpy as np
+from numpy.typing import NDArray
+
+from ._anneal import Terms
+from ._single import _best_of_runs, _lattice_terms, _pair_terms
+
+
+def link_strengths(adjacency: NDArray, n: int) -> NDArray[np.float64]:
+    """Symmetric strength in [0, 1] of every pair of a user-supplied adjacency matrix.
+
+    The value of a pair is the larger of its two entries, and the pairs are
+    those with a value above 0. The strength of a pair is its value divided by
+    the median value of the pairs, at most 1. The diagonal is ignored.
+
+    Raises
+    ------
+    ValueError
+        If the matrix does not have shape ``(n, n)``, or holds NaN, infinite
+        or negative values.
+    """
+    matrix = np.asarray(adjacency, dtype=np.float64)
+    if matrix.shape != (n, n):
+        raise ValueError(f"adjacency must have shape ({n}, {n}), got {matrix.shape}")
+    if np.isnan(matrix).any():
+        raise ValueError("adjacency contains NaN; use 0 for pairs that are not neighbors")
+    if np.isinf(matrix).any():
+        raise ValueError("adjacency contains infinite values")
+    if (matrix < 0).any():
+        raise ValueError("adjacency contains negative values; use 0 for pairs that are not neighbors")
+    out = np.maximum(matrix, matrix.T)
+    np.fill_diagonal(out, 0.0)
+    values = out[np.triu(out, 1) > 0]
+    return np.minimum(out / np.median(values), 1.0) if len(values) else out
+
+
+def arrange_members(
+    tile_of: NDArray[np.intp],
+    group: NDArray[np.intp],
+    links: NDArray[np.float64],
+    position: NDArray[np.float64],
+    centers: NDArray[np.floating],
+    nbrs: list[list[int]],
+    step: float,
+) -> NDArray[np.intp]:
+    """Exchange the tiles of the members of each group to keep neighbor pairs in contact.
+
+    Seeded simulated annealing lowers the weight of the pairs that do not
+    touch, or touch in a skewed direction, plus the squared distance, in tile
+    steps, of every region from its tile in *tile_of*. Pairs across group
+    borders count as well. A region only moves to tiles of its own group, so
+    every group keeps its tiles.
+
+    Parameters
+    ----------
+    tile_of : NDArray[np.intp]
+        Tile of each region.
+    group : NDArray[np.intp]
+        Group of each region.
+    links : NDArray[np.float64]
+        Symmetric strengths in [0, 1] of the neighbor pairs, shape ``(n, n)``.
+    position : NDArray[np.float64]
+        Position of each region in the input, shape ``(n, 2)``; directions come from these.
+    centers : NDArray[np.floating]
+        Tile centers, shape ``(m, 2)``.
+    nbrs : list of list of int
+        Neighbors of each tile.
+    step : float
+        Distance between neighboring tile centers.
+
+    Returns
+    -------
+    NDArray[np.intp]
+        New tile of each region.
+    """
+    n, m = len(tile_of), len(centers)
+    pairs = [(int(a), int(b)) for a, b in zip(*np.nonzero(np.triu(links, 1)), strict=True)]
+    if n < 2 or not pairs:
+        return tile_of
+    start = np.asarray(tile_of, dtype=np.int64)
+    group_of_tile = np.full(m, -1, dtype=np.int64)
+    group_of_tile[start] = group
+    offset = centers[start][:, None, :] - centers[None, :, :]
+    # The tiles of a group stay the same set, so the terms on unused tiles, coasts,
+    # other contacts and land masses are constant and left at zero.
+    terms = Terms(
+        **_lattice_terms(centers, nbrs),
+        **_pair_terms(n, pairs, [float(links[a, b]) for a, b in pairs]),
+        cost=np.ascontiguousarray((offset**2).sum(axis=2) / step**2),
+        position=np.ascontiguousarray(position, dtype=np.float64),
+        contact=np.zeros((n, n)),
+        side=np.full((n, m), -1, dtype=np.int64),
+        coast=np.zeros(n),
+        hole=np.zeros(m),
+        part=np.zeros(n, dtype=np.int64),
+        members=np.arange(n, dtype=np.int64),
+        first=np.array([0, n], dtype=np.int64),
+        split=0.0,
+    )
+    reach = group_of_tile[None, :] == np.asarray(group)[:, None]
+    return _best_of_runs(terms, start, reach).astype(np.intp)

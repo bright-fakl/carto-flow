@@ -369,6 +369,8 @@ class TileLayout(Layout):
 
         plain = data.group_ids_G is None and bool(np.all(capacity == 1)) and n_pieces == n_geoms
         cost: NDArray[np.float64] | None = None
+        label: NDArray[np.intp]
+        allowed: NDArray[np.intp]
         if plain:
             if opts.compactness != TileLayoutOptions.compactness or opts.components != TileLayoutOptions.components:
                 warnings.warn(

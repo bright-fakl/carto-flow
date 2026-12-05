@@ -121,7 +121,7 @@ STATE_DIVISIONS = {
     "01": "6",  # Alabama: East South Central
     "02": "9",  # Alaska: Pacific
     "04": "8",  # Arizona: Mountain
-    "05": "6",  # Arkansas: East South Central
+    "05": "7",  # Arkansas: West South Central
     "06": "9",  # California: Pacific
     "08": "8",  # Colorado: Mountain
     "09": "1",  # Connecticut: New England

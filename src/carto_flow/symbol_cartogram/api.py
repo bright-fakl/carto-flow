@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from .layouts import Layout, LayoutResult
+    from .layouts.data_prep import LayoutData
     from .styling import Styling
 
 
@@ -103,10 +104,10 @@ def create_symbol_cartogram(
     adjacency_mode : AdjacencyMode
         How to compute adjacency: BINARY, WEIGHTED, or AREA_WEIGHTED.
     adjacency : np.ndarray, optional
-        Pre-computed adjacency matrix of shape (N, N), in the row order of the
-        items placed (rows with a null ``size`` value are dropped; with
-        ``tile_count`` there is one item per tile). If provided,
-        adjacency_mode is ignored. With one tile per region, the tiles layout
+        Pre-computed adjacency matrix with one row per region, in row order
+        (rows with a null ``size`` value are dropped). With ``tile_count`` it
+        may instead have one row per tile. If provided, adjacency_mode is
+        ignored. With one tile per region, the tiles layout
         takes its neighbor pairs and their weights from this matrix instead of
         from the geometries (see ``TileLayout``); with other tile counts it
         ignores the matrix and warns.
@@ -196,6 +197,22 @@ def create_symbol_cartogram(
 # ---------------------------------------------------------------------------
 
 
+def _per_tile(matrix: np.ndarray, data: LayoutData) -> np.ndarray:
+    """A matrix with one row per region expanded to one per tile of ``tile_count``.
+
+    The tiles of a region are neighbors of each other.
+    """
+    n = len(data.positions)
+    source, regions = data.source_indices, data.geometry_positions
+    if source is None or regions is None or matrix.shape != (len(regions), len(regions)):
+        other = "" if source is None or regions is None else f" or ({len(regions)}, {len(regions)})"
+        raise ValueError(f"adjacency must have shape ({n}, {n}){other}, got {matrix.shape}")
+    out = matrix[np.ix_(source, source)]
+    out[source[:, None] == source[None, :]] = 1.0
+    np.fill_diagonal(out, 0.0)
+    return out
+
+
 def create_layout(
     gdf: gpd.GeoDataFrame,
     size: str | None = None,
@@ -267,10 +284,10 @@ def create_layout(
     adjacency_mode : AdjacencyMode
         How to compute adjacency: BINARY, WEIGHTED, or AREA_WEIGHTED.
     adjacency : np.ndarray, optional
-        Pre-computed adjacency matrix of shape (N, N), in the row order of the
-        items placed (rows with a null ``size`` value are dropped; with
-        ``tile_count`` there is one item per tile). If provided,
-        adjacency_mode is ignored. With one tile per region, the tiles layout
+        Pre-computed adjacency matrix with one row per region, in row order
+        (rows with a null ``size`` value are dropped). With ``tile_count`` it
+        may instead have one row per tile. If provided, adjacency_mode is
+        ignored. With one tile per region, the tiles layout
         takes its neighbor pairs and their weights from this matrix instead of
         from the geometries (see ``TileLayout``); with other tile counts it
         ignores the matrix and warns.
@@ -341,7 +358,7 @@ def create_layout(
         n = len(data.positions)
         adj_matrix = np.asarray(adjacency, dtype=float)
         if adj_matrix.shape != (n, n):
-            raise ValueError(f"adjacency must have shape ({n}, {n}), got {adj_matrix.shape}")
+            adj_matrix = _per_tile(adj_matrix, data)
         import dataclasses
 
         data = dataclasses.replace(data, adjacency=adj_matrix, user_adjacency=True)

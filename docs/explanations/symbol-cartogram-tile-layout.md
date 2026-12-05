@@ -79,7 +79,7 @@ The `adjacency` argument of `create_symbol_cartogram` and `create_layout` descri
 are neighbors, as a matrix with one row and column per region in the row order of the input (rows
 with a null `size` value are dropped). The tile layout uses it with one tile per region, which
 includes a `tile_count` column that is 1 everywhere. With any other `tile_count` it ignores the
-matrix and warns.
+matrix and warns. With `tile_count`, `create_layout` also accepts one row and column per tile.
 
 ```python
 result = create_symbol_cartogram(states, layout="tiles", adjacency=matrix)

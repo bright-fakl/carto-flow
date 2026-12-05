@@ -180,6 +180,24 @@ def test_a_tile_count_ignores_the_matrix_with_a_warning():
     assert [t.position for t in after.transforms] == [t.position for t in before.transforms]
 
 
+def test_a_tile_count_accepts_a_matrix_with_one_row_per_region():
+    columns = {"n": [2, 1, 1, 1]}
+    before = _layout(_grid(4, 1), columns, tile_count="n")
+    with pytest.warns(UserWarning, match="adjacency is ignored"):
+        after = _layout(_grid(4, 1), columns, tile_count="n", adjacency=_matrix(4, [(0, 3)]))
+    assert [t.position for t in after.transforms] == [t.position for t in before.transforms]
+    # one row per tile: the two tiles of the first region neighbor each other
+    want = np.zeros((5, 5))
+    want[[0, 1], [1, 0]] = 1.0
+    want[[0, 1, 4, 4], [4, 4, 0, 1]] = 1.0
+    assert np.array_equal(after.adjacency, want)
+
+
+def test_a_tile_count_rejects_a_matrix_of_another_size():
+    with pytest.raises(ValueError, match=r"shape \(5, 5\) or \(4, 4\)"):
+        _layout(_grid(4, 1), {"n": [2, 1, 1, 1]}, tile_count="n", adjacency=np.zeros((3, 3)))
+
+
 def test_a_tile_count_of_one_everywhere_uses_the_matrix():
     matrix = _matrix(3, [(0, 1), (1, 2), (0, 2)])
     plain, _ = _tiles(_grid(3, 1), adjacency=matrix)

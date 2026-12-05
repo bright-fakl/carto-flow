@@ -45,6 +45,7 @@ class LayoutData:
     source_indices: NDArray | None     # maps each of the N items to its source row index (0..G-1)
     group_ids: NDArray | None          # integer group label per item, shape (N,)
     group_ids_G: NDArray | None        # user grouping per geometry, shape (G,); set only by group_by
+    user_adjacency: bool               # adjacency was supplied through create_layout(adjacency=...)
 ```
 
 ### Symbol Sizes

@@ -164,8 +164,53 @@ def _straight(centers: NDArray[np.floating], nbrs: list[list[int]]) -> NDArray[n
     return out
 
 
+def _best_of_runs(terms: Terms, start: NDArray[np.int64], reach: NDArray[np.bool_]) -> NDArray[np.int64]:
+    """Tiles of the run with the lowest energy among independent seeded runs of the annealing."""
+    n_moves = _MOVES * len(start)
+    with ThreadPoolExecutor(_RUNS) as pool:
+        runs = pool.map(lambda seed: anneal(terms, start, reach, n_moves, *_TEMPERATURE, seed), range(_RUNS))
+        return min(runs, key=lambda x: x[1])[0]  # the first of equals
+
+
+def _lattice_terms(centers: NDArray[np.floating], nbrs: list[list[int]]) -> dict:
+    """Arrays and constants of the energy that follow from the lattice."""
+    m, degree = len(centers), max(len(x) for x in nbrs)
+    nbr = np.full((m, degree), -1, dtype=np.int64)
+    touching = np.zeros((m, m), dtype=bool)
+    for t, around in enumerate(nbrs):
+        nbr[t, : len(around)] = around
+        touching[t, around] = True
+    return {
+        "nbr": nbr,
+        "touching": touching,
+        "ahead": _straight(centers, nbrs),
+        "centers": np.ascontiguousarray(centers, dtype=np.float64),
+        # no lattice does better than half the angle between its directions
+        "right": math.cos(math.radians(180.0 / degree + 0.5)),
+        "wrong": math.cos(math.radians(_WRONG_ANGLE)),
+    }
+
+
+def _pair_terms(n: int, pairs: Sequence[tuple[int, int]], strength: Sequence[float]) -> dict:
+    """Arrays of the energy that follow from the neighbor pairs and their strengths in [0, 1]."""
+    bridges = _bridges(n, pairs)
+    neighbor = _pairs_matrix(n, pairs)
+    border = np.zeros((n, n))
+    for (a, b), value in zip(pairs, strength, strict=True):
+        border[a, b] = border[b, a] = _BRIDGE if (a, b) in bridges else _BORDER * (1.0 + 3.0 * value)
+    friends = np.full((n, max(1, int(neighbor.sum(axis=1).max()))), -1, dtype=np.int64)
+    for a in range(n):
+        mine = np.flatnonzero(neighbor[a])
+        friends[a, : len(mine)] = mine
+    return {"border": border, "friends": friends}
+
+
 class _Problem:
-    """Everything about one input that the solves share."""
+    """Everything about one input that the solves share.
+
+    *links*, a symmetric matrix of strengths in [0, 1], replaces the neighbor
+    pairs derived from the geometries; its nonzero entries are the pairs.
+    """
 
     def __init__(
         self,
@@ -176,16 +221,20 @@ class _Problem:
         nbrs: list[list[int]],
         polygons: Sequence,
         step: float,
+        links: NDArray[np.float64] | None = None,
     ) -> None:
         n = self.n = len(geometries)
         self.centers, self.nbrs, self.step, self.part = centers, nbrs, step, part
         self.position = np.array([g.centroid.coords[0] for g in geometries], dtype=float)
 
-        bordering = find_bordering_pairs(geometries)
-        self.pairs = [(int(a), int(b)) for a, b, _ in bordering]
-        outline = np.array([g.length for g in geometries])
-        self.share = [w / min(outline[a], outline[b]) for a, b, w in bordering]
-        self.bridges = _bridges(n, self.pairs)
+        if links is None:
+            bordering = find_bordering_pairs(geometries)
+            self.pairs = [(int(a), int(b)) for a, b, _ in bordering]
+            outline = np.array([g.length for g in geometries])
+            self.strength = [min(w / min(outline[a], outline[b]) / _FULL_SHARE, 1.0) for a, b, w in bordering]
+        else:
+            self.pairs = [(int(a), int(b)) for a, b in zip(*np.nonzero(np.triu(links, 1)), strict=True)]
+            self.strength = [float(links[a, b]) for a, b in self.pairs]
         self.neighbor = _pairs_matrix(n, self.pairs)
 
         near = self.neighbor.copy()
@@ -224,18 +273,7 @@ class _Problem:
         """Arrays of the energy."""
         n, m = self.n, len(self.centers)
         degree = max(len(x) for x in self.nbrs)
-        nbr = np.full((m, degree), -1, dtype=np.int64)
-        for t, around in enumerate(self.nbrs):
-            nbr[t, : len(around)] = around
-
-        border = np.zeros((n, n))
-        for (a, b), share in zip(self.pairs, self.share, strict=True):
-            long = _BORDER * (1.0 + 3.0 * min(share / _FULL_SHARE, 1.0))
-            border[a, b] = border[b, a] = _BRIDGE if (a, b) in self.bridges else long
-        friends = np.full((n, max(1, int(self.neighbor.sum(axis=1).max()))), -1, dtype=np.int64)
-        for a in range(n):
-            mine = np.flatnonzero(self.neighbor[a])
-            friends[a, : len(mine)] = mine
+        lattice = _lattice_terms(self.centers, self.nbrs)
         contact = self.contact_weights()
 
         # Coast: the tile next to a coastal region on the side of its coast stays unused.
@@ -251,30 +289,20 @@ class _Problem:
             facing = (coast > 0) & (cosine[np.arange(n), k] >= aligned)  # else no neighbor on that side
             side[facing, t] = np.asarray(around)[k[facing]]
 
-        touching = np.zeros((m, m), dtype=bool)
-        for t, around in enumerate(self.nbrs):
-            touching[t, around] = True
         full = np.array([len(x) == degree for x in self.nbrs])
         return Terms(
-            ahead=_straight(self.centers, self.nbrs),
+            **lattice,
+            **_pair_terms(n, self.pairs, self.strength),
             cost=np.ascontiguousarray(self.cost, dtype=np.float64),
-            nbr=nbr,
-            centers=np.ascontiguousarray(self.centers, dtype=np.float64),
             position=np.ascontiguousarray(self.position),
-            border=border,
-            friends=friends,
             contact=contact,
             side=side,
             coast=coast,
             hole=np.where(full, _HOLE * self.land_share, 0.0),
             part=np.ascontiguousarray(self.part, dtype=np.int64),
-            touching=touching,
             members=np.argsort(self.part, kind="stable").astype(np.int64),
             first=np.r_[0, np.cumsum(np.bincount(self.part))].astype(np.int64),
             split=_SPLIT,
-            # no lattice does better than half the angle between its directions
-            right=math.cos(math.radians(180.0 / degree + 0.5)),
-            wrong=math.cos(math.radians(_WRONG_ANGLE)),
         )
 
     def reach(self, start: NDArray[np.intp]) -> NDArray[np.bool_]:
@@ -297,6 +325,7 @@ def assign_single(
     nbrs: list[list[int]],
     polygons: Sequence,
     step: float,
+    links: NDArray[np.float64] | None = None,
 ) -> NDArray[np.intp]:
     """Tile of each region, one tile per region.
 
@@ -324,24 +353,19 @@ def assign_single(
         Tile outlines.
     step : float
         Distance between neighboring tile centers.
+    links : NDArray[np.float64], optional
+        Symmetric strengths in [0, 1] of the neighbor pairs, shape ``(n, n)``.
+        None derives the pairs and their strengths from *geometries*.
 
     Returns
     -------
     NDArray[np.intp]
         Tile of each region.
     """
-    problem = _Problem(geometries, working, part, centers, nbrs, polygons, step)
+    problem = _Problem(geometries, working, part, centers, nbrs, polygons, step, links)
     regions, tiles = linear_sum_assignment(problem.cost)
     start = np.empty(problem.n, dtype=np.int64)
     start[regions] = tiles
     if problem.n < 2:
         return start.astype(np.intp)
-    terms, reach = problem.terms(), problem.reach(start)
-
-    def run(seed: int) -> tuple[NDArray[np.int64], float]:
-        found, energy = anneal(terms, start, reach, _MOVES * problem.n, *_TEMPERATURE, seed)
-        return found, energy
-
-    with ThreadPoolExecutor(_RUNS) as pool:
-        best = min(pool.map(run, range(_RUNS)), key=lambda x: x[1])[0]  # the first of equals
-    return best.astype(np.intp)
+    return _best_of_runs(problem.terms(), start, problem.reach(start)).astype(np.intp)

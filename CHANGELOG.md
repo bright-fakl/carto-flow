@@ -491,6 +491,9 @@ The breaking changes below make the next release 3.0.0.
 
 ### Fixed
 
+- **Arkansas is in the West South Central division.** `STATE_DIVISIONS` assigned Arkansas (FIPS `"05"`) to East South
+  Central, so the `Division` column of `load_us_census` was wrong for Arkansas at the state, congressional district and
+  county levels, and results grouped by `Division` change.
 - **Square flow grids have a cell size that matches their coordinates.** With `grid_square=True` (the default of
   `LadderSpec`, so every multiresolution run), the cell size was set to the average of the two directions while the
   domain kept its own extent in the longer one, so the nodes of the grid were spaced slightly differently from the cell size

@@ -257,3 +257,40 @@ def test_geographic_loaders_reject_a_bad_max_segment_length(loader_name, value):
 
     with pytest.raises(ValueError, match="max_segment_length"):
         getattr(data, loader_name)(max_segment_length=value)
+
+
+# U.S. Census Bureau, "Region and Division Codes and FIPS Codes for States" (state-geocodes-v2020)
+_CENSUS_DIVISION_STATES = {
+    "New England": "CT ME MA NH RI VT",
+    "Middle Atlantic": "NJ NY PA",
+    "East North Central": "IL IN MI OH WI",
+    "West North Central": "IA KS MN MO NE ND SD",
+    "South Atlantic": "DE DC FL GA MD NC SC VA WV",
+    "East South Central": "AL KY MS TN",
+    "West South Central": "AR LA OK TX",
+    "Mountain": "AZ CO ID MT NV NM UT WY",
+    "Pacific": "AK CA HI OR WA",
+}
+
+
+@pytest.mark.parametrize("level", ["state", "congressional_district", "county"])
+def test_load_us_census_divisions_match_census_definition(level):
+    import carto_flow.data
+
+    gdf = carto_flow.data.load_us_census(level=level, contiguous_only=False)
+    gdf = gdf[gdf["State Abbreviation"] != "PR"]
+    states = gdf.groupby("Division")["State Abbreviation"].agg(set).to_dict()
+    expected = {division: set(abbrs.split()) for division, abbrs in _CENSUS_DIVISION_STATES.items()}
+    assert states == expected
+    assert gdf["Division"].notna().all()
+
+
+def test_state_divisions_lie_in_their_region():
+    from carto_flow.data import REGION_DIVISIONS, STATE_DIVISIONS, STATE_REGIONS
+
+    for fips, division in STATE_DIVISIONS.items():
+        region = STATE_REGIONS[fips]
+        if region is None:
+            assert division is None
+        else:
+            assert division in REGION_DIVISIONS[region], fips

@@ -67,9 +67,32 @@ def _lost(terms, a, b, tiles):
     return min(max((terms.right - cos) / (terms.right - terms.wrong), 0.0), 1.0)
 
 
+@njit(cache=True)
+def _borders(terms, tiles):
+    """Lost weight of the border of each region and each of its friends, and the place of the region among theirs."""
+    n, width = terms.friends.shape
+    held = np.zeros((n, width))
+    back = np.zeros((n, width), np.int64)
+    for a in range(n):
+        for k in range(width):
+            b = terms.friends[a, k]
+            if b < 0:
+                break
+            held[a, k] = terms.border[a, b] * _lost(terms, a, b, tiles)
+            for j in range(width):
+                if terms.friends[b, j] == a:
+                    back[a, k] = j
+    return held, back
+
+
 @njit(cache=True, inline="always")
-def _local(terms, tiles, occupant, used_around, movers, n_movers, others, n_others, near, n_near, moving):
-    """Sum of every term that a move of *movers* can change."""
+def _local(terms, tiles, occupant, used_around, movers, n_movers, others, n_others, near, n_near, moving, held, fresh):
+    """Sum of every term that a move of *movers* can change.
+
+    ``held`` holds the lost border weights of the state before the move. With
+    *fresh* of zero rows those are read; otherwise the weights are computed and
+    kept in ``fresh``, one row per mover.
+    """
     degree = terms.nbr.shape[1]
     total = 0.0
     for i in range(n_movers):
@@ -81,7 +104,11 @@ def _local(terms, tiles, occupant, used_around, movers, n_movers, others, n_othe
             if b < 0:
                 break
             if not moving[b] or b > a:
-                total += terms.border[a, b] * _lost(terms, a, b, tiles)
+                if fresh.shape[0]:
+                    fresh[i, k] = terms.border[a, b] * _lost(terms, a, b, tiles)
+                    total += fresh[i, k]
+                else:
+                    total += held[a, k]
         for k in range(degree):
             v = terms.nbr[ta, k]
             if v < 0:
@@ -224,6 +251,20 @@ def _place(terms, tiles, occupant, used_around, movers, where, n_movers):
             used_around[v] += 1
 
 
+@njit(cache=True, inline="always")
+def _keep(terms, movers, n_movers, moving, held, back, fresh):
+    """Take over the lost border weights of an accepted move."""
+    for i in range(n_movers):
+        a = movers[i]
+        for k in range(terms.friends.shape[1]):
+            b = terms.friends[a, k]
+            if b < 0:
+                break
+            if not moving[b] or b > a:
+                held[a, k] = fresh[i, k]
+                held[b, back[a, k]] = fresh[i, k]
+
+
 @njit(cache=True, nogil=True)
 def anneal(terms, start, reach, n_moves, high, low, seed):
     """Best tiles seen while annealing from *start* with temperature falling from *high* to *low*.
@@ -256,6 +297,9 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
         count[land] = _pieces(terms, land, tiles, occupant, seen, stack, stamp)
         extra += count[land] - 1
 
+    held, back = _borders(terms, tiles)
+    fresh = np.zeros((_CHAIN, terms.friends.shape[1]))
+    unused = fresh[:0]
     movers = np.zeros(_CHAIN, np.int64)
     old = np.zeros(_CHAIN, np.int64)
     new = np.zeros(_CHAIN, np.int64)
@@ -360,9 +404,13 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
                     others[n_others] = q
                     n_others += 1
 
-        before = _local(terms, tiles, occupant, used_around, movers, size, others, n_others, near, n_near, moving)
+        before = _local(
+            terms, tiles, occupant, used_around, movers, size, others, n_others, near, n_near, moving, held, unused
+        )
         _place(terms, tiles, occupant, used_around, movers, new, size)
-        delta = _local(terms, tiles, occupant, used_around, movers, size, others, n_others, near, n_near, moving)
+        delta = _local(
+            terms, tiles, occupant, used_around, movers, size, others, n_others, near, n_near, moving, held, fresh
+        )
         delta -= before
 
         threshold = -temperature * np.log(1.0 - np.random.random())
@@ -399,6 +447,7 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
             delta += terms.split * change
             accept = delta <= threshold
         if accept:
+            _keep(terms, movers, size, moving, held, back, fresh)
             extra += change
             for k in range(n_lands):
                 count[lands[k]] = counted[k]

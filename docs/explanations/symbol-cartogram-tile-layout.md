@@ -4,19 +4,19 @@
 
 The tile layout (`layout="tiles"`, class `TileLayout`) places every region on tiles of a regular
 lattice, one tile per region or an exact number with `tile_count`, and keeps the tiles of a
-`group_by` group together. One algorithm serves both cases. It works in two stages that can be
-inspected separately: **allocation** decides which lattice tiles may be used, **assignment** gives
-those tiles to the regions.
+`group_by` group together. Both cases share the lattice. With one tile per region and no grouping,
+an integer program places the regions. With `tile_count` or `group_by`, **allocation** decides
+which lattice tiles may be used and **assignment** gives those tiles to the regions.
 
 Source: [layouts/tiles/\_\_init\_\_.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/__init__.py),
 [layouts/tiles/\_allocation.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_allocation.py),
 [layouts/tiles/\_assignment.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_assignment.py),
-[layouts/tiles/\_descent.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_descent.py)
+[layouts/tiles/\_single.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_single.py)
 
 ```python
 from carto_flow.symbol_cartogram import create_symbol_cartogram, TileLayout
 
-result = create_symbol_cartogram(states, layout=TileLayout(compactness=0.75))
+result = create_symbol_cartogram(states, layout=TileLayout())
 result = create_symbol_cartogram(districts, group_by="state", layout="tiles")
 ```
 
@@ -26,7 +26,47 @@ A tile has the mean area of a needed tile: total input area divided by the numbe
 lattice covers the bounds of the input, enlarged where needed to hold at least twice the needed
 tiles. `rotation` and `offset` turn and shift it as for the grid and mosaic layouts.
 
-## Allocation
+## One tile per region
+
+This path applies without `tile_count` and `group_by` (or with a tile count of 1 everywhere). It
+uses the whole lattice; `compactness` and `components` do not apply, and setting them warns.
+
+The inputs are the neighbors of each region, those whose shared border is longer than 0.05 of a
+typical region diameter (see
+[`find_bordering_pairs`][carto_flow.geo_utils.adjacency.find_bordering_pairs]), the **land
+parts** (connected components of the union of the regions), and the **coast** of each region, the
+part of its outline without another region alongside.
+
+1. A linear assignment gives every region one tile. The cost of a tile is the squared distance, in
+   tile steps, from its center to the centroid of the region, minus a reward of up to 1.5 for the
+   share of the tile that lies on the region's land part, plus a cost of 3 times the share that
+   lies on other land parts.
+2. An integer program chooses for every region the tile of step 1 or one of its neighbors. It
+   minimizes the same tile cost plus these penalties:
+
+    | Penalty | Weight |
+    |---|---|
+    | Neighbors that do not touch, or touch in a direction more than 90 degrees from the true one | 1 to 4, with the share of the shorter outline that the border takes |
+    | The same for a border that alone connects two groups of regions | 10 |
+    | Contact of regions of one land part that are three or more steps apart in the input | 2 |
+    | Contact of regions of different land parts | 4 |
+    | A used tile on the coast side of a region with at least a fifth of its outline on the coast | 4 times that share |
+
+    Steps in the input are counted over neighbors and regions closer than half a tile. Small land
+    parts, all but the one with the most regions, that lie within half a tile of each other may
+    touch without penalty where their regions are fewer than three steps apart.
+3. Where a land part is in pieces, a constraint asks for at least one border between the piece and
+   the rest, the regions at that border get a wider choice of tiles, and the program is solved
+   again, at most twice.
+
+The program is solved with SciPy's `milp` up to its first branch-and-bound node. The solution is
+usually not optimal. It is the same for every row order of one input, but a small change of the
+input or of the SciPy version can give a noticeably different layout of similar quality. If the
+solver finds no solution, the result of step 1 is kept, and a warning says so.
+
+## Tile counts and groups
+
+### Allocation
 
 The input geometries are split into **land parts**: connected components of their union, where
 components joined by one multi-part region form one part.
@@ -62,33 +102,15 @@ A region with parts more than one tile away from its main part receives a share 
 for each remote part, in proportion to area, when the share rounds to at least one tile. With one
 tile the tile goes to the main part.
 
-## Assignment
+### Assignment
 
-### One tile per region
-
-Tiles are assigned by the transport problem below with a capacity of 1 per region, solved exactly. The
-cost of a tile is the squared distance, in tile steps, from its center to the region geometry, plus
-0.1 times the squared distance to its centroid. The surplus tiles go to a reserve whose cost is
-the distance of a tile to the boundary of the convex hull of the allowed tiles, so unused tiles
-end up on the edge of the allowed set and not as holes inside it.
-
-A contact descent then swaps regions that are within three hops and moves regions to free tiles
-within two hops, while the energy drops. The energy is 0.5 times the displacement plus 0.5 times
-the squared hop gap of neighboring regions that do not touch (capped), plus 0.5 for each pair of
-touching regions that are not neighbors, plus one per pocket. Neighbors are regions whose
-shared border is longer than 0.05 tile; see
-[`find_bordering_pairs`][carto_flow.geo_utils.adjacency.find_bordering_pairs]. With
-`protect_contacts=True` a move that lowers the number of touching neighbor pairs among the moved
-regions is rejected, and the result is kept only if at least as many neighbor pairs touch as in
-the unprotected descent.
-
-### Tile counts and groups
-
-With `tile_count` or `group_by`, the group (the region itself with `tile_count`) has a capacity
-equal to its tile count, and the same transport problem is solved exactly with replicated rows.
-The reserve cost gains one per used neighbor of an unused tile, from the previous solution, in
-three passes. The result is repaired by two steps, repeated while they reduce the number of split
-groups:
+The group (the region itself with `tile_count`) has a capacity equal to its tile count. Tiles are
+assigned by exact optimal transport: the capacities are replicated rows of a linear assignment.
+The cost of a tile is the squared distance, in tile steps, from its center to the group geometry,
+plus 0.1 times the squared distance to its centroid. Surplus tiles go to a reserve whose cost is
+the distance of a tile to the boundary of the convex hull of the allowed tiles, plus one per used
+neighbor of an unused tile from the previous solution, in three passes. The result is repaired by
+two steps, repeated while they reduce the number of split groups:
 
 1. A swap search exchanges tiles between neighboring groups when that lowers the number of extra
    components of the two groups, or keeps it and lowers the cost.
@@ -110,13 +132,16 @@ region sizes differ widely. The land parts stay those of the input.
 
 ## Cost and limits
 
-- The assignment is dense in the number of usable tiles: time and memory grow with its square. The
-  layout warns when the dense matrices are estimated to exceed 2 GB, which is
-  `8 * (pieces * lattice tiles + 3 * usable tiles ** 2)` bytes.
-- The result is deterministic and does not depend on the order of the input rows: regions are
-  processed in the order of their centroid x, y and area.
+- One tile per region: run time grows quickly with the number of regions, from a few seconds for 50
+  to minutes for several hundred. Each solve stops after 120 seconds; a result cut off there can
+  differ between runs, and the layout warns.
+- Tile counts and groups: the assignment is dense in the number of usable tiles, so time and memory
+  grow with its square. The layout warns when the dense matrices are estimated to exceed 2 GB,
+  which is `8 * (pieces * lattice tiles + 3 * usable tiles ** 2)` bytes.
+- The result does not depend on the order of the input rows: regions are processed in the order of
+  their centroid x, y and area.
 - The layout does not reproduce every shape feature; a region can sit a hop away from some of
-  its neighbors, and at low compactness a few pockets can remain.
+  its neighbors, and unused tiles can remain inside the map.
 
 ## Choosing a layout
 
@@ -125,4 +150,4 @@ region sizes differ widely. The land parts stay those of the input.
 | One tile per region, symbol size encodes a value | `grid` or `tiles` |
 | Exact tile counts per region | `mosaic` or `tiles` |
 | Groups of tiles kept together | `mosaic` or `tiles` |
-| Control of how far tiles may spread from the outline | `tiles` (`compactness`) |
+| Control of how far tiles may spread from the outline, with tile counts or groups | `tiles` (`compactness`) |

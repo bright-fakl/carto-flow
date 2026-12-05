@@ -402,6 +402,23 @@ def chain_search(
     return label
 
 
+def enclosed_tiles(used: NDArray[np.bool_], nbrs: list[list[int]]) -> NDArray[np.intp]:
+    """Unused tiles from which no path over unused tiles leads to the edge of the lattice.
+
+    A tile is on the edge when it has fewer neighbors than the most of any tile.
+    """
+    full = max(len(x) for x in nbrs)
+    open_ = [t for t in range(len(nbrs)) if not used[t] and len(nbrs[t]) < full]
+    seen = np.array(used, dtype=bool)
+    seen[open_] = True
+    while open_:
+        for u in nbrs[open_.pop()]:
+            if not seen[u]:
+                seen[u] = True
+                open_.append(u)
+    return np.flatnonzero(~seen)
+
+
 def split_groups(label: NDArray[np.intp], n_groups: int, nbrs: list[list[int]]) -> tuple[int, int]:
     """Number of groups in more than one piece, and the tiles outside their largest piece."""
     split = stray = 0

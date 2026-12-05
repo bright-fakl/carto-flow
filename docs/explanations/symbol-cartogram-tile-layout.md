@@ -90,7 +90,7 @@ of a pair is the larger of its two entries. The pair weighs `1 + 3 * min(value /
 to 4, as a geometric border weighs by its share of the shorter outline. A pair that alone connects
 two groups of regions weighs 10. All other pairs of a matrix of zeros and ones weigh 4.
 The matrix must have shape `(n, n)` with values between 0 and 1 off the diagonal, which all
-modes of [`compute_adjacency`][carto_flow.symbol_cartogram.compute_adjacency] give. Scale other
+modes of `compute_adjacency` give. Scale other
 measures, such as counts or flows, to that range. Every nonzero entry counts, however small, so a
 matrix that links most regions with each other should be thresholded first.
 

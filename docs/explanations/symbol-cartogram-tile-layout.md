@@ -139,8 +139,8 @@ region sizes differ widely. The land parts stay those of the input.
 
 ## Cost and limits
 
-- One tile per region: run time grows with the number of regions, about 2 seconds for 50, 13
-  seconds for 400 and 45 seconds for 1800 on a machine with four or more cores. The first run after
+- One tile per region: run time grows with the number of regions, about 1 second for 50, 6
+  seconds for 400 and 27 seconds for 1800 on a machine with four or more cores. The first run after
   installation also compiles the annealing code, which takes several seconds.
 - Tile counts and groups: the assignment is dense in the number of usable tiles, so time and memory
   grow with its square. The layout warns when the dense matrices are estimated to exceed 2 GB,

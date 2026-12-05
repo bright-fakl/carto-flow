@@ -94,21 +94,41 @@ def _outline_points(geometry: shapely.Geometry, fractions: NDArray[np.float64]) 
 def _coasts(geometries: list, step: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Share of each outline without another region alongside, and the mean outward direction of that share."""
     n = len(geometries)
-    tree = shapely.STRtree(geometries)
+    shapes = np.asarray(geometries, dtype=object)
+    shapely.prepare(shapes)
+    bounds = shapely.bounds(shapes)
+    within = 0.05 * step  # distance up to which another region runs alongside
+    first, second = shapely.STRtree(shapes).query(shapes, predicate="dwithin", distance=within)
     share = np.zeros(n)
     direction = np.zeros((n, 2))
     fractions = (np.arange(_COAST_SAMPLES) + 0.5) / _COAST_SAMPLES
     for r, g in enumerate(geometries):
         coords = _outline_points(g, fractions)
-        hit = tree.query(shapely.points(coords), predicate="dwithin", distance=0.05 * step)
         shared = np.zeros(_COAST_SAMPLES, dtype=bool)
-        shared[hit[0][hit[1] != r]] = True
+        for other in second[(first == r) & (second != r)]:
+            x0, y0, x1, y1 = bounds[other] + (-within, -within, within, within)
+            x, y = coords[:, 0], coords[:, 1]
+            open_ = np.flatnonzero(~shared & (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1))
+            if len(open_):
+                shared[open_] = shapely.dwithin(shapes[other], shapely.points(coords[open_]), within)
         share[r] = 1.0 - shared.mean()
         out = coords - np.asarray(g.centroid.coords[0])
         out /= np.maximum(np.linalg.norm(out, axis=1), 1e-12)[:, None]
         total = out[~shared].sum(axis=0)
         direction[r] = total / max(np.linalg.norm(total), 1e-12)
     return share, direction
+
+
+def _covered(tiles: NDArray, land: shapely.Geometry) -> NDArray[np.float64]:
+    """Share of the area of each tile that lies over *land*."""
+    shapely.prepare(land)
+    out = np.zeros(len(tiles))
+    over = np.flatnonzero(shapely.intersects(land, tiles))
+    inside = shapely.contains_properly(land, tiles[over])
+    out[over[inside]] = 1.0
+    edge = over[~inside]  # only these need the intersection
+    out[edge] = np.minimum(shapely.area(shapely.intersection(tiles[edge], land)) / shapely.area(tiles[edge]), 1.0)
+    return out
 
 
 def _island_groups(geometries: list, part: NDArray[np.intp], step: float) -> NDArray[np.intp]:
@@ -179,13 +199,10 @@ class _Problem:
 
         # Cost of each tile for each region: squared distance, adjusted by the land under the tile.
         tiles = np.asarray(polygons, dtype=object)
-        area = shapely.area(tiles)
-        covered = []
-        for j_ in range(int(part.max()) + 1):
-            land = shapely.union_all([working[i] for i in np.flatnonzero(part == j_)])
-            shapely.prepare(land)
-            covered.append(np.minimum(shapely.area(shapely.intersection(tiles, land)) / area, 1.0))
-        cover = np.array(covered)
+        lands = [
+            shapely.union_all([working[i] for i in np.flatnonzero(part == j_)]) for j_ in range(int(part.max()) + 1)
+        ]
+        cover = np.array([_covered(tiles, land) for land in lands])
         own = cover[part]
         other = cover.sum(axis=0)[None, :] - own
         target = np.array([g.centroid.coords[0] for g in working], dtype=float)

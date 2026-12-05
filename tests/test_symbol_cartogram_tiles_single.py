@@ -7,6 +7,7 @@ import warnings
 import geopandas as gpd
 import numpy as np
 import pytest
+import shapely
 from scipy.optimize import linear_sum_assignment
 from scipy.sparse import csr_array
 from scipy.sparse.csgraph import connected_components
@@ -201,3 +202,13 @@ def test_straight_directions_of_a_hexagon_lattice():
 def test_one_region():
     tile_of, _ = _tiles(_grid(1, 1))
     assert len(tile_of) == 1
+
+
+def test_the_covered_share_of_tiles_equals_that_of_their_intersections():
+    result = HexagonTiling().generate(bounds=(-3, -3, 9, 9), tile_size=1.0)
+    tiles = np.asarray(result.polygons, dtype=object)
+    land = box(0, 0, 5, 4).difference(box(1.3, 1.2, 2.1, 3.7))
+    want = shapely.area(shapely.intersection(tiles, land)) / shapely.area(tiles)
+    got = _single._covered(tiles, land)
+    assert np.allclose(got, want, rtol=0, atol=1e-12)
+    assert {0.0, 1.0} <= set(got.tolist()) and ((got > 0) & (got < 1)).any()

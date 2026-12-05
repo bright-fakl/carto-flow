@@ -23,8 +23,12 @@ Examples
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from shapely import STRtree
 
 __all__ = ["find_adjacent_pairs", "find_bordering_pairs"]
@@ -102,6 +106,13 @@ def find_adjacent_pairs(
     return pairs
 
 
+def _threaded(evaluate: Callable[[NDArray[np.intp]], NDArray], n: int) -> NDArray:
+    """``evaluate(range(n))``, in slices side by side on threads; shapely releases the interpreter lock."""
+    with ThreadPoolExecutor() as pool:
+        slices = np.array_split(np.arange(n), min(n, 32))
+        return np.concatenate(list(pool.map(evaluate, slices)))
+
+
 def find_bordering_pairs(
     geometries: list,
     tile_size: float | None = None,
@@ -151,15 +162,17 @@ def find_bordering_pairs(
     min_length = min_length_fraction * tile_size
 
     boundaries = shapely.boundary(geoms)
-    zones = shapely.buffer(boundaries, width)
+    zones = _threaded(lambda i: shapely.buffer(boundaries[i], width), n)
     tree = STRtree(zones)
     left, right = tree.query(zones, predicate="intersects")
     keep = left < right
     left, right = left[keep], right[keep]
     if len(left) == 0:
         return []
-    forward = shapely.length(shapely.intersection(boundaries[left], zones[right]))
-    backward = shapely.length(shapely.intersection(boundaries[right], zones[left]))
+    forward = _threaded(lambda i: shapely.length(shapely.intersection(boundaries[left[i]], zones[right[i]])), len(left))
+    backward = _threaded(
+        lambda i: shapely.length(shapely.intersection(boundaries[right[i]], zones[left[i]])), len(left)
+    )
     shared = 0.5 * (forward + backward)
     order = np.lexsort((right, left))
     return [(int(left[k]), int(right[k]), float(shared[k])) for k in order if shared[k] > min_length]

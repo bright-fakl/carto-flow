@@ -46,13 +46,19 @@ part of its outline without another region alongside.
 
     | Penalty | Weight |
     |---|---|
-    | Neighbors that do not touch, or touch in a direction more than 90 degrees from the true one | 1 to 4, with the share of the shorter outline that the border takes |
+    | Neighbors that do not touch | 1 to 4, with the share of the shorter outline that the border takes |
+    | Neighbors that touch in a skewed direction | the same weight times a part that grows from 0 to 1, see below |
     | The same for a border that alone connects two groups of regions | 10 |
     | Contact of regions of one land part that are three or more steps apart in the input | 2 |
     | Contact of regions of different land parts | 4 |
     | A used tile on the coast side of a region with at least a fifth of its outline on the coast | 4 times that share |
     | An unused tile surrounded by used tiles | 10 times the share of the tile that lies on land |
     | Each piece of a land part beyond the first | 20 |
+
+    The direction of two touching tiles is compared with the direction between the centroids of
+    the two regions. Up to half the angle between neighboring tile directions (30 degrees on
+    hexagons, 45 on squares) the pair costs nothing; from there the part grows with the cosine of
+    the angle and reaches 1 at 120 degrees, where the pair counts as not touching.
 
     Steps in the input are counted over neighbors and regions closer than half a tile. Small land
     parts, all but the one with the most regions, that lie within half a tile of each other may

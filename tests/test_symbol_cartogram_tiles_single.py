@@ -109,8 +109,10 @@ def _energy(terms: _anneal.Terms, tiles: np.ndarray) -> float:
     touch = terms.touching[np.ix_(tiles, tiles)]
     offset = terms.centers[tiles][None] - terms.centers[tiles][:, None]
     true = terms.position[None] - terms.position[:, None]
-    kept = touch & ((offset * true).sum(-1) > 0)
-    total += np.triu(terms.border * ~kept, 1).sum() + np.triu(terms.contact * touch, 1).sum()
+    norm = np.linalg.norm(offset, axis=-1) * np.linalg.norm(true, axis=-1)
+    cos = (offset * true).sum(-1) / np.where(norm > 0, norm, 1.0)
+    skew = np.clip((terms.right - cos) / (terms.right - terms.wrong), 0.0, 1.0)
+    total += np.triu(terms.border * np.where(touch, skew, 1.0), 1).sum() + np.triu(terms.contact * touch, 1).sum()
     side = terms.side[np.arange(n), tiles]
     total += terms.coast[(side >= 0) & (occupant[side] >= 0)].sum()
     used = (occupant[terms.nbr] >= 0) & (terms.nbr >= 0)
@@ -137,6 +139,19 @@ def test_annealing_lowers_the_energy_and_returns_the_best_state_it_counted(tilin
     assert energy == pytest.approx(_energy(terms, found) - _energy(terms, scrambled))
     assert len(set(found.tolist())) == problem.n
     assert _energy(terms, found) <= _energy(terms, start) + 1e-9
+
+
+@pytest.mark.parametrize(("angle", "part"), [(0, 0.0), (30, 0.0), (90, 0.63), (120, 1.0), (180, 1.0)])
+def test_the_lost_part_of_a_border_grows_with_the_angle(angle, part):
+    problem = _problem(_grid(2, 1), HexagonTiling())
+    terms = problem.terms()
+    # two touching tiles whose offset makes the given angle with the direction from region 0 to region 1
+    a = len(problem.nbrs) // 2
+    b = problem.nbrs[a][0]
+    offset = terms.centers[b] - terms.centers[a]
+    turn = np.arctan2(offset[1], offset[0]) - np.radians(angle)
+    terms = terms._replace(position=np.array([[0.0, 0.0], [np.cos(turn), np.sin(turn)]]))
+    assert _anneal._lost(terms, 0, 1, np.array([a, b])) == pytest.approx(part, abs=0.02)
 
 
 def test_regions_stay_within_reach_of_their_start():

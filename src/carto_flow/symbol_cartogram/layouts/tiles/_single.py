@@ -24,6 +24,7 @@ _BRIDGE = 10.0  # a lost border that alone connects two groups of regions
 _FALSE = 2.0  # contact of regions that are far apart in the input
 _FOREIGN = 4.0  # contact of regions of different land masses
 _COAST = 4.0  # times the coast share: a used tile on the side of the coast of a coastal region
+_WRONG_ANGLE = 120.0  # degrees from the true direction at which a touching pair counts as lost
 _SPLIT = 20.0  # a piece of a land mass beyond the first
 _HOLE = 10.0  # times the land share: an unused tile surrounded by used tiles
 
@@ -221,6 +222,9 @@ class _Problem:
             members=np.argsort(self.part, kind="stable").astype(np.int64),
             first=np.r_[0, np.cumsum(np.bincount(self.part))].astype(np.int64),
             split=_SPLIT,
+            # no lattice does better than half the angle between its directions
+            right=math.cos(math.radians(180.0 / degree + 0.5)),
+            wrong=math.cos(math.radians(_WRONG_ANGLE)),
         )
 
     def reach(self, start: NDArray[np.intp]) -> NDArray[np.bool_]:

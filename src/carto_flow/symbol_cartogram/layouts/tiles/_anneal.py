@@ -3,7 +3,8 @@
 A state gives every region its own tile. The energy sums
 
 - the cost of the tile of each region,
-- the weight of every pair of neighbors that does not touch in the right direction,
+- the weight of every pair of neighbors that does not touch, and a part of it for
+  a pair that touches in a skewed direction,
 - the weight of every contact of two other regions,
 - the weight of a coastal region whose tile on the side of its coast is used,
 - the penalty of every unused tile that is surrounded by used tiles,
@@ -44,17 +45,26 @@ class Terms(NamedTuple):
     members: NDArray[np.int64]  # (n,) regions ordered by land mass
     first: NDArray[np.int64]  # (parts + 1,) start of each land mass in members
     split: float  # weight of a piece of a land mass beyond the first
+    right: float  # cosine of the angle up to which a direction is right
+    wrong: float  # cosine of the angle from which a touching pair counts as lost
 
 
 @njit(cache=True, inline="always")
 def _lost(terms, a, b, tiles):
+    """Part of the border of two neighbors that is lost, from 0 to 1."""
     ta = tiles[a]
     tb = tiles[b]
     if not terms.touching[ta, tb]:
-        return True
-    dot = (terms.centers[tb, 0] - terms.centers[ta, 0]) * (terms.position[b, 0] - terms.position[a, 0])
-    dot += (terms.centers[tb, 1] - terms.centers[ta, 1]) * (terms.position[b, 1] - terms.position[a, 1])
-    return not dot > 0
+        return 1.0
+    dx = terms.centers[tb, 0] - terms.centers[ta, 0]
+    dy = terms.centers[tb, 1] - terms.centers[ta, 1]
+    px = terms.position[b, 0] - terms.position[a, 0]
+    py = terms.position[b, 1] - terms.position[a, 1]
+    norm = np.sqrt((dx * dx + dy * dy) * (px * px + py * py))
+    if norm == 0:  # neighbors with one centroid have no direction
+        return 0.0
+    cos = (dx * px + dy * py) / norm
+    return min(max((terms.right - cos) / (terms.right - terms.wrong), 0.0), 1.0)
 
 
 @njit(cache=True, inline="always")
@@ -70,8 +80,8 @@ def _local(terms, tiles, occupant, used_around, movers, n_movers, others, n_othe
             b = terms.friends[a, k]
             if b < 0:
                 break
-            if (not moving[b] or b > a) and _lost(terms, a, b, tiles):
-                total += terms.border[a, b]
+            if not moving[b] or b > a:
+                total += terms.border[a, b] * _lost(terms, a, b, tiles)
         for k in range(degree):
             v = terms.nbr[ta, k]
             if v < 0:

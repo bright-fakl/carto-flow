@@ -87,7 +87,7 @@ The breaking changes below make the next release 3.0.0.
 ### Added
 
 - **`TileLayout` (`layout="tiles"`), one tile layout for one tile per region, `tile_count` and `group_by`.** With one tile
-  per region, a shape-aware linear assignment followed by seeded simulated annealing keeps neighbors in contact and in their direction,
+  per region, a shape-aware linear assignment followed by seeded simulated annealing keeps neighbors in contact and close to their direction,
   coastal regions on the coast and land parts apart, with nearby small islands allowed to touch, and avoids enclosed unused tiles over land. With `tile_count` or
   `group_by`, it first allocates the usable tiles from the silhouette of each land part, with `compactness` setting their
   number on the geometric scale `n * (m / n) ** (1 - compactness)` (default 0.75; 1 uses exactly the needed tiles), and

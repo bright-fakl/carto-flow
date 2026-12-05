@@ -15,7 +15,7 @@ from shapely.geometry import box
 
 from carto_flow.symbol_cartogram import HexagonTiling, SquareTiling, TileLayout, create_symbol_cartogram
 from carto_flow.symbol_cartogram.layouts.tiles import _anneal, _single
-from carto_flow.symbol_cartogram.layouts.tiles._assignment import neighbor_lists
+from carto_flow.symbol_cartogram.layouts.tiles._assignment import enclosed_tiles, neighbor_lists
 
 
 def _grid(nx: int, ny: int, x0: float = 0.0, y0: float = 0.0) -> list:
@@ -209,6 +209,50 @@ def test_the_covered_share_of_tiles_equals_that_of_their_intersections():
     tiles = np.asarray(result.polygons, dtype=object)
     land = box(0, 0, 5, 4).difference(box(1.3, 1.2, 2.1, 3.7))
     want = shapely.area(shapely.intersection(tiles, land)) / shapely.area(tiles)
-    got = _single._covered(tiles, land)
+    got = _single.covered_share(tiles, land)
     assert np.allclose(got, want, rtol=0, atol=1e-12)
     assert {0.0, 1.0} <= set(got.tolist()) and ((got > 0) & (got < 1)).any()
+
+
+def test_only_unused_tiles_cut_off_from_the_edge_are_holes():
+    result = HexagonTiling().generate(bounds=(0, 0, 8, 8), tile_size=1.0)
+    nbrs = neighbor_lists(result.adjacency)
+    middle = int(np.argmin(((np.asarray(result.centers) - 4.0) ** 2).sum(axis=1)))
+    used = np.zeros(len(nbrs), dtype=bool)
+    used[nbrs[middle]] = True
+    assert enclosed_tiles(used, nbrs).tolist() == [middle]
+    used[nbrs[middle][0]] = False  # an opening in the ring
+    assert enclosed_tiles(used, nbrs).tolist() == []
+
+
+def _layout(geoms, **options):
+    gdf = gpd.GeoDataFrame(geometry=geoms)
+    return create_symbol_cartogram(gdf, layout=TileLayout(**options), show_progress=False).layout_result
+
+
+def test_the_default_tile_size_given_explicitly_changes_nothing():
+    default = _layout(_grid(5, 4))
+    size = default.metrics.algorithm.tile_size
+    given = _layout(_grid(5, 4), tile_size=size)
+    assert given.metrics.algorithm.tile_size == pytest.approx(size)
+    assert np.allclose([t.position for t in given.transforms], [t.position for t in default.transforms])
+
+
+@pytest.mark.parametrize("size", [0.6, 1.6])
+def test_a_given_tile_size_is_used(size):
+    result = _layout(_grid(5, 4), tile_size=size)
+    metrics = result.metrics.algorithm
+    assert metrics.tile_size == pytest.approx(size)
+    assert metrics.regions_correct == 20
+    assert 0 <= metrics.n_land_holes <= metrics.n_holes
+
+
+@pytest.mark.parametrize("size", [0.0, -1.0, float("nan"), float("inf")])
+def test_a_tile_size_must_be_a_positive_number(size):
+    with pytest.raises(ValueError, match="tile_size must be a positive number"):
+        TileLayout(tile_size=size)
+
+
+def test_a_tile_size_far_below_the_regions_is_rejected():
+    with pytest.raises(ValueError, match="use a larger tile_size"):
+        _layout(_grid(5, 4), tile_size=0.001)

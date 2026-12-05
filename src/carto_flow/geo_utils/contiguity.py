@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import heapq
 from collections import defaultdict, deque
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -404,7 +404,7 @@ def repair_contiguity(
 
         n = len(groups)
         adjacency = [set() for _ in range(n)]
-        for i, j, _ in find_adjacent_pairs(cells, min_shared_length=min_shared_length):
+        for i, j, _ in find_adjacent_pairs(cast(list, cells), min_shared_length=min_shared_length):
             adjacency[i].add(j)
             adjacency[j].add(i)
         kw["adjacency"] = adjacency

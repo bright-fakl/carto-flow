@@ -132,35 +132,22 @@ def _pieces(terms, land, tiles, occupant, seen, stack, stamp):
 
 
 @njit(cache=True)
-def _stays_whole(terms, land, left, taken, occupant, around, stack):
-    """Whether a land mass in one piece surely stays so when its tile *left* is vacated for *taken*.
+def _linked(terms, land, tile, also, occupant, around, stack):
+    """Number of tiles of a land mass next to *tile*, or -1 when they are not connected among themselves.
 
-    True when *taken* touches the land mass and the tiles of the land mass next
-    to *left* are connected among themselves. False means "count the pieces".
+    The tile *also* counts as one of the land mass; -1 for none.
     """
-    degree = terms.nbr.shape[1]
-    attached = False
-    for k in range(degree):
-        v = terms.nbr[taken, k]
-        if v < 0:
-            break
-        b = occupant[v]
-        attached = attached or (b >= 0 and terms.part[b] == land)
-    if not attached:
-        return False
     found = 0
-    for k in range(degree):
-        v = terms.nbr[left, k]
+    for k in range(terms.nbr.shape[1]):
+        v = terms.nbr[tile, k]
         if v < 0:
             break
         b = occupant[v]
-        if b >= 0 and terms.part[b] == land:
+        if v == also or (b >= 0 and terms.part[b] == land):
             around[found] = v
             found += 1
-    if found < 2:
-        return True
     # grow from the first of them; reached ones are moved to the front
-    reached = 1
+    reached = min(found, 1)
     next_ = 0
     while next_ < reached:
         t = around[next_]
@@ -169,7 +156,49 @@ def _stays_whole(terms, land, left, taken, occupant, around, stack):
             if terms.touching[t, around[i]]:
                 around[i], around[reached] = around[reached], around[i]
                 reached += 1
-    return reached == found
+    return found if reached == found else -1
+
+
+@njit(cache=True)
+def _keeps_pieces(terms, land, pieces, left, taken, occupant, around, stack):
+    """Whether a land mass surely keeps its number of *pieces* when its tile *left* is vacated for *taken*.
+
+    True when the tiles of the land mass next to *taken* belong to one piece, so
+    that *taken* neither stands alone nor joins pieces, and *left* is not a
+    piece of its own and the tiles next to it are connected among themselves.
+    False means "count the pieces".
+    """
+    if pieces == 1:  # every tile of the land mass next to taken is in the one piece
+        attached = False
+        for k in range(terms.nbr.shape[1]):
+            v = terms.nbr[taken, k]
+            if v < 0:
+                break
+            b = occupant[v]
+            attached = attached or (b >= 0 and terms.part[b] == land)
+        return attached and _linked(terms, land, left, -1, occupant, around, stack) >= 0
+    also = left if terms.touching[taken, left] else -1
+    return (
+        _linked(terms, land, taken, also, occupant, around, stack) > 0
+        and _linked(terms, land, left, -1, occupant, around, stack) > 0
+    )
+
+
+@njit(cache=True)
+def _may_join(terms, land, left, taken, occupant, around, stack):
+    """Whether vacating the tile *left* of a land mass for *taken* can leave it with fewer pieces.
+
+    False means it surely cannot: *left* was not a piece of its own, and the
+    tiles of the land mass next to *taken* belong to one piece.
+    """
+    for k in range(terms.nbr.shape[1]):
+        v = terms.nbr[left, k]
+        if v < 0:
+            break
+        b = occupant[v]
+        if v != taken and b >= 0 and terms.part[b] == land:
+            return _linked(terms, land, taken, -1, occupant, around, stack) <= 0
+    return True
 
 
 @njit(cache=True, inline="always")
@@ -347,11 +376,15 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
             vacated = occupant[here] < 0
             if one_land and not vacated:  # the land mass covers the same tiles as before
                 whole = True
-            elif one_land and count[terms.part[r]] == 1:
-                whole = _stays_whole(terms, terms.part[r], here, new[size - 1], occupant, around, stack)
+            elif one_land:
+                land = terms.part[r]
+                whole = _keeps_pieces(terms, land, count[land], here, new[size - 1], occupant, around, stack)
             else:
                 whole = False
-            if not whole:
+            if not whole and delta > threshold and one_land:
+                # the move needs fewer pieces to pass
+                accept = _may_join(terms, terms.part[r], here, new[size - 1], occupant, around, stack)
+            if accept and not whole:
                 for i in range(size):
                     land = terms.part[movers[i]]
                     known = False

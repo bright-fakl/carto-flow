@@ -195,11 +195,12 @@ class TileLayout(Layout):
     """Layout that gives every region tiles of a lattice.
 
     With one tile per region and no grouping, a linear assignment places the
-    regions by their position and by the land under the tiles, and an integer
-    program improves it: it keeps neighbors in contact and in their direction,
-    avoids contacts that the input does not have, keeps the coast of coastal
-    regions open and each land mass in one piece. Small land masses that lie
-    close together may touch each other. None of this is guaranteed.
+    regions by their position and by the land under the tiles, and seeded
+    simulated annealing improves it: it keeps neighbors in contact and close
+    to their direction, avoids contacts that the input does not have, keeps
+    the coast of coastal regions open, avoids enclosed unused tiles over land
+    and keeps each land mass in one piece. Small land masses that lie close
+    together may touch each other. None of this is guaranteed.
 
     With ``tile_count`` or ``group_by``, the layout first allocates the tiles
     it may use: the silhouette of each land mass, with a number of tiles set by

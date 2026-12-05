@@ -64,6 +64,19 @@ def test_bridges_are_the_pairs_whose_removal_splits_the_graph():
     assert _single._bridges(5, [(0, 1), (0, 2), (1, 2), (2, 3), (3, 4)]) == {(2, 3), (3, 4)}
 
 
+@pytest.mark.parametrize("seed", range(5))
+def test_bridges_of_random_graphs(seed):
+    rng = np.random.default_rng(seed)
+    n = 12
+    pairs = [(a, b) for a in range(n) for b in range(a + 1, n) if rng.random() < 0.15]
+
+    def pieces(keep):
+        return connected_components(csr_array(_single._pairs_matrix(n, keep)), directed=False)[0]
+
+    want = {p for p in pairs if pieces([q for q in pairs if q != p]) > pieces(pairs)}
+    assert _single._bridges(n, pairs) == want
+
+
 def test_coast_share_and_direction():
     share, direction = _single._coasts(_grid(3, 3), 1.0)
     assert share[4] < 0.1  # the center is surrounded
@@ -139,6 +152,20 @@ def test_annealing_lowers_the_energy_and_returns_the_best_state_it_counted(tilin
     assert energy == pytest.approx(_energy(terms, found) - _energy(terms, scrambled))
     assert len(set(found.tolist())) == problem.n
     assert _energy(terms, found) <= _energy(terms, start) + 1e-9
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_pieces_of_scattered_land_masses_are_counted_right(seed):
+    # a random start leaves both land masses in many pieces, which moves then join and split
+    problem = _problem(_grid(4, 3), HexagonTiling())
+    terms = problem.terms()
+    part = np.repeat(np.arange(2), 6)
+    terms = terms._replace(part=part, members=np.arange(12), first=np.array([0, 6, 12]))
+    start = np.random.default_rng(seed).choice(len(problem.nbrs), problem.n, replace=False)
+    anywhere = np.ones_like(terms.cost, dtype=bool)
+    for moves in (200, 2_000, 50_000):
+        found, energy = _anneal.anneal(terms, start, anywhere, moves, 30.0, 0.15, seed)
+        assert energy == pytest.approx(_energy(terms, found) - _energy(terms, start))
 
 
 @pytest.mark.parametrize(("angle", "part"), [(0, 0.0), (30, 0.0), (90, 0.63), (120, 1.0), (180, 1.0)])

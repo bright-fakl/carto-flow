@@ -33,7 +33,7 @@ _COAST_SAMPLES = 400  # points on each outline
 _NEAR = 0.5  # gap in tile steps below which two regions, or two small land masses, count as near
 _FAR_HOPS = 3  # steps in the graph of neighbors and near regions from which two regions are far apart
 _REACH = 3  # steps from its tile in the linear assignment that a region may move
-_MOVES = 50_000  # tried moves per region in one run
+_MOVES = 20_000  # tried moves per region in one run
 _RUNS = 4  # independent runs, side by side on threads; the best is taken
 _TEMPERATURE = (3.0, 0.15)  # first and last temperature
 
@@ -47,12 +47,48 @@ def _pairs_matrix(n: int, pairs: Sequence[tuple[int, int]]) -> NDArray[np.bool_]
 
 def _bridges(n: int, pairs: Sequence[tuple[int, int]]) -> set[tuple[int, int]]:
     """Pairs whose removal splits a component of the neighbor graph."""
+    around: list[list[int]] = [[] for _ in range(n)]
+    for a, b in pairs:
+        around[a].append(b)
+        around[b].append(a)
+    order = [-1] * n  # when the depth-first search reached a region
+    low = [0] * n  # earliest order reachable from its subtree by one pair outside the search tree
+    cut: set[tuple[int, int]] = set()
+    seen = 0
+    for root in range(n):
+        if order[root] >= 0:
+            continue
+        order[root] = low[root] = seen
+        seen += 1
+        stack = [(root, -1, iter(around[root]))]
+        while stack:
+            a, parent, rest = stack[-1]
+            b = next(rest, -1)
+            if b < 0:
+                stack.pop()
+                if parent >= 0:
+                    low[parent] = min(low[parent], low[a])
+                    if low[a] > order[parent]:
+                        cut.add((parent, a))
+            elif order[b] < 0:
+                order[b] = low[b] = seen
+                seen += 1
+                stack.append((b, a, iter(around[b])))
+            elif b != parent:
+                low[a] = min(low[a], order[b])
+    return {(a, b) for a, b in pairs if (a, b) in cut or (b, a) in cut}
 
-    def count(keep: Sequence[tuple[int, int]]) -> int:
-        return int(connected_components(csr_array(_pairs_matrix(n, keep)), directed=False)[0])
 
-    base = count(pairs)
-    return {p for k, p in enumerate(pairs) if count([*pairs[:k], *pairs[k + 1 :]]) > base}
+def _outline_points(geometry: shapely.Geometry, fractions: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Coordinates of the points at *fractions* of the length of the outline of *geometry*."""
+    coords, ring = shapely.get_coordinates(shapely.get_parts(geometry.boundary), return_index=True)
+    length = np.hypot(*np.diff(coords, axis=0).T)
+    length[np.diff(ring) != 0] = 0.0  # no outline between the end of a ring and the start of the next
+    along = np.r_[0.0, np.cumsum(length)]
+    at = fractions * along[-1]
+    i = np.clip(np.searchsorted(along, at, side="right") - 1, 0, len(length) - 1)
+    t = (at - along[i]) / np.where(length[i] > 0, length[i], 1.0)
+    return coords[i] + t[:, None] * (coords[i + 1] - coords[i])
 
 
 def _coasts(geometries: list, step: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -63,13 +99,12 @@ def _coasts(geometries: list, step: float) -> tuple[NDArray[np.float64], NDArray
     direction = np.zeros((n, 2))
     fractions = (np.arange(_COAST_SAMPLES) + 0.5) / _COAST_SAMPLES
     for r, g in enumerate(geometries):
-        line = g.boundary
-        points = shapely.line_interpolate_point(line, fractions * line.length)
-        hit = tree.query(points, predicate="dwithin", distance=0.05 * step)
+        coords = _outline_points(g, fractions)
+        hit = tree.query(shapely.points(coords), predicate="dwithin", distance=0.05 * step)
         shared = np.zeros(_COAST_SAMPLES, dtype=bool)
         shared[hit[0][hit[1] != r]] = True
         share[r] = 1.0 - shared.mean()
-        out = shapely.get_coordinates(points) - np.asarray(g.centroid.coords[0])
+        out = coords - np.asarray(g.centroid.coords[0])
         out /= np.maximum(np.linalg.norm(out, axis=1), 1e-12)[:, None]
         total = out[~shared].sum(axis=0)
         direction[r] = total / max(np.linalg.norm(total), 1e-12)
@@ -158,13 +193,15 @@ class _Problem:
         self.cost = distance + _LAND * (1.0 - 2.0 * own + 2.0 * other)
         self.land_share = np.minimum(cover.sum(axis=0), 1.0)
 
-    def contact_weight(self, a: int, b: int) -> float:
-        """Cost of a contact of two regions that are not neighbors."""
-        near = self.hops[a, b] < _FAR_HOPS
-        if self.part[a] == self.part[b]:
-            return 0.0 if near else _FALSE
-        together = self.islands[a] >= 0 and self.islands[a] == self.islands[b]
-        return 0.0 if near and together else _FOREIGN
+    def contact_weights(self) -> NDArray[np.float64]:
+        """Cost of a contact of each two regions; 0 for neighbors and for a region with itself."""
+        near = self.hops < _FAR_HOPS
+        together = (self.islands[:, None] == self.islands[None, :]) & (self.islands >= 0)[:, None]
+        same = self.part[:, None] == self.part[None, :]
+        out = np.where(same, np.where(near, 0.0, _FALSE), np.where(near & together, 0.0, _FOREIGN))
+        out[self.neighbor] = 0.0
+        np.fill_diagonal(out, 0.0)
+        return out
 
     def terms(self) -> Terms:
         """Arrays of the energy."""
@@ -182,11 +219,7 @@ class _Problem:
         for a in range(n):
             mine = np.flatnonzero(self.neighbor[a])
             friends[a, : len(mine)] = mine
-        contact = np.zeros((n, n))
-        for a in range(n):
-            for b in range(n):
-                if a != b and not self.neighbor[a, b]:
-                    contact[a, b] = self.contact_weight(a, b)
+        contact = self.contact_weights()
 
         # Coast: the tile next to a coastal region on the side of its coast stays unused.
         aligned = math.cos(math.radians(180.0 / degree + 5.0))

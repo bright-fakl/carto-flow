@@ -66,7 +66,7 @@ part of its outline without another region alongside.
 
 A move sends a region one or two steps, or next to one of its neighbors. A region found on the new
 tile swaps places or is pushed on, straight along the direction of the move or along a turning
-path. Four independent runs of 20,000 tried moves per region run side by side on threads, and the
+path. Four independent runs of 12,000 tried moves per region run side by side on threads, and the
 result with the lowest sum is taken. The random numbers are seeded, so equal input gives equal
 output, for every row order. The result is not guaranteed to have the lowest possible sum; on
 inputs with many regions, a small change of the input can change many tiles.

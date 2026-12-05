@@ -33,9 +33,9 @@ _COAST_SAMPLES = 400  # points on each outline
 _NEAR = 0.5  # gap in tile steps below which two regions, or two small land masses, count as near
 _FAR_HOPS = 3  # steps in the graph of neighbors and near regions from which two regions are far apart
 _REACH = 3  # steps from its tile in the linear assignment that a region may move
-_MOVES = 20_000  # tried moves per region in one run
+_MOVES = 12_000  # tried moves per region in one run
 _RUNS = 4  # independent runs, side by side on threads; the best is taken
-_TEMPERATURE = (3.0, 0.15)  # first and last temperature
+_TEMPERATURE = (3.0, 3.0 * 0.05**0.6)  # first and last temperature
 
 
 def _pairs_matrix(n: int, pairs: Sequence[tuple[int, int]]) -> NDArray[np.bool_]:

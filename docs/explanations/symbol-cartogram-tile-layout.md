@@ -6,7 +6,8 @@ The tile layout (`layout="tiles"`, class `TileLayout`) places every region on ti
 lattice, one tile per region or an exact number with `tile_count`, and keeps the tiles of a
 `group_by` group together. Both cases share the lattice. With one tile per region and no grouping,
 simulated annealing places the regions. With `tile_count` or `group_by`, **allocation** decides
-which lattice tiles may be used and **assignment** gives those tiles to the regions.
+which lattice tiles may be used and **assignment** gives those tiles to the regions. Allocation
+with `compactness` and `components` is optional with one tile per region.
 
 Source: [layouts/tiles/\_\_init\_\_.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/__init__.py),
 [layouts/tiles/\_allocation.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_allocation.py),
@@ -47,8 +48,19 @@ edge of the lattice) and those with more than half of their area over the input 
 
 ## One tile per region
 
-This path applies without `tile_count` and `group_by` (or with a tile count of 1 everywhere). It
-uses the whole lattice; `compactness` and `components` do not apply, and setting them warns.
+This path applies without `tile_count` and `group_by` (or with a tile count of 1 everywhere). By
+default it uses the whole lattice, and a region may take a tile of any land part (a tile over
+another land part costs more, see step 1).
+
+`compactness` and `components` restrict this, with the
+[allocation](#allocation) of the tile counts path: when `compactness` is above 0, or `components`
+is not `"separate"`, the allocation first chooses the usable tiles, with `n` the number of regions,
+and each region may then take only the usable tiles of its own land part, in step 1 and in step 2.
+The default `compactness=None` means 0 on this path, which with `"separate"` restricts nothing, so
+the layout is the same as without the options; 0 given explicitly is the same. Larger values give a
+more compact layout that follows the outline of the map; it keeps fewer neighbor pairs in contact
+and adds contacts that the input does not have. `components="connected"` and `"spaced"` move small land parts toward the largest one,
+as for the tile counts path. With `tile_count` or `group_by` the default is 0.75.
 
 The inputs are the neighbors of each region, those whose shared border is longer than 0.05 of a
 typical region diameter (see
@@ -146,7 +158,7 @@ The number of usable tiles follows the `compactness` option on a geometric scale
 `n_allowed = round(n * (m / n) ** (1 - compactness))`,
 
 with `n` tiles needed and `m` lattice tiles in the window. Compactness 1 uses exactly `n` tiles,
-compactness 0 uses all `m`. Each land part receives tiles in proportion to the tiles it needs. The
+compactness 0 uses all `m`. The default `compactness=None` is 0.75 on this path. Each land part receives tiles in proportion to the tiles it needs. The
 tiles are taken in the order of the smallest scaled copy of the part's outline that contains
 their centers, so the allowed set follows the silhouette. Each part is then made one connected
 piece, and tiles that leave a pocket (an unused tile with most neighbors used) are filled by moving

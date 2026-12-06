@@ -96,23 +96,33 @@ class TileLayoutOptions:
         tiles. A given size replaces ``size_normalization``. A smaller size leaves unused
         tiles under the land; a larger one makes the layout cover more than the
         land. Default None.
-    compactness : float
-        Used with ``tile_count`` or ``group_by``.
+    compactness : float or None
         Share of the lattice window that is left unused, on a geometric scale
         in [0, 1]: the layout may use ``round(n * (m / n) ** (1 - compactness))``
         of the ``m`` lattice tiles, where ``n`` tiles are needed. At 1 the
         layout uses exactly ``n`` tiles and follows the outline of the map
         exactly, at the cost of larger displacements; below 1 surplus tiles
-        let regions stay near their position. Contiguity of groups is
-        repaired for compactness below 1 and not guaranteed at 1 or close to it;
-        a warning reports groups left in more than one piece. Default 0.75.
+        let regions stay near their position. A region uses only tiles of its
+        own land mass. Contiguity of groups is repaired for compactness below
+        1 and not guaranteed at 1 or close to it; a warning reports groups
+        left in more than one piece. None takes the default of the input:
+        0.75 with ``tile_count`` or ``group_by``, and 0 with one tile per
+        region. With one tile per region, 0 (with ``components="separate"``)
+        leaves every lattice tile usable by every region, with no allocation;
+        a larger value, or another ``components``, restricts the
+        regions to the allowed tiles of their land mass, which costs some
+        neighbor contacts and adds contacts that the input does not have.
+        Default None.
     components : {"separate", "connected", "spaced"}
-        Used with ``tile_count`` or ``group_by``.
         Where separate land masses (islands, exclaves) are placed: at their
         own position (``"separate"``), against the block of the largest land
         mass on the side of their position (``"connected"``), or with one
         unused tile between them and the block (``"spaced"``). Regions only
-        use tiles of their own land mass in all modes.
+        use tiles of their own land mass in all modes. With one tile per
+        region the setting takes effect through the allowed tiles: with the
+        default compactness of that input (0) and ``"separate"`` nothing is
+        restricted, ``"connected"`` and ``"spaced"`` restrict the regions to
+        the allowed tiles of their land mass.
     pre_morph : bool
         Morph the geometries into a flow cartogram with equal area per tile
         before the assignment, and assign by the morphed geometries. The land
@@ -135,7 +145,7 @@ class TileLayoutOptions:
 
     tiling: object = "hexagon"  # Tiling | str, but avoid circular import
     tile_size: float | None = None
-    compactness: float = 0.75
+    compactness: float | None = None
     components: Literal["separate", "connected", "spaced"] = "separate"
     pre_morph: bool = False
     morph_options: object = None  # MorphOptions | None, imported lazily
@@ -148,7 +158,7 @@ class TileLayoutOptions:
         _validate_lattice_options(self.rotation, self.offset)
         if self.tile_size is not None and not (math.isfinite(self.tile_size) and self.tile_size > 0):
             raise ValueError(f"tile_size must be a positive number, got {self.tile_size}")
-        if not 0.0 <= self.compactness <= 1.0:
+        if self.compactness is not None and not 0.0 <= self.compactness <= 1.0:
             raise ValueError(f"compactness must be between 0 and 1, got {self.compactness}")
         if self.components not in _COMPONENTS:
             raise ValueError(f"components must be one of {_COMPONENTS}, got {self.components!r}")
@@ -221,7 +231,10 @@ class TileLayout(Layout):
     to their direction, avoids contacts that the input does not have, keeps
     the coast of coastal regions open, avoids enclosed unused tiles over land
     and keeps each land mass in one piece. Small land masses that lie close
-    together may touch each other. None of this is guaranteed.
+    together may touch each other. None of this is guaranteed. With a
+    ``compactness`` above 0 or a ``components`` other than ``"separate"``, the
+    allocation described below runs first, and each region may use only the
+    allowed tiles of its own land mass.
 
     With ``tile_count`` or ``group_by``, the layout first allocates the tiles
     it may use: the silhouette of each land mass, with a number of tiles set by
@@ -449,12 +462,17 @@ class TileLayout(Layout):
         label: NDArray[np.intp]
         allowed: NDArray[np.intp]
         if plain:
-            if opts.compactness != TileLayoutOptions.compactness or opts.components != TileLayoutOptions.components:
-                warnings.warn(
-                    "compactness and components apply only with tile_count or group_by and are ignored",
-                    UserWarning,
-                    stacklevel=3,
-                )
+            # One tile per region: the whole lattice is usable unless compactness or components ask for the
+            # allocation, which then also limits each region to the tiles of its own land mass.
+            compactness = 0.0 if opts.compactness is None else opts.compactness
+            usable = None
+            allowed = np.arange(n_lattice, dtype=np.intp)
+            if compactness > 0 or opts.components != "separate":
+                size = allocation_size(n, n_lattice, compactness)
+                allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)
+                allowed = allocation.tiles
+                usable = np.zeros((n_pieces, n_lattice), dtype=bool)
+                usable[:, allowed] = allocation.part_of_tile[allowed][None, :] == piece_part[:, None]
             tile_of = assign_single(
                 piece_geom,
                 working,
@@ -464,12 +482,12 @@ class TileLayout(Layout):
                 tiling_result.polygons,
                 step,
                 None if links is None else links[np.ix_(piece_unit_arr, piece_unit_arr)],
+                usable,
             )
             label = np.full(n_lattice, RESERVE, dtype=np.intp)
             label[tile_of] = np.arange(n_pieces)
-            allowed = np.arange(n_lattice, dtype=np.intp)
         else:
-            size = allocation_size(n, n_lattice, opts.compactness)
+            size = allocation_size(n, n_lattice, 0.75 if opts.compactness is None else opts.compactness)
             allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)
             allowed = allocation.tiles
 

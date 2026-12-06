@@ -94,12 +94,6 @@ def test_only_nearby_small_land_masses_form_an_island_group():
     assert groups[2] == groups[3] != groups[4]
 
 
-@pytest.mark.parametrize("options", [{"compactness": 0.2}, {"components": "connected"}])
-def test_options_of_tile_counts_and_groups_warn_when_ignored(options):
-    with pytest.warns(UserWarning, match="apply only with tile_count or group_by"):
-        _tiles(_grid(3, 3), **options)
-
-
 def test_default_options_do_not_warn():
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)

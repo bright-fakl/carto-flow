@@ -104,6 +104,13 @@ The breaking changes below make the next release 3.0.0.
   `tile_size_expansion="shared"` with `tile_count` makes the symbols of a region with k tiles `1 / sqrt(k)` times as large.
   Both had no effect before. A given `tile_size` replaces `size_normalization`. Layouts with default options are unchanged.
 
+- **`compactness` and `components` of `TileLayout` apply to one tile per region.** They applied only with `tile_count` or
+  `group_by` and warned that they were ignored otherwise. `compactness` is now `float | None`: None is the default of the
+  input, 0.75 with `tile_count` or `group_by` as before, and 0 with one tile per region. With one tile per region, 0 and
+  `components="separate"` restrict nothing and give the layout of earlier versions; a larger `compactness`, or `"connected"` or
+  `"spaced"`, runs the allocation of the tile-count path and limits each region to the usable tiles of its own land part.
+  Layouts with default options are unchanged.
+
 - **`TileLayout` results list the symbols in input row order and carry `group_index` with `tile_count`.** The symbols
   followed the tile index, so `symbols` row i was not input row i, and `get_displacement_vectors()` and `plot_displacement`
   paired symbols with the wrong regions (and raised `ValueError` with `tile_count`). `get_displacement_vectors()` and

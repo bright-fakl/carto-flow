@@ -159,3 +159,78 @@ def test_group_index_with_group_by_is_the_group():
 
 def test_no_group_index_without_grouping():
     assert "group_index" not in _run(_single_input()).symbols.columns
+
+
+# ---------------------------------------------------------------- compactness and components, one tile per region
+
+
+def _two_masses():
+    # a 5 x 4 block and a 2 x 2 island at a distance, one tile per region
+    return gpd.GeoDataFrame(geometry=_grid(5, 4) + _grid(2, 2, x0=9.0, y0=1.0))
+
+
+def _tile_centers(result) -> np.ndarray:
+    return np.array([t.position for t in result.layout_result.transforms])
+
+
+def test_compactness_none_is_the_default_of_each_input():
+    from carto_flow.symbol_cartogram.layouts.tiles._allocation import allocation_size
+
+    assert TileLayout().__dict__["_options"].compactness is None
+    single = _run(_two_masses())
+    metrics = single.layout_result.metrics.algorithm
+    assert metrics.n_allowed == metrics.n_tiles  # no restriction
+    grouped = _run(_grouped_input(), group_by="g").layout_result.metrics.algorithm
+    assert grouped.n_allowed == allocation_size(20, grouped.n_tiles, 0.75)
+
+
+def test_compactness_zero_on_one_tile_per_region_is_the_default():
+    gdf = _two_masses()
+    a = _tile_centers(_run(gdf))
+    b = _tile_centers(_run(gdf, TileLayout(compactness=0.0)))
+    assert np.array_equal(a, b)
+
+
+def test_compactness_and_components_do_not_warn_with_one_tile_per_region():
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _run(_two_masses(), TileLayout(compactness=0.5, components="connected"))
+
+
+@pytest.mark.parametrize("compactness", [0.5, 1.0])
+def test_compactness_limits_the_tiles_of_one_tile_per_region(compactness):
+    from carto_flow.symbol_cartogram.layouts.tiles._allocation import allocation_size
+
+    gdf = _two_masses()
+    result = _run(gdf, TileLayout(compactness=compactness))
+    lr = result.layout_result
+    metrics = lr.metrics.algorithm
+    assert metrics.n_allowed == allocation_size(len(gdf), metrics.n_tiles, compactness)
+    assert metrics.regions_correct == len(gdf)
+    centers = np.asarray(lr.tiling_result.centers)
+    used = np.argmin(((_tile_centers(result)[:, None] - centers[None]) ** 2).sum(-1), axis=1)
+    assert set(used.tolist()) <= set(lr.core_tile_indices.tolist())
+    # the island regions stay on the island's side
+    island = np.isin(lr.source_indices, [20, 21, 22, 23])
+    assert _tile_centers(result)[island, 0].min() > _tile_centers(result)[~island, 0].max()
+
+
+def test_components_connected_brings_the_island_closer():
+    gdf = _two_masses()
+
+    def gap(components):
+        result = _run(gdf, TileLayout(compactness=0.3, components=components))
+        pos = _tile_centers(result)
+        island = np.isin(result.layout_result.source_indices, [20, 21, 22, 23])
+        return pos[island, 0].min() - pos[~island, 0].max()
+
+    assert gap("connected") < gap("separate")
+    assert gap("spaced") >= gap("connected")
+
+
+def test_compactness_is_validated_and_may_be_none():
+    TileLayout(compactness=None)
+    with pytest.raises(ValueError, match="compactness"):
+        TileLayout(compactness=-0.1)

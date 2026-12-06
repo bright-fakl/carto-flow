@@ -35,6 +35,7 @@ _FAR_HOPS = 3  # steps in the graph of neighbors and near regions from which two
 _REACH = 3  # steps from its tile in the linear assignment that a region may move
 _MOVES = 12_000  # tried moves per region in one run
 _RUNS = 4  # independent runs, side by side on threads; the best is taken
+_UNUSABLE = 1e4  # cost of a tile that a region may not use, far above any other cost
 _TEMPERATURE = (3.0, 3.0 * 0.05**0.6)  # first and last temperature
 
 
@@ -326,6 +327,7 @@ def assign_single(
     polygons: Sequence,
     step: float,
     links: NDArray[np.float64] | None = None,
+    usable: NDArray[np.bool_] | None = None,
 ) -> NDArray[np.intp]:
     """Tile of each region, one tile per region.
 
@@ -356,6 +358,11 @@ def assign_single(
     links : NDArray[np.float64], optional
         Symmetric strengths in [0, 1] of the neighbor pairs, shape ``(n, n)``.
         None derives the pairs and their strengths from *geometries*.
+    usable : NDArray[np.bool_], optional
+        Whether each region may use each tile, shape ``(n, m)``. A region never
+        takes a tile that is not usable by it, in the linear assignment or in
+        the annealing. None allows every tile. The usable tiles must leave a
+        tile for every region.
 
     Returns
     -------
@@ -363,9 +370,14 @@ def assign_single(
         Tile of each region.
     """
     problem = _Problem(geometries, working, part, centers, nbrs, polygons, step, links)
+    if usable is not None:
+        problem.cost = problem.cost + np.where(usable, 0.0, _UNUSABLE)  # the linear assignment avoids these tiles
     regions, tiles = linear_sum_assignment(problem.cost)
     start = np.empty(problem.n, dtype=np.int64)
     start[regions] = tiles
     if problem.n < 2:
         return start.astype(np.intp)
-    return _best_of_runs(problem.terms(), start, problem.reach(start)).astype(np.intp)
+    reach = problem.reach(start)
+    if usable is not None:
+        reach &= usable
+    return _best_of_runs(problem.terms(), start, reach).astype(np.intp)

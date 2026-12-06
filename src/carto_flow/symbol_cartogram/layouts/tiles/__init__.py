@@ -214,6 +214,18 @@ class TileLayout(Layout):
     the group's geometries by matching their centroids, after fitting the
     centroids to the tiles by translation and uniform scaling.
 
+    An adjacency matrix supplied to :func:`create_layout` is used with one
+    tile per region. Its nonzero pairs, in either direction, replace the
+    neighbor pairs derived from the geometries. The value of a pair is the
+    larger of its two entries, between 0 and 1; its weight rises from 1 to 4
+    in proportion to the value up to 0.25, and is 4 above it. A pair
+    that alone connects two groups of regions weighs 10. Directions, coasts
+    and land masses still come from the geometries. With ``group_by``, groups
+    are placed without the matrix; the members of each group then exchange
+    tiles to keep supplied pairs in contact, within and across groups, while
+    staying near their matched tiles. With ``tile_count`` other than 1 the
+    matrix is ignored with a warning.
+
     Parameters
     ----------
     options : TileLayoutOptions, optional
@@ -276,6 +288,7 @@ class TileLayout(Layout):
             tile_step,
             transport_labels,
         )
+        from ._links import arrange_members, link_strengths
         from ._single import assign_single
 
         opts = self._options
@@ -286,6 +299,19 @@ class TileLayout(Layout):
         n = int(counts.sum())
         if n == 0:
             raise ValueError("TileLayout needs at least one tile to place")
+
+        # Neighbor pairs supplied by the user; they describe regions, so they need one tile per region.
+        links = None
+        if data.user_adjacency:
+            if np.all(counts == 1):
+                links = link_strengths(data.adjacency, n_geoms)
+            else:
+                warnings.warn(
+                    "the supplied adjacency is ignored: TileLayout uses it only with one tile per region, "
+                    "not with tile_count",
+                    UserWarning,
+                    stacklevel=3,
+                )
 
         # Units: the geometries themselves, or the groups of group_by.
         if data.group_ids_G is not None:
@@ -378,7 +404,16 @@ class TileLayout(Layout):
                     UserWarning,
                     stacklevel=3,
                 )
-            tile_of = assign_single(piece_geom, working, piece_part, centers, nbrs, tiling_result.polygons, step)
+            tile_of = assign_single(
+                piece_geom,
+                working,
+                piece_part,
+                centers,
+                nbrs,
+                tiling_result.polygons,
+                step,
+                None if links is None else links[np.ix_(piece_unit_arr, piece_unit_arr)],
+            )
             label = np.full(n_lattice, RESERVE, dtype=np.intp)
             label[tile_of] = np.arange(n_pieces)
             allowed = np.arange(n_lattice, dtype=np.intp)
@@ -432,6 +467,17 @@ class TileLayout(Layout):
                 assignment[tiles] = members[0]
             else:
                 assignment[tiles] = self._match_members(members, counts, geometries, centers[tiles], tiles)
+        if links is not None and data.group_ids_G is not None:
+            # With a grouping and one tile per region, the supplied pairs arrange the members of each group.
+            order = np.argsort(geom_rank, kind="stable")
+            taken = np.flatnonzero(assignment >= 0)
+            tile_of = np.empty(n_geoms, dtype=np.intp)
+            tile_of[assignment[taken]] = taken
+            position = np.array([geometries[i].centroid.coords[0] for i in order], dtype=float)
+            tile_of = arrange_members(
+                tile_of[order], unit_of_geom[order], links[np.ix_(order, order)], position, centers, nbrs, step
+            )
+            assignment[tile_of] = order
 
         output_tiles = sorted(np.flatnonzero(assignment >= 0).tolist())
         sizes_G = data.sizes_G if data.sizes_G is not None else data.sizes

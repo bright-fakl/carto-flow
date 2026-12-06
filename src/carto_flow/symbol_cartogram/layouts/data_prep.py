@@ -71,6 +71,10 @@ class LayoutData:
         MosaicLayout still enforces per-geometry contiguity. Layouts that
         group geometries rather than symbols (e.g. mosaic) must use this,
         not ``group_ids``.
+    user_adjacency : bool
+        Whether ``adjacency`` was supplied by the user rather than computed
+        from the geometries. Set by ``create_layout`` with ``adjacency=``;
+        set it as well when assigning your own matrix to ``adjacency``.
 
     """
 
@@ -89,6 +93,7 @@ class LayoutData:
     sizes_G: NDArray[np.floating] | None = None
     components: list[list[int]] | None = None
     component_labels: NDArray[np.intp] | None = None
+    user_adjacency: bool = False
 
 
 def compute_symbol_sizes(

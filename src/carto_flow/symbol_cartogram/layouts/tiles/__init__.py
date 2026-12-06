@@ -23,6 +23,7 @@ _FAR_PART_GAP = 3.0  # gap to the largest part, in tile steps, above which a par
 _REPAIR_ROUNDS = 5  # swap and chain searches repeated while they reduce the number of split groups
 _CHAIN_DEPTH = 4  # groups in a chain move
 _MEMORY_WARNING_BYTES = 2.0e9  # estimated size of the dense matrices above which the layout warns
+_MAX_LATTICE = 200_000  # lattice tiles above which a given tile_size is rejected
 
 
 @dataclass
@@ -52,6 +53,12 @@ class TileMetrics:
         Tiles outside the largest piece of their group.
     n_pockets : int
         Unused tiles with more than half of their neighbors used.
+    n_holes : int
+        Unused tiles that used tiles enclose: no path over unused tiles leads
+        from them to the edge of the lattice window.
+    n_land_holes : int
+        Enclosed unused tiles with more than half of their area over the input
+        geometries.
     pre_morphed : bool
         Whether the assignment used pre-morphed geometries.
     """
@@ -66,6 +73,8 @@ class TileMetrics:
     n_split_groups: int = 0
     n_stray_tiles: int = 0
     n_pockets: int = 0
+    n_holes: int = 0
+    n_land_holes: int = 0
     pre_morphed: bool = False
 
 
@@ -78,6 +87,13 @@ class TileLayoutOptions:
     tiling : Tiling or str
         Tile shape: a ``Tiling`` instance or ``"square"``, ``"hexagon"``,
         ``"triangle"``, ``"quadrilateral"``. Default ``"hexagon"``.
+    tile_size : float or None
+        Size of the lattice tiles, as ``TileMetrics.tile_size`` reports it and
+        :meth:`~carto_flow.symbol_cartogram.Tiling.generate` takes it. None
+        gives a tile the mean area of a tile needed: the area of the
+        geometries divided by the number of tiles. A smaller size leaves unused
+        tiles under the land; a larger one makes the layout cover more than the
+        land. Default None.
     compactness : float
         Used with ``tile_count`` or ``group_by``.
         Share of the lattice window that is left unused, on a geometric scale
@@ -116,6 +132,7 @@ class TileLayoutOptions:
     """
 
     tiling: object = "hexagon"  # Tiling | str, but avoid circular import
+    tile_size: float | None = None
     compactness: float = 0.75
     components: Literal["separate", "connected", "spaced"] = "separate"
     pre_morph: bool = False
@@ -127,6 +144,8 @@ class TileLayoutOptions:
     def validate(self) -> None:
         """Validate options."""
         _validate_lattice_options(self.rotation, self.offset)
+        if self.tile_size is not None and not (math.isfinite(self.tile_size) and self.tile_size > 0):
+            raise ValueError(f"tile_size must be a positive number, got {self.tile_size}")
         if not 0.0 <= self.compactness <= 1.0:
             raise ValueError(f"compactness must be between 0 and 1, got {self.compactness}")
         if self.components not in _COMPONENTS:
@@ -244,8 +263,9 @@ class TileLayout(Layout):
     lattice tiles, and with ``tile_count`` or ``group_by`` with the square of
     the number of usable tiles; the layout warns when those dense matrices are
     estimated to exceed 2 GB. The result does not depend on the order of the
-    input rows. The lattice window and tile size follow the geometries: a tile
-    has the mean area of a tile needed. ``size_normalization`` does not change
+    input rows. The lattice window follows the geometries, and so does the
+    tile size unless ``tile_size`` is given: a tile has the mean area of a tile
+    needed. ``size_normalization`` does not change
     the assignment.
     """
 
@@ -281,6 +301,7 @@ class TileLayout(Layout):
             FORBIDDEN,
             RESERVE,
             chain_search,
+            enclosed_tiles,
             group_cost,
             neighbor_lists,
             split_groups,
@@ -289,7 +310,7 @@ class TileLayout(Layout):
             transport_labels,
         )
         from ._links import arrange_members, link_strengths
-        from ._single import assign_single
+        from ._single import assign_single, covered_share
 
         opts = self._options
         source_gdf = data.source_gdf
@@ -330,7 +351,11 @@ class TileLayout(Layout):
         tile_area = math.fsum(g.area for g in unit_geom) / n
         probe = tiling_obj.generate(bounds=(-1.0, -1.0, 1.0, 1.0), tile_size=1.0)
         unit_area = probe.canonical_tile.area / probe.tile_size**2
-        tile_size = float(np.sqrt(tile_area / unit_area))
+        if opts.tile_size is None:
+            tile_size = float(np.sqrt(tile_area / unit_area))
+        else:
+            tile_size = float(opts.tile_size)
+            tile_area = unit_area * tile_size**2
         minx, miny, maxx, maxy = data.bounds
         width, height = maxx - minx, maxy - miny
         needed = 2.0 * n * tile_area
@@ -339,6 +364,12 @@ class TileLayout(Layout):
             cx, cy = (minx + maxx) / 2, (miny + maxy) / 2
             minx, maxx = cx - width * grow / 2, cx + width * grow / 2
             miny, maxy = cy - height * grow / 2, cy + height * grow / 2
+        estimate = (maxx - minx) * (maxy - miny) / tile_area
+        if opts.tile_size is not None and estimate > _MAX_LATTICE:
+            raise ValueError(
+                f"tile_size={opts.tile_size:g} gives a lattice of about {estimate:.2g} tiles "
+                f"(at most {_MAX_LATTICE} are supported); use a larger tile_size"
+            )
         tiling_result = tiling_obj.generate(bounds=(minx, miny, maxx, maxy), tile_size=tile_size)
         centers = np.asarray(tiling_result.centers, dtype=float)
         n_lattice = len(centers)
@@ -498,6 +529,10 @@ class TileLayout(Layout):
         unused = np.flatnonzero(label < 0)
         k_pocket = max(len(x) for x in nbrs) // 2 + 1
         n_pockets = int(sum(1 for t in unused if sum(1 for u in nbrs[t] if label[u] >= 0) >= k_pocket))
+        holes = enclosed_tiles(label >= 0, nbrs)
+        over_land = covered_share(
+            np.asarray(tiling_result.polygons, dtype=object)[holes], shapely.union_all(geometries)
+        )
         metrics = AlgorithmMetrics(
             converged=regions_correct == n_geoms and n_split == 0,
             iterations=1,
@@ -513,6 +548,8 @@ class TileLayout(Layout):
                 n_split_groups=n_split,
                 n_stray_tiles=n_stray,
                 n_pockets=n_pockets,
+                n_holes=len(holes),
+                n_land_holes=int(np.sum(over_land > 0.5)),
                 pre_morphed=morphed,
             ),
         )

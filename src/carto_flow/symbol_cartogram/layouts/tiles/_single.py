@@ -119,7 +119,7 @@ def _coasts(geometries: list, step: float) -> tuple[NDArray[np.float64], NDArray
     return share, direction
 
 
-def _covered(tiles: NDArray, land: shapely.Geometry) -> NDArray[np.float64]:
+def covered_share(tiles: NDArray, land: shapely.Geometry) -> NDArray[np.float64]:
     """Share of the area of each tile that lies over *land*."""
     shapely.prepare(land)
     out = np.zeros(len(tiles))
@@ -251,7 +251,7 @@ class _Problem:
         lands = [
             shapely.union_all([working[i] for i in np.flatnonzero(part == j_)]) for j_ in range(int(part.max()) + 1)
         ]
-        cover = np.array([_covered(tiles, land) for land in lands])
+        cover = np.array([covered_share(tiles, land) for land in lands])
         own = cover[part]
         other = cover.sum(axis=0)[None, :] - own
         target = np.array([g.centroid.coords[0] for g in working], dtype=float)

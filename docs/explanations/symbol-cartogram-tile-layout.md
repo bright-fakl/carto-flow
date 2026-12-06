@@ -27,6 +27,15 @@ A tile has the mean area of a needed tile: total input area divided by the numbe
 lattice covers the bounds of the input, enlarged where needed to hold at least twice the needed
 tiles. `rotation` and `offset` turn and shift it as for the grid and mosaic layouts.
 
+`tile_size` sets the size of the tiles instead, in the units that `TileMetrics.tile_size` reports,
+for example to draw several maps with tiles of one size. The number of tiles of each region does
+not change. Smaller tiles than the default leave unused tiles under the land; larger ones make the
+layout cover more than the land. A size that gives a lattice of more than 200,000 tiles raises
+`ValueError`.
+
+The metrics count the enclosed unused tiles (`n_holes`: no path over unused tiles leads to the
+edge of the lattice) and those with more than half of their area over the input (`n_land_holes`).
+
 ## One tile per region
 
 This path applies without `tile_count` and `group_by` (or with a tile count of 1 everywhere). It

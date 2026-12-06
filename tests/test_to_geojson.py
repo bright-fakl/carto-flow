@@ -86,3 +86,31 @@ def test_to_geojson_wgs84():
     document = json.loads(result.to_geojson(to_wgs84=True))
     assert "crs" not in document
     assert abs(np.array(document["features"][0]["geometry"]["coordinates"][0][0])).max() <= 180
+
+
+@pytest.mark.parametrize("crs", ["EPSG:3857", "ESRI:102008", None])
+@pytest.mark.parametrize("kind", ["flow", "workflow", "symbol"])
+def test_save_and_load_keep_the_crs(kind, crs, tmp_path):
+    from carto_flow.flow_cartogram import Cartogram
+    from carto_flow.flow_cartogram.serialization import load_workflow, save_workflow
+    from carto_flow.symbol_cartogram import SymbolCartogram
+
+    gdf = _projected(crs)
+    options = MorphOptions(grid=32, n_iter=5, show_progress=False)
+    path = tmp_path / "result.json"
+    if kind == "flow":
+        create_flow_cartogram(gdf, "population", options=options).save(path)
+        loaded = Cartogram.load(path)
+    elif kind == "workflow":
+        workflow = CartogramWorkflow(gdf, "population", options=options)
+        workflow.morph()
+        save_workflow(workflow, path)
+        loaded = load_workflow(path)
+    else:
+        layout = PackingLayout(max_iterations=20)
+        create_symbol_cartogram(gdf, "population", layout=layout, show_progress=False).save(path)
+        loaded = SymbolCartogram.load(path)
+
+    assert loaded.to_geodataframe().crs == gdf.crs
+    if crs is not None:
+        assert gpd.read_file(io.StringIO(loaded.to_geojson())).crs.equals(gdf.crs)

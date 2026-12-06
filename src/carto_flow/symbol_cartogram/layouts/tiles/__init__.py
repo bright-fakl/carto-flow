@@ -1,4 +1,33 @@
-"""Tile layout: TileLayout and TileLayoutOptions."""
+"""Tile layout: TileLayout and TileLayoutOptions.
+
+A tile layout replaces each region of a map by one or more tiles of a regular
+lattice (hexagons, squares, ...), so that every region has the same visual
+weight, or a weight in proportion to its tile count. This module holds the
+user-facing classes and the function :meth:`TileLayout._compute` that runs the
+whole procedure. The algorithms live in the other modules of this package:
+
+``_single.py`` and ``_anneal.py``
+    One tile per region: a linear assignment followed by simulated annealing.
+``_allocation.py``
+    With ``tile_count`` or ``group_by``: which lattice tiles may be used.
+``_assignment.py``
+    With ``tile_count`` or ``group_by``: which group gets which tiles, and the
+    repair that keeps each group in one piece.
+``_links.py``
+    A neighbor matrix supplied by the user, and its use inside groups.
+
+Vocabulary used in the code:
+
+*unit*
+    What receives tiles: a region, or a ``group_by`` group of regions.
+*piece*
+    A part of a unit that lies far from the rest of it (an overseas territory).
+    A far piece gets its own share of the unit's tiles. Most units have one piece.
+*land part*
+    A connected area of the map, such as a mainland or an island group.
+*lattice*, *window*
+    All tiles of the chosen tiling inside a rectangle around the map.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +51,8 @@ _COMPONENTS = ("separate", "connected", "spaced")
 _FAR_PART_GAP = 3.0  # gap to the largest part, in tile steps, above which a part counts as far
 _REPAIR_ROUNDS = 5  # swap and chain searches repeated while they reduce the number of split groups
 _CHAIN_DEPTH = 4  # groups in a chain move
+# The transport step builds dense matrices (one number for every pair of tile and group), whose
+# size grows with the square of the number of tiles; above this estimate the user gets a warning.
 _MEMORY_WARNING_BYTES = 2.0e9  # estimated size of the dense matrices above which the layout warns
 _MAX_LATTICE = 200_000  # lattice tiles above which a given tile_size is rejected
 
@@ -93,8 +124,8 @@ class TileLayoutOptions:
         gives a tile the area of the largest symbol (see the notes of
         :class:`TileLayout`): with ``size_normalization="max"`` the mean area
         of a needed tile, the area of the geometries divided by the number of
-        tiles. A given size replaces ``size_normalization``. A smaller size leaves unused
-        tiles under the land; a larger one makes the layout cover more than the
+        tiles. A given size replaces ``size_normalization``. A smaller size
+        leaves unused tiles under the land; a larger one makes the layout cover more than the
         land. Default None.
     compactness : float or None
         Share of the lattice window that is left unused, on a geometric scale
@@ -198,26 +229,38 @@ def _canonical_order(geometries: list, bounds: tuple[float, float, float, float]
 
     Coordinates are rounded relative to the extent of *bounds* so that
     floating-point noise does not change the order; ties keep the input order.
+
+    Processing regions in this fixed order, and not in the order of the input
+    rows, is what makes the result identical when the rows are shuffled.
     """
     extent = max(bounds[2] - bounds[0], bounds[3] - bounds[1], 1e-12)
     cents = np.array([g.centroid.coords[0] for g in geometries], dtype=float)
+    # Rounding to a millionth of the map extent turns tiny numerical differences into equal keys.
     key = np.round((cents - np.array(bounds[:2])) / extent * 1e6)
     area = np.round(np.array([g.area for g in geometries]) / max(sum(g.area for g in geometries), 1e-300) * 1e6)
+    # np.lexsort sorts by the last key first: x, then y, then area.
     return np.lexsort((area, key[:, 1], key[:, 0])).astype(np.intp)
 
 
 def _split_capacity(areas: NDArray[np.floating], k: int) -> NDArray[np.intp]:
-    """Split *k* tiles over parts in proportion to their areas; the first part keeps at least one."""
+    """Split *k* tiles over parts in proportion to their areas; the first part keeps at least one.
+
+    Example: 5 tiles over parts with areas 6, 3 and 1 give exact shares 3, 1.5
+    and 0.5. The whole numbers 3, 1 and 0 add up to 4, and the one remaining tile
+    goes to the part with the largest fraction left over (1.5 has 0.5, 0.5
+    has 0.5; the first of equals wins), giving 3, 2 and 0. A part with a
+    capacity of 0 gets no tiles.
+    """
     caps = np.zeros(len(areas), dtype=np.intp)
     if k <= 1 or len(areas) == 1:
         caps[0] = k
         return caps
-    share = k * areas / areas.sum()
-    caps = np.floor(share).astype(np.intp)
-    caps[0] = max(caps[0], 1)
-    while caps.sum() < k:
+    share = k * areas / areas.sum()  # the exact, fractional share of each part
+    caps = np.floor(share).astype(np.intp)  # start with the whole numbers
+    caps[0] = max(caps[0], 1)  # the main part always keeps a tile
+    while caps.sum() < k:  # hand out the remaining tiles by the largest fraction left over
         caps[int(np.argmax(share - caps))] += 1
-    while caps.sum() > k and (caps > 1).any():
+    while caps.sum() > k and (caps > 1).any():  # the rule for the main part may have added one too many
         caps[int(np.argmax(np.where(caps > 1, caps - share, -np.inf)))] -= 1
     return caps
 
@@ -310,6 +353,19 @@ class TileLayout(Layout):
     def _compute(self, data: LayoutData, show_progress: bool = True, save_history: bool = False) -> LayoutResult:
         """Allocate and assign tiles and return the result.
 
+        The steps, in order:
+
+        1. Read the input: tile counts, groups, and a user-supplied adjacency.
+        2. Build the lattice: choose the tile size so that a tile has the mean
+           area of a needed tile, and lay the tiling over the map window.
+        3. Split units into pieces and find the land parts of the map.
+        4. Choose the tiles. One tile per region and no groups: a linear
+           assignment improved by annealing (``assign_single``). Otherwise:
+           allocate the usable tiles, give them to the pieces by optimal
+           transport, and repair split groups.
+        5. Hand the tiles of each unit to its member regions.
+        6. Build the result: tiles, regions, transforms and metrics.
+
         Parameters
         ----------
         data : LayoutData
@@ -342,10 +398,12 @@ class TileLayout(Layout):
         from ._links import arrange_members, link_strengths
         from ._single import assign_single, covered_share
 
+        # --- 1. Input -------------------------------------------------------------------------
         opts = self._options
         source_gdf = data.source_gdf
         geometries = list(shapely.make_valid(np.asarray(list(source_gdf.geometry), dtype=object)))
         n_geoms = len(geometries)
+        # Tiles wanted per region: the tile_count column, or one each. `n` is the total.
         counts = (data.counts_G if data.counts_G is not None else np.ones(n_geoms)).astype(np.intp)
         n = int(counts.sum())
         if n == 0:
@@ -364,7 +422,8 @@ class TileLayout(Layout):
                     stacklevel=3,
                 )
 
-        # Units: the geometries themselves, or the groups of group_by.
+        # Units: the geometries themselves, or the groups of group_by. `unit_of_geom[i]` is the
+        # unit of region i, `unit_cap[u]` the tiles that unit u needs and `unit_geom[u]` its shape.
         if data.group_ids_G is not None:
             _, unit_of_geom = np.unique(data.group_ids_G, return_inverse=True)
         else:
@@ -376,9 +435,14 @@ class TileLayout(Layout):
             shapely.union_all([geometries[i] for i in np.flatnonzero(unit_of_geom == u)]) for u in range(n_units)
         ]
 
-        # Lattice: tiles with the area of the largest symbol, over the window of the geometries. The sizes in
-        # data.sizes are per tile and already include size_normalization and tile_size_expansion. With the default
-        # "max" and equal sizes the largest symbol has the mean area of a needed tile (total area over n).
+        # --- 2. Lattice -----------------------------------------------------------------------
+        # Tiles with the area of the largest symbol, over the window of the geometries. `data.sizes`
+        # holds the radius of the symbol of every tile, after the `size` column, `size_normalization`
+        # and `tile_size_expansion` are applied, so those options set the tile size through the
+        # largest symbol. With the default "max" and equal sizes the largest symbol has the area of
+        # one needed tile (total area / n). Without a positive size the tile area is that mean.
+        # `unit_area` is the area of a tile of size 1 (it depends on the tiling), so the size that
+        # gives the wanted area is sqrt(tile_area / unit_area).
         tiling_obj = _orient_tiling(resolve_tiling(opts.tiling), opts.rotation, opts.offset)
         largest = float(np.max(data.sizes))
         tile_area = math.pi * largest**2 if largest > 0 else math.fsum(g.area for g in unit_geom) / n
@@ -391,6 +455,8 @@ class TileLayout(Layout):
             tile_area = unit_area * tile_size**2
         minx, miny, maxx, maxy = data.bounds
         width, height = maxx - minx, maxy - miny
+        # The window must hold at least twice the needed tiles, so that tiles can move outward
+        # from the outline; if it is smaller it is enlarged about its center.
         needed = 2.0 * n * tile_area
         if width * height < needed:
             grow = float(np.sqrt(needed / (width * height)))
@@ -408,9 +474,10 @@ class TileLayout(Layout):
         n_lattice = len(centers)
         if n_lattice < n:
             raise ValueError(f"The lattice window has {n_lattice} tiles for {n} needed")
-        nbrs = neighbor_lists(tiling_result.adjacency)
-        step = tile_step(centers)
+        nbrs = neighbor_lists(tiling_result.adjacency)  # neighbor tiles of every tile
+        step = tile_step(centers)  # distance between neighboring tile centers
 
+        # --- 3. Pieces and land parts -----------------------------------------------------------
         # Canonical order of the units (by position, then area) so that the result does not depend on row order.
         unit_order = _canonical_order(unit_geom, data.bounds)
         geom_rank = np.empty(n_geoms, dtype=np.intp)
@@ -441,8 +508,10 @@ class TileLayout(Layout):
         piece_unit_arr = np.array(piece_unit, dtype=np.intp)
 
         # Land parts of the input geometries; outlines for the silhouette come from the working geometries.
+        # `working` are the shapes the tiles are drawn to: the pieces, or their pre-morphed versions.
         working, morphed = self._working_geometries(piece_geom, capacity)
         parts, piece_part = land_parts(piece_geom)
+        # Tiles each land part needs, and the parts renumbered so that the part that needs most is 0.
         need = np.bincount(piece_part, weights=capacity, minlength=len(parts)).astype(np.intp)
         order = np.argsort(-need, kind="stable")
         rank = np.empty_like(order)
@@ -457,13 +526,23 @@ class TileLayout(Layout):
 
         _warn_far_parts(geometries, step)
 
+        # --- 4. Choose the tiles ----------------------------------------------------------------
+        # `label[t]` is the piece on lattice tile t, RESERVE for an unused tile. `allowed` are the
+        # tiles the layout may use, and `cost` (transport path only) the cost of each tile for each piece.
+        # The "plain" case has one tile per region, no groups and no split regions. By default it needs no
+        # allocation: every lattice tile is a candidate and the annealing decides. `compactness` and
+        # `components` can ask for the allocation, which then limits the candidates of each region.
         plain = data.group_ids_G is None and bool(np.all(capacity == 1)) and n_pieces == n_geoms
         cost: NDArray[np.float64] | None = None
         label: NDArray[np.intp]
         allowed: NDArray[np.intp]
         if plain:
-            # One tile per region: the whole lattice is usable unless compactness or components ask for the
-            # allocation, which then also limits each region to the tiles of its own land mass.
+            # The default compactness of this case is 0, which uses the whole lattice. With 0 and "separate"
+            # components the allocation would only label each tile with a land part, so it is skipped and
+            # `usable` stays None: every region may take every tile.
+            # Otherwise the allocation chooses the allowed tiles, as in the transport case below.
+            # `usable[r, t]` is True when tile t is allowed and belongs to the land part of piece r, so a
+            # region never takes a tile of another land part or a tile outside the allowed set.
             compactness = 0.0 if opts.compactness is None else opts.compactness
             usable = None
             allowed = np.arange(n_lattice, dtype=np.intp)
@@ -487,6 +566,7 @@ class TileLayout(Layout):
             label = np.full(n_lattice, RESERVE, dtype=np.intp)
             label[tile_of] = np.arange(n_pieces)
         else:
+            # Default compactness of this case: 0.75.
             size = allocation_size(n, n_lattice, 0.75 if opts.compactness is None else opts.compactness)
             allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)
             allowed = allocation.tiles
@@ -501,11 +581,15 @@ class TileLayout(Layout):
                     stacklevel=3,
                 )
 
-            # Transport of the allowed tiles to the pieces, restricted to the land part of each piece.
+            # Transport of the allowed tiles to the pieces, restricted to the land part of each piece:
+            # a tile that the allocation gave to another land part costs FORBIDDEN, so a piece never
+            # takes it (unless there is no other way, which triggers a warning below).
             cost = np.full((n_pieces, n_lattice), FORBIDDEN)
             foreign = allocation.part_of_tile[allowed][None, :] != piece_part[:, None]
             cost[:, allowed] = group_cost(working, centers[allowed], step) + foreign * FORBIDDEN
             label, reserve_cost = transport_labels(cost, capacity, allowed, centers, nbrs, step, neighbor_iterations=3)
+            # Repair: swaps and chain moves reconnect groups that the transport left in several
+            # pieces. Repeat while a round still reduces the number of split groups.
             for _ in range(_REPAIR_ROUNDS):
                 before = split_groups(label, n_pieces, nbrs)
                 label = swap_search(label, cost, reserve_cost, nbrs)
@@ -524,7 +608,8 @@ class TileLayout(Layout):
         if cost is not None and np.any(cost[label[used], used] >= FORBIDDEN / 2):
             warnings.warn("Some tiles lie outside the land mass of their region", UserWarning, stacklevel=3)
 
-        # Tiles of each unit go to its geometries.
+        # --- 5. Tiles of each unit go to its geometries ---------------------------------------------
+        # `assignment[t]` is the region on lattice tile t, or -1.
         assignment = np.full(n_lattice, -1, dtype=np.intp)
         for u in range(n_units):
             tiles = used[piece_unit_arr[label[used]] == u]
@@ -548,10 +633,15 @@ class TileLayout(Layout):
             )
             assignment[tile_of] = order
 
-        # Symbols (and the rows of tiles_gdf) follow the input row order; the tiles of a region follow tile order.
+        # --- 6. Result --------------------------------------------------------------------------
+        # The symbols, and the rows of tiles_gdf, follow the input row order: output_tiles lists the
+        # used tiles by region, and the tiles of one region by tile index. Sorting the used tiles
+        # by the region they belong to (a stable sort keeps the tile order) gives that order.
         taken = np.flatnonzero(assignment >= 0)
         output_tiles = taken[np.argsort(assignment[taken], kind="stable")].tolist()
-        # Symbol size of each geometry: all tiles of a geometry share one size.
+        # Symbol size of each geometry: all tiles of a geometry share one size. `data.sizes` has one
+        # entry per tile with `tile_count` (`source_indices` gives the geometry of each) and one per
+        # geometry otherwise.
         symbol_sizes = np.zeros(n_geoms)
         symbol_sizes[data.source_indices if data.source_indices is not None else slice(None)] = data.sizes
         tiles_gdf, regions_gdf = _build_geodataframes(
@@ -626,7 +716,14 @@ class TileLayout(Layout):
         )
 
     def _working_geometries(self, pieces: list, capacity: NDArray[np.intp]) -> tuple[list, bool]:
-        """Geometries the assignment draws tiles to (the pieces, or their flow cartogram) and whether they are morphed."""
+        """Geometries the assignment draws tiles to (the pieces, or their flow cartogram) and whether they are morphed.
+
+        With ``pre_morph`` the pieces are first deformed by a flow cartogram so
+        that the area of each is in proportion to its tile count. Regions then sit
+        nearer to the places where their tiles will be, which helps when the sizes
+        differ a lot. The land parts and the usable tiles still come from the
+        undeformed input.
+        """
         if not self._options.pre_morph or len(pieces) < 2:
             return list(pieces), False
         import geopandas as gpd
@@ -657,16 +754,26 @@ class TileLayout(Layout):
         tile_centers: NDArray[np.floating],
         tiles: NDArray[np.intp],
     ) -> NDArray[np.intp]:
-        """Geometry of each tile of a group: centroids of the members fitted to the tiles, then matched."""
+        """Geometry of each tile of a group: centroids of the members fitted to the tiles, then matched.
+
+        The tiles of a group form a blob that is smaller or larger than the
+        group on the map, and shifted. To decide which member gets which tile,
+        the member centroids are first moved and scaled to cover the blob in the
+        same way (same center, same spread). Each member appears once per tile it
+        needs (``rep``). A linear assignment then gives every tile the member whose
+        fitted centroid is nearest, with no member getting more tiles than it needs.
+        """
         cents = np.array([geometries[i].centroid.coords[0] for i in members], dtype=float)
-        rep = np.repeat(np.arange(len(members)), counts[members])
+        rep = np.repeat(np.arange(len(members)), counts[members])  # one entry per tile a member needs
         weights = counts[members].astype(float)
+        # Centers (weighted means) and spreads (weighted root-mean-square distance from the center)
+        # of the member centroids and of the tile centers.
         mu_c = (cents * weights[:, None]).sum(0) / weights.sum()
         mu_t = tile_centers.mean(0)
         spread_c = float(np.sqrt((weights * ((cents - mu_c) ** 2).sum(1)).sum() / weights.sum()))
         spread_t = float(np.sqrt(((tile_centers - mu_t) ** 2).sum(1).mean()))
         scale = spread_t / spread_c if spread_c > 0 else 1.0
-        fitted = (cents[rep] - mu_c) * scale + mu_t
+        fitted = (cents[rep] - mu_c) * scale + mu_t  # translate and scale the centroids onto the tiles
         d = ((fitted[:, None, :] - tile_centers[None, :, :]) ** 2).sum(-1)
         rows, cols = linear_sum_assignment(d)
         out = np.empty(len(tiles), dtype=np.intp)

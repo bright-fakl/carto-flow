@@ -121,7 +121,7 @@ STATE_DIVISIONS = {
     "01": "6",  # Alabama: East South Central
     "02": "9",  # Alaska: Pacific
     "04": "8",  # Arizona: Mountain
-    "05": "6",  # Arkansas: East South Central
+    "05": "7",  # Arkansas: West South Central
     "06": "9",  # California: Pacific
     "08": "8",  # Colorado: Mountain
     "09": "1",  # Connecticut: New England
@@ -464,8 +464,8 @@ def _finalize_census_gdf(
 
     gdf = gdf.copy()
 
-    gdf["Region"] = gdf["STATE"].map(lambda x: REGION_NAMES.get(STATE_REGIONS.get(x or "", ""), None))  # type: ignore[arg-type]
-    gdf["Division"] = gdf["STATE"].map(lambda x: DIVISION_NAMES.get(STATE_DIVISIONS.get(x or "", ""), None))  # type: ignore[arg-type]
+    gdf["Region"] = gdf["STATE"].map(lambda x: REGION_NAMES.get(STATE_REGIONS.get(x or "", "")))  # type: ignore[arg-type]
+    gdf["Division"] = gdf["STATE"].map(lambda x: DIVISION_NAMES.get(STATE_DIVISIONS.get(x or "", "")))  # type: ignore[arg-type]
 
     if population:
         gdf["Population (Millions)"] = gdf["Population"] / 1e6

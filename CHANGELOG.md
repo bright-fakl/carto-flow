@@ -91,6 +91,19 @@ The breaking changes below make the next release 3.0.0.
   released and thin arms cut back (`cut_thin_arms=False` keeps them), so some neighbors change; the last land connection between two regions is kept unless
   `allow_split=True`. The keyword `target_areas` adjusts areas that are already close, for example after a flow
   cartogram. The module is `carto_flow.compaction`.
+
+- **`TileLayout` (`layout="tiles"`), one tile layout for one tile per region, `tile_count` and `group_by`.** With one tile
+  per region, a shape-aware linear assignment followed by seeded simulated annealing keeps neighbors in contact and close to their direction,
+  coastal regions on the coast and land parts apart, with nearby small islands allowed to touch, and avoids enclosed unused tiles over land. With `tile_count` or
+  `group_by`, it first allocates the usable tiles from the silhouette of each land part, with `compactness` setting their
+  number on the geometric scale `n * (m / n) ** (1 - compactness)` (default 0.75; 1 uses exactly the needed tiles), and
+  `components` (`"separate"`, `"connected"`, `"spaced"`) setting how land parts relate. It then assigns tiles by exact
+  optimal transport with a reserve that leaves unused tiles on the edge of the allowed set, followed by a swap search and
+  chain moves that keep each region or group in one piece, which is not guaranteed at `compactness=1`. A region only uses
+  tiles of its own land part. `pre_morph=True` assigns by a flow cartogram of the input. The result is a
+  `TileLayoutResult`. New `carto_flow.geo_utils.find_bordering_pairs` finds neighbors by shared border length. See
+  [Tile Layout Algorithm](explanations/symbol-cartogram-tile-layout.md).
+
 - **`rotation` and `offset` options of `GridBasedLayout` and `MosaicLayout`.** `rotation` is in degrees, counter-clockwise, about
   the center of the covered region (the mosaic layout had no rotation). `offset=(u, v)` shifts the lattice by `u` and `v` times
   its two translation vectors; it is periodic, and the default `(0, 0)` is the lattice anchored at the region center. The

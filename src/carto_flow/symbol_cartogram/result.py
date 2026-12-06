@@ -577,7 +577,8 @@ class SymbolCartogram:
         """Export the symbols as GeoJSON.
 
         The features are the rows of :meth:`to_geodataframe`, with the same
-        columns and geometries.
+        columns and geometries. Coordinates are converted
+        to WGS 84 (EPSG:4326), as GeoJSON requires; without a CRS they are written unchanged.
 
         Parameters
         ----------

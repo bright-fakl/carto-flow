@@ -60,3 +60,13 @@ def test_to_geojson_matches_to_geodataframe(make, tmp_path):
     path = tmp_path / "out.geojson"
     assert result.to_geojson(path) is None
     assert path.read_text(encoding="utf-8") == text
+
+
+def test_to_geojson_writes_wgs84():
+    gdf = _gdf()
+    gdf.geometry = gdf.geometry.scale(1e5, 1e5, origin=(0, 0))
+    gdf = gdf.set_crs("EPSG:3857")
+    result = create_noncontiguous_cartogram(gdf, "population")
+    coords = json.loads(result.to_geojson())["features"][0]["geometry"]["coordinates"]
+    assert abs(coords[0][0][0]) < 180
+    assert abs(coords[0][0][1]) < 90

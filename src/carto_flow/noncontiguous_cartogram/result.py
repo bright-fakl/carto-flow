@@ -71,8 +71,8 @@ class NoncontiguousCartogram:
     def to_geojson(self, path: str | Path | None = None) -> str | None:
         """Export the cartogram as GeoJSON.
 
-        The features are the rows of :meth:`to_geodataframe`. Coordinates stay
-        in the CRS of the input.
+        The features are the rows of :meth:`to_geodataframe`. Coordinates are
+        converted to WGS 84 (EPSG:4326), as GeoJSON requires; without a CRS they are written unchanged.
 
         Parameters
         ----------

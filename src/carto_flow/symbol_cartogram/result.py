@@ -568,6 +568,42 @@ class SymbolCartogram:
 
         return result.reset_index(drop=True)
 
+    def to_geojson(
+        self,
+        path: str | Path | None = None,
+        source_gdf: gpd.GeoDataFrame | None = None,
+        level: Literal["tile", "group"] = "tile",
+    ) -> str | None:
+        """Export the symbols as GeoJSON.
+
+        The features are the rows of :meth:`to_geodataframe`, with the same
+        columns and geometries.
+
+        Parameters
+        ----------
+        path : str or Path, optional
+            File to write. If None, the GeoJSON text is returned.
+        source_gdf : gpd.GeoDataFrame, optional
+            Original GeoDataFrame to merge attributes from, as in
+            :meth:`to_geodataframe`.
+        level : str
+            ``"tile"`` (default) or ``"group"``, as in :meth:`to_geodataframe`.
+
+        Returns
+        -------
+        str or None
+            The GeoJSON text if ``path`` is None, otherwise None.
+
+        Examples
+        --------
+        >>> text = result.to_geojson()
+        >>> result.to_geojson("symbols.geojson")
+
+        """
+        from carto_flow._geojson import geodataframe_to_geojson
+
+        return geodataframe_to_geojson(self.to_geodataframe(source_gdf=source_gdf, level=level), path)
+
     def save(self, path: str | Path) -> None:
         """Save the symbol cartogram to a JSON file.
 

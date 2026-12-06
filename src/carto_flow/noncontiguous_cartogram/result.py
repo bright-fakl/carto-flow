@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import geopandas as gpd
 
 
@@ -65,6 +67,26 @@ class NoncontiguousCartogram:
     def to_geodataframe(self) -> gpd.GeoDataFrame:
         """The scaled regions with the columns of the input and ``"_ncont_scale"``."""
         return self.geometries.copy()
+
+    def to_geojson(self, path: str | Path | None = None) -> str | None:
+        """Export the cartogram as GeoJSON.
+
+        The features are the rows of :meth:`to_geodataframe`. Coordinates stay
+        in the CRS of the input.
+
+        Parameters
+        ----------
+        path : str or Path, optional
+            File to write. If None, the GeoJSON text is returned.
+
+        Returns
+        -------
+        str or None
+            The GeoJSON text if ``path`` is None, otherwise None.
+        """
+        from carto_flow._geojson import geodataframe_to_geojson
+
+        return geodataframe_to_geojson(self.to_geodataframe(), path)
 
     def plot(self, *args: Any, **kwargs: Any) -> NoncontiguousPlotResult:
         """Plot the scaled regions; see :func:`carto_flow.noncontiguous_cartogram.visualization.plot_cartogram`."""

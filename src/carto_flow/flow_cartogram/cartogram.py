@@ -543,6 +543,40 @@ class Cartogram:
 
         return output
 
+    def to_geojson(
+        self,
+        path: "str | Path | None" = None,
+        iteration: int | None = None,
+        include_errors: bool = True,
+        include_density: bool = True,
+        repair: bool = False,
+    ) -> "str | None":
+        """Export the cartogram as GeoJSON.
+
+        The features are the rows of :meth:`to_geodataframe`, with the same
+        columns and geometries. Coordinates stay in the CRS of the input.
+
+        Parameters
+        ----------
+        path : str or Path, optional
+            File to write. If None, the GeoJSON text is returned.
+        iteration, include_errors, include_density, repair
+            As in :meth:`to_geodataframe`.
+
+        Returns
+        -------
+        str or None
+            The GeoJSON text if ``path`` is None, otherwise None.
+        """
+        from .._geojson import geodataframe_to_geojson
+
+        return geodataframe_to_geojson(
+            self.to_geodataframe(
+                iteration=iteration, include_errors=include_errors, include_density=include_density, repair=repair
+            ),
+            path,
+        )
+
     # ========================================================================
     # Visualization
     # ========================================================================

@@ -86,6 +86,10 @@ The breaking changes below make the next release 3.0.0.
 
 ### Added
 
+- **`to_geojson(path=None, ...)` on every cartogram result** (`Cartogram`, `CartogramWorkflow`, `SymbolCartogram`,
+  `VoronoiCartogram`, `NoncontiguousCartogram`) returns the rows of `to_geodataframe` as GeoJSON text, or writes them to
+  `path`. It takes the arguments of `to_geodataframe`. Coordinates stay in the CRS of the input.
+
 - **`rotation` and `offset` options of `GridBasedLayout` and `MosaicLayout`.** `rotation` is in degrees, counter-clockwise, about
   the center of the covered region (the mosaic layout had no rotation). `offset=(u, v)` shifts the lattice by `u` and `v` times
   its two translation vectors; it is periodic, and the default `(0, 0)` is the lattice anchored at the region center. The

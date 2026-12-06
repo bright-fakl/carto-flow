@@ -31,6 +31,7 @@ Examples
 import copy
 import warnings
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
@@ -549,6 +550,45 @@ class CartogramWorkflow:
             include_errors=include_errors,
             include_density=include_density,
             repair=repair,
+        )
+
+    def to_geojson(
+        self,
+        path: "str | Path | None" = None,
+        run_id: int | None = None,
+        iteration: int | None = None,
+        include_errors: bool = True,
+        include_density: bool = True,
+        repair: bool = False,
+    ) -> "str | None":
+        """Export a cartogram result as GeoJSON.
+
+        The features are the rows of :meth:`to_geodataframe`. Coordinates stay
+        in the CRS of the input.
+
+        Parameters
+        ----------
+        path : str or Path, optional
+            File to write. If None, the GeoJSON text is returned.
+        run_id, iteration, include_errors, include_density, repair
+            As in :meth:`to_geodataframe`.
+
+        Returns
+        -------
+        str or None
+            The GeoJSON text if ``path`` is None, otherwise None.
+        """
+        from .._geojson import geodataframe_to_geojson
+
+        return geodataframe_to_geojson(
+            self.to_geodataframe(
+                run_id=run_id,
+                iteration=iteration,
+                include_errors=include_errors,
+                include_density=include_density,
+                repair=repair,
+            ),
+            path,
         )
 
     # ========================================================================

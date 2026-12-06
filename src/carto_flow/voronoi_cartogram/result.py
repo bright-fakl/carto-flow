@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import geopandas as gpd
 
     from .options import VoronoiOptions
@@ -881,6 +883,26 @@ class VoronoiCartogram:
         if self.area_errors is not None:
             result["area_error_pct"] = self.area_errors
         return result
+
+    def to_geojson(self, path: str | Path | None = None) -> str | None:
+        """Export the cartogram as GeoJSON.
+
+        The features are the rows of :meth:`to_geodataframe`. Coordinates stay
+        in the CRS of the input.
+
+        Parameters
+        ----------
+        path : str or Path, optional
+            File to write. If None, the GeoJSON text is returned.
+
+        Returns
+        -------
+        str or None
+            The GeoJSON text if ``path`` is None, otherwise None.
+        """
+        from carto_flow._geojson import geodataframe_to_geojson
+
+        return geodataframe_to_geojson(self.to_geodataframe(), path)
 
     @deprecated_params(facecolor="column", legend_kwargs="legend_kwds")
     def plot(

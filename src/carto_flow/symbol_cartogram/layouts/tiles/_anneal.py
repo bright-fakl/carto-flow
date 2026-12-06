@@ -12,6 +12,41 @@ A state gives every region its own tile. The energy sums
 
 A move sends a region to a nearby tile; the region found there takes the
 freed tile or pushes on along a short chain of tiles.
+
+How simulated annealing works
+-----------------------------
+The search space is far too large to try every arrangement, so the search
+walks through arrangements instead. Each step proposes a small random change
+(a *move*) and computes how much it changes the energy (``delta``):
+
+- a move that lowers the energy (``delta <= 0``) is always accepted;
+- a move that raises it is accepted with probability ``exp(-delta / T)``, where
+  ``T`` is the *temperature*.
+
+``T`` starts high, so that the search can climb out of poor arrangements, and
+falls steadily to a low value, where nearly only improvements pass. The name
+comes from the slow cooling of metal, which lets its atoms settle into a
+low-energy structure. The code draws a random threshold
+``-T * log(1 - u)`` for a uniform ``u`` and accepts when ``delta`` does not
+exceed it; this is the same rule written with one random number. The best
+arrangement seen is returned, not the last one.
+
+How the energy is kept cheap
+----------------------------
+A move changes the tiles of one to twelve regions, so recomputing the whole
+energy for each of the millions of moves would be far too slow. Instead
+:func:`_local` sums only the terms that those regions can change, before and
+after the move, and the difference is ``delta``. Helper arrays are updated in
+place as regions move:
+
+- ``occupant[t]``: the region on tile ``t``, or -1;
+- ``used_around[t]``: how many neighbors of tile ``t`` are used;
+- ``held``: the current lost-border weight of every neighbor pair.
+
+The function ``anneal`` is compiled by numba (``@njit``), which turns the
+Python into machine code; this is what makes millions of moves per second
+possible. For that reason the code uses plain arrays and loops, not Python
+objects.
 """
 
 from __future__ import annotations
@@ -27,7 +62,12 @@ _TURNING = 5  # most regions of a push that changes direction
 
 
 class Terms(NamedTuple):
-    """Arrays of the energy of ``n`` regions on ``m`` tiles with at most ``d`` neighbors each."""
+    """Arrays of the energy of ``n`` regions on ``m`` tiles with at most ``d`` neighbors each.
+
+    Every field is a plain array or number, because numba compiles functions
+    that take such a tuple. The comments give the shape and the meaning;
+    ``_single.py`` builds them and explains the weights.
+    """
 
     cost: NDArray[np.float64]  # (n, m) cost of a tile for a region
     nbr: NDArray[np.int64]  # (m, d) neighbors of a tile, padded with -1 at the end
@@ -51,11 +91,18 @@ class Terms(NamedTuple):
 
 @njit(cache=True, inline="always")
 def _lost(terms, a, b, tiles):
-    """Part of the border of two neighbors that is lost, from 0 to 1."""
+    """Part of the border of two neighbors that is lost, from 0 to 1.
+
+    0 means the pair touches in about the right direction; 1 means it does not
+    touch, or touches in a direction that is too far off. In between, the part
+    grows linearly with the cosine of the angle between the direction from tile
+    to tile and the direction from centroid to centroid in the input.
+    """
     ta = tiles[a]
     tb = tiles[b]
     if not terms.touching[ta, tb]:
         return 1.0
+    # (dx, dy): direction between the two tiles; (px, py): direction between the two regions.
     dx = terms.centers[tb, 0] - terms.centers[ta, 0]
     dy = terms.centers[tb, 1] - terms.centers[ta, 1]
     px = terms.position[b, 0] - terms.position[a, 0]
@@ -63,13 +110,19 @@ def _lost(terms, a, b, tiles):
     norm = np.sqrt((dx * dx + dy * dy) * (px * px + py * py))
     if norm == 0:  # neighbors with one centroid have no direction
         return 0.0
-    cos = (dx * px + dy * py) / norm
+    cos = (dx * px + dy * py) / norm  # cosine of the angle between the two directions
+    # Cosines at or above `right` cost nothing, at or below `wrong` cost everything.
     return min(max((terms.right - cos) / (terms.right - terms.wrong), 0.0), 1.0)
 
 
 @njit(cache=True)
 def _borders(terms, tiles):
-    """Lost weight of the border of each region and each of its friends, and the place of the region among theirs."""
+    """Lost weight of the border of each region and each of its friends, and the place of the region among theirs.
+
+    ``held[a, k]`` is the weight lost on the border between region ``a`` and its
+    k-th friend ``b``. ``back[a, k]`` is the position of ``a`` in the friend list
+    of ``b``, so that the value can be written to both sides of the pair.
+    """
     n, width = terms.friends.shape
     held = np.zeros((n, width))
     back = np.zeros((n, width), np.int64)
@@ -92,6 +145,19 @@ def _local(terms, tiles, occupant, used_around, movers, n_movers, others, n_othe
     ``held`` holds the lost border weights of the state before the move. With
     *fresh* of zero rows those are read; otherwise the weights are computed and
     kept in ``fresh``, one row per mover.
+
+    The terms are:
+
+    1. for each mover: the cost of its tile, the lost weight of the borders with
+       its friends, the contact weights with the regions on neighboring tiles,
+       and the coast penalty if the tile on its coast side is used;
+    2. for regions that do not move but sit next to a changed tile: only the coast
+       penalty, since their tile on the coast side may have been taken or freed;
+    3. for tiles around a changed tile: the hole penalty of an unused tile with
+       all neighbors used.
+
+    The function is called once before and once after the move; the difference is
+    the change in energy. A pair of two movers is counted once (``b > a``).
     """
     degree = terms.nbr.shape[1]
     total = 0.0
@@ -133,7 +199,13 @@ def _local(terms, tiles, occupant, used_around, movers, n_movers, others, n_othe
 
 @njit(cache=True, inline="always")
 def _pieces(terms, land, tiles, occupant, seen, stack, stamp):
-    """Number of connected pieces of a land mass."""
+    """Number of connected pieces of a land mass.
+
+    Two regions of the land mass are connected when their tiles touch. This is a
+    depth-first search over the tiles of the land mass. ``seen`` marks visited
+    regions with the value ``stamp``, which is increased for every call, so
+    that the array never needs clearing between calls.
+    """
     count = 0
     for i in range(terms.first[land], terms.first[land + 1]):
         r = terms.members[i]
@@ -163,6 +235,10 @@ def _linked(terms, land, tile, also, occupant, around, stack):
     """Number of tiles of a land mass next to *tile*, or -1 when they are not connected among themselves.
 
     The tile *also* counts as one of the land mass; -1 for none.
+
+    This is a cheap test that looks only at the ring of tiles around *tile*: if
+    the tiles of the land mass in that ring form one connected group, then
+    removing or adding *tile* cannot split or join pieces through it.
     """
     found = 0
     for k in range(terms.nbr.shape[1]):
@@ -194,6 +270,9 @@ def _keeps_pieces(terms, land, pieces, left, taken, occupant, around, stack):
     that *taken* neither stands alone nor joins pieces, and *left* is not a
     piece of its own and the tiles next to it are connected among themselves.
     False means "count the pieces".
+
+    Counting the pieces of a land mass visits all its regions, so most moves
+    are settled by this local test and only the others are counted in full.
     """
     if pieces == 1:  # every tile of the land mass next to taken is in the one piece
         attached = False
@@ -230,7 +309,12 @@ def _may_join(terms, land, left, taken, occupant, around, stack):
 
 @njit(cache=True, inline="always")
 def _place(terms, tiles, occupant, used_around, movers, where, n_movers):
-    """Move *movers* to the tiles *where*."""
+    """Move *movers* to the tiles *where*.
+
+    All movers leave first and then all arrive, so that a swap or a push, in which
+    a mover takes the tile of another, leaves consistent ``occupant`` and
+    ``used_around`` arrays.
+    """
     degree = terms.nbr.shape[1]
     for i in range(n_movers):
         t = tiles[movers[i]]
@@ -272,12 +356,28 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
     Returns the tiles and their energy relative to that of *start*.
 
     ``reach[r, t]`` tells whether region ``r`` may use tile ``t``.
+
+    Each pass of the main loop does five things:
+
+    1. lower the temperature a little (geometric cooling from *high* to *low*);
+    2. pick a random region and a target tile near it (one step, next to a
+       neighbor in the input, or two steps);
+    3. if another region is on the target tile, decide what happens to it: swap
+       places, or be pushed on to the next tile (straight along the direction
+       of the move, or along a short winding path), which pushes the region
+       there on in turn, until a free tile ends the chain;
+    4. compute the change in energy, including the change in the number of
+       pieces of the affected land masses;
+    5. accept or undo the move (see the module docstring for the rule).
+
+    The count of pieces is the costliest part, so it is skipped when a cheap
+    local test shows that the number cannot change.
     """
     np.random.seed(seed)
     n, m = terms.cost.shape
     degree = terms.nbr.shape[1]
-    tiles = start.copy()
-    occupant = np.full(m, -1)
+    tiles = start.copy()  # tiles[r]: the tile of region r
+    occupant = np.full(m, -1)  # occupant[t]: the region on tile t, or -1
     used_around = np.zeros(m, np.int64)
     for r in range(n):
         occupant[tiles[r]] = r
@@ -290,31 +390,32 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
     seen = np.zeros(n, np.int64)
     stack = np.zeros(n, np.int64)
     stamp = 0
-    count = np.zeros(n_land, np.int64)
-    extra = 0
+    count = np.zeros(n_land, np.int64)  # pieces of each land mass now
+    extra = 0  # pieces beyond the first, summed over land masses
     for land in range(n_land):
         stamp += 1
         count[land] = _pieces(terms, land, tiles, occupant, seen, stack, stamp)
         extra += count[land] - 1
 
     held, back = _borders(terms, tiles)
-    fresh = np.zeros((_CHAIN, terms.friends.shape[1]))
-    unused = fresh[:0]
-    movers = np.zeros(_CHAIN, np.int64)
-    old = np.zeros(_CHAIN, np.int64)
-    new = np.zeros(_CHAIN, np.int64)
-    others = np.zeros(2 * _CHAIN * degree, np.int64)
-    near = np.zeros(2 * _CHAIN * (degree + 1), np.int64)
-    lands = np.zeros(_CHAIN, np.int64)
-    counted = np.zeros(_CHAIN, np.int64)
+    # Work arrays, allocated once because allocating inside the loop would be slow.
+    fresh = np.zeros((_CHAIN, terms.friends.shape[1]))  # lost-border weights after a move
+    unused = fresh[:0]  # a zero-row array: tells _local to read `held` instead of computing
+    movers = np.zeros(_CHAIN, np.int64)  # regions of the current move
+    old = np.zeros(_CHAIN, np.int64)  # their tiles before the move
+    new = np.zeros(_CHAIN, np.int64)  # their tiles after the move
+    others = np.zeros(2 * _CHAIN * degree, np.int64)  # non-moving regions next to a changed tile
+    near = np.zeros(2 * _CHAIN * (degree + 1), np.int64)  # tiles whose surroundings change
+    lands = np.zeros(_CHAIN, np.int64)  # land masses touched by the move
+    counted = np.zeros(_CHAIN, np.int64)  # their piece counts after the move
     around = np.zeros(degree, np.int64)
-    moving = np.zeros(n, np.bool_)
-    marked_region = np.zeros(n, np.int64)
-    marked_tile = np.zeros(m, np.int64)
-    energy = 0.0
-    lowest = 0.0
+    moving = np.zeros(n, np.bool_)  # whether a region is a mover of the current move
+    marked_region = np.zeros(n, np.int64)  # "already listed in this move" marks, stamped with the
+    marked_tile = np.zeros(m, np.int64)  # move number so that they never need clearing
+    energy = 0.0  # energy of the current state relative to the start
+    lowest = 0.0  # lowest energy seen
     best = tiles.copy()
-    fall = (low / high) ** (1.0 / max(n_moves, 1))
+    fall = (low / high) ** (1.0 / max(n_moves, 1))  # factor per move for geometric cooling
     temperature = high
 
     for move in range(1, n_moves + 1):
@@ -335,14 +436,16 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
             target = terms.nbr[here, np.random.randint(degree)]
             if target >= 0:
                 target = terms.nbr[target, np.random.randint(degree)]
+        # Skip targets off the lattice, the same tile, or outside the region's reach.
         if target < 0 or target == here or not reach[r, target]:
             continue
 
+        # The move is a list of (mover, old tile, new tile). The region r goes to the target.
         movers[0] = r
         old[0] = here
         new[0] = target
         size = 1
-        s = occupant[target]
+        s = occupant[target]  # region already on the target tile, if any
         valid = True
         if s >= 0:
             how = np.random.randint(3)
@@ -362,6 +465,10 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
                         continue
                 longest = _CHAIN if how == 1 else _TURNING
                 at = target
+                # Walk along the chain: the region on `at` moves to the next tile `onward`. If that
+                # tile is also used, its region moves on in turn. The chain ends at a free tile, or
+                # at the tile that region r left (a closed loop), and fails if it gets too long, runs
+                # off the lattice, leaves a region's reach or returns to a tile it already uses.
                 while True:
                     onward = terms.ahead[at, way] if how == 1 else terms.nbr[at, np.random.randint(degree)]
                     if size >= longest or onward < 0 or not reach[s, onward]:
@@ -383,7 +490,8 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
         if not valid:
             continue
 
-        # tiles whose surroundings change, and other regions next to them
+        # Tiles whose surroundings change (`near`), and the other regions next to them (`others`);
+        # these are the places where terms other than the movers' own can change.
         for i in range(size):
             moving[movers[i]] = True
         n_near = 0
@@ -413,8 +521,14 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
         )
         delta -= before
 
+        # Accept when delta <= threshold; this is the same as accepting with probability
+        # exp(-delta / temperature) (see the module docstring).
         threshold = -temperature * np.log(1.0 - np.random.random())
+        # First test with the best case for the pieces: every extra piece joins up. If the move
+        # fails even then, it is rejected without counting any pieces.
         accept = delta - terms.split * extra <= threshold  # pieces can at best join up
+        # The piece count is only needed for moves that pass the first test. `whole` is True when
+        # a cheap test shows that the number of pieces cannot change, so nothing needs counting.
         n_lands = 0
         change = 0
         if accept:
@@ -447,6 +561,7 @@ def anneal(terms, start, reach, n_moves, high, low, seed):
             delta += terms.split * change
             accept = delta <= threshold
         if accept:
+            # Keep the move: store the new border weights and piece counts, remember the best state.
             _keep(terms, movers, size, moving, held, back, fresh)
             extra += change
             for k in range(n_lands):

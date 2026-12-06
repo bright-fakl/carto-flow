@@ -1,4 +1,34 @@
-"""Assignment: capacitated optimal transport of tiles to groups, and contiguity repair."""
+"""Assignment: capacitated optimal transport of tiles to groups, and contiguity repair.
+
+This step gives the usable tiles (from ``_allocation.py``) to *groups*: the
+regions themselves when exact tile counts are set, or the ``group_by`` groups.
+Each group must receive a given number of tiles, its *capacity*, and its tiles
+should form one connected piece close to where the group lies on the map.
+
+It works in three stages.
+
+1. **Optimal transport** (:func:`solve_transport`, :func:`transport_labels`).
+   Every tile has a cost for every group, namely how far the tile lies from the
+   group's geometry (:func:`group_cost`). Finding the cheapest way to hand the
+   tiles to the groups, with each group taking exactly its capacity, is a
+   *transport problem*. Here every tile goes whole to one group, which makes it
+   an *assignment problem* that the Hungarian algorithm
+   (``scipy.optimize.linear_sum_assignment``) solves exactly. Tiles that no
+   group needs go to a *reserve*; leaving a tile unused has a cost too, which is
+   lowest at the edge of the usable area, so unused tiles end up at the
+   boundary and not as holes in the middle.
+2. **Swap search** (:func:`swap_search`). The transport result is the cheapest
+   under distance only, so a group can end up in two pieces. Exchanging single
+   tiles between neighboring groups reconnects many of them.
+3. **Chain search** (:func:`chain_search`). Some stray tiles cannot be fixed by a
+   single swap. A chain shifts one tile each along a sequence of up to three
+   groups, ending with the stray tile.
+
+In this module a *label* array has one entry per lattice tile: the number of
+the group that holds the tile, ``RESERVE`` (usable but unused) or ``UNUSABLE``
+(not allowed by the allocation). *nbrs* is the list of neighbor tiles of every
+tile.
+"""
 
 from __future__ import annotations
 
@@ -33,7 +63,12 @@ def neighbor_lists(adjacency: csr_array) -> list[list[int]]:
 
 
 def components_of(tiles: Sequence[int], nbrs: list[list[int]]) -> list[list[int]]:
-    """Connected components of a set of tiles, in order of first tile."""
+    """Connected components of a set of tiles, in order of first tile.
+
+    Two tiles of the set are connected when they are neighbors, directly or
+    through other tiles of the set. This is a depth-first search that starts a
+    new component at every tile not reached yet.
+    """
     members = set(tiles)
     seen: set[int] = set()
     out: list[list[int]] = []
@@ -64,6 +99,12 @@ def group_cost(
     The squared distance (in tile steps) from the tile center to the geometry
     of the group, plus *centroid_weight* times the squared distance to its
     centroid.
+
+    The distance to the geometry is zero for a tile center inside it, so
+    alone it would not tell the tiles inside a large group apart; the small
+    centroid term does, and pulls the tiles of the group toward its middle.
+    Squaring the distances makes one tile far away cost more than two tiles
+    a bit away, which keeps groups compact.
 
     Parameters
     ----------
@@ -124,14 +165,17 @@ def solve_transport(
     """
     n_groups, k = cost.shape
     n_reserve = k - int(capacity.sum())
+    # Build a square k x k cost matrix. A group with capacity c is written as c identical
+    # columns ("slots"), so a one-to-one assignment gives it exactly c tiles. The remaining
+    # columns are reserve slots, whose cost is the reserve cost of the tile. Rows are tiles.
     blocks = [np.repeat(cost, capacity, axis=0)]
     if n_reserve > 0:
         blocks.append(np.tile(reserve_cost, (n_reserve, 1)))
     square = np.vstack(blocks).T
-    rows, cols = linear_sum_assignment(square)
+    rows, cols = linear_sum_assignment(square)  # the cheapest one-to-one assignment of tiles to slots
     owner = np.concatenate([np.repeat(np.arange(n_groups), capacity), np.full(n_reserve, RESERVE)])
     label = np.empty(k, dtype=np.intp)
-    label[rows] = owner[cols]
+    label[rows] = owner[cols]  # translate slots back to groups
     return label
 
 
@@ -180,11 +224,14 @@ def transport_labels(
         Cost of leaving each lattice tile unused (zero for unusable tiles).
     """
     m = len(centers)
-    base = beta * hull_cost(centers[allowed], step)
-    local_cost = cost[:, allowed]
+    base = beta * hull_cost(centers[allowed], step)  # unused tiles are cheapest at the outer edge
+    local_cost = cost[:, allowed]  # only the usable tiles take part
     reserve = base
     label = np.full(m, UNUSABLE, dtype=np.intp)
     label[allowed] = solve_transport(local_cost, capacity, reserve)
+    # The hull cost alone can still leave an unused tile in the middle. Each extra round
+    # makes a tile more expensive to leave unused the more used neighbors it has, according
+    # to the previous result, so that gaps move toward the edge.
     for _ in range(neighbor_iterations):
         used = (label >= 0).astype(float)
         count = np.array([sum(used[u] for u in nbrs[t]) for t in allowed])
@@ -196,6 +243,7 @@ def transport_labels(
 
 
 def _extra_components(tiles: Iterable[int], nbrs: list[list[int]]) -> int:
+    """Number of connected pieces of *tiles* beyond the first; 0 for one piece or none."""
     return max(len(components_of(list(tiles), nbrs)) - 1, 0)
 
 
@@ -237,10 +285,13 @@ def swap_search(
     members: dict[int, set[int]] = {g: set(np.flatnonzero(label == g).tolist()) for g in range(RESERVE, n_groups)}
 
     def price(g: int, t: int) -> float:
+        """Cost of tile *t* held by group *g* (the reserve for a negative *g*)."""
         return float(reserve_cost[t] if g < 0 else cost[g, t])
 
     for _ in range(max_passes):
         improved = False
+        # Pairs of groups that have a tile next to a tile of the other, found by looking at
+        # the neighbors of every tile; only such pairs can swap an edge tile.
         pairs: set[tuple[int, int]] = set()
         for g in range(n_groups):
             for t in members[g]:
@@ -249,6 +300,8 @@ def swap_search(
                     if b != g and b != UNUSABLE:
                         pairs.add((g, b) if b < 0 else (min(g, b), max(g, b)))
         for a, b in sorted(pairs):
+            # Candidates: tiles of a that border b, and tiles of b that border a. Exchanging a
+            # tile of one for a tile of the other leaves both group sizes unchanged.
             tiles_a = [t for t in sorted(members[a]) if any(label[u] == b for u in nbrs[t])]
             tiles_b = [u for u in sorted(members[b]) if any(label[v] == a for v in nbrs[u])]
             if not tiles_a or not tiles_b:
@@ -257,17 +310,18 @@ def swap_search(
             extra_b = _extra_components(members[b], nbrs) if b >= 0 else 0
             best = None
             for t in tiles_a:
-                if b >= 0 and price(b, t) >= FORBIDDEN / 2:
+                if b >= 0 and price(b, t) >= FORBIDDEN / 2:  # b may not hold this tile
                     continue
                 for u in tiles_b:
                     if price(a, u) >= FORBIDDEN / 2:
                         continue
-                    d_cost = price(b, t) + price(a, u) - price(a, t) - price(b, u)
+                    d_cost = price(b, t) + price(a, u) - price(a, t) - price(b, u)  # change in cost
                     if extra_a == 0 and extra_b == 0 and d_cost >= -1e-9:
-                        continue
+                        continue  # both groups are whole already, so only a cheaper swap helps
                     after = _extra_components((members[a] - {t}) | {u}, nbrs)
                     if b >= 0:
                         after += _extra_components((members[b] - {u}) | {t}, nbrs)
+                    # Rank first by the change in the number of extra pieces, then by cost.
                     key = (after - extra_a - extra_b, d_cost)
                     if (key[0] < 0 or (key[0] == 0 and key[1] < -1e-9)) and (best is None or key < best[0]):
                         best = (key, t, u)
@@ -298,6 +352,12 @@ def _extend_chain(
 
     ``tiles[i]`` is the tile that ``groups[i]`` takes; the last group takes
     *stray*. A chain ends at the reserve or after *limit* groups.
+
+    Example: the group A has a stray tile S. A chain ``[A, B]`` with tiles
+    ``[t1]`` means A takes tile ``t1`` of B (next to A's main piece) and B takes
+    S. Net effect: S changes group, and every group keeps its size. The search is
+    recursive: it extends the chain by one group at a time, trying each tile
+    next to the last group.
     """
     last = groups[-1]
     if len(groups) - 1 == limit or last == RESERVE:
@@ -353,22 +413,26 @@ def chain_search(
     n_groups = cost.shape[0]
 
     def price(g: int, t: int) -> float:
+        """Cost of tile *t* held by group *g* (the reserve for a negative *g*)."""
         return float(reserve_cost[t] if g < 0 else cost[g, t])
 
     def tiles_of(g: int, lab: NDArray[np.intp] | None = None) -> list[int]:
+        """Tiles of group *g* in *lab* (the current labels by default)."""
         return np.flatnonzero((label if lab is None else lab) == g).tolist()
 
     for _ in range(max_iter):
         progress = False
         for a in range(n_groups):
             pieces = components_of(tiles_of(a), nbrs)
-            if len(pieces) < 2:
+            if len(pieces) < 2:  # the group is in one piece
                 continue
             pieces.sort(key=len, reverse=True)
-            main = set(pieces[0])
+            main = set(pieces[0])  # the largest piece is the main body of the group
             strays = [t for piece in pieces[1:] for t in piece]
+            # Tiles next to the main piece that belong to other groups: where the group could grow.
             firsts = sorted({u for t in main for u in nbrs[t] if label[u] not in (a, UNUSABLE)})
             found = None
+            # Try the shortest chains first; stop at the first length that gives an improvement.
             for limit in range(1, depth + 1):
                 candidates: list[tuple[int, list[int], list[int]]] = []
 
@@ -378,6 +442,7 @@ def chain_search(
                             _extend_chain(s, [a, int(label[t1])], [t1], limit, label, nbrs, price, candidates)
                 best = None
                 for s, groups, tiles in candidates:
+                    # Apply the chain to a copy and count the pieces of every group it touches.
                     new = label.copy()
                     for g, t in zip(groups, tiles, strict=False):
                         new[t] = g
@@ -385,6 +450,7 @@ def chain_search(
                     involved = [g for g in groups if g >= 0]
                     before = [len(components_of(tiles_of(g), nbrs)) for g in involved]
                     after = [len(components_of(tiles_of(g, new), nbrs)) for g in involved]
+                    # Keep it only if the total number of pieces falls and no group gains a piece.
                     if sum(after) >= sum(before) or any(x > y for x, y in zip(after, before, strict=True)):
                         continue
                     d_cost = sum(price(g, t) - price(int(label[t]), t) for g, t in zip(groups, tiles, strict=False))
@@ -406,10 +472,15 @@ def enclosed_tiles(used: NDArray[np.bool_], nbrs: list[list[int]]) -> NDArray[np
     """Unused tiles from which no path over unused tiles leads to the edge of the lattice.
 
     A tile is on the edge when it has fewer neighbors than the most of any tile.
+
+    These are the holes of the map: unused tiles that the used tiles enclose.
+    The search starts from the unused tiles on the edge of the lattice and
+    floods inward over unused tiles; whatever unused tile is never reached is
+    enclosed.
     """
     full = max(len(x) for x in nbrs)
-    open_ = [t for t in range(len(nbrs)) if not used[t] and len(nbrs[t]) < full]
-    seen = np.array(used, dtype=bool)
+    open_ = [t for t in range(len(nbrs)) if not used[t] and len(nbrs[t]) < full]  # where the flood starts
+    seen = np.array(used, dtype=bool)  # used tiles block the flood
     seen[open_] = True
     while open_:
         for u in nbrs[open_.pop()]:

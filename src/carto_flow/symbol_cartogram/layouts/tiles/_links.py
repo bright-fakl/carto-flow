@@ -1,4 +1,13 @@
-"""Neighbor pairs supplied by the user, and the arrangement of group members by them."""
+"""Neighbor pairs supplied by the user, and the arrangement of group members by them.
+
+By default the layout finds the neighbors of each region from the shared borders
+of the input geometries. A user can instead pass an *adjacency matrix* that says
+which regions should touch (for example regions linked by trade, or by a road
+network). This module turns that matrix into the strengths that the energy of
+``_single.py`` uses (:func:`link_strengths`), and, for ``group_by`` layouts,
+lets the members of each group trade tiles so that linked regions touch
+(:func:`arrange_members`).
+"""
 
 from __future__ import annotations
 
@@ -16,6 +25,10 @@ def link_strengths(adjacency: NDArray, n: int) -> NDArray[np.float64]:
     those with a value above 0. The strength of a pair rises in proportion to
     its value and is 1 from the value at which a shared border of that share of
     an outline has the full weight. The diagonal is ignored.
+
+    For example, a value of 0.25 or more gives strength 1 (the pair weighs as a
+    long shared border), 0.125 gives 0.5 and 0.02 gives 0.08. The matrix is
+    made symmetric first, so a pair needs a value in one direction only.
 
     Raises
     ------
@@ -83,9 +96,12 @@ def arrange_members(
     start = np.asarray(tile_of, dtype=np.int64)
     group_of_tile = np.full(m, -1, dtype=np.int64)
     group_of_tile[start] = group
+    # Cost of a region on a tile: squared distance in tile steps from its starting tile. This
+    # keeps the members near where the matching put them unless a pair gains from a move.
     offset = centers[start][:, None, :] - centers[None, :, :]
-    # The tiles of a group stay the same set, so the terms on unused tiles, coasts,
-    # other contacts and land masses are constant and left at zero.
+    # The annealing code is reused from the one-tile-per-region case. The tiles of a group stay the
+    # same set, so the terms on unused tiles, coasts, other contacts and land masses are constant
+    # and left at zero; only the neighbor pairs and the displacement cost remain.
     terms = Terms(
         **_lattice_terms(centers, nbrs),
         **_pair_terms(n, pairs, [float(links[a, b]) for a, b in pairs]),
@@ -100,5 +116,6 @@ def arrange_members(
         first=np.array([0, n], dtype=np.int64),
         split=0.0,
     )
+    # A region may only move to tiles that belong to its own group, so each group keeps its tiles.
     reach = group_of_tile[None, :] == np.asarray(group)[:, None]
     return _best_of_runs(terms, start, reach).astype(np.intp)

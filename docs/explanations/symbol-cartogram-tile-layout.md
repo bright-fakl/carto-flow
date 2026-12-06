@@ -23,11 +23,20 @@ result = create_symbol_cartogram(districts, group_by="state", layout="tiles")
 
 ## Lattice
 
-A tile has the mean area of a needed tile: total input area divided by the number of tiles. The
-lattice covers the bounds of the input, enlarged where needed to hold at least twice the needed
+A tile has the area of the largest symbol. The symbol sizes are those of the tiles, so they include
+the `size` column, `size_normalization` and, with `tile_count`, `tile_size_expansion`. With the
+default `size_normalization="max"` the largest symbol has the mean area of a needed tile, the total
+input area divided by the number of tiles, and tiles of equal size give that area whatever the
+normalization. With `"total"` the symbol areas sum to the total input area, so tiles are larger
+than the mean when the sizes differ, and the layout covers more than the land. Each symbol is drawn
+in its tile at its size relative to the largest symbol. With `tile_count`,
+`tile_size_expansion="shared"` makes each symbol of a region with k tiles `1 / sqrt(k)` times as
+large as the symbol of a region with one tile; `"copied"` gives all tiles of a region the size of
+the region. These options act in the same way with one tile per region, `tile_count` and
+`group_by`. The lattice covers the bounds of the input, enlarged where needed to hold at least twice the needed
 tiles. `rotation` and `offset` turn and shift it as for the grid and mosaic layouts.
 
-`tile_size` sets the size of the tiles instead, in the units that `TileMetrics.tile_size` reports,
+`tile_size` sets the size of the tiles instead of `size_normalization`, in the units that `TileMetrics.tile_size` reports,
 for example to draw several maps with tiles of one size. The number of tiles of each region does
 not change. Smaller tiles than the default leave unused tiles under the land; larger ones make the
 layout cover more than the land. A size that gives a lattice of more than 200,000 tiles raises

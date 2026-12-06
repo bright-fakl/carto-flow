@@ -98,6 +98,12 @@ The breaking changes below make the next release 3.0.0.
   `TileLayoutResult`. New `carto_flow.geo_utils.find_bordering_pairs` finds neighbors by shared border length. See
   [Tile Layout Algorithm](explanations/symbol-cartogram-tile-layout.md).
 
+- **`TileLayout` uses the symbol sizes of the tiles for one tile per region, `tile_count` and `group_by`.** The tile has the
+  area of the largest symbol, so `size_normalization` sets the tile size (the default of this layout is `"max"`, as for the
+  grid layout: the mean area of a needed tile; `"total"` gives larger tiles when the sizes differ), and
+  `tile_size_expansion="shared"` with `tile_count` makes the symbols of a region with k tiles `1 / sqrt(k)` times as large.
+  Both had no effect before. A given `tile_size` replaces `size_normalization`. Layouts with default options are unchanged.
+
 - **`rotation` and `offset` options of `GridBasedLayout` and `MosaicLayout`.** `rotation` is in degrees, counter-clockwise, about
   the center of the covered region (the mosaic layout had no rotation). `offset=(u, v)` shifts the lattice by `u` and `v` times
   its two translation vectors; it is periodic, and the default `(0, 0)` is the lattice anchored at the region center. The

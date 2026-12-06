@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import warnings
 from dataclasses import dataclass
-from typing import Literal
+from typing import ClassVar, Literal
 
 import numpy as np
 import shapely
@@ -90,8 +90,10 @@ class TileLayoutOptions:
     tile_size : float or None
         Size of the lattice tiles, as ``TileMetrics.tile_size`` reports it and
         :meth:`~carto_flow.symbol_cartogram.Tiling.generate` takes it. None
-        gives a tile the mean area of a tile needed: the area of the
-        geometries divided by the number of tiles. A smaller size leaves unused
+        gives a tile the area of the largest symbol (see the notes of
+        :class:`TileLayout`): with ``size_normalization="max"`` the mean area
+        of a needed tile, the area of the geometries divided by the number of
+        tiles. A given size replaces ``size_normalization``. A smaller size leaves unused
         tiles under the land; a larger one makes the layout cover more than the
         land. Default None.
     compactness : float
@@ -263,13 +265,25 @@ class TileLayout(Layout):
     lattice tiles, and with ``tile_count`` or ``group_by`` with the square of
     the number of usable tiles; the layout warns when those dense matrices are
     estimated to exceed 2 GB. The result does not depend on the order of the
-    input rows. The lattice window follows the geometries, and so does the
-    tile size unless ``tile_size`` is given: a tile has the mean area of a tile
-    needed. ``size_normalization`` does not change
-    the assignment.
+    input rows. The lattice window follows the geometries.
+
+    The tile size follows the symbol sizes of the tiles, unless ``tile_size``
+    is given: a tile has the area of the largest symbol, and every symbol is
+    drawn in its tile at its size relative to the largest. With
+    ``size_normalization="max"``, the default of this layout, the largest
+    symbol has the mean area of a needed tile, the area of the geometries
+    divided by the number of tiles. With ``"total"`` the symbol areas sum to
+    the area of the geometries; when the sizes differ, the largest symbol and
+    so the tile is larger than that mean, and the layout covers more than the
+    land. With ``tile_count``, ``tile_size_expansion="shared"`` makes each
+    symbol of a region with k tiles ``1 / sqrt(k)`` times as large as the
+    symbol of a region with one tile. The assignment does not depend on
+    ``size_normalization`` except through the tile size, and a given
+    ``tile_size`` replaces that.
     """
 
     supports_group_by = True
+    default_size_normalization: ClassVar[Literal["max", "total"]] = "max"
 
     def __init__(self, options: TileLayoutOptions | None = None, /, **kwargs) -> None:
         if options is None:
@@ -346,9 +360,12 @@ class TileLayout(Layout):
             shapely.union_all([geometries[i] for i in np.flatnonzero(unit_of_geom == u)]) for u in range(n_units)
         ]
 
-        # Lattice: tiles with the area of one needed tile, over the window of the geometries.
+        # Lattice: tiles with the area of the largest symbol, over the window of the geometries. The sizes in
+        # data.sizes are per tile and already include size_normalization and tile_size_expansion. With the default
+        # "max" and equal sizes the largest symbol has the mean area of a needed tile (total area over n).
         tiling_obj = _orient_tiling(resolve_tiling(opts.tiling), opts.rotation, opts.offset)
-        tile_area = math.fsum(g.area for g in unit_geom) / n
+        largest = float(np.max(data.sizes))
+        tile_area = math.pi * largest**2 if largest > 0 else math.fsum(g.area for g in unit_geom) / n
         probe = tiling_obj.generate(bounds=(-1.0, -1.0, 1.0, 1.0), tile_size=1.0)
         unit_area = probe.canonical_tile.area / probe.tile_size**2
         if opts.tile_size is None:
@@ -511,7 +528,9 @@ class TileLayout(Layout):
             assignment[tile_of] = order
 
         output_tiles = sorted(np.flatnonzero(assignment >= 0).tolist())
-        sizes_G = data.sizes_G if data.sizes_G is not None else data.sizes
+        # Symbol size of each geometry: all tiles of a geometry share one size.
+        symbol_sizes = np.zeros(n_geoms)
+        symbol_sizes[data.source_indices if data.source_indices is not None else slice(None)] = data.sizes
         tiles_gdf, regions_gdf = _build_geodataframes(
             assignment,
             output_tiles,
@@ -521,7 +540,9 @@ class TileLayout(Layout):
             source_gdf,
             data.group_ids_G,
         )
-        transforms, src_idx = _build_transforms(assignment, output_tiles, tiling_result, sizes_G, spacing=opts.spacing)
+        transforms, src_idx = _build_transforms(
+            assignment, output_tiles, tiling_result, symbol_sizes, spacing=opts.spacing
+        )
         crs = source_gdf.crs.to_wkt() if source_gdf.crs is not None else None
         per_region = np.bincount(assignment[assignment >= 0], minlength=n_geoms)
         regions_correct = int(np.sum(per_region == counts))

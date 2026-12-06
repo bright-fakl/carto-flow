@@ -1,4 +1,20 @@
-"""Polygons of a mesh, with the islands placed back."""
+"""Polygons of a mesh, with the islands placed back.
+
+Problem: the mesh holds the main parts of the regions. Small detached parts (islands) are not in it: they would need
+their own fine rings and tension would shrink them. They are added back after the minimization, with their shape
+unchanged, near where the mesh moved the land they belong to.
+
+Steps of :func:`assemble`:
+
+1. Build one polygon per ring group from the final vertex positions (the exterior ring and its holes).
+2. Place each island (``_place_islands``): shift it by the displacement of the mesh vertex whose original position is
+   nearest to the island, then, if it is too close to other land, move it to the nearest position that keeps a gap.
+3. Join the polygons of a region into one geometry; repair it if it is invalid.
+
+The gap: ``gap_rel * sqrt(mean region area)`` (default 0.02, so 2 km for a mean area of 10,000 km2). An island keeps
+this gap from other regions and from other islands, or the smaller gap it had in the input. To its own region it keeps
+only a twentieth of the gap, so that it may stay near its own mainland without touching it.
+"""
 
 from __future__ import annotations
 
@@ -13,15 +29,19 @@ from .mesh import Mesh, polygon_parts, signed_area
 
 
 def assemble(mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[Any], gap_rel: float = 0.02) -> list:
-    """One geometry per region.
+    """One geometry per region, built from the mesh at positions ``X`` with the islands placed back.
+
+    ``anchor`` holds the original positions of the mesh vertices and ``original`` the input geometries.
 
     Islands keep their shape. Each moves with the mesh vertex whose original position is nearest, and from there to
     the nearest position at which it keeps a water gap of ``gap_rel * sqrt(mean region area)`` from other regions and
     their islands, or the gap it had in the input if that was smaller. A twentieth of the full gap is kept in any
     case, also toward the land of its own region: an island that touches land can pinch off specks of water. An island
     with no such position within reach stays where the vertex took it.
+
+    A region whose polygons do not form a valid geometry is repaired with ``shapely.make_valid``.
     """
-    loops: dict = {}
+    loops: dict = {}  # (region, part) -> its rings (exterior and holes)
     for region, part, ids in mesh.rings:
         loops.setdefault((region, part), []).append(X[ids])
     regions: list = [[] for _ in range(mesh.n_regions)]
@@ -42,7 +62,11 @@ def assemble(mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[A
 
 
 def _search_offsets(step: float, rings: int = 60, directions: int = 16) -> np.ndarray:
-    """Offsets of increasing length: the origin, then circles of radius step, 2 step, ... ."""
+    """Offsets of increasing length: the origin, then circles of radius step, 2 step, ... with 16 directions each.
+
+    Trying them in this order finds the free position nearest to the start, to within the resolution of the circles.
+    The farthest offset is ``rings`` steps away.
+    """
     angles = 2 * np.pi * np.arange(directions) / directions
     circle = np.column_stack([np.cos(angles), np.sin(angles)])
     return np.concatenate([np.zeros((1, 2)), *(circle * (step * k) for k in range(1, rings + 1))])
@@ -51,12 +75,13 @@ def _search_offsets(step: float, rings: int = 60, directions: int = 16) -> np.nd
 def _place_islands(
     mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[Any], gap_rel: float, regions: list
 ) -> None:
+    # ``others[r]``: all land of the input except region r, to measure the gap an island had in the input
     originals = np.asarray(list(original), dtype=object)
     everything = shapely.union_all(originals)
     others = {r: everything.difference(originals[r].buffer(0)) for r in {r for r, _ in mesh.islands}}
     gap = gap_rel * np.sqrt(sum(p.area for g in regions for p in g) / mesh.n_regions)
     floor = 0.05 * gap
-    offsets = _search_offsets(0.5 * gap)
+    offsets = _search_offsets(0.5 * gap)  # candidate shifts: steps of half a gap, up to 30 gaps away
     reach = float(np.abs(offsets).max())
     land = np.asarray([p for g in regions for p in g], dtype=object)
     land_region = np.asarray([r for r, g in enumerate(regions) for _ in g])
@@ -65,11 +90,13 @@ def _place_islands(
     placed: list = []
     bounds: list = []
     placed_region: list = []
-    for region, polygon in sorted(mesh.islands, key=lambda t: -t[1].area):
+    for region, polygon in sorted(mesh.islands, key=lambda t: -t[1].area):  # larger islands first
+        # start: the island moved like the vertex whose original position is nearest to it
         c = np.asarray(polygon.representative_point().coords)[0]
         v = int(np.argmin(np.sum((anchor - c) ** 2, axis=1)))
         start = shapely.affinity.translate(polygon, *(X[v] - anchor[v]))
         distance = shapely.distance(polygon, others[region])
+        # distance to keep from other regions: the full gap, or less if the island was closer to them in the input
         wanted = max(floor, min(gap, float(distance)) if np.isfinite(distance) else gap)
 
         # everything the island could meet within the search distance, with the gap it has to keep from it
@@ -85,7 +112,7 @@ def _place_islands(
             ]
             obstacles += [placed[i] for i in near]
             required += [floor if placed_region[i] == region else wanted for i in near]
-        q = start
+        q = start  # the position used if no free position is found
         if obstacles:
             o = np.asarray(obstacles, dtype=object)
             need = np.asarray(required)

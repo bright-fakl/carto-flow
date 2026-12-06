@@ -1,7 +1,37 @@
 """Shared-border mesh of a polygon coverage.
 
-Every vertex of the mesh is shared by all regions that meet there, so moving vertices cannot open gaps or create
-overlaps along borders. A border (*arc*) runs from junction to junction.
+Problem: a coverage is a list of polygons. Two neighbors each store their own copy of the coordinates of their common
+border. If the solver moved the two copies separately, a gap or an overlap would open between the regions.
+
+Idea: store every coordinate once. The mesh has one list of vertex positions ``X``. Each ring (the outline of a
+polygon, or of a hole in it) is a list of vertex numbers into ``X``. Two neighbors that share a border use the same
+vertex numbers for it, so moving a vertex moves the border for both.
+
+Terms:
+
+- *Ring*: a closed loop of vertex numbers, ``(region, part, vertex ids)``. Exterior rings run counterclockwise,
+  holes clockwise.
+- *Part*: one polygon of a region. A region with islands has several parts. Part numbers run over all regions.
+- *Junction*: a vertex where the number of distinct neighbors along the boundary is not two: where three or more
+  rings meet, or where a border meets the coast.
+- *Arc*: a border from junction to junction, a list of vertex numbers. Every arc is either a shared border
+  (two parts on its two sides) or a coast (a part on one side, water on the other). A ring that has no junction is a
+  closed loop and is one arc whose first vertex is repeated at the end.
+- *Phase*: what lies around a vertex: the parts that use it, and ``WATER`` (-1) if it is on the coast.
+- *Island*: a small detached part that is not meshed (see :func:`build_mesh`).
+
+Steps of :func:`build_mesh`:
+
+1. Snap coordinates that are closer than ``snap_rel`` of the map extent, so that the copies of a shared border become
+   the same vertices.
+2. Insert a vertex where a vertex of one region lies on a segment of another (T-junctions), so that both regions
+   have it.
+3. Separate islands.
+4. Find the arcs and resample each at an even spacing, finer where the chords of an arc would cross another arc.
+
+Example: two squares of area 100 side by side (a 20 x 10 map) give three arcs (the shared border and two coast
+loops around the two squares: a coast arc runs from one end of the shared border around a square to its other end).
+The spacing is 0.05 * sqrt(100) = 0.5, so the shared border of length 10 has 21 vertices.
 """
 
 from __future__ import annotations
@@ -20,7 +50,26 @@ WATER = -1
 
 @dataclass
 class Mesh:
-    """Mesh of a polygon coverage."""
+    """Mesh of a polygon coverage.
+
+    Attributes
+    ----------
+    X : ndarray, shape (n, 2)
+        Vertex positions.
+    rings : list
+        ``(region, part, vertex ids)`` for every ring.
+    part_region : ndarray
+        Region of each part.
+    arcs : list
+        Vertex ids of each arc, from junction to junction.
+    outline : ndarray of bool
+        Vertices on a ring edge that no other ring uses: they lie on the coast (including the edge of an enclosed
+        gap).
+    spacing : float
+        Target distance between neighboring vertices on an arc.
+    islands : list
+        ``(region, polygon)`` of the detached parts that are kept out of the mesh.
+    """
 
     X: np.ndarray  # (n, 2) vertex positions
     rings: list  # (region, part, vertex ids); exterior rings counterclockwise, holes clockwise
@@ -34,15 +83,19 @@ class Mesh:
 
 
 def signed_area(P: np.ndarray) -> float:
+    """Area of the polygon with the vertices P (shoelace formula): positive if they run counterclockwise, so an
+    exterior ring is positive and a hole negative."""
     x, y = P[:, 0], P[:, 1]
     return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
 
 
 def polygon_parts(geometry: Any) -> list:
+    """The non-empty polygons of a geometry (the single polygon, or the members of a multipolygon)."""
     return [p for p in shapely.get_parts(geometry) if p.geom_type == "Polygon" and not p.is_empty]
 
 
 def _edge_counts(rings: list) -> dict:
+    """For every edge ``(a, b)`` with ``a < b``, how many rings use it: 2 for a shared border, 1 for a coast."""
     use: dict = defaultdict(int)
     for _, _, ids in rings:
         for a, b in zip(ids, np.roll(ids, -1), strict=False):
@@ -51,6 +104,8 @@ def _edge_counts(rings: list) -> dict:
 
 
 def _neighbors(rings: list) -> dict:
+    """For every vertex, the set of vertices connected to it by a ring edge. A vertex with other than two
+    connected vertices is a junction."""
     adj: dict = defaultdict(set)
     for _, _, ids in rings:
         for a, b in zip(ids, np.roll(ids, -1), strict=False):
@@ -63,11 +118,12 @@ def _find_arcs(rings: list) -> tuple[list, set, set]:
     """Arcs of the rings. Returns (arcs, junctions, start vertices of closed loops)."""
     adj = _neighbors(rings)
     junctions = {v for v, s in adj.items() if len(s) != 2}
-    seen: set = set()
+    seen: set = set()  # edges already assigned to an arc
     arcs: list = []
     loop_starts: set = set()
 
     def walk(a, b, stop):
+        """Follow the chain of vertices with two connections from a through b until a vertex in stop."""
         path = [a, b]
         seen.add((min(a, b), max(a, b)))
         while path[-1] not in stop:
@@ -77,10 +133,12 @@ def _find_arcs(rings: list) -> tuple[list, set, set]:
             path.append(w)
         return path
 
+    # open arcs: start at every junction and follow each unused edge to the next junction
     for j in sorted(junctions):
         for b in sorted(adj[j]):
             if (min(j, b), max(j, b)) not in seen:
                 arcs.append(np.array(walk(j, b, junctions | {j})))
+    # closed loops: rings without a junction. Both rings of a loop start at the same vertex.
     for _, _, ids in rings:
         for a, b in zip(ids, np.roll(ids, -1), strict=False):
             if (min(a, b), max(a, b)) not in seen:
@@ -92,6 +150,7 @@ def _find_arcs(rings: list) -> tuple[list, set, set]:
 
 
 def _outline(n: int, rings: list) -> np.ndarray:
+    """Mask of the vertices on an edge that only one ring uses (the coast)."""
     outline = np.zeros(n, bool)
     for (a, b), c in _edge_counts(rings).items():
         if c == 1:
@@ -102,6 +161,7 @@ def _outline(n: int, rings: list) -> np.ndarray:
 def _assemble(
     X: np.ndarray, rings: list, n_regions: int, n_parts: int, arcs: list, spacing: float, islands: list
 ) -> Mesh:
+    """Collect the pieces into a :class:`Mesh` and derive ``part_region`` and ``outline``."""
     part_region = np.zeros(n_parts, int)
     for r, p, _ in rings:
         part_region[p] = r
@@ -112,6 +172,9 @@ def mesh_from_rings(
     X: np.ndarray, rings: list, n_regions: int, spacing: float, islands: list
 ) -> tuple[Mesh, np.ndarray]:
     """Mesh of rings that refer to the vertices X, without resampling. Unused vertices are dropped.
+
+    The engine calls it after a topology change, when the rings have been edited but the vertices are still the ones of
+    the last solution.
 
     Returns the mesh and, for each of its vertices, the index of the vertex in X.
     """
@@ -127,6 +190,8 @@ def mesh_from_rings(
 
 def _clean_ring(ids: np.ndarray) -> np.ndarray:
     """Drop repeated vertices and back-and-forth spikes (a, b, a) left by snapping."""
+    # Snapping can merge two vertices of one ring. Delete a vertex equal to its successor, and the middle vertex of
+    # (a, b, a), until none is left; stop at three vertices.
     seq = list(ids)
     changed = True
     while changed and len(seq) > 3:
@@ -146,13 +211,19 @@ def _clean_ring(ids: np.ndarray) -> np.ndarray:
 
 
 def _split_t_junctions(rings: list, pos: np.ndarray, tol: float) -> list:
-    """Insert a vertex into every segment on which a vertex of another region lies."""
+    """Insert a vertex into every segment on which a vertex of another region lies.
+
+    Input coverages often have a vertex of region B in the middle of a segment of region A (a T-junction), so that A
+    stores one long segment where B stores two. Giving A the same vertex makes the shared border identical in both
+    rings. ``tol`` is the distance within which a vertex counts as lying on the segment.
+    """
     ra = np.concatenate([ids for _, _, ids in rings])
     rb = np.concatenate([np.roll(ids, -1) for _, _, ids in rings])
     where = np.concatenate([
         np.column_stack([np.full(len(ids), i), np.arange(len(ids))]) for i, (*_, ids) in enumerate(rings)
     ])
     segs = shapely.linestrings(np.stack([pos[ra], pos[rb]], axis=1))
+    # pairs (vertex, ring segment) closer than tol
     pi, si = shapely.STRtree(segs).query(shapely.points(pos), predicate="dwithin", distance=tol)
     regions_of: dict = defaultdict(set)
     for r, _, ids in rings:
@@ -162,9 +233,9 @@ def _split_t_junctions(rings: list, pos: np.ndarray, tol: float) -> list:
     for p, s in zip(pi, si, strict=False):
         a, b = ra[s], rb[s]
         if p in (a, b) or not regions_of[p] - {rings[where[s, 0]][0]}:
-            continue
+            continue  # the vertex is an end of the segment, or belongs to the region of the segment only
         d = pos[b] - pos[a]
-        t = np.dot(pos[p] - pos[a], d) / np.dot(d, d)
+        t = np.dot(pos[p] - pos[a], d) / np.dot(d, d)  # position of p along the segment, 0 at a and 1 at b
         if 0 < t < 1:
             inserts[tuple(where[s])].append((t, p))
     if not inserts:
@@ -184,7 +255,11 @@ def _split_t_junctions(rings: list, pos: np.ndarray, tol: float) -> list:
 
 
 def _divide(P: np.ndarray, spacing: float) -> np.ndarray:
-    """The polyline P with every segment longer than spacing divided into equal pieces."""
+    """The polyline P with every segment longer than spacing divided into equal pieces.
+
+    A segment of length 1.3 with spacing 0.5 becomes ceil(1.3 / 0.5) = 3 pieces of length 0.433. The original vertices
+    are kept.
+    """
     pieces = np.maximum(np.ceil(np.linalg.norm(np.diff(P, axis=0), axis=1) / spacing), 1).astype(int)
     out = [P[:1]]
     for a, b, k in zip(P[:-1], P[1:], pieces, strict=False):
@@ -215,9 +290,10 @@ def build_mesh(
         A part that shares no border and is smaller than this fraction of its region's area is an island: it is
         not meshed. The largest part of a region is always meshed.
     """
-    geometries = [shapely.orient_polygons(g) for g in geometries]
+    geometries = [shapely.orient_polygons(g) for g in geometries]  # exterior counterclockwise, holes clockwise
     xmin, ymin, xmax, ymax = shapely.total_bounds(geometries)
     snap = snap_rel * max(xmax - xmin, ymax - ymin)
+    # 1. Collect the rings. The last coordinate of a ring repeats the first and is dropped.
     raw = []  # (region, part, coordinates)
     polygons: list = []  # (region, polygon) per part
     for r, g in enumerate(geometries):
@@ -226,6 +302,7 @@ def build_mesh(
             polygons.append((r, poly))
             raw.append((r, part, np.asarray(poly.exterior.coords)[:-1]))
             raw.extend((r, part, np.asarray(h.coords)[:-1]) for h in poly.interiors)
+    # 2. Snap: coordinates that fall in the same cell of size ``snap`` become one vertex, at the mean position.
     coords = np.concatenate([c for *_, c in raw])
     keys = np.round(coords / snap).astype(np.int64)
     unique, inverse = np.unique(keys, axis=0, return_inverse=True)
@@ -241,7 +318,8 @@ def build_mesh(
             rings.append((r, p, ids))
     rings = _split_t_junctions(rings, pos, 2 * snap)
 
-    # small detached parts are islands
+    # 3. Islands: a part is an island if none of its edges is shared with another ring, it is not the largest part of
+    # its region and its area is below island_rel of the region's area.
     use = _edge_counts(rings)
     shares: dict = defaultdict(bool)
     for _, p, ids in rings:
@@ -260,14 +338,16 @@ def build_mesh(
     pmap = {p: i for i, p in enumerate(keep)}
     rings = [(r, pmap[p], ids) for r, p, ids in rings if p in pmap]
 
+    # 4. Arcs. ``nodes`` are the vertices that stay fixed in the resampling: junctions and the starts of closed loops.
     arcs, junctions, loop_starts = _find_arcs(rings)
     nodes = junctions | loop_starts
-    lookup = {}
+    lookup = {}  # (first, second vertex of an arc, or last and second to last) -> (arc, whether read forward)
     for i, a in enumerate(arcs):
         lookup[(a[0], a[1])] = (i, True)
         lookup[(a[-1], a[-2])] = (i, False)
 
-    # spacing per arc: the global one, finer on the arcs of small rings
+    # Spacing per arc: the global one, finer on the arcs of small rings so that a ring keeps about
+    # min_ring_vertices vertices.
     spacing = spacing_rel * np.sqrt(region_area.sum() / len(geometries))
     arc_spacing = np.full(len(arcs), spacing)
     ring_arcs = []
@@ -287,7 +367,10 @@ def build_mesh(
             arc_spacing[ai] = min(arc_spacing[ai], perimeter / min_ring_vertices)
         ring_arcs.append((r, p, steps))
 
-    # resample; arcs whose chords cross another chord are refined until none do
+    # Resample each arc to its spacing: n equal pieces along the arc (at least 2, and 8 for a closed loop). If the
+    # source has fewer vertices than that, its vertices are kept and its long segments divided. Straight chords
+    # between the new vertices can cut a corner and cross another arc; the arcs involved get half the spacing and all
+    # arcs are resampled again, at most 12 times.
     node_ids = sorted(nodes)
     node_new = {v: k for k, v in enumerate(node_ids)}
     for _ in range(12):
@@ -315,6 +398,7 @@ def build_mesh(
         if crossing.shape[1] == 0:
             break
         arc_spacing[np.unique(np.asarray(segment_arc)[crossing.ravel()])] *= 0.5
+    # Rebuild each ring from the resampled arcs, reading an arc backward where the ring runs against it.
     new_rings = []
     for r, p, steps in ring_arcs:
         loop: list = []
@@ -326,13 +410,13 @@ def build_mesh(
 
 
 def topology(mesh: Mesh) -> tuple[dict, list, dict, np.ndarray]:
-    """Owners and neighborhoods of the mesh.
+    """Which part is on which side of each arc, and which vertices touch the open sea.
 
     Returns (owner part of each directed ring edge, the two sides of each arc, the phases at each vertex, mask of
     the outline vertices on the open sea). Outline loops with positive area bound the open sea; the others bound
     enclosed water.
     """
-    owner = {}
+    owner = {}  # directed ring edge (a, b) -> the part to the left of it (rings are counterclockwise)
     for _, p, ids in mesh.rings:
         for a, b in zip(ids, np.roll(ids, -1), strict=False):
             owner[(a, b)] = p
@@ -341,6 +425,9 @@ def topology(mesh: Mesh) -> tuple[dict, list, dict, np.ndarray]:
     for _, p, ids in mesh.rings:
         for v in ids:
             phases[v].add(p)
+    # Outline edges (those with no partner in the opposite direction), followed into closed loops. A loop with positive
+    # area runs counterclockwise around land, so it is the outer coast: the open sea lies outside it. A loop with
+    # negative area bounds an enclosed gap (a lake or a hole in the coverage).
     follow = {a: b for (a, b) in owner if (b, a) not in owner}  # outline edges, in ring direction
     open_sea = np.zeros(len(mesh.X), bool)
     done: set = set()

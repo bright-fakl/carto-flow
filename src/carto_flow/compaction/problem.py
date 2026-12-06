@@ -1,5 +1,8 @@
 """Energy, area constraints and step safety of one mesh.
 
+Problem: given a mesh (see ``mesh.py``), define what "better" means and what is not allowed, in numbers that the solver
+can use.
+
 The vertex positions minimize
 
     (1 - strength) * anchor + strength * tension + coast_weight * coast
@@ -8,6 +11,26 @@ subject to one area constraint per polygon part. ``anchor`` is the mean squared 
 original positions and ``coast`` the mean squared distance of the coast vertices from the original outline, both in
 units of the local target region area. ``tension`` is the boundary length, with shared borders weighted by
 (2 - stickiness) / 2 in each of their two regions, divided by the total perimeter of disks with the target areas.
+
+Terms:
+
+- *Anchor*: the original position of each vertex. The anchor term keeps the map from drifting.
+- *Tension*: the length of all boundaries. Shortening it makes shapes rounder, as in a soap film. Each ring edge is
+  counted for the ring it belongs to, so a shared edge is counted twice, once for each region, with weight
+  (2 - stickiness) / 2 each, that is 2 - stickiness in all, and a coast edge once with weight 1.
+- *Normalization*: the tension is divided by the sum over regions of 2 * sqrt(pi * target area), the circumference of a
+  disk of that area. A map of regions that are all disks that do not touch would have tension 1. The other terms
+  are divided by the target area at the vertex, so that all terms are dimensionless and the weights do not depend on
+  the units of the map.
+- *Constraint*: the area of each part is held at its target. The solver uses the Jacobian of the areas (how the
+  area of a part changes when one vertex moves) to move only in directions that keep the areas.
+- *Release*: a shared border between two regions that has become very short is removed, and the regions that lie at
+  its two ends become neighbors (see ``surgery.py``). This class decides which borders may be released
+  (``kind``) and how short is short (``release_length``).
+
+Worked example: two squares of 10 x 10 side by side, targets 100 each. The normalization is 2 * 2 * sqrt(pi * 100) =
+70.9. Their shared border has tension weight 0.5 per ring edge at stickiness 1, so it counts once, like a coast;
+at stickiness 0 the weight is 1 per ring edge, so it counts twice. The release length is 0.05 * sqrt(100) = 0.5.
 """
 
 from __future__ import annotations
@@ -22,7 +45,13 @@ from .mesh import WATER, Mesh, topology
 
 
 class Factorization:
-    """Sparse LU factorization with compiled triangular solves. With q, the factors are those of A[q][:, q]."""
+    """Sparse LU factorization with compiled triangular solves. With q, the factors are those of A[q][:, q].
+
+    The solver solves one linear system with the same matrix structure many times; factorizing once (A = L U up to
+    row and column permutations) and then solving by forward and backward substitution is cheaper than a new solve. The
+    permutation ``q`` reuses a fill-reducing column ordering that was computed for an earlier matrix with the same
+    unknowns.
+    """
 
     def __init__(self, A: sp.csc_matrix, q: np.ndarray | None = None):
         # small supernodes are faster on these nearly one-dimensional meshes
@@ -34,6 +63,7 @@ class Factorization:
         self.q = q
 
     def solve(self, b: np.ndarray) -> np.ndarray:
+        """Solve A x = b."""
         if self.q is None:
             return K.lu_solve(*self.args, b)
         x = np.empty_like(b)
@@ -42,7 +72,10 @@ class Factorization:
 
 
 class Problem:
-    """Minimization on a fixed mesh.
+    """Minimization on a fixed mesh: energy, gradient, area constraints and the list of borders that may be released.
+
+    A new problem is built after every topology change, because the mesh changes. Nothing here moves vertices; the
+    functions evaluate positions that the solver proposes.
 
     Parameters
     ----------
@@ -80,6 +113,8 @@ class Problem:
         protected: set | frozenset = frozenset(),
         release_rel: float = 0.05,
     ):
+        # Ring edges, as parallel arrays over all rings: edge k runs from vertex ei[k] to ej[k], eprev[k] is the vertex
+        # before ei[k] in its ring and ep[k] the part that owns the edge.
         self.mesh, self.strength, self.coast_weight = mesh, float(strength), float(coast_weight)
         X0 = mesh.X
         self.n = n = len(X0)
@@ -92,10 +127,14 @@ class Problem:
         und = np.column_stack([np.minimum(self.ei, self.ej), np.maximum(self.ei, self.ej)])
         und, inverse, count = np.unique(und, axis=0, return_inverse=True, return_counts=True)
         self.ua, self.ub = und[:, 0], und[:, 1]
+        # ua, ub: every undirected edge once (smaller vertex number first). count is 2 for an edge in two rings.
         self.shared = count[inverse.ravel()] == 2  # per directed ring edge
+        # tension weight of a ring edge: 1 on the coast, (2 - stickiness) / 2 on a shared edge, of which there are two
         self.tension = np.where(self.shared, (2.0 - stickiness) / 2, 1.0)
 
-        # target areas: islands keep their area, the parts of a region share the rest in proportion to their areas
+        # Target area of each part (Tp). A region's target Tr is shared between its parts: islands keep the area they
+        # have and the meshed parts share the rest in proportion to their current areas. Example: a target of 100 with
+        # an island of 4 and two meshed parts of areas 60 and 40 gives targets 57.6 and 38.4 for the parts.
         areas = self.part_area(X0)
         region_areas = np.bincount(mesh.part_region, areas, minlength=mesh.n_regions)
         island_areas = np.zeros(mesh.n_regions)
@@ -106,6 +145,8 @@ class Problem:
         # (a region whose islands exceed its target keeps a small meshed share)
         meshed = np.maximum(self.Tr - island_areas, np.minimum(0.05 * self.Tr, region_areas))
         self.Tp = meshed[mesh.part_region] * areas / region_areas[mesh.part_region]
+        # Av: the target area of the regions at each vertex, the mean over the rings through it. It is the area unit of
+        # the position and coast terms.
         total, count_v = np.zeros(n), np.zeros(n)
         np.add.at(total, self.ei, self.Tr[mesh.part_region[self.ep]])
         np.add.at(count_v, self.ei, 1)
@@ -116,7 +157,8 @@ class Problem:
         self._candidates: tuple | None = None
         self._order: tuple | None = None
 
-        # borders: releasable or protected
+        # Borders: each arc is either releasable (kind is a tuple) or protected (kind is None). L0 is the arc length
+        # at the start of the round.
         self.owner, self.sides, self.phases, self.open_sea = topology(mesh)
         self.L0 = np.array([np.sum(np.linalg.norm(np.diff(X0[ids], axis=0), axis=1)) for ids in mesh.arcs])
         scale = np.array([np.sqrt(self.Av[ids].mean()) for ids in mesh.arcs])
@@ -125,6 +167,9 @@ class Problem:
             if self.kind[i] is not None and self.arc_key(i) in protected:
                 self.kind[i] = None
         self.releasable = np.array([k is not None for k in self.kind])
+        # A border is short when it is below release_rel * sqrt(smaller adjacent target area). Protected borders may
+        # not shrink below arc_min: half of the smaller of their length and a tenth of the area scale (the energy has
+        # a barrier for this, see ``_kernels.energy``).
         smaller = [min((self.Tr[mesh.part_region[p]] for p in sd if p != WATER), default=1.0) for sd in self.sides]
         self.release_length = release_rel * np.sqrt(smaller)
         self.arc_min = np.where(self.releasable, 0.0, 0.5 * np.minimum(self.L0, 0.1 * scale))
@@ -134,12 +179,19 @@ class Problem:
 
     # ---------------------------------------------------------------- borders
     def arc_key(self, i: int) -> tuple:
-        """The pair of regions (or water) on the two sides of arc i."""
+        """The pair of regions (or water) on the two sides of arc i, in sorted order. Used to remember borders that
+        must not be released, because the arc numbers change after a topology change."""
         return tuple(sorted(self.mesh.part_region[p] if p != WATER else WATER for p in self.sides[i]))
 
     def _arc_kind(self, i: int, allow_split: bool) -> tuple | None:
-        """None if arc i must stay, else (left part, right part, phase at its start, phase at its end). Only borders
-        between two different regions can be released."""
+        """Whether arc i may be released: None if it must stay, else (left part, right part, phase at its start, phase
+        at its end).
+
+        A border stays if any of these holds: it is a coast (water on one side), a closed loop, or a border between two
+        parts of one region; one of its ends is not a plain three-way junction; an end is on the edge of enclosed water
+        (releasing would open an enclosed gap); both ends are on the open sea (a land connection) and ``allow_split``
+        is off; the two phases that would meet are the same, or are two parts of one region.
+        """
         ids = self.mesh.arcs[i]
         left, right = self.sides[i]
         region = self.mesh.part_region
@@ -163,12 +215,16 @@ class Problem:
 
     # ---------------------------------------------------------------- geometry and energy
     def part_area(self, X: np.ndarray) -> np.ndarray:
+        """Area of every part with the vertices at X."""
         return K.part_area(X, self.ei, self.ej, self.ep, self.mesh.n_parts)
 
     def arc_lengths(self, X: np.ndarray) -> np.ndarray:
+        """Length of every arc with the vertices at X."""
         return K.arc_lengths(X, self.arc_a, self.arc_b, self.arc_row, len(self.mesh.arcs))
 
     def arcs_ok(self, X: np.ndarray) -> bool:
+        """Whether X is an admissible state: every part has positive area and no protected border is shorter than
+        ``arc_min``."""
         if np.any(self.part_area(X) <= 0):
             return False
         short = self.arc_lengths(X) < self.arc_min
@@ -176,7 +232,13 @@ class Problem:
 
     def coast_offset(self, X: np.ndarray) -> np.ndarray:
         """Offset of each coast vertex from the nearest point of the original outline, so that vertices can slide
-        along it. The candidate segments are cached until a vertex has moved by half the spacing."""
+        along it.
+
+        The coast pull measures the distance to the original outline, not to the original vertex, so a coast vertex
+        may move along the outline without cost. The nearest segments are found with a spatial index; the list of
+        candidate segments per vertex is cached until a vertex has moved by half the spacing, because the nearest
+        segment can only change by then.
+        """
         tree, A, B = self.outline
         out = np.zeros_like(X)
         ids = self.coast_ids
@@ -197,7 +259,8 @@ class Problem:
         return out
 
     def energy(self, X: np.ndarray) -> tuple[float, np.ndarray]:
-        """Energy and gradient."""
+        """Energy and its gradient at X (see the module docstring). The energy includes a barrier that grows as a
+        protected border gets shorter than twice ``arc_min``. Infinite if X has non-finite entries."""
         if not np.all(np.isfinite(X)):
             return np.inf, np.zeros_like(X)
         return K.energy(
@@ -221,7 +284,12 @@ class Problem:
 
     # ---------------------------------------------------------------- step safety
     def near_pairs(self, X: np.ndarray, radius: float) -> tuple:
-        """(vertex, segment start, segment end) of all vertex-edge pairs closer than radius."""
+        """(vertex, segment start, segment end) of all vertex-edge pairs closer than radius.
+
+        These are the pairs that could cross if the vertices moved: a vertex and an edge of the boundary that it is not
+        part of. Edges are bounded by boxes padded by radius / 2, a spatial index gives candidate pairs, and the exact
+        point-segment distance selects those below radius.
+        """
         a, b = self.ua, self.ub
         lo = np.minimum(X[a], X[b]) - radius / 2
         hi = np.maximum(X[a], X[b]) + radius / 2
@@ -244,7 +312,13 @@ class Problem:
     #     [H  J^T] [dx]   [rhs]
     #     [J   0 ] [mu] = [c  ]
     def prepare(self, X: np.ndarray, clearance: np.ndarray) -> tuple:
-        """Factorize the saddle-point system at X."""
+        """Factorize the saddle-point system at X.
+
+        The matrix couples the vertex displacements (top left block H, a smoothing metric: neighboring vertices should
+        move alike) with the area constraints (J, one row per part). Vertices with very small clearance to another
+        feature are pinned (not free). The factorization is the expensive step and is reused for several solves.
+        Returns the factorization and the bookkeeping that :meth:`project` and :meth:`tangent` need.
+        """
         sig = self.h**2  # scales H to order one
         r, c, v, size, free, act, rowscale = K.saddle_matrix(
             X,
@@ -276,7 +350,12 @@ class Problem:
         return lu, free, columns, act, rowscale, sig
 
     def project(self, X: np.ndarray, targets: np.ndarray, prepared: tuple, iterations: int = 12) -> np.ndarray:
-        """Move X until the part areas match targets (simplified Newton iteration)."""
+        """Move X until the part areas match targets (simplified Newton iteration).
+
+        Each iteration solves the linearized problem "change the areas by the remaining error with the least
+        smoothing-metric displacement" with the factorization of the start, until the relative area error is below 1e-7
+        or ``iterations`` iterations have run.
+        """
         lu, free, columns, act, rowscale, _ = prepared
         n = len(columns)
         rhs = np.zeros(n + len(act))
@@ -290,7 +369,11 @@ class Problem:
         return X
 
     def tangent(self, gradient: np.ndarray, prepared: tuple) -> np.ndarray:
-        """The gradient in the smoothing metric, restricted to area-preserving directions."""
+        """The gradient in the smoothing metric, restricted to area-preserving directions.
+
+        Solving with the matrix H turns the gradient into a direction in which neighboring vertices move alike, and
+        the constraint rows remove the component that would change an area. The solver steps against this direction.
+        """
         lu, free, columns, act, _, sig = prepared
         n = len(columns)
         rhs = np.zeros(n + len(act))

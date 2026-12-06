@@ -1,4 +1,11 @@
-"""Compiled kernels of the compaction solver. All are serial, so results are deterministic."""
+"""Compiled kernels of the compaction solver. All are serial, so results are deterministic.
+
+Problem: the solver evaluates the energy, the areas, the distances between boundaries and the linear system many
+thousands of times. Plain Python loops over vertices are too slow, so these inner loops are compiled with numba
+(``njit``). The functions have no state; ``problem.py`` and ``solver.py`` call them and explain what the numbers
+mean. Arrays are indexed by vertex (``X[i]`` is the position of vertex i), by directed ring edge (``ei[k]`` to
+``ej[k]`` is edge k of some ring and ``ep[k]`` the part that owns it) or by arc.
+"""
 
 import numpy as np
 from numba import njit
@@ -6,6 +13,8 @@ from numba import njit
 
 @njit(cache=True)
 def _dist(px, py, ax, ay, bx, by):
+    """Distance of the point p from the segment ab. t is the position of the closest point of the line along the
+    segment (0 at a, 1 at b), limited to the segment."""
     ux, uy = bx - ax, by - ay
     vx, vy = px - ax, py - ay
     t = (vx * ux + vy * uy) / max(ux * ux + uy * uy, 1e-300)
@@ -27,7 +36,8 @@ def pair_dist(X, p, sa, sb):
 @njit(cache=True)
 def clearance(X, p, sa, sb, h):
     """Distance of each vertex to the nearest feature of its vertex-segment pairs, capped at h, and the pair
-    distances."""
+    distances. A feature is the other point or segment of a pair: a vertex gets the distance of the pairs in which it
+    is the point or an end of the segment."""
     d = pair_dist(X, p, sa, sb)
     cv = np.full(len(X), h)
     for k in range(len(p)):
@@ -40,7 +50,14 @@ def clearance(X, p, sa, sb, h):
 @njit(cache=True)
 def unsafe(D, p, sa, sb, d):
     """Pairs whose relative displacement reaches 0.9 of their distance. A pair that does not move is safe.
-    Returns (count, mask, relative displacement)."""
+    Returns (count, mask, relative displacement).
+
+    D is the displacement of every vertex. The relative displacement of a pair is the larger of the distances between
+    the displacement of the point and each of the two displacements of the segment ends. If it is smaller than the
+    distance of the pair, the point cannot reach the segment. Example: a vertex 0.2 from an edge, moved by (0.05, 0)
+    while the edge ends stay put, has a relative displacement of 0.05 < 0.9 * 0.2: safe. Moved by 0.2 in any
+    direction it is unsafe.
+    """
     bad = np.zeros(len(p), np.bool_)
     rel = np.empty(len(p))
     n = 0
@@ -72,6 +89,7 @@ def damping(n, p, sa, sb, d, bad, rel):
 
 @njit(cache=True)
 def max_norm(D):
+    """Length of the longest row vector of D."""
     m = 0.0
     for i in range(len(D)):
         m = max(m, D[i, 0] ** 2 + D[i, 1] ** 2)
@@ -80,8 +98,8 @@ def max_norm(D):
 
 @njit(cache=True)
 def nearest_offset(P, start, cand, A, B):
-    """Offset of each point from its nearest candidate segment; the candidates of point i are
-    cand[start[i]:start[i + 1]]."""
+    """Offset of each point from its nearest candidate segment (the vector from the nearest point of the segment to the
+    point); the candidates of point i are the segments cand[start[i]:start[i + 1]], with ends A[j] and B[j]."""
     out = np.empty_like(P)
     for i in range(len(P)):
         best = np.inf
@@ -111,6 +129,8 @@ def part_area(X, ei, ej, ep, n_parts):
 
 @njit(cache=True)
 def arc_lengths(X, a, b, row, n_arcs):
+    """Length of every arc: the sum of the lengths of its segments (a[k], b[k]), where row[k] is the arc of
+    segment k."""
     out = np.zeros(n_arcs)
     for k in range(len(a)):
         out[row[k]] += np.sqrt((X[b[k], 0] - X[a[k], 0]) ** 2 + (X[b[k], 1] - X[a[k], 1]) ** 2)
@@ -138,8 +158,11 @@ def energy(
 ):
     """Energy of the mesh and its gradient: the pull to the original positions, the boundary tension,
     the pull of the coast to the original outline (offset) and a barrier on borders that must not vanish."""
+    # Every term below is added to the value and to the gradient g (derivative with respect to each vertex).
     n = len(X)
     g = np.zeros_like(X)
+    # Tension: sum of weighted edge lengths, divided by norm. The derivative of the length of an edge is the unit vector
+    # along it, with opposite signs at its two ends.
     Ec = 0.0
     cs = strength / norm
     for k in range(len(ei)):
@@ -153,6 +176,10 @@ def energy(
         g[i, 0] -= w * dx
         g[i, 1] -= w * dy
     Ec /= norm
+    # Position and coast terms: mean over all n vertices of the squared displacement from the anchor, and of the squared
+    # offset from the original outline (zero for vertices that are not on the coast), each divided by the target area
+    # scale Av at the vertex. ca and co are the factors that turn the values into gradients ((1 - strength) and
+    # coast_weight times 2 / n, the 2 from the derivative of a square).
     Ea = 0.0
     Eo = 0.0
     ca = (1 - strength) / n * 2
@@ -165,6 +192,9 @@ def energy(
         g[v, 1] += ca * dy / Av[v] + co * offset[v, 1] / Av[v]
     Ea /= n
     Eo /= n
+    # Barrier: a protected arc shorter than twice its minimum length arc_min gets a penalty that grows with the square
+    # of the shortfall, 10 * (1 - length / (2 * arc_min)) ** 2 per arc, divided by the number of regions. It keeps
+    # borders that must stay from vanishing.
     AL = arc_lengths(X, arc_a, arc_b, arc_row, len(protected))
     Eb = 0.0
     cb = np.zeros(len(protected))
@@ -193,6 +223,10 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
     interleaved). H is the smoothing metric and J the area Jacobian with rows scaled to unit length. Vertices that
     are pinned against another feature are not free. Returns (rows, cols, values, size, free vertices,
     constrained parts, row scales)."""
+    # H, the smoothing metric, is a graph Laplacian on the edges (weight 1 / length squared, so short edges are stiff)
+    # plus a diagonal 1 / Av. A displacement that differs a lot between neighbors is expensive in this metric. J is
+    # the Jacobian of the part areas: moving vertex v changes the area of a part by half the vector between its
+    # neighbors in the ring, turned by 90 degrees (the derivative of the shoelace area).
     n = len(X)
     m = len(ua)
     el2 = np.empty(m)
@@ -206,6 +240,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
             lv[a] = e
         if e < lv[b]:
             lv[b] = e
+    # free vertices: those whose clearance is more than 1 % of the shorter of their shortest edge and the spacing
     idx = -np.ones(n, np.int64)
     nf = 0
     for v in range(n):
@@ -216,7 +251,8 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
     for v in range(n):
         if idx[v] >= 0:
             free[idx[v]] = v
-    # Jacobian entries per ring occurrence (free vertices only) and row norms
+    # Jacobian entries per ring occurrence (free vertices only) and row norms. Rows are scaled to unit length so that
+    # parts of very different size are equally weighted.
     ne = len(ei)
     jx = np.zeros(ne)
     jy = np.zeros(ne)
@@ -304,6 +340,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
 def lu_solve(Lp, Li, Lx, Up, Ui, Ux, perm_r, perm_c, b):
     """Solve A x = b from the SuperLU factors Pr A Pc = L U in CSC form (L has a unit diagonal). SuperLU's own
     triangular solve is several times slower on these matrices."""
+    # Pr A Pc = L U, so x = Pc (U^-1 (L^-1 (Pr b))): permute the right side, solve with L and U, permute back.
     n = len(b)
     y = np.empty(n)
     for i in range(n):

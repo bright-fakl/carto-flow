@@ -1,5 +1,29 @@
 """Changes of the mesh topology: neighbor exchanges and the retraction of thin arms.
 
+Problem: tension shortens borders. A border between regions A and B that has two other regions (or water) C and D at
+its ends can shrink to a point; if the solver kept shrinking it, the mesh would degenerate. A thin arm of a region
+has two nearly parallel boundaries that tension pulls together, and it also degenerates. Both need a change in
+which regions touch, which the solver cannot make by moving vertices.
+
+Neighbor exchange (``exchange``). A short border between A and B has C at one end and D at the other. Before, the
+border runs between C and D, with A on its left and B on its right. After, A and B no longer touch: C and D meet
+across a new border that crosses the old one at its middle at a right angle, with A to its left and B to its right,
+
+          C                      C
+        A | B        becomes   A --- B     (the line between the two new vertices separates C from D)
+          D                      D
+
+The new border has length ``release_length`` (0.5 for a release length of 0.5). At the coast, C or D is water: a
+stretch of open water then reaches in between A and B.
+
+Thin-arm retraction (``retract``). The boundary of a region folds back at a tip. The part of the boundary near the tip
+is replaced by a straight chord between two vertices at either side, and the sliver of land between the old boundary and
+the chord goes to the neighbor on that side, or to water if there is none. If the two sides have different
+neighbors, a new vertex at the middle of the chord is the junction of three phases.
+
+Detection (``find_tips``) looks at the shape of every boundary, ``rings_valid`` checks that a change left valid,
+non-overlapping polygons.
+
 The operations edit a list of rings ``(region, part, vertex ids)`` and append new vertices to the lists of positions
 and anchors. Each returns the vertices it touched, or None if it does not apply.
 """
@@ -16,7 +40,8 @@ from .problem import Problem
 
 
 def _find_run(ring: list, run: list) -> int | None:
-    """Start index in ring of the vertex sequence run."""
+    """Start index in ring of the vertex sequence run, or None if ring does not contain run as consecutive vertices
+    (the ring is closed, so the run may wrap around its end)."""
     if run[0] not in ring:
         return None
     start = ring.index(run[0])
@@ -25,7 +50,10 @@ def _find_run(ring: list, run: list) -> int | None:
 
 
 def _after_run(ring: list, run: list) -> list | None:
-    """The vertices of ring that follow the sequence run, or None if ring does not contain it."""
+    """The vertices of ring that follow the sequence run, in ring order, or None if ring does not contain it.
+
+    Example: ring [1, 2, 3, 4, 5, 6] and run [3, 4] give [5, 6, 1, 2].
+    """
     start = _find_run(ring, run)
     if start is None:
         return None
@@ -36,7 +64,14 @@ def exchange(
     rings: list, positions: list, anchors: list, problem: Problem, X: np.ndarray, arc: int, offset: float
 ) -> set | None:
     """Neighbor exchange on a border: the two regions part, and the two phases at its ends (regions, or water and
-    a region) become neighbors across a new border."""
+    a region) become neighbors across a new border.
+
+    ``arc`` is the border, ``offset`` half the length of the new border. Both new vertices lie on the perpendicular to
+    the chord of the arc through the middle of the arc, one on each side of it, at distance ``offset``. The two parts of
+    the arc start their rings with the new vertices (the old arc vertices are dropped), and the end parts get the new
+    border inserted at their junction vertex. The new vertices are anchored where they are created, so they do not
+    pull back toward the old border.
+    """
     kind = problem.kind[arc]
     assert kind is not None  # noqa: S101
     left, right, k, m = kind
@@ -44,6 +79,7 @@ def exchange(
     first, last = ids[0], ids[-1]
     P = X[ids]
     s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    # new vertices: the point at half of the arc length, shifted by +-offset along the normal of the chord
     middle = np.array([np.interp(s[-1] / 2, s, P[:, 0]), np.interp(s[-1] / 2, s, P[:, 1])])
     t = X[last] - X[first]
     t = t / max(np.linalg.norm(t), 1e-300)
@@ -53,10 +89,12 @@ def exchange(
     for region, part, ring in rings:
         ring = list(ring)
         if part in (left, right):
+            # a part that loses the border: its ring starts at the new vertex on its side, then continues after the arc
             rest = _after_run(ring, ids if part == left else ids[::-1])
             if rest is None:
                 return None
             ring = [m1 if part == left else m2, *rest]
+        # the parts at the two ends meet across the new border m1-m2 (ring directions differ at the two ends)
         if part == k and first in ring:
             i = ring.index(first)
             ring[i : i + 1] = [m2, m1]
@@ -84,13 +122,26 @@ def retract(
 ) -> set | None:
     """Retract an arm of a part at its tip. Ring ``ring_index`` runs ... backward[-1] .. tip .. forward[-1] ...; the
     stretch between the two ends goes to the neighbors. With one neighbor on both sides the tip is cut off by a
-    chord. At a junction of two neighbors a new vertex at the middle of the chord ends a new border between them."""
+    chord. At a junction of two neighbors a new vertex at the middle of the chord ends a new border between them.
+
+    ``tip`` is the vertex of the tip, ``forward`` and ``backward`` the vertices from the tip along the ring in the two
+    directions (each starting with the tip); the last vertex of each is where the chord is attached. Example: if the
+    tip is vertex 10 and ``forward`` is [10, 11, 12] and ``backward`` is [10, 9, 8], the vertices 9, 10 and 11 are
+    removed from the ring of the region (the ring then runs ... 8, 12 ...). If one neighbor lies on both sides of the
+    arm, its ring also runs 12, 8 in place of 12, 11, 10, 9, 8: it gains the area of the arm. If two different
+    neighbors lie on the two sides, the tip vertex stays as the end of their common border, which runs from a new
+    vertex at the middle of the chord to the tip, and each takes the arm area on its side.
+
+    Returns None if water lies on both sides of the arm (a peninsula: there is nobody to give the area to) or if the
+    rings do not contain the expected runs of vertices.
+    """
     ring = rings[ring_index][2]
     owner = problem.owner
     ahead = owner.get((forward[1], forward[0]), WATER)
     behind = owner.get((backward[0], backward[1]), WATER)
     start, end = backward[-1], forward[-1]
     stretch = list(backward[::-1]) + list(forward[1:])
+    # ahead and behind: what lies on the other side of the boundary just after and just before the tip (a part or WATER)
     rest = _after_run(list(ring), stretch)
     if rest is None or (ahead == behind == WATER):
         return None
@@ -127,7 +178,8 @@ def retract(
 
 
 def retraction_parts(problem: Problem, part: int, forward: list, backward: list) -> set:
-    """The parts changed by :func:`retract`."""
+    """The parts changed by :func:`retract`: the part of the arm and the parts (not water) on the two sides of it. The
+    engine tests that these remain valid polygons."""
     owner = problem.owner
     sides = (owner.get((forward[1], forward[0]), WATER), owner.get((backward[0], backward[1]), WATER))
     return {part} | {p for p in sides if p != WATER}
@@ -140,9 +192,19 @@ def find_tips(problem: Problem, X: np.ndarray, threshold: float = 0.7, reach: fl
     is small at the tip of an arm narrower than the ratio times l, and about 1.7 at a corner of 120 degrees. Three
     lengths l are tried. Returns (ring index, tip vertex, forward vertices, backward vertices, junctions at which the
     walks stopped).
+
+    The ratio compares the straight distance between two boundary points a length l ahead and behind with l. On a
+    straight boundary it is 1. At a corner of 120 degrees it is 2 sin(60 degrees) = 1.73. At the tip of an arm of width
+    w it is about w / l, because the points l ahead and behind lie on the two sides of the arm. Example: for a region of
+    area 10,000 (sqrt = 100) and l = 50, a tip where the ratio is below 0.7 has an arm narrower than 35 units. A vertex
+    is a tip if its ratio is below ``threshold`` and the smallest within a distance of l / 2 along the boundary. Only
+    counterclockwise (exterior) rings of parts that share a border with a neighbor are examined. A tip near a junction
+    (within l / 4) moves to the junction, and a tip on a vertex where more than three phases meet is skipped.
+    From the tip the boundary is followed in both directions for half of l, stopping at a junction: ``forward`` and
+    ``backward`` are the vertices walked, and the stop is the junction reached (None if there is none).
     """
     mesh = problem.mesh
-    degree = {v: len(phases) for v, phases in problem.phases.items()}
+    degree = {v: len(phases) for v, phases in problem.phases.items()}  # number of phases around a vertex
     with_neighbor = set(problem.ep[problem.shared])
     out = []
     for ri, (region, part, ids) in enumerate(mesh.rings):
@@ -196,7 +258,11 @@ def find_tips(problem: Problem, X: np.ndarray, threshold: float = 0.7, reach: fl
 
 
 def rings_valid(rings: list, X: np.ndarray, parts: Collection) -> bool:
-    """Whether the polygons of ``parts`` are valid and do not overlap each other."""
+    """Whether the polygons of ``parts`` are valid and do not overlap each other.
+
+    Each part must have exactly one exterior ring; overlaps below 1e-9 of the mean part area are ignored. The engine
+    uses it to reject a topology change that would produce an invalid mesh.
+    """
     polygons: dict = {}
     for _, part, ids in rings:
         if part not in parts:

@@ -195,6 +195,14 @@ to it, and a lattice offset can leave a group in two pieces at lower values. The
 groups remain in more than one piece. Below that range the repair normally finds a contiguous
 solution.
 
+## Symbol rows
+
+`result.symbols` has one row per used tile, in the order of the input rows. The tiles of a region
+with `tile_count` follow each other in the order of the tile index. `original_index` is the input
+row of the symbol. `group_index` is the group with `group_by`, and with `tile_count` the region,
+which is its own group; it is absent without `group_by` and `tile_count`.
+`get_displacement_vectors()` and `plot_displacement` measure from the centroid of the symbol's region.
+
 ## Pre-morph
 
 `pre_morph=True` morphs the geometries with the flow cartogram to equal area per tile before the

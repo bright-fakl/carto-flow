@@ -109,3 +109,53 @@ def test_tile_count_shared_expansion_with_a_size_column_scales_each_region_by_it
     expected = s / s.max() / 1.05
     got = np.array([x[0] for x in _by_region(result, 12)])
     assert np.allclose(got, expected)
+
+
+# ---------------------------------------------------------------- symbol order and group labels
+
+
+@pytest.mark.parametrize(
+    ("make", "kwargs"),
+    [(_single_input, {}), (_grouped_input, {"group_by": "g"}), (_counted_input, {"tile_count": "n"})],
+)
+def test_symbols_follow_the_input_rows(make, kwargs):
+    gdf = make()
+    result = _run(gdf, **kwargs)
+    original = result.symbols["original_index"].to_numpy()
+    assert (np.diff(original) >= 0).all()
+    if not kwargs.get("tile_count"):
+        assert original.tolist() == list(range(len(gdf)))
+    else:
+        assert np.bincount(original, minlength=len(gdf)).tolist() == gdf["n"].tolist()
+    # tiles_gdf follows the same order as the symbols
+    assert result.layout_result.tiles_gdf["geometry_id"].tolist() == original.tolist()
+
+
+@pytest.mark.parametrize(
+    ("make", "kwargs"),
+    [(_single_input, {}), (_grouped_input, {"group_by": "g"}), (_counted_input, {"tile_count": "n"})],
+)
+def test_displacement_vectors_belong_to_the_symbols(make, kwargs):
+    gdf = make()
+    result = _run(gdf, **kwargs)
+    vectors = result.get_displacement_vectors()
+    assert vectors.shape == (len(result.symbols), 2)
+    assert np.allclose(np.hypot(*vectors.T), result.symbols["_displacement"].to_numpy())
+    origin = np.array([gdf.geometry[i].centroid.coords[0] for i in result.symbols["original_index"]])
+    symbol = result.symbols[["_symbol_x", "_symbol_y"]].to_numpy()
+    assert np.allclose(vectors, symbol - origin)
+
+
+def test_group_index_with_tile_count_is_the_region():
+    result = _run(_counted_input(), tile_count="n")
+    assert result.symbols["group_index"].tolist() == result.symbols["original_index"].tolist()
+
+
+def test_group_index_with_group_by_is_the_group():
+    gdf = _grouped_input()
+    result = _run(gdf, group_by="g")
+    assert result.symbols["group_index"].tolist() == gdf["g"].tolist()
+
+
+def test_no_group_index_without_grouping():
+    assert "group_index" not in _run(_single_input()).symbols.columns

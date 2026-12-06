@@ -104,6 +104,12 @@ The breaking changes below make the next release 3.0.0.
   `tile_size_expansion="shared"` with `tile_count` makes the symbols of a region with k tiles `1 / sqrt(k)` times as large.
   Both had no effect before. A given `tile_size` replaces `size_normalization`. Layouts with default options are unchanged.
 
+- **`TileLayout` results list the symbols in input row order and carry `group_index` with `tile_count`.** The symbols
+  followed the tile index, so `symbols` row i was not input row i, and `get_displacement_vectors()` and `plot_displacement`
+  paired symbols with the wrong regions (and raised `ValueError` with `tile_count`). `get_displacement_vectors()` and
+  `plot_displacement` now take the origin of each symbol from `source_indices`, which also fixes them for `MosaicLayout`
+  with a tile count. With `tile_count`, `group_index` is the region of the symbol; it was missing.
+
 - **`rotation` and `offset` options of `GridBasedLayout` and `MosaicLayout`.** `rotation` is in degrees, counter-clockwise, about
   the center of the covered region (the mosaic layout had no rotation). `offset=(u, v)` shifts the lattice by `u` and `v` times
   its two translation vectors; it is periodic, and the default `(0, 0)` is the lattice anchored at the region center. The

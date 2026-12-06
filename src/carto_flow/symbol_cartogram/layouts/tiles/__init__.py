@@ -265,7 +265,10 @@ class TileLayout(Layout):
     lattice tiles, and with ``tile_count`` or ``group_by`` with the square of
     the number of usable tiles; the layout warns when those dense matrices are
     estimated to exceed 2 GB. The result does not depend on the order of the
-    input rows. The lattice window follows the geometries.
+    input rows. The lattice window follows the geometries. The symbols of the
+    result follow the order of the input rows, the tiles of one region
+    follow each other in tile order; ``group_index`` is the ``group_by`` group,
+    or with ``tile_count`` the region.
 
     The tile size follows the symbol sizes of the tiles, unless ``tile_size``
     is given: a tile has the area of the largest symbol, and every symbol is
@@ -527,7 +530,9 @@ class TileLayout(Layout):
             )
             assignment[tile_of] = order
 
-        output_tiles = sorted(np.flatnonzero(assignment >= 0).tolist())
+        # Symbols (and the rows of tiles_gdf) follow the input row order; the tiles of a region follow tile order.
+        taken = np.flatnonzero(assignment >= 0)
+        output_tiles = taken[np.argsort(assignment[taken], kind="stable")].tolist()
         # Symbol size of each geometry: all tiles of a geometry share one size.
         symbol_sizes = np.zeros(n_geoms)
         symbol_sizes[data.source_indices if data.source_indices is not None else slice(None)] = data.sizes
@@ -574,6 +579,12 @@ class TileLayout(Layout):
                 pre_morphed=morphed,
             ),
         )
+        # Group label of each symbol: the group_by group, or with tile_count the region (its own group).
+        group_ids = None
+        if data.group_ids_G is not None:
+            group_ids = data.group_ids_G[src_idx]
+        elif data.source_indices is not None:
+            group_ids = src_idx.copy()
         return TileLayoutResult(
             canonical_symbol=tiling_obj.canonical_symbol(),
             transforms=transforms,
@@ -593,7 +604,7 @@ class TileLayout(Layout):
             pool_tile_indices=allowed,
             valid_mask=data.valid_mask,
             source_indices=src_idx,
-            group_ids=data.group_ids_G[src_idx] if data.group_ids_G is not None else None,
+            group_ids=group_ids,
         )
 
     def _working_geometries(self, pieces: list, capacity: NDArray[np.intp]) -> tuple[list, bool]:

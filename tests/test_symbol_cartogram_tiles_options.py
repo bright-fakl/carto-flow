@@ -234,3 +234,10 @@ def test_compactness_is_validated_and_may_be_none():
     TileLayout(compactness=None)
     with pytest.raises(ValueError, match="compactness"):
         TileLayout(compactness=-0.1)
+
+
+def test_all_zero_sizes_fall_back_to_the_mean_area_of_a_needed_tile():
+    gdf = _single_input()
+    gdf["v"] = 0.0
+    zero = _run(gdf, size="v").layout_result.metrics.algorithm.tile_size
+    assert zero == pytest.approx(_run(gdf).layout_result.metrics.algorithm.tile_size)

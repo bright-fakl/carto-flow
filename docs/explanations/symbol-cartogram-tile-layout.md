@@ -158,7 +158,8 @@ The number of usable tiles follows the `compactness` option on a geometric scale
 `n_allowed = round(n * (m / n) ** (1 - compactness))`,
 
 with `n` tiles needed and `m` lattice tiles in the window. Compactness 1 uses exactly `n` tiles,
-compactness 0 uses all `m`. The default `compactness=None` is 0.75 on this path. Each land part receives tiles in proportion to the tiles it needs. The
+compactness 0 uses all `m`. The default `compactness=None` is 0.75 on this path. Each land part
+receives tiles in proportion to the tiles it needs. The
 tiles are taken in the order of the smallest scaled copy of the part's outline that contains
 their centers, so the allowed set follows the silhouette. Each part is then made one connected
 piece, and tiles that leave a pocket (an unused tile with most neighbors used) are filled by moving
@@ -241,4 +242,4 @@ region sizes differ widely. The land parts stay those of the input.
 | One tile per region, symbol size encodes a value | `grid` or `tiles` |
 | Exact tile counts per region | `mosaic` or `tiles` |
 | Groups of tiles kept together | `mosaic` or `tiles` |
-| Control of how far tiles may spread from the outline, with tile counts or groups | `tiles` (`compactness`) |
+| Control of how far tiles may spread from the outline | `tiles` (`compactness`) |

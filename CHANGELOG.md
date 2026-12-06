@@ -88,7 +88,9 @@ The breaking changes below make the next release 3.0.0.
 
 - **`to_geojson(path=None, ...)` on every cartogram result** (`Cartogram`, `CartogramWorkflow`, `SymbolCartogram`,
   `VoronoiCartogram`, `NoncontiguousCartogram`) returns the rows of `to_geodataframe` as GeoJSON text, or writes them to
-  `path`. It takes the arguments of `to_geodataframe`. Coordinates are converted to WGS 84 (EPSG:4326), as GeoJSON requires; without a CRS they are written unchanged.
+  `path`. It takes the arguments of `to_geodataframe`. The coordinates stay in the CRS of the cartogram, which is written as the
+  `crs` member (the EPSG URN, or the WKT string for a CRS without an EPSG code); GDAL, GeoPandas and GIS software read it.
+  `to_wgs84=True` converts the coordinates to WGS 84 as RFC 7946 requires and writes no CRS.
 
 - **`rotation` and `offset` options of `GridBasedLayout` and `MosaicLayout`.** `rotation` is in degrees, counter-clockwise, about
   the center of the covered region (the mosaic layout had no rotation). `offset=(u, v)` shifts the lattice by `u` and `v` times

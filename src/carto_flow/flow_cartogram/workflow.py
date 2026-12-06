@@ -555,6 +555,7 @@ class CartogramWorkflow:
     def to_geojson(
         self,
         path: "str | Path | None" = None,
+        to_wgs84: bool = False,
         run_id: int | None = None,
         iteration: int | None = None,
         include_errors: bool = True,
@@ -563,13 +564,18 @@ class CartogramWorkflow:
     ) -> "str | None":
         """Export a cartogram result as GeoJSON.
 
-        The features are the rows of :meth:`to_geodataframe`. Coordinates are
-        converted to WGS 84 (EPSG:4326), as GeoJSON requires; without a CRS they are written unchanged.
+        The features are the rows of :meth:`to_geodataframe`. Coordinates stay in the CRS of the cartogram, which is
+        written as the ``crs`` member of the file; GDAL, GeoPandas and GIS software read it, while web map
+        libraries ignore it and assume WGS 84. With ``to_wgs84=True`` the coordinates are converted to WGS 84,
+        as RFC 7946 requires, and no CRS is written; a web map then draws the areas in its own projection,
+        so they are no longer proportional to the data.
 
         Parameters
         ----------
         path : str or Path, optional
             File to write. If None, the GeoJSON text is returned.
+        to_wgs84 : bool, default False
+            Convert the coordinates to WGS 84 and write no CRS.
         run_id, iteration, include_errors, include_density, repair
             As in :meth:`to_geodataframe`.
 
@@ -589,6 +595,7 @@ class CartogramWorkflow:
                 repair=repair,
             ),
             path,
+            to_wgs84,
         )
 
     # ========================================================================

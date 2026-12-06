@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 
 import geopandas as gpd
@@ -62,11 +63,26 @@ def test_to_geojson_matches_to_geodataframe(make, tmp_path):
     assert path.read_text(encoding="utf-8") == text
 
 
-def test_to_geojson_writes_wgs84():
+def _projected(crs):
     gdf = _gdf()
     gdf.geometry = gdf.geometry.scale(1e5, 1e5, origin=(0, 0))
-    gdf = gdf.set_crs("EPSG:3857")
-    result = create_noncontiguous_cartogram(gdf, "population")
-    coords = json.loads(result.to_geojson())["features"][0]["geometry"]["coordinates"]
-    assert abs(coords[0][0][0]) < 180
-    assert abs(coords[0][0][1]) < 90
+    return gdf.set_crs(crs) if crs is not None else gdf
+
+
+@pytest.mark.parametrize("crs", ["EPSG:3857", "ESRI:102008", None])
+def test_to_geojson_keeps_the_crs(crs):
+    result = create_noncontiguous_cartogram(_projected(crs), "population")
+    back = gpd.read_file(io.StringIO(result.to_geojson()))
+    expected = result.to_geodataframe()
+    if crs is None:
+        assert back.crs is None or back.crs.to_epsg() == 4326
+    else:
+        assert back.crs.equals(expected.crs)
+    np.testing.assert_allclose(back.total_bounds, expected.total_bounds, rtol=1e-9)
+
+
+def test_to_geojson_wgs84():
+    result = create_noncontiguous_cartogram(_projected("ESRI:102008"), "population")
+    document = json.loads(result.to_geojson(to_wgs84=True))
+    assert "crs" not in document
+    assert abs(np.array(document["features"][0]["geometry"]["coordinates"][0][0])).max() <= 180

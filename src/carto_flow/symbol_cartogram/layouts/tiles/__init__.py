@@ -79,6 +79,7 @@ class TileLayoutOptions:
         Tile shape: a ``Tiling`` instance or ``"square"``, ``"hexagon"``,
         ``"triangle"``, ``"quadrilateral"``. Default ``"hexagon"``.
     compactness : float
+        Used with ``tile_count`` or ``group_by``.
         Share of the lattice window that is left unused, on a geometric scale
         in [0, 1]: the layout may use ``round(n * (m / n) ** (1 - compactness))``
         of the ``m`` lattice tiles, where ``n`` tiles are needed. At 1 the
@@ -88,6 +89,7 @@ class TileLayoutOptions:
         repaired for compactness below 1 and not guaranteed at 1 or close to it;
         a warning reports groups left in more than one piece. Default 0.75.
     components : {"separate", "connected", "spaced"}
+        Used with ``tile_count`` or ``group_by``.
         Where separate land masses (islands, exclaves) are placed: at their
         own position (``"separate"``), against the block of the largest land
         mass on the side of their position (``"connected"``), or with one
@@ -100,13 +102,6 @@ class TileLayoutOptions:
         Recommended when region sizes differ widely. Default False.
     morph_options : MorphOptions or None
         Options for the pre-morph. None gives ``MorphOptions(n_iter=100)``.
-    protect_contacts : bool
-        With one tile per region, reject a move or swap that lowers the number
-        of touching pairs of neighboring regions among the regions it moves,
-        and keep the result of the protected descent only if it leaves at least
-        as many neighbor pairs touching as the unprotected descent. This keeps
-        more neighbors in contact and can allow more false contacts and larger
-        displacement. Default False.
     spacing : float
         Gap between drawn symbols as a fraction of tile size (0-1). It does
         not change the assignment. Default 0.05.
@@ -125,7 +120,6 @@ class TileLayoutOptions:
     components: Literal["separate", "connected", "spaced"] = "separate"
     pre_morph: bool = False
     morph_options: object = None  # MorphOptions | None, imported lazily
-    protect_contacts: bool = False
     spacing: float = 0.05
     rotation: float = 0.0
     offset: tuple[float, float] = (0.0, 0.0)
@@ -198,23 +192,26 @@ def _split_capacity(areas: NDArray[np.floating], k: int) -> NDArray[np.intp]:
 
 
 class TileLayout(Layout):
-    """Layout that gives every region tiles of a lattice, by allocation and assignment.
+    """Layout that gives every region tiles of a lattice.
 
-    The layout first allocates the tiles it may use: the silhouette of each
-    land mass, with a number of tiles set by ``compactness``. It then assigns
-    tiles to regions, or to groups with ``group_by``, so that each gets
-    exactly its tile count and stays near its geometry. Regions use only tiles
-    of their own land mass. A region with parts far from its main part
+    With one tile per region and no grouping, a linear assignment places the
+    regions by their position and by the land under the tiles, and seeded
+    simulated annealing improves it: it keeps neighbors in contact and close
+    to their direction, avoids contacts that the input does not have, keeps
+    the coast of coastal regions open, avoids enclosed unused tiles over land
+    and keeps each land mass in one piece. Small land masses that lie close
+    together may touch each other. None of this is guaranteed.
+
+    With ``tile_count`` or ``group_by``, the layout first allocates the tiles
+    it may use: the silhouette of each land mass, with a number of tiles set by
+    ``compactness``. It then assigns tiles to regions or groups by exact
+    optimal transport with a reserve that takes the unused tiles, so that each
+    gets exactly its tile count and stays near its geometry. Regions use only
+    tiles of their own land mass. A region with parts far from its main part
     receives a share of its tile count for each remote part when the share
-    rounds to a whole tile.
-
-    The tiles are assigned by exact optimal transport with a reserve that takes
-    the unused tiles. With one tile per region and no grouping this is the
-    transport problem with a capacity of 1 per region, followed by swaps and
-    moves that keep neighboring regions in contact. With ``tile_count`` or
-    ``group_by``, the capacity is the tile count, and a swap search and chain
-    moves, repeated while they help, keep each region or group in one piece. Within a group, tiles go to the
-    group's geometries by matching their centroids, after fitting the
+    rounds to a whole tile. A swap search and chain moves, repeated while they
+    help, keep each region or group in one piece. Within a group, tiles go to
+    the group's geometries by matching their centroids, after fitting the
     centroids to the tiles by translation and uniform scaling.
 
     Parameters
@@ -231,12 +228,13 @@ class TileLayout(Layout):
 
     Notes
     -----
-    The tiles are solved as a dense assignment whose size is the number of
-    usable tiles, so time and memory grow with its square; the layout warns
-    when the dense matrices are estimated to exceed 2 GB. The result does not
-    depend on the order of the input rows. The lattice window
-    and tile size follow the geometries: a tile has the mean area of a tile
-    needed. ``size_normalization`` does not change the assignment.
+    Time and memory grow with the number of regions times the number of
+    lattice tiles, and with ``tile_count`` or ``group_by`` with the square of
+    the number of usable tiles; the layout warns when those dense matrices are
+    estimated to exceed 2 GB. The result does not depend on the order of the
+    input rows. The lattice window and tile size follow the geometries: a tile
+    has the mean area of a tile needed. ``size_normalization`` does not change
+    the assignment.
     """
 
     supports_group_by = True
@@ -269,6 +267,7 @@ class TileLayout(Layout):
         from ._allocation import allocate_tiles, allocation_size, land_parts
         from ._assignment import (
             FORBIDDEN,
+            RESERVE,
             chain_search,
             group_cost,
             neighbor_lists,
@@ -277,6 +276,7 @@ class TileLayout(Layout):
             tile_step,
             transport_labels,
         )
+        from ._single import assign_single
 
         opts = self._options
         source_gdf = data.source_gdf
@@ -367,42 +367,41 @@ class TileLayout(Layout):
 
         _warn_far_parts(geometries, step)
 
-        size = allocation_size(n, n_lattice, opts.compactness)
-        allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)
-        allowed = allocation.tiles
-
-        dense_bytes = 8.0 * (n_pieces * n_lattice + 3.0 * len(allowed) ** 2)
-        if dense_bytes > _MEMORY_WARNING_BYTES:
-            warnings.warn(
-                f"TileLayout builds dense matrices of about {dense_bytes / 1e9:.1f} GB "
-                f"({n_pieces} pieces, {len(allowed)} usable of {n_lattice} lattice tiles); "
-                "lower compactness toward 1 or use fewer regions to reduce it",
-                UserWarning,
-                stacklevel=3,
-            )
-
-        # Transport of the allowed tiles to the pieces, restricted to the land part of each piece.
-        cost = np.full((n_pieces, n_lattice), FORBIDDEN)
-        foreign = allocation.part_of_tile[allowed][None, :] != piece_part[:, None]
-        cost[:, allowed] = group_cost(working, centers[allowed], step) + foreign * FORBIDDEN
         plain = data.group_ids_G is None and bool(np.all(capacity == 1)) and n_pieces == n_geoms
-        label, reserve_cost = transport_labels(
-            cost, capacity, allowed, centers, nbrs, step, neighbor_iterations=0 if plain else 3
-        )
+        cost: NDArray[np.float64] | None = None
+        label: NDArray[np.intp]
+        allowed: NDArray[np.intp]
         if plain:
-            label = self._contact_descent(
-                label,
-                allowed,
-                centers,
-                nbrs,
-                working,
-                geometries,
-                piece_unit_arr,
-                allocation.part_of_tile,
-                piece_part,
-                step,
-            )
+            if opts.compactness != TileLayoutOptions.compactness or opts.components != TileLayoutOptions.components:
+                warnings.warn(
+                    "compactness and components apply only with tile_count or group_by and are ignored",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            tile_of = assign_single(piece_geom, working, piece_part, centers, nbrs, tiling_result.polygons, step)
+            label = np.full(n_lattice, RESERVE, dtype=np.intp)
+            label[tile_of] = np.arange(n_pieces)
+            allowed = np.arange(n_lattice, dtype=np.intp)
         else:
+            size = allocation_size(n, n_lattice, opts.compactness)
+            allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)
+            allowed = allocation.tiles
+
+            dense_bytes = 8.0 * (n_pieces * n_lattice + 3.0 * len(allowed) ** 2)
+            if dense_bytes > _MEMORY_WARNING_BYTES:
+                warnings.warn(
+                    f"TileLayout builds dense matrices of about {dense_bytes / 1e9:.1f} GB "
+                    f"({n_pieces} pieces, {len(allowed)} usable of {n_lattice} lattice tiles); "
+                    "lower compactness toward 1 or use fewer regions to reduce it",
+                    UserWarning,
+                    stacklevel=3,
+                )
+
+            # Transport of the allowed tiles to the pieces, restricted to the land part of each piece.
+            cost = np.full((n_pieces, n_lattice), FORBIDDEN)
+            foreign = allocation.part_of_tile[allowed][None, :] != piece_part[:, None]
+            cost[:, allowed] = group_cost(working, centers[allowed], step) + foreign * FORBIDDEN
+            label, reserve_cost = transport_labels(cost, capacity, allowed, centers, nbrs, step, neighbor_iterations=3)
             for _ in range(_REPAIR_ROUNDS):
                 before = split_groups(label, n_pieces, nbrs)
                 label = swap_search(label, cost, reserve_cost, nbrs)
@@ -418,7 +417,7 @@ class TileLayout(Layout):
                 UserWarning,
                 stacklevel=3,
             )
-        if np.any(cost[label[used], used] >= FORBIDDEN / 2):
+        if cost is not None and np.any(cost[label[used], used] >= FORBIDDEN / 2):
             warnings.warn("Some tiles lie outside the land mass of their region", UserWarning, stacklevel=3)
 
         # Tiles of each unit go to its geometries.
@@ -516,68 +515,6 @@ class TileLayout(Layout):
             )
             return list(pieces), False
         return morphed, True
-
-    def _contact_descent(
-        self,
-        label: NDArray[np.intp],
-        allowed: NDArray[np.intp],
-        centers: NDArray[np.floating],
-        nbrs: list[list[int]],
-        working: list,
-        geometries: list,
-        piece_unit: NDArray[np.intp],
-        part_of_tile: NDArray[np.intp],
-        piece_part: NDArray[np.intp],
-        step: float,
-    ) -> NDArray[np.intp]:
-        """Improve the contacts of regions with one tile each; return the updated labels.
-
-        With ``protect_contacts`` the descent that rejects moves losing contacts
-        is run next to the plain descent, and the one that leaves more neighbor
-        pairs touching is kept (the protected one on a tie).
-        """
-        from ....geo_utils.adjacency import find_bordering_pairs
-        from ._descent import contact_descent
-
-        n = len(working)
-        tile_of: NDArray[np.intp] = np.empty(n, dtype=np.intp)
-        used = np.flatnonzero(label >= 0)
-        tile_of[label[used]] = used
-        targets = np.array([g.centroid.coords[0] for g in working], dtype=float)
-        piece_of_unit = np.empty(len(piece_unit), dtype=np.intp)
-        piece_of_unit[piece_unit] = np.arange(n)
-        pairs = sorted(
-            (min(piece_of_unit[i], piece_of_unit[j]), max(piece_of_unit[i], piece_of_unit[j]))
-            for i, j, _ in find_bordering_pairs(geometries)
-        )
-
-        def descend(protect: bool) -> NDArray[np.intp]:
-            return contact_descent(
-                tile_of,
-                allowed,
-                centers,
-                nbrs,
-                targets,
-                pairs,
-                step,
-                tile_ok=lambda t, g: bool(part_of_tile[t] == piece_part[g]),
-                protect_contacts=protect,
-            )
-
-        result = descend(self._options.protect_contacts)
-        if self._options.protect_contacts:
-            plain = descend(False)
-            nbr_sets = [set(x) for x in nbrs]
-
-            def touching(tiles: NDArray[np.intp]) -> int:
-                return sum(int(tiles[b] in nbr_sets[tiles[a]]) for a, b in pairs)
-
-            if touching(plain) > touching(result):
-                result = plain
-        tile_of = result
-        out = np.where(label == -2, -2, -1).astype(np.intp)
-        out[tile_of] = np.arange(n)
-        return out
 
     @staticmethod
     def _match_members(

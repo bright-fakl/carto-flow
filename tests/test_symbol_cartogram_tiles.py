@@ -14,7 +14,6 @@ from carto_flow.symbol_cartogram import SquareTiling, TileLayout, TileLayoutOpti
 from carto_flow.symbol_cartogram.layouts import TileLayoutResult, get_layout, group_by_layouts
 from carto_flow.symbol_cartogram.layouts.tiles._allocation import allocate_tiles, allocation_size, land_parts
 from carto_flow.symbol_cartogram.layouts.tiles._assignment import neighbor_lists, split_groups
-from carto_flow.symbol_cartogram.layouts.tiles._descent import contact_descent
 
 
 def _grid(nx: int, ny: int, x0: float = 0.0, y0: float = 0.0) -> list:
@@ -118,7 +117,7 @@ def test_deterministic():
 
 def test_plain_one_tile_per_region_is_near_geometry():
     gdf = _gdf(_grid(5, 4))
-    r = create_symbol_cartogram(gdf, layout=TileLayout(compactness=0.8), show_progress=False)
+    r = create_symbol_cartogram(gdf, layout=TileLayout(), show_progress=False)
     lr = r.layout_result
     assert sorted(lr.source_indices.tolist()) == list(range(20))
     pos = np.array([t.position for t in lr.transforms])
@@ -154,32 +153,10 @@ def test_multipart_region_splits_capacity_by_part_area():
 
 def test_one_tile_multipart_region_keeps_main_part():
     geoms = [*_grid(3, 3), MultiPolygon([box(3, 0, 4, 3), Point(30, 1).buffer(0.4)])]
-    r = create_symbol_cartogram(_gdf(geoms), layout=TileLayout(compactness=0.7), show_progress=False)
+    r = create_symbol_cartogram(_gdf(geoms), layout=TileLayout(), show_progress=False)
     lr = r.layout_result
     pos = np.array([t.position for t in lr.transforms])
     assert pos[lr.source_indices == 9][:, 0].max() < 8
-
-
-def test_contact_descent_protect_never_loses_contacts():
-    tr = SquareTiling().generate(bounds=(0, 0, 4, 1), tile_size=1.0)
-    centers = np.asarray(tr.centers)
-    nbrs = neighbor_lists(tr.adjacency)
-    row = np.flatnonzero(np.isclose(centers[:, 1], centers[0, 1]))
-    order = row[np.argsort(centers[row, 0])][:4]
-    allowed = order  # a row of four tiles
-    tile_of = order[[0, 2, 1, 3]]  # regions 0..3 placed in scrambled order
-    targets = centers[order[[0, 1, 2, 3]]]
-    pairs = [(0, 1), (1, 2), (2, 3)]
-    for protect in (False, True):
-        out = contact_descent(
-            tile_of, allowed, centers, nbrs, targets, pairs, 1.0, protect_contacts=protect, max_move=3.0
-        )
-        assert sorted(out.tolist()) == sorted(tile_of.tolist())
-        touching = sum(out[b] in nbrs[out[a]] for a, b in pairs)
-        before = sum(tile_of[b] in nbrs[tile_of[a]] for a, b in pairs)
-        assert touching >= before
-    free = contact_descent(tile_of, allowed, centers, nbrs, targets, pairs, 1.0, max_move=3.0)
-    assert all(free[b] in nbrs[free[a]] for a, b in pairs)
 
 
 def test_pre_morph_runs_on_small_fixture():
@@ -208,8 +185,8 @@ def test_split_groups_counts_pieces():
 
 def test_states_smoke():
     states = load_us_census(population=True, contiguous_only=True).reset_index(drop=True)
-    r = create_symbol_cartogram(states, layout=TileLayout(compactness=0.5), show_progress=False)
+    r = create_symbol_cartogram(states, layout=TileLayout(), show_progress=False)
     lr = r.layout_result
     assert len(lr.transforms) == len(states)
     assert sorted(lr.source_indices.tolist()) == list(range(len(states)))
-    assert lr.metrics.algorithm.n_allowed < lr.metrics.algorithm.n_tiles
+    assert lr.metrics.algorithm.n_allowed == lr.metrics.algorithm.n_tiles

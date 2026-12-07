@@ -94,12 +94,6 @@ def test_only_nearby_small_land_masses_form_an_island_group():
     assert groups[2] == groups[3] != groups[4]
 
 
-@pytest.mark.parametrize("options", [{"compactness": 0.2}, {"components": "connected"}])
-def test_options_of_tile_counts_and_groups_warn_when_ignored(options):
-    with pytest.warns(UserWarning, match="apply only with tile_count or group_by"):
-        _tiles(_grid(3, 3), **options)
-
-
 def test_default_options_do_not_warn():
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
@@ -230,29 +224,31 @@ def _layout(geoms, **options):
     return create_symbol_cartogram(gdf, layout=TileLayout(**options), show_progress=False).layout_result
 
 
-def test_the_default_tile_size_given_explicitly_changes_nothing():
+def test_a_tile_scale_of_one_changes_nothing():
     default = _layout(_grid(5, 4))
-    size = default.metrics.algorithm.tile_size
-    given = _layout(_grid(5, 4), tile_size=size)
-    assert given.metrics.algorithm.tile_size == pytest.approx(size)
+    given = _layout(_grid(5, 4), tile_scale=1.0)
+    assert given.metrics.algorithm.tile_size == pytest.approx(default.metrics.algorithm.tile_size)
     assert np.allclose([t.position for t in given.transforms], [t.position for t in default.transforms])
 
 
-@pytest.mark.parametrize("size", [0.6, 1.6])
-def test_a_given_tile_size_is_used(size):
-    result = _layout(_grid(5, 4), tile_size=size)
+@pytest.mark.parametrize("scale", [0.4, 2.5])
+def test_the_tile_area_follows_tile_scale(scale):
+    default = _layout(_grid(5, 4))
+    result = _layout(_grid(5, 4), tile_scale=scale)
     metrics = result.metrics.algorithm
-    assert metrics.tile_size == pytest.approx(size)
+    area = result.tiles_gdf.geometry.area.mean() / default.tiles_gdf.geometry.area.mean()
+    assert area == pytest.approx(scale)
+    assert metrics.tile_size == pytest.approx(default.metrics.algorithm.tile_size * scale**0.5)
     assert metrics.regions_correct == 20
     assert 0 <= metrics.n_land_holes <= metrics.n_holes
 
 
-@pytest.mark.parametrize("size", [0.0, -1.0, float("nan"), float("inf")])
-def test_a_tile_size_must_be_a_positive_number(size):
-    with pytest.raises(ValueError, match="tile_size must be a positive number"):
-        TileLayout(tile_size=size)
+@pytest.mark.parametrize("scale", [0.0, -1.0, float("nan"), float("inf")])
+def test_a_tile_scale_must_be_a_positive_number(scale):
+    with pytest.raises(ValueError, match="tile_scale must be a positive number"):
+        TileLayout(tile_scale=scale)
 
 
-def test_a_tile_size_far_below_the_regions_is_rejected():
-    with pytest.raises(ValueError, match="use a larger tile_size"):
-        _layout(_grid(5, 4), tile_size=0.001)
+def test_a_tile_scale_far_below_one_is_rejected():
+    with pytest.raises(ValueError, match="use a larger tile_scale"):
+        _layout(_grid(5, 4), tile_scale=1e-6)

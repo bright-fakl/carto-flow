@@ -98,6 +98,31 @@ The breaking changes below make the next release 3.0.0.
   `TileLayoutResult`. New `carto_flow.geo_utils.find_bordering_pairs` finds neighbors by shared border length. See
   [Tile Layout Algorithm](explanations/symbol-cartogram-tile-layout.md).
 
+- **`TileLayout` draws symbols from the sizes of the tiles for one tile per region, `tile_count` and `group_by`.** Symbols were
+  drawn from the sizes of the regions, so `size_normalization` and `tile_size_expansion="shared"` had no effect. The default
+  tile has the area that makes the tiles cover the input (the area of the geometries divided by the number of tiles) whatever
+  `size_normalization` is, and a symbol is drawn at its size from the pipeline relative to that tile: with `"max"` (the
+  default of this layout, as for the grid layout) the largest symbol fills its tile, with `"total"` the symbol areas sum to the
+  area of the geometries and the largest symbols are larger than their tiles. `tile_size_expansion="shared"` with `tile_count`
+  gives each symbol of a region with k tiles `1 / k` of the area (`1 / sqrt(k)` of the radius) of the symbol of a region with
+  one tile. The new option `tile_scale` (default 1.0, a
+  factor on the tile area) changes the tiles and the symbols together: a symbol keeps its area relative to its tile. A larger
+  tile gives a rounder, more spread-out layout and a different assignment. `TileMetrics.tile_size` stays a length.
+  Layouts with default options are unchanged.
+
+- **`compactness` and `components` of `TileLayout` apply to one tile per region.** They applied only with `tile_count` or
+  `group_by` and warned that they were ignored otherwise. `compactness` is now `float | None`: None is the default of the
+  input, 0.75 with `tile_count` or `group_by` as before, and 0 with one tile per region. With one tile per region, 0 and
+  `components="separate"` restrict nothing and give the layout of earlier versions; a larger `compactness`, or `"connected"` or
+  `"spaced"`, runs the allocation of the tile-count path and limits each region to the usable tiles of its own land part.
+  Layouts with default options are unchanged.
+
+- **`TileLayout` results list the symbols in input row order and carry `group_index` with `tile_count`.** The symbols
+  followed the tile index, so `symbols` row i was not input row i, and `get_displacement_vectors()` and `plot_displacement`
+  paired symbols with the wrong regions (and raised `ValueError` with `tile_count`). `get_displacement_vectors()` and
+  `plot_displacement` now take the origin of each symbol from `source_indices`, which also fixes them for `MosaicLayout`
+  with a tile count. With `tile_count`, `group_index` is the region of the symbol; it was missing.
+
 - **`rotation` and `offset` options of `GridBasedLayout` and `MosaicLayout`.** `rotation` is in degrees, counter-clockwise, about
   the center of the covered region (the mosaic layout had no rotation). `offset=(u, v)` shifts the lattice by `u` and `v` times
   its two translation vectors; it is periodic, and the default `(0, 0)` is the lattice anchored at the region center. The

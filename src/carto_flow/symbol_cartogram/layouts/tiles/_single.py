@@ -17,6 +17,10 @@ The solution has two stages.
    every property of the map that the layout loses. The penalties are listed
    with their weights below and are built in :class:`_Problem`.
 
+Both stages can be limited to a set of tiles that each region may use (the ``usable``
+argument of :func:`assign_single`): a region never takes another tile. The layout
+passes it when ``compactness`` or ``components`` ask for an allocation.
+
 The energy is a plain sum, so a weight says how much one kind of defect costs
 against another. All weights are in units of one squared tile step of
 displacement: a region that sits one tile step from its centroid costs 1.
@@ -62,6 +66,9 @@ _REACH = 3  # steps from its tile in the linear assignment that a region may mov
 # moves per region was where the energy of the test maps stopped improving.
 _MOVES = 12_000  # tried moves per region in one run
 _RUNS = 4  # independent runs, side by side on threads; the best is taken
+# Cost added to a tile that a region may not use. It is far above every other cost, so the linear
+# assignment takes such a tile only if no other choice is left, which the usable tiles exclude.
+_UNUSABLE = 1e4
 # Annealing accepts a worse move with probability exp(-increase / temperature). It starts
 # hot, so that regions can leave a poor start, and ends cold, so that it only keeps
 # improvements. The final temperature is 0.05 ** 0.6 (about 0.17) of the first.
@@ -461,6 +468,7 @@ def assign_single(
     polygons: Sequence,
     step: float,
     links: NDArray[np.float64] | None = None,
+    usable: NDArray[np.bool_] | None = None,
 ) -> NDArray[np.intp]:
     """Tile of each region, one tile per region.
 
@@ -491,6 +499,11 @@ def assign_single(
     links : NDArray[np.float64], optional
         Symmetric strengths in [0, 1] of the neighbor pairs, shape ``(n, n)``.
         None derives the pairs and their strengths from *geometries*.
+    usable : NDArray[np.bool_], optional
+        Whether each region may use each tile, shape ``(n, m)``. A region never
+        takes a tile that is not usable by it, in the linear assignment or in
+        the annealing. None allows every tile. The usable tiles must leave a
+        tile for every region.
 
     Returns
     -------
@@ -498,6 +511,9 @@ def assign_single(
         Tile of each region.
     """
     problem = _Problem(geometries, working, part, centers, nbrs, polygons, step, links)
+    if usable is not None:
+        # Tiles a region may not use get a very high cost, so that stage 1 gives it a usable tile.
+        problem.cost = problem.cost + np.where(usable, 0.0, _UNUSABLE)
     # Stage 1: the linear assignment. `linear_sum_assignment` returns the tile of every region
     # that gives the lowest total cost with no tile used twice.
     regions, tiles = linear_sum_assignment(problem.cost)
@@ -505,5 +521,10 @@ def assign_single(
     start[regions] = tiles
     if problem.n < 2:  # nothing to improve with fewer than two regions
         return start.astype(np.intp)
-    # Stage 2: annealing from that start, limited to tiles near each region's start tile.
-    return _best_of_runs(problem.terms(), start, problem.reach(start)).astype(np.intp)
+    # Stage 2: annealing from that start, limited to tiles near each region's start tile, and to the
+    # tiles the region may use. A move to any other tile is never tried, so the usable-tile limit holds
+    # for the final result.
+    reach = problem.reach(start)
+    if usable is not None:
+        reach &= usable
+    return _best_of_runs(problem.terms(), start, reach).astype(np.intp)

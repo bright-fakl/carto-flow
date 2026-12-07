@@ -23,6 +23,9 @@ number with `tile_count`, and keeps the tiles of a `group_by` group together. It
   (**allocation**), then gives those tiles to the regions or groups (**assignment**), and finally
   repairs groups that ended up in several pieces.
 
+With one tile per region, allocation is optional: it runs when `compactness` or `components` ask
+for it (see [One tile per region](#one-tile-per-region)).
+
 Source: [layouts/tiles/\_\_init\_\_.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/__init__.py),
 [layouts/tiles/\_allocation.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_allocation.py),
 [layouts/tiles/\_assignment.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/tiles/_assignment.py),
@@ -51,25 +54,62 @@ result = create_symbol_cartogram(districts, group_by="state", layout="tiles")
 
 ## Lattice
 
-The first step is to decide how large the tiles are. A tile has the mean area of a needed tile: the
-total area of the input divided by the number of tiles. A map of 50 regions with a total area of
-1000 square units gets tiles of 20 square units. The lattice covers the bounds of the input,
-enlarged where needed so that it holds at least twice the needed tiles, which leaves room for tiles
-to move outward. `rotation` and `offset` turn and shift it as for the grid and mosaic layouts.
+The first step is to decide how large the tiles are. A tile has the area that makes the tiles cover
+the input: the total area of the input divided by the number of tiles. A map of 50 regions with a
+total area of 1000 square units gets tiles of 20 square units. This does not depend on the symbol
+sizes or on `size_normalization`.
 
-`tile_size` sets the size of the tiles instead, in the units that `TileMetrics.tile_size` reports,
-for example to draw several maps with tiles of one size. The number of tiles of each region does
-not change. Smaller tiles than the default leave unused tiles under the land; larger ones make the
-layout cover more than the land. A size that gives a lattice of more than 200,000 tiles raises
-`ValueError`.
+The symbol in a tile is drawn with the area that the pipeline computed, compared with the area of
+that default tile. This area comes from the `size` column, `size_normalization` and, with
+`tile_count`, `tile_size_expansion`. With the default `size_normalization="max"` the largest symbol
+has the area of a tile and fills it, and the other symbols have smaller areas in proportion. With
+`"total"` the symbol areas add up to the total input area, so when the sizes differ the largest
+symbols are larger than their tiles. With `tile_count`, `tile_size_expansion="shared"` gives each
+symbol of a region with k tiles `1 / k` of the area of the symbol of a region with one tile (its
+radius is `1 / sqrt(k)` as large), so the k tiles together have the area of one symbol; `"copied"`
+gives all tiles of a region the symbol of the region. These options act in the same way with one tile per
+region, `tile_count` and `group_by`.
+
+The lattice covers the bounds of the input, enlarged where needed so that it holds at least twice
+the needed tiles, which leaves room for tiles to move outward. `rotation` and `offset` turn and
+shift it as for the grid and mosaic layouts.
+
+`tile_scale` changes the area of the tiles. It is a factor on the default tile area: 1 (the default)
+gives tiles that cover the input, 1.5 gives tiles with half as much area again, 0.7 gives tiles
+with 70 percent of the area. For example, to draw several maps with tiles of one area per unit of
+input, give each the same factor. The symbols change with the tiles: a symbol keeps its size
+relative to its tile, so when the tile area is 1.5 times as large, the symbol area is too. The
+number of tiles of each region does not change. Smaller tiles than the default leave unused tiles
+under the land; larger ones make the layout cover more than the land. A larger `tile_scale` also
+gives a rounder, more spread-out layout and a different assignment: distances are counted in tile
+steps and the positions in the input do not change, so with larger tiles the regions lie closer
+together in tile steps and the layout gathers into a blob. A factor that gives a lattice of more
+than 200,000 tiles raises `ValueError`. `TileMetrics.tile_size` reports the resulting tile as a
+length, as the tilings take it.
 
 The metrics count the enclosed unused tiles (`n_holes`: no path over unused tiles leads to the
 edge of the lattice) and those with more than half of their area over the input (`n_land_holes`).
 
 ## One tile per region
 
-This path applies without `tile_count` and `group_by` (or with a tile count of 1 everywhere). It
-uses the whole lattice; `compactness` and `components` do not apply, and setting them warns.
+This path applies without `tile_count` and `group_by` (or with a tile count of 1 everywhere). By
+default every region may take any tile of the lattice. Tiles over other land parts are discouraged
+only by their cost, in step 1 and in the penalties of step 2.
+
+`compactness` and `components` add a hard limit. When `compactness` is above 0, or `components` is
+not `"separate"`, the layout first runs the [allocation](#allocation) of the tile counts path, with
+the number of regions as the number of tiles needed. The allocation gives the **usable tiles**:
+a set shaped like the map, with a size set by `compactness`, whose tiles each belong to one land
+part. A region may then take only the usable tiles of its own land part, in step 1 and in step 2.
+Larger `compactness` values give a layout that follows the outline of the map more closely; it
+keeps fewer neighbor pairs in contact and adds contacts that the input does not have.
+`components="connected"` and `"spaced"` move small land parts toward the largest one, as for the
+tile counts path.
+
+The default `compactness=None` is the default of the input: 0 on this path and 0.75 with
+`tile_count` or `group_by`. Compactness 0 with `"separate"` uses the whole lattice and every region
+may take every tile, so the layout is the one without these options. The same holds for 0 given
+explicitly.
 
 ### What the layout finds out about the input
 
@@ -89,7 +129,8 @@ Before placing anything, the layout reads three things from the input geometries
 ### Step 1: a first placement
 
 A linear assignment gives every region one tile, so that no tile is used twice and the total cost is
-as low as possible. It solves exactly the problem of handing out $n$ tiles to $n$ regions at the
+as low as possible. When the layout has usable tiles (see above), a tile that a region may not use
+gets a very high cost, so that the region receives a usable tile. It solves exactly the problem of handing out $n$ tiles to $n$ regions at the
 lowest total cost, and it does so quickly (the Hungarian algorithm). The cost of putting a region
 on a tile has two parts:
 
@@ -112,7 +153,7 @@ know which regions are neighbors, so borders can be lost.
 ### Step 2: improving the placement
 
 Simulated annealing starts from step 1 and moves regions to tiles at most three steps from their
-tile of step 1. It lowers the **energy**: the sum of the same tile cost as in step 1 and the
+tile of step 1, and, when there are usable tiles, only to tiles the region may use. It lowers the **energy**: the sum of the same tile cost as in step 1 and the
 penalties below. Each penalty stands for something that makes the picture look less like the input.
 
 | Penalty | Weight | Why |
@@ -255,6 +296,7 @@ assignment can only choose tiles in the right places.
     At compactness 1 the tiles follow the outline of the map exactly, but a region may have to move
     far from its place. Spare tiles let regions stay near their position, at the cost of a looser
     outline. Each land part receives tiles in proportion to the tiles it needs.
+    The default `compactness=None` is 0.75 on this path.
 
 3. **Shape the usable tiles like the map.** Imagine the outline of a land part shrunk to a dot and
    then slowly enlarged about its center. A lattice tile that the growing outline covers early lies
@@ -332,6 +374,14 @@ to it, and a lattice offset can leave a group in two pieces at lower values. The
 groups remain in more than one piece. Below that range the repair normally finds a contiguous
 solution.
 
+## Symbol rows
+
+`result.symbols` has one row per used tile, in the order of the input rows. The tiles of a region
+with `tile_count` follow each other in the order of the tile index. `original_index` is the input
+row of the symbol. `group_index` is the group with `group_by`, and with `tile_count` the region,
+which is its own group; it is absent without `group_by` and `tile_count`.
+`get_displacement_vectors()` and `plot_displacement` measure from the centroid of the symbol's region.
+
 ## Pre-morph
 
 `pre_morph=True` morphs the geometries with the flow cartogram to equal area per tile before the
@@ -360,4 +410,4 @@ stay those of the input.
 | One tile per region, symbol size encodes a value | `grid` or `tiles` |
 | Exact tile counts per region | `mosaic` or `tiles` |
 | Groups of tiles kept together | `mosaic` or `tiles` |
-| Control of how far tiles may spread from the outline, with tile counts or groups | `tiles` (`compactness`) |
+| Control of how far tiles may spread from the outline | `tiles` (`compactness`) |

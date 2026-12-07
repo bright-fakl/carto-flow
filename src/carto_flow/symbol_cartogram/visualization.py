@@ -192,6 +192,8 @@ def plot_displacement(
     # Get original positions
     if result.layout_result is not None:
         origins = result.layout_result.positions
+        if result.layout_result.source_indices is not None:
+            origins = origins[result.layout_result.source_indices]
     elif result._source_gdf is not None:
         if result._valid_mask is not None:
             source_geoms = result._source_gdf.loc[result._valid_mask].geometry

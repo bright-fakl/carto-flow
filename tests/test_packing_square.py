@@ -159,13 +159,19 @@ def test_demers_preset_is_the_square_packing_layout():
     ],
 )
 @pytest.mark.parametrize("module", ["carto_flow.symbol_cartogram", "carto_flow.symbol_cartogram.layouts"])
-def test_circle_packing_names_are_deprecated_aliases(module, old, new):
+def test_circle_packing_names_are_removed(module, old, new):
     import importlib
 
     mod = importlib.import_module(module)
-    with pytest.warns(DeprecationWarning, match=f"{old} is deprecated"):
-        cls = getattr(mod, old)
-    assert cls is getattr(mod, new)
+    with pytest.raises(ImportError, match=rf"{old} was removed in carto-flow 3\.0\.0; use {new}\."):
+        getattr(mod, old)
+
+
+def test_topology_layout_key_is_removed():
+    from carto_flow.symbol_cartogram.layouts.base import get_layout
+
+    with pytest.raises(ValueError, match=r"Unknown layout 'topology'\. Valid layouts: .*packing"):
+        get_layout("topology")
 
 
 def test_unknown_attribute_still_raises():

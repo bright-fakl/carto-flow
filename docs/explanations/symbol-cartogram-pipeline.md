@@ -34,18 +34,18 @@ items after any `tile_count` expansion; *G* denotes the number of input geometri
 ```python
 @dataclass
 class LayoutData:
-    positions: NDArray    # symbol centroids, shape (N, 2)
-    sizes:     NDArray    # area-equivalent radii, shape (N,)
-    adjacency: NDArray    # adjacency matrix, shape (N, N)
-    bounds:    tuple      # geographic bounding box
-    mean_area: float      # mean input geometry area
+    positions: NDArray  # symbol centroids, shape (N, 2)
+    sizes: NDArray  # area-equivalent radii, shape (N,)
+    adjacency: NDArray  # adjacency matrix, shape (N, N)
+    bounds: tuple  # geographic bounding box
+    mean_area: float  # mean input geometry area
     source_gdf: gpd.GeoDataFrame
-    valid_mask: NDArray | None         # bool mask identifying non-null rows in source_gdf
-    geometry_positions: NDArray | None # G-level centroids before tile_count expansion, shape (G, 2)
-    source_indices: NDArray | None     # maps each of the N items to its source row index (0..G-1)
-    group_ids: NDArray | None          # integer group label per item, shape (N,)
-    group_ids_G: NDArray | None        # user grouping per geometry, shape (G,); set only by group_by
-    user_adjacency: bool               # adjacency was supplied through create_layout(adjacency=...)
+    valid_mask: NDArray | None  # bool mask identifying non-null rows in source_gdf
+    geometry_positions: NDArray | None  # G-level centroids before tile_count expansion, shape (G, 2)
+    source_indices: NDArray | None  # maps each of the N items to its source row index (0..G-1)
+    group_ids: NDArray | None  # integer group label per item, shape (N,)
+    group_ids_G: NDArray | None  # user grouping per geometry, shape (G,); set only by group_by
+    user_adjacency: bool  # adjacency was supplied through create_layout(adjacency=...)
 ```
 
 ### Symbol Sizes
@@ -165,8 +165,6 @@ Five concrete implementations are registered under string keys and can be select
 | `"mosaic"` | `MosaicLayout` | Exact integer tile assignment with optional flow-morphing pre-step |
 | `"centroid"` | `CentroidLayout` | Symbol at centroid; optional local overlap removal; `shape="square"` separates axis-aligned squares so that their edges can touch |
 
-`"topology"` is a registered alias of `"packing"`.
-
 Algorithm details are in the [Grid Layout Algorithm](symbol-cartogram-grid-layout.md), [Circle Packing Layout Algorithm](symbol-cartogram-circle-packing.md), [Flow Density Layout Algorithm](symbol-cartogram-flow-density-layout.md), and [Mosaic Layout Algorithm](symbol-cartogram-mosaic-layout.md) explanations.
 
 ### LayoutResult
@@ -177,16 +175,16 @@ Algorithm details are in the [Grid Layout Algorithm](symbol-cartogram-grid-layou
 @dataclass
 class LayoutResult:
     canonical_symbol: Symbol
-    transforms:       list[Transform]   # one per region
-    base_size:        float
-    positions:        NDArray
-    sizes:            NDArray
-    adjacency:        NDArray
-    bounds:           tuple
-    crs:              str | None
-    algorithm_info:   dict
+    transforms: list[Transform]  # one per region
+    base_size: float
+    positions: NDArray
+    sizes: NDArray
+    adjacency: NDArray
+    bounds: tuple
+    crs: str | None
+    algorithm_info: dict
     simulation_history: SimulationHistory | None
-    metrics:          AlgorithmMetrics | None
+    metrics: AlgorithmMetrics | None
 ```
 
 `metrics` holds final scalar summaries common to all force-based layouts (`converged`, `iterations`, `final_overlaps`) plus an algorithm-specific subobject (`PackingMetrics` or `FlowDensityMetrics`). Convenience properties `result.converged`, `result.iterations`, and `result.overlaps` delegate to `metrics` and `simulation_history` respectively.
@@ -204,10 +202,10 @@ Each region's placement is captured in a frozen `Transform` dataclass:
 ```python
 @dataclass(frozen=True)
 class Transform:
-    position:   tuple[float, float]   # symbol center (x, y)
-    rotation:   float                  # radians
-    scale:      float                  # multiplier relative to base_size
-    reflection: bool                   # vertical axis flip
+    position: tuple[float, float]  # symbol center (x, y)
+    rotation: float  # radians
+    scale: float  # multiplier relative to base_size
+    reflection: bool  # vertical axis flip
 ```
 
 `transform.compose(other)` chains two transforms — used internally when the tiling geometry has its own rotation or reflection.
@@ -265,9 +263,9 @@ default but are overridden by per-geometry settings:
 
 ```python
 styling = (
-    Styling(symbol="hexagon")                          # global default
+    Styling(symbol="hexagon")  # global default
     .set_group_symbol("circle", group_indices=[0, 3])  # groups 0 and 3 use circles
-    .group_transform(scale=0.7, group_indices=[1])     # group 1 scaled down
+    .group_transform(scale=0.7, group_indices=[1])  # group 1 scaled down
     .set_group_params({"pointy_top": False}, group_indices=[2])  # HexagonSymbol param
 )
 ```

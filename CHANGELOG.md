@@ -91,7 +91,11 @@ The breaking changes below make the next release 3.0.0.
   released and thin arms cut back (`cut_thin_arms=False` keeps them), so some neighbors change; the last land connection between two regions is kept unless
   `allow_split=True`. The keyword `target_areas` adjusts areas that are already close, for example after a flow
   cartogram. The module is `carto_flow.compaction`.
-
+- **`to_geojson(path=None, ...)` on every cartogram result** (`Cartogram`, `CartogramWorkflow`, `SymbolCartogram`,
+  `VoronoiCartogram`, `NoncontiguousCartogram`) returns the rows of `to_geodataframe` as GeoJSON text, or writes them to
+  `path`. It takes the arguments of `to_geodataframe`. The coordinates stay in the CRS of the cartogram, which is written as the
+  `crs` member (the EPSG URN, or the WKT string for a CRS without an EPSG code); GDAL, GeoPandas and GIS software read it.
+  `to_wgs84=True` converts the coordinates to WGS 84 as RFC 7946 requires and writes no CRS.
 - **`TileLayout` (`layout="tiles"`), one tile layout for one tile per region, `tile_count` and `group_by`.** With one tile
   per region, a shape-aware linear assignment followed by seeded simulated annealing keeps neighbors in contact and close to their direction,
   coastal regions on the coast and land parts apart, with nearby small islands allowed to touch, and avoids enclosed unused tiles over land. With `tile_count` or

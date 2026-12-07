@@ -31,6 +31,7 @@ Examples
 import copy
 import warnings
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
@@ -549,6 +550,52 @@ class CartogramWorkflow:
             include_errors=include_errors,
             include_density=include_density,
             repair=repair,
+        )
+
+    def to_geojson(
+        self,
+        path: "str | Path | None" = None,
+        to_wgs84: bool = False,
+        run_id: int | None = None,
+        iteration: int | None = None,
+        include_errors: bool = True,
+        include_density: bool = True,
+        repair: bool = False,
+    ) -> "str | None":
+        """Export a cartogram result as GeoJSON.
+
+        The features are the rows of :meth:`to_geodataframe`. Coordinates stay in the CRS of the cartogram, which is
+        written as the ``crs`` member of the file; GDAL, GeoPandas and GIS software read it, while web map
+        libraries ignore it and assume WGS 84. With ``to_wgs84=True`` the coordinates are converted to WGS 84,
+        as RFC 7946 requires, and no CRS is written; a web map then draws the areas in its own projection,
+        so they are no longer proportional to the data.
+
+        Parameters
+        ----------
+        path : str or Path, optional
+            File to write. If None, the GeoJSON text is returned.
+        to_wgs84 : bool, default False
+            Convert the coordinates to WGS 84 and write no CRS.
+        run_id, iteration, include_errors, include_density, repair
+            As in :meth:`to_geodataframe`.
+
+        Returns
+        -------
+        str or None
+            The GeoJSON text if ``path`` is None, otherwise None.
+        """
+        from .._geojson import geodataframe_to_geojson
+
+        return geodataframe_to_geojson(
+            self.to_geodataframe(
+                run_id=run_id,
+                iteration=iteration,
+                include_errors=include_errors,
+                include_density=include_density,
+                repair=repair,
+            ),
+            path,
+            to_wgs84,
         )
 
     # ========================================================================

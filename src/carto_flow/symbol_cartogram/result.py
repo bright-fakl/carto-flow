@@ -568,6 +568,49 @@ class SymbolCartogram:
 
         return result.reset_index(drop=True)
 
+    def to_geojson(
+        self,
+        path: str | Path | None = None,
+        to_wgs84: bool = False,
+        source_gdf: gpd.GeoDataFrame | None = None,
+        level: Literal["tile", "group"] = "tile",
+    ) -> str | None:
+        """Export the symbols as GeoJSON.
+
+        The features are the rows of :meth:`to_geodataframe`, with the same
+        columns and geometries. Coordinates stay in the CRS of the cartogram, which is
+        written as the ``crs`` member of the file; GDAL, GeoPandas and GIS software read it, while web map
+        libraries ignore it and assume WGS 84. With ``to_wgs84=True`` the coordinates are converted to WGS 84,
+        as RFC 7946 requires, and no CRS is written; a web map then draws the areas in its own projection,
+        so they are no longer proportional to the data.
+
+        Parameters
+        ----------
+        path : str or Path, optional
+            File to write. If None, the GeoJSON text is returned.
+        to_wgs84 : bool, default False
+            Convert the coordinates to WGS 84 and write no CRS.
+        source_gdf : gpd.GeoDataFrame, optional
+            Original GeoDataFrame to merge attributes from, as in
+            :meth:`to_geodataframe`.
+        level : str
+            ``"tile"`` (default) or ``"group"``, as in :meth:`to_geodataframe`.
+
+        Returns
+        -------
+        str or None
+            The GeoJSON text if ``path`` is None, otherwise None.
+
+        Examples
+        --------
+        >>> text = result.to_geojson()
+        >>> result.to_geojson("symbols.geojson")
+
+        """
+        from carto_flow._geojson import geodataframe_to_geojson
+
+        return geodataframe_to_geojson(self.to_geodataframe(source_gdf=source_gdf, level=level), path, to_wgs84)
+
     def save(self, path: str | Path) -> None:
         """Save the symbol cartogram to a JSON file.
 

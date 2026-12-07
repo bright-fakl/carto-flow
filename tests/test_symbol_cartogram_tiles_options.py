@@ -79,23 +79,23 @@ def test_total_normalization_gives_symbols_with_the_area_of_the_input(make, kwar
 
 @pytest.mark.parametrize(("make", "kwargs"), _INPUTS)
 @pytest.mark.parametrize("norm", ["max", "total"])
-def test_a_given_tile_size_scales_the_symbols_with_the_tile(make, kwargs, norm):
+def test_tile_scale_scales_the_tile_area_and_the_symbols_with_it(make, kwargs, norm):
     gdf = make()
     default = _run(gdf, size="v", size_normalization=norm, **kwargs)
-    size = default.layout_result.metrics.algorithm.tile_size
-    big = _run(gdf, TileLayout(tile_size=1.5 * size), size="v", size_normalization=norm, **kwargs)
-    assert big.layout_result.metrics.algorithm.tile_size == pytest.approx(1.5 * size)
-    # the fraction of the tile that a symbol takes is the same, so the drawn symbols are 1.5 times as large
+    big = _run(gdf, TileLayout(tile_scale=2.25), size="v", size_normalization=norm, **kwargs)
+    area = big.layout_result.tiles_gdf.geometry.area.mean() / default.layout_result.tiles_gdf.geometry.area.mean()
+    assert area == pytest.approx(2.25)
+    # the fraction of the tile that a symbol takes is the same, so the drawn symbol area grows with the tile area
     for g in range(len(gdf)):
         a = default.symbols.loc[default.symbols["original_index"] == g, "_symbol_size"].to_numpy()
         b = big.symbols.loc[big.symbols["original_index"] == g, "_symbol_size"].to_numpy()
-        assert np.allclose(b, 1.5 * a[0])
+        assert np.allclose(b, 1.5 * a[0])  # sizes are lengths: sqrt(2.25)
     assert np.allclose(sorted(_scales(big)), sorted(_scales(default)))
 
 
-def test_a_given_tile_size_keeps_working_with_spacing():
+def test_tile_scale_keeps_working_with_spacing():
     gdf = _single_input()
-    result = _run(gdf, TileLayout(tile_size=1.2, spacing=0.0), size="v")
+    result = _run(gdf, TileLayout(tile_scale=1.44, spacing=0.0), size="v")
     assert _scales(result).max() == pytest.approx(1.0, rel=1e-6)
 
 

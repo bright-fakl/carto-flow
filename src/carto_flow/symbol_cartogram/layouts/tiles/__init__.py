@@ -54,7 +54,7 @@ _CHAIN_DEPTH = 4  # groups in a chain move
 # The transport step builds dense matrices (one number for every pair of tile and group), whose
 # size grows with the square of the number of tiles; above this estimate the user gets a warning.
 _MEMORY_WARNING_BYTES = 2.0e9  # estimated size of the dense matrices above which the layout warns
-_MAX_LATTICE = 200_000  # lattice tiles above which a given tile_size is rejected
+_MAX_LATTICE = 200_000  # lattice tiles above which the layout is rejected (a small tile_scale)
 
 
 @dataclass
@@ -66,7 +66,10 @@ class TileMetrics:
     tiling : str
         Tiling name.
     tile_size : float
-        Size of the lattice tiles.
+        Size of the lattice tiles: a length, as the tiling reports it and
+        :meth:`~carto_flow.symbol_cartogram.Tiling.generate` takes it. The
+        option ``tile_scale`` sets the tile area, and this length follows
+        from it.
     n_tiles : int
         Lattice tiles in the window.
     n_allowed : int
@@ -118,18 +121,19 @@ class TileLayoutOptions:
     tiling : Tiling or str
         Tile shape: a ``Tiling`` instance or ``"square"``, ``"hexagon"``,
         ``"triangle"``, ``"quadrilateral"``. Default ``"hexagon"``.
-    tile_size : float or None
-        Size of the lattice tiles, as ``TileMetrics.tile_size`` reports it and
-        :meth:`~carto_flow.symbol_cartogram.Tiling.generate` takes it. None
-        gives a tile the area that makes the tiles cover the input: the area
-        of the geometries divided by the number of tiles. This does not depend
-        on ``size_normalization``. A given size changes the tiles and the
-        symbols together: a symbol keeps its size relative to its tile, so
-        symbols grow and shrink with the tile. A smaller size leaves unused
-        tiles under the land; a larger one makes the layout cover more than the
-        land. A larger tile gives a rounder, more spread-out layout and a
-        different assignment, because distances are counted in tile steps and
-        the input positions do not change. Default None.
+    tile_scale : float
+        Area of a tile as a multiple of the area that makes the tiles cover
+        the input: the area of the geometries divided by the number of tiles.
+        At 1 the tiles cover the input; at 1.5 a tile has half as much area
+        again, and the layout covers more than the land. At 0.7 a tile has 70
+        percent of that area and unused tiles remain under the land. This
+        does not depend on ``size_normalization``. The symbols change with the
+        tiles: a symbol keeps its size relative to its tile, so symbols grow
+        and shrink with the tile. A larger ``tile_scale`` gives a rounder, more
+        spread-out layout and a different assignment, because distances are
+        counted in tile steps and the input positions do not change. A scale
+        that gives a lattice of more than 200,000 tiles raises
+        ``ValueError``. Default 1.0.
     compactness : float or None
         Share of the lattice window that is left unused, on a geometric scale
         in [0, 1]: the layout may use ``round(n * (m / n) ** (1 - compactness))``
@@ -178,7 +182,7 @@ class TileLayoutOptions:
     """
 
     tiling: object = "hexagon"  # Tiling | str, but avoid circular import
-    tile_size: float | None = None
+    tile_scale: float = 1.0
     compactness: float | None = None
     components: Literal["separate", "connected", "spaced"] = "separate"
     pre_morph: bool = False
@@ -190,8 +194,8 @@ class TileLayoutOptions:
     def validate(self) -> None:
         """Validate options."""
         _validate_lattice_options(self.rotation, self.offset)
-        if self.tile_size is not None and not (math.isfinite(self.tile_size) and self.tile_size > 0):
-            raise ValueError(f"tile_size must be a positive number, got {self.tile_size}")
+        if not (math.isfinite(self.tile_scale) and self.tile_scale > 0):
+            raise ValueError(f"tile_scale must be a positive number, got {self.tile_scale}")
         if self.compactness is not None and not 0.0 <= self.compactness <= 1.0:
             raise ValueError(f"compactness must be between 0 and 1, got {self.compactness}")
         if self.components not in _COMPONENTS:
@@ -340,8 +344,8 @@ class TileLayout(Layout):
     symbols are larger than their tiles. With ``tile_count``,
     ``tile_size_expansion="shared"`` makes each symbol of a region with k tiles
     ``1 / sqrt(k)`` times as large as the symbol of a region with one tile. A
-    given ``tile_size`` changes the tiles and the symbols together, so the size
-    of a symbol relative to its tile does not change.
+    ``tile_scale`` other than 1 changes the tiles and the symbols together, so
+    the size of a symbol relative to its tile does not change.
     """
 
     supports_group_by = True
@@ -441,20 +445,17 @@ class TileLayout(Layout):
         # --- 2. Lattice -----------------------------------------------------------------------
         # The default tile has the area that makes the n tiles cover the input: the total area of the
         # geometries divided by n. It does not depend on the symbol sizes or on `size_normalization`.
-        # `unit_area` is the area of a tile of size 1 (it depends on the tiling), so the size that
-        # gives the wanted area is sqrt(tile_area / unit_area).
+        # `tile_scale` multiplies that area. `unit_area` is the area of a tile of size 1 (it depends on
+        # the tiling), so the tile size, a length, that gives the wanted area is sqrt(tile_area / unit_area).
         tiling_obj = _orient_tiling(resolve_tiling(opts.tiling), opts.rotation, opts.offset)
-        tile_area = math.fsum(g.area for g in unit_geom) / n
-        # Radius of the circle with the area of that default tile. A symbol of this radius fills a
-        # tile of the default size; see the symbol sizes in step 6.
-        coverage_radius = math.sqrt(tile_area / math.pi)
+        coverage_area = math.fsum(g.area for g in unit_geom) / n
+        # Radius of the circle with the coverage area. A symbol of this radius fills a tile with
+        # `tile_scale` 1; see the symbol sizes in step 6.
+        coverage_radius = math.sqrt(coverage_area / math.pi)
+        tile_area = opts.tile_scale * coverage_area
         probe = tiling_obj.generate(bounds=(-1.0, -1.0, 1.0, 1.0), tile_size=1.0)
         unit_area = probe.canonical_tile.area / probe.tile_size**2
-        if opts.tile_size is None:
-            tile_size = float(np.sqrt(tile_area / unit_area))
-        else:
-            tile_size = float(opts.tile_size)
-            tile_area = unit_area * tile_size**2
+        tile_size = float(np.sqrt(tile_area / unit_area))
         minx, miny, maxx, maxy = data.bounds
         width, height = maxx - minx, maxy - miny
         # The window must hold at least twice the needed tiles, so that tiles can move outward
@@ -466,10 +467,10 @@ class TileLayout(Layout):
             minx, maxx = cx - width * grow / 2, cx + width * grow / 2
             miny, maxy = cy - height * grow / 2, cy + height * grow / 2
         estimate = (maxx - minx) * (maxy - miny) / tile_area
-        if opts.tile_size is not None and estimate > _MAX_LATTICE:
+        if opts.tile_scale < 1 and estimate > _MAX_LATTICE:
             raise ValueError(
-                f"tile_size={opts.tile_size:g} gives a lattice of about {estimate:.2g} tiles "
-                f"(at most {_MAX_LATTICE} are supported); use a larger tile_size"
+                f"tile_scale={opts.tile_scale:g} gives a lattice of about {estimate:.2g} tiles "
+                f"(at most {_MAX_LATTICE} are supported); use a larger tile_scale"
             )
         tiling_result = tiling_obj.generate(bounds=(minx, miny, maxx, maxy), tile_size=tile_size)
         centers = np.asarray(tiling_result.centers, dtype=float)
@@ -646,7 +647,7 @@ class TileLayout(Layout):
         # geometry otherwise. They are radii in the units of the input, set by the `size` column,
         # `size_normalization` and `tile_size_expansion`. A symbol is drawn at its radius divided by
         # the coverage radius, as a fraction of its tile. So with "max" the largest symbol fills its
-        # tile, with "total" symbols can be larger than their tiles, and with a given `tile_size`
+        # tile, with "total" symbols can be larger than their tiles, and with a `tile_scale` other than 1
         # the symbols grow and shrink with the tile: the fraction does not change.
         # Without a positive size every symbol fills its tile.
         symbol_sizes = np.zeros(n_geoms)

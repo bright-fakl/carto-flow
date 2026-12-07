@@ -104,9 +104,10 @@ The breaking changes below make the next release 3.0.0.
   `size_normalization` is, and a symbol is drawn at its size from the pipeline relative to that tile: with `"max"` (the
   default of this layout, as for the grid layout) the largest symbol fills its tile, with `"total"` the symbol areas sum to the
   area of the geometries and the largest symbols are larger than their tiles. `tile_size_expansion="shared"` with `tile_count`
-  makes the symbols of a region with k tiles `1 / sqrt(k)` times as large. A given `tile_size` changes the tiles and the
-  symbols together: a symbol keeps its size relative to its tile. A larger tile gives a rounder, more spread-out layout and a
-  different assignment. Layouts with default options are unchanged.
+  makes the symbols of a region with k tiles `1 / sqrt(k)` times as large. The new option `tile_scale` (default 1.0, a
+  factor on the tile area) changes the tiles and the symbols together: a symbol keeps its size relative to its tile. A larger
+  tile gives a rounder, more spread-out layout and a different assignment. `TileMetrics.tile_size` stays a length.
+  Layouts with default options are unchanged.
 
 - **`compactness` and `components` of `TileLayout` apply to one tile per region.** They applied only with `tile_count` or
   `group_by` and warned that they were ignored otherwise. `compactness` is now `float | None`: None is the default of the

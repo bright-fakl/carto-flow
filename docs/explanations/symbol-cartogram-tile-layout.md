@@ -73,15 +73,18 @@ The lattice covers the bounds of the input, enlarged where needed so that it hol
 the needed tiles, which leaves room for tiles to move outward. `rotation` and `offset` turn and
 shift it as for the grid and mosaic layouts.
 
-`tile_size` sets the size of the tiles instead, in the units that `TileMetrics.tile_size` reports,
-for example to draw several maps with tiles of one size. The symbols change with the tiles: a
-symbol keeps its size relative to its tile, so a tile that is 1.5 times as large holds a symbol that
-is 1.5 times as large. The number of tiles of each region does not change. Smaller tiles than the
-default leave unused tiles under the land; larger ones make the layout cover more than the land. A
-larger tile also gives a rounder, more spread-out layout and a different assignment: distances are
-counted in tile steps and the positions in the input do not change, so with larger tiles the
-regions lie closer together in tile steps and the layout gathers into a blob. A size that gives a
-lattice of more than 200,000 tiles raises `ValueError`.
+`tile_scale` changes the area of the tiles. It is a factor on the default tile area: 1 (the default)
+gives tiles that cover the input, 1.5 gives tiles with half as much area again, 0.7 gives tiles
+with 70 percent of the area. For example, to draw several maps with tiles of one area per unit of
+input, give each the same factor. The symbols change with the tiles: a symbol keeps its size
+relative to its tile, so when the tile area is 1.5 times as large, the symbol area is too. The
+number of tiles of each region does not change. Smaller tiles than the default leave unused tiles
+under the land; larger ones make the layout cover more than the land. A larger `tile_scale` also
+gives a rounder, more spread-out layout and a different assignment: distances are counted in tile
+steps and the positions in the input do not change, so with larger tiles the regions lie closer
+together in tile steps and the layout gathers into a blob. A factor that gives a lattice of more
+than 200,000 tiles raises `ValueError`. `TileMetrics.tile_size` reports the resulting tile as a
+length, as the tilings take it.
 
 The metrics count the enclosed unused tiles (`n_holes`: no path over unused tiles leads to the
 edge of the lattice) and those with more than half of their area over the input (`n_land_holes`).

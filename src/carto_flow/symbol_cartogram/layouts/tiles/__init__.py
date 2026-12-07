@@ -347,6 +347,10 @@ class TileLayout(Layout):
     of the radius) of the symbol of a region with one tile. A ``tile_scale``
     other than 1 changes the areas of the tiles and of the symbols together, so
     the area of a symbol relative to its tile does not change.
+
+    ``distance_tolerance`` and ``adjacency_mode`` are arguments of the pipeline
+    for every layout. They build the adjacency matrix stored on the result and
+    used by ``pre_scale``; they do not change where this layout places symbols.
     """
 
     supports_group_by = True
@@ -379,7 +383,7 @@ class TileLayout(Layout):
         data : LayoutData
             Preprocessed layout data.
         show_progress : bool
-            Not used.
+            Print one line per phase (and the pre-morph progress with ``pre_morph``).
         save_history : bool
             Not used.
 
@@ -478,6 +482,8 @@ class TileLayout(Layout):
         n_lattice = len(centers)
         if n_lattice < n:
             raise ValueError(f"The lattice window has {n_lattice} tiles for {n} needed")
+        if show_progress:
+            print(f"[tiles] lattice: {n_lattice} tiles for {n} needed")
         nbrs = neighbor_lists(tiling_result.adjacency)  # neighbor tiles of every tile
         step = tile_step(centers)  # distance between neighboring tile centers
 
@@ -513,7 +519,7 @@ class TileLayout(Layout):
 
         # Land parts of the input geometries; outlines for the silhouette come from the working geometries.
         # `working` are the shapes the tiles are drawn to: the pieces, or their pre-morphed versions.
-        working, morphed = self._working_geometries(piece_geom, capacity)
+        working, morphed = self._working_geometries(piece_geom, capacity, show_progress)
         parts, piece_part = land_parts(piece_geom)
         # Tiles each land part needs, and the parts renumbered so that the part that needs most is 0.
         need = np.bincount(piece_part, weights=capacity, minlength=len(parts)).astype(np.intp)
@@ -529,6 +535,9 @@ class TileLayout(Layout):
             outlines.append(outline if not outline.is_empty else parts[order[j]])
 
         _warn_far_parts(geometries, step)
+
+        if show_progress:
+            print(f"[tiles] assigning {n} tile(s) to {n_geoms} region(s)")
 
         # --- 4. Choose the tiles ----------------------------------------------------------------
         # `label[t]` is the piece on lattice tile t, RESERVE for an unused tile. `allowed` are the
@@ -637,6 +646,9 @@ class TileLayout(Layout):
             )
             assignment[tile_of] = order
 
+        if show_progress:
+            print("[tiles] building the result")
+
         # --- 6. Result --------------------------------------------------------------------------
         # The symbols, and the rows of tiles_gdf, follow the input row order: output_tiles lists the
         # used tiles by region, and the tiles of one region by tile index. Sorting the used tiles
@@ -730,7 +742,9 @@ class TileLayout(Layout):
             group_ids=group_ids,
         )
 
-    def _working_geometries(self, pieces: list, capacity: NDArray[np.intp]) -> tuple[list, bool]:
+    def _working_geometries(
+        self, pieces: list, capacity: NDArray[np.intp], show_progress: bool = False
+    ) -> tuple[list, bool]:
         """Geometries the assignment draws tiles to (the pieces, or their flow cartogram) and whether they are morphed.
 
         With ``pre_morph`` the pieces are first deformed by a flow cartogram so
@@ -746,7 +760,9 @@ class TileLayout(Layout):
         from ....flow_cartogram import create_flow_cartogram
         from ....flow_cartogram.options import MorphOptions
 
-        morph_opts = self._options.morph_options or MorphOptions(n_iter=100, show_progress=False)
+        morph_opts = self._options.morph_options or MorphOptions(n_iter=100, show_progress=show_progress)
+        if show_progress:
+            print("[tiles] pre-morph")
         source = gpd.GeoDataFrame({"count": capacity.astype(np.float64)}, geometry=list(pieces))
         try:
             best = create_flow_cartogram(source, "count", options=morph_opts, validate=False).best

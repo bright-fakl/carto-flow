@@ -1,4 +1,36 @@
-"""Allocation: which lattice tiles the tile layout may use."""
+"""Allocation: which lattice tiles the tile layout may use.
+
+The layout is used with exact tile counts (``tile_count``) or tile groups
+(``group_by``). Before tiles are given to regions, this step decides which
+tiles of the lattice may be used at all. Its output is a set of *usable tiles*
+that has the shape of the map: the assignment (``_assignment.py``) then only
+chooses among these.
+
+The steps, in order:
+
+1. **Land parts.** The map is split into land parts, such as a mainland and each
+   island group (:func:`land_parts`). Each part needs a number of tiles, the
+   sum of the tile counts of its regions.
+2. **Number of usable tiles.** ``compactness`` sets how many tiles may be used in
+   total, from exactly as many as needed to every tile of the lattice
+   (:func:`allocation_size`). Spare tiles above the need are shared between the
+   parts in proportion to their need.
+3. **Silhouette.** For each part, the lattice tiles are ranked from the middle of
+   the part outward by the smallest scaled copy of the part's outline that
+   contains them (:func:`_silhouette_rank`). The part takes the first tiles of
+   its quota in that order, so the chosen tiles form a blob in the shape of the
+   part.
+4. **Placement of the parts.** With ``components="separate"`` each part is
+   centered on its own position. With ``"connected"`` and ``"spaced"`` the parts
+   are placed against each other instead (:func:`_attach_anchor`), so that
+   spare tiles do not push the parts apart.
+5. **Repair.** Each part is made one connected piece (:func:`_connect_patch`),
+   and small holes inside the chosen set are closed (:func:`_close_pockets`).
+
+Terms used below: the *lattice adjacency* is a sparse matrix that has a nonzero
+entry for each two tiles that share an edge; a tile *chosen* or *used* is one
+that the allocation lets the assignment use.
+"""
 
 from __future__ import annotations
 
@@ -81,26 +113,29 @@ def land_parts(geometries: Sequence) -> tuple[list, NDArray[np.intp]]:
     """
     geoms = shapely.make_valid(np.asarray(geometries, dtype=object))
     union = shapely.union_all(geoms).buffer(0)
-    pieces = list(getattr(union, "geoms", [union]))
+    pieces = list(getattr(union, "geoms", [union]))  # the connected pieces of the union
+    # Union-find: pieces that one geometry intersects are merged into one land part.
+    # `parent[i]` points toward the representative piece of the set that holds piece i.
     parent = list(range(len(pieces)))
 
     def find(a: int) -> int:
         while parent[a] != a:
-            parent[a] = parent[parent[a]]
+            parent[a] = parent[parent[a]]  # shorten the path for later calls
             a = parent[a]
         return a
 
-    tree = shapely.STRtree(pieces)
+    tree = shapely.STRtree(pieces)  # spatial index to find the pieces of each geometry quickly
     for g in geoms:
         hit = sorted(int(j) for j in tree.query(g, predicate="intersects"))
         for j in hit[1:]:
             parent[find(j)] = find(hit[0])
     roots = sorted({find(i) for i in range(len(pieces))})
     merged = [shapely.union_all([pieces[i] for i in range(len(pieces)) if find(i) == r]) for r in roots]
+    # Largest first, with rounded keys so that the order is the same on every machine.
     parts = sorted(merged, key=lambda p: (-round(p.area, 6), round(p.centroid.x, 6), round(p.centroid.y, 6)))
     labels = np.empty(len(geoms), dtype=np.intp)
     for i, g in enumerate(geoms):
-        labels[i] = int(np.argmin([p.distance(g) for p in parts]))
+        labels[i] = int(np.argmin([p.distance(g) for p in parts]))  # the part the geometry lies in
     return parts, labels
 
 
@@ -112,17 +147,31 @@ def _silhouette_rank(
     The outline is scaled about its area centroid, which is placed at *anchor*.
     Ties, and centers outside the outline at every scale, go by distance to
     *anchor*, then by index.
+
+    Picture the outline shrunk to a dot and then slowly grown. A tile center
+    that the growing outline covers early lies deep inside the shape; one that it
+    covers late lies near the edge. Sorting by that scale puts the tiles in the
+    order of their depth in the shape, so taking the first few tiles gives a
+    smaller copy of the shape and taking more gives a larger one.
+
+    Instead of growing the outline, the code moves each center toward the outline
+    by the inverse factor, which has the same effect: a center at scale ``k``
+    is inside the outline scaled by ``k`` exactly when the shifted point is
+    inside the unscaled outline.
     """
     c = np.asarray(outline.centroid.coords[0], dtype=float)
-    first = np.full(len(centers), np.inf)
+    first = np.full(len(centers), np.inf)  # smallest scale that covers each center
+    # Scales from large to small, so that the last write for a center is the smallest scale.
     for k in np.geomspace(0.03, 4.0, _N_SCALES)[::-1]:
         q = c + (centers - anchor) / k
         first[shapely.contains_xy(outline, q[:, 0], q[:, 1])] = k
     dist = np.hypot(*(centers - anchor).T)
+    # np.lexsort sorts by its last key first: scale, then distance, then index.
     return np.lexsort((np.arange(len(centers)), dist, first)).astype(np.intp)
 
 
 def _symmetric(adjacency: csr_array) -> csr_array:
+    """Adjacency matrix with a 1 wherever either direction has an entry."""
     return csr_array((adjacency.maximum(adjacency.T) != 0).astype(float))
 
 
@@ -141,18 +190,28 @@ def _attach_anchor(
     block (two edge steps from it with *gap*, which leaves one tile free); the
     anchor lies one patch radius outside it, away from the block. With *gap*
     the free tiles exclude the one-tile border of the block.
+
+    With ``components="connected"`` or ``"spaced"`` a part is not centered on its
+    true position, since spare tiles would then push parts apart. It is instead
+    set against the block of tiles already chosen, on the side where the part
+    really lies. A *seed* tile on the edge of the block is picked, nearest to the
+    true position, and the part grows outward from there: the new anchor lies
+    about the radius of a round patch of ``quota`` tiles (``step * sqrt(quota / pi)``)
+    beyond the seed, away from the block.
     """
     block = chosen.astype(float)
-    ring1 = (adjacency @ block > 0) & ~chosen
+    # Multiplying the adjacency matrix by 0/1 indicators finds the neighbors of a set of tiles:
+    # entry t is positive if some tile of the set is next to t.
+    ring1 = (adjacency @ block > 0) & ~chosen  # free tiles next to the block
     if gap:
-        ring2 = (adjacency @ ring1.astype(float) > 0) & ~chosen & ~ring1
+        ring2 = (adjacency @ ring1.astype(float) > 0) & ~chosen & ~ring1  # one tile further out
         edge, free = np.flatnonzero(ring2), ~chosen & ~ring1
     else:
         edge, free = np.flatnonzero(ring1), ~chosen
     if len(edge) == 0:
         return anchor, None, ~chosen
-    seed = int(edge[np.argmin(np.hypot(*(centers[edge] - anchor).T))])
-    direction = centers[seed] - centers[chosen].mean(axis=0)
+    seed = int(edge[np.argmin(np.hypot(*(centers[edge] - anchor).T))])  # edge tile nearest the true position
+    direction = centers[seed] - centers[chosen].mean(axis=0)  # from the block outward through the seed
     direction = direction / max(float(np.hypot(*direction)), 1e-12)
     return centers[seed] + direction * step * np.sqrt(quota / np.pi), seed, free
 
@@ -171,13 +230,20 @@ def _add_spare(
     tiles next to it, the one that comes first in its order, until every part
     has its quota or no tile to grow into. Each part stays in one piece. With
     *spaced* tiles next to another part are left free.
+
+    Taking the part with the smallest share of its quota first makes all parts
+    fill at the same rate, so that no part crowds out another. Each part keeps a
+    *frontier*: a priority queue (a heap) of the free tiles next to it, ordered by
+    their rank in the part's silhouette order. Growing always takes the best
+    tile of the frontier, which keeps the part in one piece and in its shape.
     """
-    indptr, indices = adjacency.indptr, adjacency.indices
+    indptr, indices = adjacency.indptr, adjacency.indices  # sparse-matrix rows: neighbors of each tile
     count = np.bincount(owner[owner >= 0], minlength=len(quota))
-    rank: dict[int, NDArray[np.intp]] = {}
-    frontier: dict[int, list[tuple[int, int]]] = {}
+    rank: dict[int, NDArray[np.intp]] = {}  # rank[j][t]: position of tile t in the order of part j
+    frontier: dict[int, list[tuple[int, int]]] = {}  # heap of (rank, tile) for each part
 
     def push(j: int, tile: int) -> None:
+        """Add the free neighbors of *tile* to the frontier of part *j*."""
         for u in indices[indptr[tile] : indptr[tile + 1]].tolist():
             if not chosen[u] and rank[j][u] >= 0:
                 heapq.heappush(frontier[j], (int(rank[j][u]), u))
@@ -188,13 +254,14 @@ def _add_spare(
         frontier[j] = []
         for t in np.flatnonzero(owner == j).tolist():
             push(j, t)
+    # Heap of (share of the quota filled, part): the least filled part comes out first.
     growing = [(count[j] / quota[j], j) for j in orders if count[j] < quota[j]]
     heapq.heapify(growing)
     while growing:
         _, j = heapq.heappop(growing)
         while frontier[j]:
             _, t = heapq.heappop(frontier[j])
-            if chosen[t]:
+            if chosen[t]:  # taken since it was queued, by this or another part
                 continue
             near = owner[indices[indptr[t] : indptr[t + 1]]]
             if spaced and np.any((near >= 0) & (near != j)):
@@ -219,16 +286,20 @@ def _connect_patch(
 
     The tiles of the smaller pieces move to the free tiles next to the largest
     piece that come first in the part's *order*.
+
+    The same number of tiles is kept, so the part still has its quota; stray
+    tiles are only relocated next to the main piece.
     """
     if len(tiles) < 2:
         return
+    # Label the connected pieces among the part's tiles; `label[i]` is the piece of tiles[i].
     label = connected_components(adjacency[tiles][:, tiles], directed=False)[1]
-    if label.max() == 0:
+    if label.max() == 0:  # one piece already
         return
-    keep = label == np.argmax(np.bincount(label))
+    keep = label == np.argmax(np.bincount(label))  # the largest piece stays
     chosen[tiles[~keep]] = False
     owner[tiles[~keep]] = -1
-    rank = np.full(len(chosen), len(chosen) + 1)
+    rank = np.full(len(chosen), len(chosen) + 1)  # tiles outside the order rank last
     rank[order] = np.arange(len(order))
     block = np.zeros(len(chosen), dtype=bool)
     block[tiles[keep]] = True
@@ -253,10 +324,18 @@ def _close_pockets(
     edge neighbors chosen. Each swap moves a movable chosen tile with few
     chosen neighbors into the pocket with the most; the pocket takes over its
     land part.
+
+    A pocket is a gap in the chosen set, such as a bay, that would leave an unused
+    tile inside the map after the assignment. Moving a loosely attached tile
+    (one with few chosen neighbors, often at the edge) into the gap trades an
+    outside corner for an inside hole. A swap is kept only if it reduces the
+    total number of pockets; the search stops when no tried swap does.
     """
+    # More than half the neighbors of a tile: 3 of 4 on squares, 4 of 6 on hexagons.
     k_min = int(np.diff(adjacency.indptr).max()) // 2 + 1
 
     def pockets(c: NDArray[np.bool_]) -> tuple[int, NDArray[np.floating]]:
+        """Number of pockets in the chosen set *c* and the chosen neighbors of every tile."""
         count = adjacency @ c.astype(float)
         return int((~c & (count >= k_min)).sum()), count
 
@@ -324,14 +403,17 @@ def allocate_tiles(
     m = len(centers)
     n = int(need.sum())
     adj = _symmetric(adjacency)
+    # Quota of each part: its need plus its proportional share of the spare tiles. Rounding
+    # leaves a few tiles over, which go to the first (largest) part.
     quota = need + ((size - n) * need) // n
     quota[0] += size - int(quota.sum())
+    # Distance between neighboring tile centers, from a sample of tiles.
     sample = cdist(centers[: min(m, 50)], centers)
     step = float(np.where(sample > 0, sample, np.inf).min()) if m > 1 else 1.0
 
-    chosen = np.zeros(m, dtype=bool)
-    owner = np.full(m, -1, dtype=np.intp)
-    patches: list[tuple[int, NDArray[np.intp], NDArray[np.intp]]] = []
+    chosen = np.zeros(m, dtype=bool)  # whether each tile is usable
+    owner = np.full(m, -1, dtype=np.intp)  # land part of each usable tile
+    patches: list[tuple[int, NDArray[np.intp], NDArray[np.intp]]] = []  # (part, its tiles, its order)
     # Separate parts are placed at their own position: the smaller parts choose their tiles first, so the first
     # part flows around them and a small part is not pushed away by the tiles of a large neighbor. Attached
     # parts are put against the tiles the earlier parts need, and every part takes its spare tiles afterwards, so
@@ -353,12 +435,13 @@ def allocate_tiles(
                 free[seed] = False
         free_idx = np.flatnonzero(free)
         if quota[j] == 1 and not attached:
-            # smaller than a tile: the free tile nearest the part
+            # A part that needs a single tile is smaller than a tile, so a silhouette scale would
+            # say little; it takes the free tile nearest to it instead.
             near = shapely.distance(shapely.points(centers[free_idx]), outline)
             order = free_idx[np.lexsort((np.hypot(*(centers[free_idx] - anchor).T), near))]
         else:
             order = free_idx[_silhouette_rank(centers[free_idx], outline, anchor)]
-        chosen[order[:take]] = True
+        chosen[order[:take]] = True  # the first `take` tiles of the order
         owner[order[:take]] = j
         patches.append((j, np.concatenate([seeds, order[:take]]).astype(np.intp), order))
     for j, tiles, order in patches:

@@ -150,10 +150,11 @@ class SymbolCartogram:
         tile_alpha: float | None = None,
         **kwargs,
     ) -> TilingPlotResult:
-        """Visualize the tiling grid underlying a grid or mosaic layout.
+        """Visualize the tiling grid underlying a tile, grid or mosaic layout.
 
-        Delegates to ``layout_result.plot_tiling()``.  Raises ``ValueError``
-        if the layout is not grid- or mosaic-based.
+        Delegates to ``layout_result.plot_tiling()``; further keyword arguments
+        (for example ``show_allowed`` for a tile result) are passed on. Raises
+        ``TypeError`` if the layout does not use a tiling.
         """
         from .layouts.layout_result import TiledLayoutResult
 

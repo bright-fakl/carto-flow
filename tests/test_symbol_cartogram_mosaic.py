@@ -44,7 +44,7 @@ from carto_flow.symbol_cartogram.layouts import (
     MosaicMetrics,
     prepare_layout_data,
 )
-from carto_flow.symbol_cartogram.layouts.layout_result import MosaicLayoutResult
+from carto_flow.symbol_cartogram.layouts.layout_result import MosaicLayoutResult, TileLayoutResult
 
 # ---------------------------------------------------------------------------
 # Fixtures and helpers
@@ -1057,7 +1057,7 @@ class TestPlotting:
 
 
 class TestSerialization:
-    """A mosaic result survives a serialize / from_serialized round trip."""
+    """A mosaic result loads as a tile result with layout type ``"mosaic"``."""
 
     def test_round_trip(self):
         gdf = grid_gdf(3, 3, COUNTS_3X3)
@@ -1065,7 +1065,7 @@ class TestSerialization:
 
         restored = LayoutResult.from_serialized(result.serialize())
 
-        assert isinstance(restored, MosaicLayoutResult)
+        assert isinstance(restored, TileLayoutResult)
         assert restored.layout_type == "mosaic"
         assert len(restored.transforms) == len(result.transforms)
         np.testing.assert_allclose(restored.positions, result.positions)

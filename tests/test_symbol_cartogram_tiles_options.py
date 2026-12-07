@@ -229,7 +229,7 @@ def test_compactness_limits_the_tiles_of_one_tile_per_region(compactness):
     assert metrics.regions_correct == len(gdf)
     centers = np.asarray(lr.tiling_result.centers)
     used = np.argmin(((_tile_centers(result)[:, None] - centers[None]) ** 2).sum(-1), axis=1)
-    assert set(used.tolist()) <= set(lr.core_tile_indices.tolist())
+    assert set(used.tolist()) <= set(lr.allowed_tile_indices.tolist())
     # the island regions stay on the island's side
     island = np.isin(lr.source_indices, [20, 21, 22, 23])
     assert _tile_centers(result)[island, 0].min() > _tile_centers(result)[~island, 0].max()

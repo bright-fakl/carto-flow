@@ -365,6 +365,14 @@ The breaking changes below make the next release 3.0.0.
 
 ### Changed
 
+- **The symbol pipeline and the tiles layout use one neighbor test.** `compute_adjacency` (the `adjacency_mode` and
+  `distance_tolerance` arguments of `create_symbol_cartogram` and `create_layout`) finds neighbors with `find_bordering_pairs`:
+  boundaries must run alongside each other for more than 5 % of the tile size. Regions that only touch at a corner are no
+  longer neighbors (US states: Utah-New Mexico and Arizona-Colorado), and `distance_tolerance` is now the buffer width around
+  each boundary (default 1 % of the tile size) and no longer the minimum length. `find_bordering_pairs` accepts the minimum
+  length as `min_length` in coordinate units; `find_adjacent_pairs` keeps its signature and is built on it: it finds the same
+  pairs on the maps and Voronoi cells measured, except for a pair whose border is as long as `min_shared_length`, and its shared
+  lengths are the mean of both directions.
 - **The overlay colors of `PlotStyle.dark()` differ under red-green color vision deficiency.** The series, accent, positive and highlight colors changed slightly (`#85b7e0`, `#facc38`, `#54d497`, `#bf9cfc`).
 - **`demers_cartogram` packs squares that touch their neighbors.** The preset used the grid layout with a square tiling,
   which put each square in a lattice cell: with the default `size_normalization="max"` the squares covered 15 % of the

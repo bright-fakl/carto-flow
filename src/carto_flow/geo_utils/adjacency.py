@@ -7,7 +7,7 @@ making it reusable across submodules.
 Functions
 ---------
 find_adjacent_pairs
-    Find adjacent geometry pairs using buffered intersection.
+    Find adjacent geometry pairs for an absolute distance tolerance.
 find_bordering_pairs
     Find geometry pairs that share a border of a minimum length.
 
@@ -39,71 +39,49 @@ def find_adjacent_pairs(
     distance_tolerance: float | None = None,
     min_shared_length: float | None = None,
 ) -> list[tuple[int, int, float]]:
-    """Find adjacent geometry pairs using buffered intersection.
+    """Find adjacent geometry pairs, with lengths in coordinate units.
 
-    Uses a buffer-based approach to handle small gaps in real-world data
-    (e.g., floating-point imprecision between polygon boundaries).
+    Two geometries are adjacent when their boundaries run alongside each other
+    within ``distance_tolerance`` for more than ``distance_tolerance``. This is
+    :func:`find_bordering_pairs` with the buffer width and the minimum length
+    given as absolute values.
 
     Parameters
     ----------
     geometries : list of shapely.Geometry
         Polygon geometries to test for adjacency.
     distance_tolerance : float, optional
-        Buffer distance for detecting adjacency. Pairs whose shared border
-        is shorter than this threshold are discarded. If None, auto-computed
-        as 0.1% of the average geometry diameter (same heuristic as
-        ``symbol_cartogram.adjacency``).
-    min_shared_length : float or None
-        Minimum shared border length (in the same units as the coordinate
-        system) for a pair to be considered adjacent. Pairs whose shared
-        border is shorter than this value are excluded even when they pass
-        the ``distance_tolerance`` check. ``None`` = no extra filter.
+        Largest gap between two boundaries that still counts as contact, and
+        the length that the shared border must exceed. If None, 0.1 % of the
+        mean of ``sqrt(area)`` of the geometries.
+    min_shared_length : float, optional
+        Minimum shared border length for a pair to be returned, if larger
+        than ``distance_tolerance``. ``None`` = no extra filter.
 
     Returns
     -------
     list[tuple[int, int, float]]
-        List of ``(i, j, shared_length)`` tuples for each adjacent pair
-        where ``i < j``.
+        ``(i, j, shared_length)`` for each adjacent pair with ``i < j``, in
+        increasing order of ``i`` then ``j``.
     """
-    n = len(geometries)
-    if n < 2:
+    if len(geometries) < 2:
         return []
-
     if distance_tolerance is None:
-        avg_diameter = float(np.mean([np.sqrt(max(g.area, 0.0)) for g in geometries]))
-        distance_tolerance = avg_diameter * 0.001
+        distance_tolerance = 0.001 * float(np.mean([np.sqrt(max(g.area, 0.0)) for g in geometries]))
+    if distance_tolerance <= 0:
+        return []
+    minimum = distance_tolerance if min_shared_length is None else max(distance_tolerance, min_shared_length)
+    return find_bordering_pairs(geometries, tile_size=distance_tolerance, buffer_fraction=1.0, min_length=minimum)
 
-    buffered = [shapely.buffer(g, distance_tolerance / 2) for g in geometries]
-    boundaries = [shapely.boundary(g) for g in geometries]
 
-    # Build spatial index on original geometries; query with buffered geometry
-    # of i to find candidates where g_j intersects buffered[i].
-    tree = STRtree(geometries)
-
-    pairs: list[tuple[int, int, float]] = []
-    for i in range(n):
-        candidates = tree.query(buffered[i], predicate="intersects")
-        for j in candidates:
-            if i >= int(j):
-                continue
-            j = int(j)
-            detection = buffered[i].intersection(buffered[j])
-            if detection.is_empty or detection.length <= distance_tolerance:
-                continue
-            # True shared border: portion of i's boundary inside j's buffer.
-            # shapely.boundary is None for GeometryCollections and an EMPTY
-            # GeometryCollection for degenerate (Point / zero-area) geometries;
-            # fall back to the buffered intersection length in both cases.
-            if boundaries[i] is None or boundaries[i].is_empty:
-                shared_length = detection.length
-            else:
-                shared_length = boundaries[i].intersection(buffered[j]).length
-            if shared_length > 0:
-                if min_shared_length is not None and shared_length < min_shared_length:
-                    continue
-                pairs.append((i, j, float(shared_length)))
-
-    return pairs
+def _boundary(geometry) -> shapely.Geometry:
+    """Boundary of a geometry; a point is its own boundary; for a collection, the boundaries of its polygons and its lines."""
+    if shapely.get_dimensions(geometry) == 0:
+        return geometry
+    if shapely.get_type_id(geometry) != 7:  # not a GeometryCollection
+        return shapely.boundary(geometry)
+    parts = [shapely.boundary(p) if shapely.get_dimensions(p) == 2 else p for p in shapely.get_parts(geometry)]
+    return shapely.union_all([p for p in parts if shapely.get_dimensions(p) == 1])
 
 
 def _threaded(evaluate: Callable[[NDArray[np.intp]], NDArray], n: int) -> NDArray:
@@ -117,7 +95,8 @@ def find_bordering_pairs(
     geometries: list,
     tile_size: float | None = None,
     buffer_fraction: float = 0.01,
-    min_length_fraction: float = 0.05,
+    min_length_fraction: float | None = None,
+    min_length: float | None = None,
 ) -> list[tuple[int, int, float]]:
     """Find geometry pairs that share a border of a minimum length.
 
@@ -139,9 +118,12 @@ def find_bordering_pairs(
     buffer_fraction : float
         Buffer distance around each boundary, as a fraction of *tile_size*.
         Default: 0.01.
-    min_length_fraction : float
+    min_length_fraction : float, optional
         A pair is returned when its shared border length exceeds this
-        fraction of *tile_size*. Default: 0.05.
+        fraction of *tile_size*. Default: 0.05 when *min_length* is not given.
+    min_length : float, optional
+        Minimum shared border length in coordinate units, instead of a
+        fraction of *tile_size*. Cannot be combined with *min_length_fraction*.
 
     Returns
     -------
@@ -149,6 +131,8 @@ def find_bordering_pairs(
         ``(i, j, shared_length)`` for each neighboring pair with ``i < j``,
         in increasing order of ``i`` then ``j``.
     """
+    if min_length is not None and min_length_fraction is not None:
+        raise ValueError("give min_length or min_length_fraction, not both")
     n = len(geometries)
     if n < 2:
         return []
@@ -159,9 +143,10 @@ def find_bordering_pairs(
     if tile_size <= 0:
         return []
     width = buffer_fraction * tile_size
-    min_length = min_length_fraction * tile_size
+    if min_length is None:
+        min_length = (0.05 if min_length_fraction is None else min_length_fraction) * tile_size
 
-    boundaries = shapely.boundary(geoms)
+    boundaries = np.array([_boundary(g) for g in geoms], dtype=object)
     zones = _threaded(lambda i: shapely.buffer(boundaries[i], width), n)
     tree = STRtree(zones)
     left, right = tree.query(zones, predicate="intersects")
@@ -173,6 +158,9 @@ def find_bordering_pairs(
     backward = _threaded(
         lambda i: shapely.length(shapely.intersection(boundaries[right[i]], zones[left[i]])), len(left)
     )
+    # a geometry without boundary length (a point) is measured by the other direction only
     shared = 0.5 * (forward + backward)
+    shared = np.where(shapely.length(boundaries[left]) == 0, backward, shared)
+    shared = np.where(shapely.length(boundaries[right]) == 0, forward, shared)
     order = np.lexsort((right, left))
     return [(int(left[k]), int(right[k]), float(shared[k])) for k in order if shared[k] > min_length]

@@ -5,37 +5,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import shapely
 from numpy.typing import NDArray
 
+from ..geo_utils.adjacency import find_bordering_pairs
 from .options import AdjacencyMode
 
 if TYPE_CHECKING:
     import geopandas as gpd
-
-
-def _find_adjacent_pairs(
-    gdf: gpd.GeoDataFrame,
-    distance_tolerance: float,
-) -> list[tuple[int, int, float]]:
-    """Find adjacent geometry pairs using buffered intersection.
-
-    Parameters
-    ----------
-    gdf : gpd.GeoDataFrame
-        GeoDataFrame with polygon geometries.
-    distance_tolerance : float
-        Buffer distance for detecting adjacency.
-
-    Returns
-    -------
-    list[tuple[int, int, float]]
-        List of ``(i, j, shared_length)`` tuples for each adjacent pair
-        where ``i < j``.
-
-    """
-    from carto_flow.geo_utils.adjacency import find_adjacent_pairs
-
-    return find_adjacent_pairs(gdf.geometry.tolist(), distance_tolerance)
 
 
 def compute_adjacency(
@@ -45,7 +22,12 @@ def compute_adjacency(
 ) -> NDArray[np.floating]:
     """Compute adjacency matrix from polygon geometries.
 
-    Uses buffering to handle small gaps in real-world data.
+    Two regions are neighbors by the test of the tiles layout
+    (:func:`~carto_flow.geo_utils.adjacency.find_bordering_pairs`): their
+    boundaries run alongside each other for more than 5 % of the tile size,
+    where the tile size is the diameter of a circle with the mean area of the
+    regions. Regions that only touch at a corner or come close across a strait
+    are not neighbors.
 
     Parameters
     ----------
@@ -57,8 +39,10 @@ def compute_adjacency(
         - ``AREA_WEIGHTED``: ``w[i,j] = area[j] / sum(neighbor_areas_of_i)``.
           Rows sum to 1. Larger neighbors pull more strongly.
     distance_tolerance : float, optional
-        Buffer distance for detecting adjacency. If None, auto-computed
-        as 0.1% of average region diameter.
+        Width, in coordinate units, of the buffer around each boundary within
+        which boundaries count as running alongside each other. If None, 1 %
+        of the tile size. The minimum border length stays 5 % of the tile
+        size.
 
     Returns
     -------
@@ -69,12 +53,17 @@ def compute_adjacency(
     """
     n = len(gdf)
 
-    # Auto-compute tolerance if not provided
+    geometries = gdf.geometry.tolist()
     if distance_tolerance is None:
-        avg_diameter = np.mean([np.sqrt(g.area) for g in gdf.geometry])
-        distance_tolerance = avg_diameter * 0.001
-
-    pairs = _find_adjacent_pairs(gdf, distance_tolerance)
+        pairs = find_bordering_pairs(geometries)
+    else:
+        mean_area = float(np.mean(shapely.area(np.asarray(geometries, dtype=object))))
+        tile_size = 2.0 * float(np.sqrt(max(mean_area, 0.0) / np.pi))
+        pairs = (
+            find_bordering_pairs(geometries, tile_size=tile_size, buffer_fraction=distance_tolerance / tile_size)
+            if tile_size > 0
+            else []
+        )
     adjacency: NDArray[np.floating] = np.zeros((n, n), dtype=float)
 
     if mode == AdjacencyMode.BINARY:

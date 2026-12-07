@@ -95,7 +95,10 @@ def create_symbol_cartogram(
 
         When omitted, each layout picks its own default: ``"total"`` for the
         layouts that place symbols by their radii, ``"max"`` for the grid
-        layout, whose tile lattice is calibrated from the largest symbol.
+        layout, whose tile lattice is calibrated from the largest symbol, and
+        for the tiles layout, whose tiles cover the input whatever the
+        normalization: with ``"max"`` the largest symbol fills its tile, with
+        ``"total"`` symbols can be larger than their tiles.
     collapse_group : float
         Pre-collapse starting positions toward each group's centroid (0-1).
         At 1.0 all items in a group start coincident at the group centroid,
@@ -276,7 +279,10 @@ def create_layout(
 
         When omitted, each layout picks its own default: ``"total"`` for the
         layouts that place symbols by their radii, ``"max"`` for the grid
-        layout, whose tile lattice is calibrated from the largest symbol.
+        layout, whose tile lattice is calibrated from the largest symbol, and
+        for the tiles layout, whose tiles cover the input whatever the
+        normalization: with ``"max"`` the largest symbol fills its tile, with
+        ``"total"`` symbols can be larger than their tiles.
     collapse_group : float
         Pre-collapse starting positions toward each group's centroid (0-1).
         At 1.0 all items in a group start coincident at the group centroid,

@@ -54,28 +54,34 @@ result = create_symbol_cartogram(districts, group_by="state", layout="tiles")
 
 ## Lattice
 
-The first step is to decide how large the tiles are. A tile has the area of the largest symbol.
-The symbol sizes are those of the tiles: they include the `size` column, `size_normalization` and,
-with `tile_count`, `tile_size_expansion`. With the default `size_normalization="max"` the largest
-symbol has the mean area of a needed tile: the total area of the input divided by the number of
-tiles. A map of 50 regions with a total area of 1000 square units gets tiles of 20 square units,
-and tiles of equal size give that area whatever the normalization. With `"total"` the symbol areas
-sum to the total area of the input, so the tiles are larger than the mean when the sizes differ,
-and the layout covers more than the land. Each symbol is drawn in its tile at its size relative
-to the largest symbol. With `tile_count`, `tile_size_expansion="shared"` makes each symbol of a
-region with k tiles `1 / sqrt(k)` times as large as the symbol of a region with one tile;
-`"copied"` gives all tiles of a region the size of the region. These options act in the same way
-with one tile per region, `tile_count` and `group_by`.
+The first step is to decide how large the tiles are. A tile has the area that makes the tiles cover
+the input: the total area of the input divided by the number of tiles. A map of 50 regions with a
+total area of 1000 square units gets tiles of 20 square units. This does not depend on the symbol
+sizes or on `size_normalization`.
+
+The symbol in a tile is drawn at the size that the pipeline computed, compared with that default
+tile. This size comes from the `size` column, `size_normalization` and, with `tile_count`,
+`tile_size_expansion`. With the default `size_normalization="max"` the largest symbol has the area
+of a tile and fills it, and the other symbols are smaller in proportion. With `"total"` the symbol
+areas add up to the total input area, so when the sizes differ the largest symbols are larger than
+their tiles. With `tile_count`, `tile_size_expansion="shared"` makes each symbol of a region with k
+tiles `1 / sqrt(k)` times as large as the symbol of a region with one tile; `"copied"` gives all
+tiles of a region the size of the region. These options act in the same way with one tile per
+region, `tile_count` and `group_by`.
 
 The lattice covers the bounds of the input, enlarged where needed so that it holds at least twice
 the needed tiles, which leaves room for tiles to move outward. `rotation` and `offset` turn and
 shift it as for the grid and mosaic layouts.
 
-`tile_size` sets the size of the tiles instead of `size_normalization`, in the units that `TileMetrics.tile_size` reports,
-for example to draw several maps with tiles of one size. The number of tiles of each region does
-not change. Smaller tiles than the default leave unused tiles under the land; larger ones make the
-layout cover more than the land. A size that gives a lattice of more than 200,000 tiles raises
-`ValueError`.
+`tile_size` sets the size of the tiles instead, in the units that `TileMetrics.tile_size` reports,
+for example to draw several maps with tiles of one size. The symbols change with the tiles: a
+symbol keeps its size relative to its tile, so a tile that is 1.5 times as large holds a symbol that
+is 1.5 times as large. The number of tiles of each region does not change. Smaller tiles than the
+default leave unused tiles under the land; larger ones make the layout cover more than the land. A
+larger tile also gives a rounder, more spread-out layout and a different assignment: distances are
+counted in tile steps and the positions in the input do not change, so with larger tiles the
+regions lie closer together in tile steps and the layout gathers into a blob. A size that gives a
+lattice of more than 200,000 tiles raises `ValueError`.
 
 The metrics count the enclosed unused tiles (`n_holes`: no path over unused tiles leads to the
 edge of the lattice) and those with more than half of their area over the input (`n_land_holes`).

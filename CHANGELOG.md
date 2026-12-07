@@ -98,11 +98,15 @@ The breaking changes below make the next release 3.0.0.
   `TileLayoutResult`. New `carto_flow.geo_utils.find_bordering_pairs` finds neighbors by shared border length. See
   [Tile Layout Algorithm](explanations/symbol-cartogram-tile-layout.md).
 
-- **`TileLayout` uses the symbol sizes of the tiles for one tile per region, `tile_count` and `group_by`.** The tile has the
-  area of the largest symbol, so `size_normalization` sets the tile size (the default of this layout is `"max"`, as for the
-  grid layout: the mean area of a needed tile; `"total"` gives larger tiles when the sizes differ), and
-  `tile_size_expansion="shared"` with `tile_count` makes the symbols of a region with k tiles `1 / sqrt(k)` times as large.
-  Both had no effect before. A given `tile_size` replaces `size_normalization`. Layouts with default options are unchanged.
+- **`TileLayout` draws symbols from the sizes of the tiles for one tile per region, `tile_count` and `group_by`.** Symbols were
+  drawn from the sizes of the regions, so `size_normalization` and `tile_size_expansion="shared"` had no effect. The default
+  tile has the area that makes the tiles cover the input (the area of the geometries divided by the number of tiles) whatever
+  `size_normalization` is, and a symbol is drawn at its size from the pipeline relative to that tile: with `"max"` (the
+  default of this layout, as for the grid layout) the largest symbol fills its tile, with `"total"` the symbol areas sum to the
+  area of the geometries and the largest symbols are larger than their tiles. `tile_size_expansion="shared"` with `tile_count`
+  makes the symbols of a region with k tiles `1 / sqrt(k)` times as large. A given `tile_size` changes the tiles and the
+  symbols together: a symbol keeps its size relative to its tile. A larger tile gives a rounder, more spread-out layout and a
+  different assignment. Layouts with default options are unchanged.
 
 - **`compactness` and `components` of `TileLayout` apply to one tile per region.** They applied only with `tile_count` or
   `group_by` and warned that they were ignored otherwise. `compactness` is now `float | None`: None is the default of the

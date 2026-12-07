@@ -121,12 +121,15 @@ class TileLayoutOptions:
     tile_size : float or None
         Size of the lattice tiles, as ``TileMetrics.tile_size`` reports it and
         :meth:`~carto_flow.symbol_cartogram.Tiling.generate` takes it. None
-        gives a tile the area of the largest symbol (see the notes of
-        :class:`TileLayout`): with ``size_normalization="max"`` the mean area
-        of a needed tile, the area of the geometries divided by the number of
-        tiles. A given size replaces ``size_normalization``. A smaller size
-        leaves unused tiles under the land; a larger one makes the layout cover more than the
-        land. Default None.
+        gives a tile the area that makes the tiles cover the input: the area
+        of the geometries divided by the number of tiles. This does not depend
+        on ``size_normalization``. A given size changes the tiles and the
+        symbols together: a symbol keeps its size relative to its tile, so
+        symbols grow and shrink with the tile. A smaller size leaves unused
+        tiles under the land; a larger one makes the layout cover more than the
+        land. A larger tile gives a rounder, more spread-out layout and a
+        different assignment, because distances are counted in tile steps and
+        the input positions do not change. Default None.
     compactness : float or None
         Share of the lattice window that is left unused, on a geometric scale
         in [0, 1]: the layout may use ``round(n * (m / n) ** (1 - compactness))``
@@ -326,19 +329,19 @@ class TileLayout(Layout):
     follow each other in tile order; ``group_index`` is the ``group_by`` group,
     or with ``tile_count`` the region.
 
-    The tile size follows the symbol sizes of the tiles, unless ``tile_size``
-    is given: a tile has the area of the largest symbol, and every symbol is
-    drawn in its tile at its size relative to the largest. With
-    ``size_normalization="max"``, the default of this layout, the largest
-    symbol has the mean area of a needed tile, the area of the geometries
-    divided by the number of tiles. With ``"total"`` the symbol areas sum to
-    the area of the geometries; when the sizes differ, the largest symbol and
-    so the tile is larger than that mean, and the layout covers more than the
-    land. With ``tile_count``, ``tile_size_expansion="shared"`` makes each
-    symbol of a region with k tiles ``1 / sqrt(k)`` times as large as the
-    symbol of a region with one tile. The assignment does not depend on
-    ``size_normalization`` except through the tile size, and a given
-    ``tile_size`` replaces that.
+    The default tile has the area that makes the tiles cover the input: the
+    area of the geometries divided by the number of tiles. It does not depend
+    on the symbol sizes or on ``size_normalization``. Every symbol is drawn in
+    its tile at its size from the pipeline (``LayoutData.sizes``) divided by the
+    radius of a default tile, so the size of a symbol relative to its tile is
+    what ``size_normalization`` sets. With ``"max"``, the default of this
+    layout, the largest symbol fills its tile. With ``"total"`` the symbol
+    areas sum to the area of the geometries; when the sizes differ, the largest
+    symbols are larger than their tiles. With ``tile_count``,
+    ``tile_size_expansion="shared"`` makes each symbol of a region with k tiles
+    ``1 / sqrt(k)`` times as large as the symbol of a region with one tile. A
+    given ``tile_size`` changes the tiles and the symbols together, so the size
+    of a symbol relative to its tile does not change.
     """
 
     supports_group_by = True
@@ -436,16 +439,15 @@ class TileLayout(Layout):
         ]
 
         # --- 2. Lattice -----------------------------------------------------------------------
-        # Tiles with the area of the largest symbol, over the window of the geometries. `data.sizes`
-        # holds the radius of the symbol of every tile, after the `size` column, `size_normalization`
-        # and `tile_size_expansion` are applied, so those options set the tile size through the
-        # largest symbol. With the default "max" and equal sizes the largest symbol has the area of
-        # one needed tile (total area / n). Without a positive size the tile area is that mean.
+        # The default tile has the area that makes the n tiles cover the input: the total area of the
+        # geometries divided by n. It does not depend on the symbol sizes or on `size_normalization`.
         # `unit_area` is the area of a tile of size 1 (it depends on the tiling), so the size that
         # gives the wanted area is sqrt(tile_area / unit_area).
         tiling_obj = _orient_tiling(resolve_tiling(opts.tiling), opts.rotation, opts.offset)
-        largest = float(np.max(data.sizes))
-        tile_area = math.pi * largest**2 if largest > 0 else math.fsum(g.area for g in unit_geom) / n
+        tile_area = math.fsum(g.area for g in unit_geom) / n
+        # Radius of the circle with the area of that default tile. A symbol of this radius fills a
+        # tile of the default size; see the symbol sizes in step 6.
+        coverage_radius = math.sqrt(tile_area / math.pi)
         probe = tiling_obj.generate(bounds=(-1.0, -1.0, 1.0, 1.0), tile_size=1.0)
         unit_area = probe.canonical_tile.area / probe.tile_size**2
         if opts.tile_size is None:
@@ -641,7 +643,12 @@ class TileLayout(Layout):
         output_tiles = taken[np.argsort(assignment[taken], kind="stable")].tolist()
         # Symbol size of each geometry: all tiles of a geometry share one size. `data.sizes` has one
         # entry per tile with `tile_count` (`source_indices` gives the geometry of each) and one per
-        # geometry otherwise.
+        # geometry otherwise. They are radii in the units of the input, set by the `size` column,
+        # `size_normalization` and `tile_size_expansion`. A symbol is drawn at its radius divided by
+        # the coverage radius, as a fraction of its tile. So with "max" the largest symbol fills its
+        # tile, with "total" symbols can be larger than their tiles, and with a given `tile_size`
+        # the symbols grow and shrink with the tile: the fraction does not change.
+        # Without a positive size every symbol fills its tile.
         symbol_sizes = np.zeros(n_geoms)
         symbol_sizes[data.source_indices if data.source_indices is not None else slice(None)] = data.sizes
         tiles_gdf, regions_gdf = _build_geodataframes(
@@ -654,7 +661,12 @@ class TileLayout(Layout):
             data.group_ids_G,
         )
         transforms, src_idx = _build_transforms(
-            assignment, output_tiles, tiling_result, symbol_sizes, spacing=opts.spacing
+            assignment,
+            output_tiles,
+            tiling_result,
+            symbol_sizes,
+            spacing=opts.spacing,
+            reference_size=coverage_radius if float(np.max(data.sizes)) > 0 else None,
         )
         crs = source_gdf.crs.to_wkt() if source_gdf.crs is not None else None
         per_region = np.bincount(assignment[assignment >= 0], minlength=n_geoms)

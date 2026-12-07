@@ -46,39 +46,57 @@ def _counted_input():
     return gpd.GeoDataFrame({"v": np.arange(1.0, 13.0), "n": [1, 2, 3] * 4}, geometry=geoms)
 
 
-@pytest.mark.parametrize(
-    ("make", "kwargs"),
-    [(_single_input, {}), (_grouped_input, {"group_by": "g"}), (_counted_input, {"tile_count": "n"})],
-)
-def test_total_normalization_enlarges_the_tiles_when_sizes_differ(make, kwargs):
+_INPUTS = [(_single_input, {}), (_grouped_input, {"group_by": "g"}), (_counted_input, {"tile_count": "n"})]
+
+
+@pytest.mark.parametrize(("make", "kwargs"), _INPUTS)
+def test_the_default_tile_covers_the_input_whatever_the_normalization(make, kwargs):
     gdf = make()
-    by_max = _run(gdf, size="v", size_normalization="max", **kwargs).layout_result
-    by_total = _run(gdf, size="v", size_normalization="total", **kwargs).layout_result
-    default = _run(gdf, size="v", **kwargs).layout_result
-    assert by_total.metrics.algorithm.tile_size > 1.2 * by_max.metrics.algorithm.tile_size
-    assert default.metrics.algorithm.tile_size == pytest.approx(by_max.metrics.algorithm.tile_size)
-    # the largest symbol fills its tile in both
-    assert _scales(_run(gdf, size="v", size_normalization="total", **kwargs)).max() == pytest.approx(1 / 1.05)
+    sizes = {
+        norm: _run(gdf, size="v", size_normalization=norm, **kwargs).layout_result.metrics.algorithm.tile_size
+        for norm in ("max", "total")
+    }
+    assert sizes["max"] == pytest.approx(sizes["total"])
+    assert sizes["max"] == pytest.approx(_run(gdf, **kwargs).layout_result.metrics.algorithm.tile_size)
 
 
-def test_the_default_tile_has_the_mean_area_of_a_needed_tile():
+@pytest.mark.parametrize(("make", "kwargs"), _INPUTS)
+def test_max_normalization_lets_the_largest_symbol_fill_its_tile(make, kwargs):
+    result = _run(make(), size="v", size_normalization="max", **kwargs)
+    assert _scales(result).max() == pytest.approx(1 / 1.05, rel=1e-6)
+
+
+@pytest.mark.parametrize(("make", "kwargs"), _INPUTS)
+def test_total_normalization_gives_symbols_with_the_area_of_the_input(make, kwargs):
+    gdf = make()
+    result = _run(gdf, size="v", size_normalization="total", **kwargs)
+    # radius of a symbol in input units: scale * (1 + spacing) * radius of the default tile
+    tile_area = gdf.geometry.area.sum() / len(result.symbols)
+    radius = _scales(result) * 1.05 * np.sqrt(tile_area / np.pi)
+    assert np.pi * (radius**2).sum() == pytest.approx(gdf.geometry.area.sum())
+    assert _scales(result).max() > 1 / 1.05  # the largest symbols exceed their tiles
+
+
+@pytest.mark.parametrize(("make", "kwargs"), _INPUTS)
+@pytest.mark.parametrize("norm", ["max", "total"])
+def test_a_given_tile_size_scales_the_symbols_with_the_tile(make, kwargs, norm):
+    gdf = make()
+    default = _run(gdf, size="v", size_normalization=norm, **kwargs)
+    size = default.layout_result.metrics.algorithm.tile_size
+    big = _run(gdf, TileLayout(tile_size=1.5 * size), size="v", size_normalization=norm, **kwargs)
+    assert big.layout_result.metrics.algorithm.tile_size == pytest.approx(1.5 * size)
+    # the fraction of the tile that a symbol takes is the same, so the drawn symbols are 1.5 times as large
+    for g in range(len(gdf)):
+        a = default.symbols.loc[default.symbols["original_index"] == g, "_symbol_size"].to_numpy()
+        b = big.symbols.loc[big.symbols["original_index"] == g, "_symbol_size"].to_numpy()
+        assert np.allclose(b, 1.5 * a[0])
+    assert np.allclose(sorted(_scales(big)), sorted(_scales(default)))
+
+
+def test_a_given_tile_size_keeps_working_with_spacing():
     gdf = _single_input()
-    tile = _run(gdf, size="v").layout_result.metrics.algorithm.tile_size
-    reference = _run(gdf).layout_result.metrics.algorithm.tile_size
-    assert tile == pytest.approx(reference)
-
-
-def test_equal_sizes_give_the_same_tile_for_both_normalizations():
-    gdf = _single_input()
-    a = _run(gdf, size_normalization="max").layout_result.metrics.algorithm.tile_size
-    b = _run(gdf, size_normalization="total").layout_result.metrics.algorithm.tile_size
-    assert a == pytest.approx(b)
-
-
-def test_total_normalization_with_a_given_tile_size_keeps_that_size():
-    gdf = _single_input()
-    result = _run(gdf, TileLayout(tile_size=0.9), size="v", size_normalization="total")
-    assert result.layout_result.metrics.algorithm.tile_size == pytest.approx(0.9)
+    result = _run(gdf, TileLayout(tile_size=1.2, spacing=0.0), size="v")
+    assert _scales(result).max() == pytest.approx(1.0, rel=1e-6)
 
 
 def test_symbols_follow_their_sizes_relative_to_the_largest():
@@ -241,3 +259,19 @@ def test_all_zero_sizes_fall_back_to_the_mean_area_of_a_needed_tile():
     gdf["v"] = 0.0
     zero = _run(gdf, size="v").layout_result.metrics.algorithm.tile_size
     assert zero == pytest.approx(_run(gdf).layout_result.metrics.algorithm.tile_size)
+
+
+@pytest.mark.parametrize("expansion", ["copied", "shared"])
+@pytest.mark.parametrize("norm", ["max", "total"])
+def test_tile_count_expansions_with_both_normalizations(expansion, norm):
+    gdf = _counted_input()
+    result = _run(gdf, size="v", tile_count="n", tile_size_expansion=expansion, size_normalization=norm)
+    tile_area = gdf.geometry.area.sum() / len(result.symbols)
+    radius = _scales(result) * 1.05 * np.sqrt(tile_area / np.pi)
+    if norm == "total":
+        assert np.pi * (radius**2).sum() == pytest.approx(gdf.geometry.area.sum())
+    else:
+        assert radius.max() == pytest.approx(np.sqrt(tile_area / np.pi), rel=1e-6)
+    assert result.layout_result.metrics.algorithm.tile_size == pytest.approx(
+        _run(gdf, tile_count="n").layout_result.metrics.algorithm.tile_size
+    )

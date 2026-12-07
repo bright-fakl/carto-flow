@@ -18,7 +18,7 @@ us_states = examples.load_us_census(population=True)
 
 symbol_carto = smb.create_symbol_cartogram(
     us_states,
-    layout=smb.GridBasedLayout(tiling=smb.HexagonTiling()),
+    layout=smb.TileLayout(tiling=smb.HexagonTiling()),
     show_progress=False,
 )
 

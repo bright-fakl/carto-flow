@@ -81,10 +81,10 @@ class TestSymbolCartogramCoverage:
 
     def test_styling_symbol_options(self):
         """Test Styling class with different symbol options."""
-        from carto_flow.symbol_cartogram import GridBasedLayout, Styling, create_symbol_cartogram
+        from carto_flow.symbol_cartogram import Styling, TileLayout, create_symbol_cartogram
 
         gdf = make_grid_gdf()
-        layout = GridBasedLayout(tiling="hexagon")
+        layout = TileLayout(tiling="hexagon")
         styling = Styling(symbol="circle")
         result = create_symbol_cartogram(
             gdf,
@@ -97,11 +97,11 @@ class TestSymbolCartogramCoverage:
         assert len(result.symbols) == len(gdf)
 
     def test_layout_options(self):
-        """Test layout options for the grid layout."""
-        from carto_flow.symbol_cartogram import GridBasedLayout, create_symbol_cartogram
+        """Test layout options for the tiles layout."""
+        from carto_flow.symbol_cartogram import TileLayout, create_symbol_cartogram
 
         gdf = make_grid_gdf()
-        layout = GridBasedLayout(tiling="square", fill_holes=True)
+        layout = TileLayout(tiling="square", compactness=0.5)
         result = create_symbol_cartogram(
             gdf,
             "population",

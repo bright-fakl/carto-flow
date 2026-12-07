@@ -82,16 +82,16 @@ class TestCurrentAPIContract:
         sizes = result.symbols["_symbol_size"].values
         assert np.allclose(sizes, sizes[0])
 
-    def test_grid_placement(self):
-        """Grid placement works with default options."""
+    def test_tile_placement(self):
+        """Tile placement works with default options."""
         from carto_flow.symbol_cartogram import (
-            GridBasedLayout,
             Styling,
+            TileLayout,
             create_symbol_cartogram,
         )
 
         gdf = make_grid_gdf()
-        layout = GridBasedLayout(tiling="square")
+        layout = TileLayout(tiling="square")
         styling = Styling(symbol="square")
         result = create_symbol_cartogram(
             gdf,
@@ -231,6 +231,17 @@ class TestCurrentAPIContract:
         ):
             assert callable(fn)
 
+    def test_tile_map_cartogram_uses_tiles_layout(self):
+        """tile_map_cartogram gives one hexagonal tile per region on the tiles layout."""
+        from carto_flow.symbol_cartogram import tile_map_cartogram
+
+        gdf = make_grid_gdf()
+        result = tile_map_cartogram(gdf, spacing=0.1, rotation=30.0, show_progress=False)
+
+        assert result.layout_result.layout_type == "tiles"
+        assert len(result.symbols) == len(gdf)
+        assert len(result.layout_result.tiling_result.polygons) >= len(gdf)
+
     def test_result_to_geodataframe(self):
         """to_geodataframe preserves original columns."""
         from carto_flow.symbol_cartogram import PackingLayout, create_symbol_cartogram
@@ -348,20 +359,20 @@ class TestVisualization:
         assert plot_result.ax is not None
 
     def test_plot_tiling_runs(self):
-        """plot_tiling returns TilingPlotResult for grid placement result."""
+        """plot_tiling returns TilingPlotResult for a tile placement result."""
         import matplotlib
 
         matplotlib.use("Agg")
         from carto_flow.symbol_cartogram import (
-            GridBasedLayout,
             Styling,
+            TileLayout,
             TilingPlotResult,
             create_symbol_cartogram,
             plot_tiling,
         )
 
         gdf = make_grid_gdf(rows=2, cols=2)
-        layout = GridBasedLayout(tiling="square")
+        layout = TileLayout(tiling="square")
         styling = Styling(symbol="square")
         result = create_symbol_cartogram(
             gdf,

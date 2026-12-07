@@ -29,10 +29,10 @@ Squares
 demers_cartogram
     Proportional squares that touch their neighbors (Demers style): the square packing layout.
 
-Grid-based
-----------
+Tiles
+-----
 tile_map_cartogram
-    Uniform hexagons on a grid (tile map).
+    Uniform hexagons on a tile lattice (tile map).
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Literal
 import geopandas as gpd
 
 from .api import create_symbol_cartogram
-from .layouts import GridBasedLayout, GridBasedLayoutOptions, PackingLayout
+from .layouts import PackingLayout, TileLayout
 from .result import SymbolCartogram
 from .styling import Styling
 
@@ -378,7 +378,7 @@ def tile_map_cartogram(
     rotation: float = 0.0,
     show_progress: bool = True,
 ) -> SymbolCartogram:
-    """Tile map: uniform hexagons on a grid.
+    """Tile map: one hexagonal tile per region.
 
     Symbols are always uniform size (no ``size`` parameter) — this is a
     tile map, not a proportional cartogram.
@@ -388,22 +388,16 @@ def tile_map_cartogram(
     gdf : GeoDataFrame
         Input geometries.
     spacing : float
-        Gap between hexagons as fraction of cell size. Default: 0.05
+        Gap between hexagons as fraction of tile size. Default: 0.05
     rotation : float
-        Grid rotation in degrees (counter-clockwise). Default: 0.0
+        Rotation of the tile lattice in degrees (counter-clockwise). Default: 0.0
     show_progress : bool
         Display progress bar. Default: True
 
     """
     return create_symbol_cartogram(
         gdf,
-        layout=GridBasedLayout(
-            GridBasedLayoutOptions(
-                tiling="hexagon",
-                spacing=spacing,
-                rotation=rotation,
-            )
-        ),
+        layout=TileLayout(tiling="hexagon", spacing=spacing, rotation=rotation),
         styling=Styling(symbol="hexagon"),
         show_progress=show_progress,
     )

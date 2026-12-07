@@ -18,7 +18,7 @@ A Python library for creating cartograms from geographic data.
 carto-flow transforms geographic vector data into cartograms — maps where region sizes or symbols are scaled to represent a data variable such as population, GDP, or election results. It supports five kinds of cartograms:
 
 - **Flow cartograms** — regions are continuously deformed so their areas are proportional to a variable, while preserving shape and topology as much as possible (diffusion-based algorithm).
-- **Symbol cartograms** — regions are replaced by proportional symbols (circles, squares, hexagons, or custom isohedral tiles) arranged using force-based or grid-based layout.
+- **Symbol cartograms** — regions are replaced by proportional symbols (circles, squares, hexagons, or custom isohedral tiles) arranged by a force-based layout or on a tile lattice.
 - **Voronoi cartograms** — each region is a cell of a Voronoi tessellation, relaxed so that the cell areas are proportional to a variable (Lloyd relaxation), optionally starting from a flow cartogram.
 - **Non-contiguous cartograms** — each region keeps its shape and is scaled about its own center to an area proportional to a variable.
 - **Proportional cartograms** — region polygons are split or shrunk to show sub-group proportions within each geographic unit, and dot density maps show counts as dots.
@@ -32,7 +32,7 @@ carto-flow transforms geographic vector data into cartograms — maps where regi
 - Validated windows (`validity="repair-crossings"`): flow cartogram output polygons that do not self-intersect
 - Quadtree windows (`validity="repair-quadtree"`): the same guarantee from a piecewise-affine map, for input with long segments
 - Force-based symbol placement with overlap resolution and topology preservation
-- Isohedral tile support for custom symbol shapes, and tile-count maps (mosaic layout)
+- Isohedral tile support for custom symbol shapes, and tile-count maps (tiles layout)
 - Voronoi cartograms with exact and raster backends and topology repair
 - Non-contiguous (Olson) cartograms with a choice of reference density
 - Compaction: rounder regions at unchanged areas, for maps and finished cartograms
@@ -71,7 +71,7 @@ states = examples.load_us_census(population=True)
 flow.create_flow_cartogram(states, "Population").plot("Population (Millions)")
 
 # Symbol cartogram: one hexagon per state
-smb.create_symbol_cartogram(states, layout=smb.GridBasedLayout(tiling=smb.HexagonTiling())).plot(
+smb.create_symbol_cartogram(states, layout=smb.TileLayout(tiling=smb.HexagonTiling())).plot(
     facecolor="Population (Millions)"
 )
 

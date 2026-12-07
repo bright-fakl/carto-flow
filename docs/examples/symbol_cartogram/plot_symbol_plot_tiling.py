@@ -16,11 +16,11 @@ from carto_flow import get_style
 
 us_states = examples.load_us_census(population=True)
 
-# use a grid-based layout with hexagonal tiling
+# use the tiles layout with hexagonal tiling
 # and a square symbol
 symbol_carto = smb.create_symbol_cartogram(
     us_states,
-    layout=smb.GridBasedLayout(tiling=smb.HexagonTiling()),
+    layout=smb.TileLayout(tiling=smb.HexagonTiling()),
     styling=smb.Styling(symbol="square"),
     show_progress=False,
 )

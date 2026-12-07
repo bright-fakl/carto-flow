@@ -45,7 +45,7 @@ Exact integer tile assignment with an optional flow-morphing pre-step: tile grid
 One layout for one tile per region, exact `tile_count` and `group_by` groups: a shape-aware assignment improved by seeded simulated annealing for one tile per region; for tile counts and groups, allocation of the usable tiles by the silhouette of the land parts with a compactness scale, exact optimal transport with a hull reserve, and contiguity repair; and an optional pre-morph.
 
 ### [Tiling System](tiling-system.md)
-Regular grids of congruent polygon tiles used as assignment targets for the grid layout: square, hexagonal, triangle, quadrilateral, and the 81 Grünbaum–Shephard isohedral types with customizable edge curves and an interactive design UI.
+Regular grids of congruent polygon tiles used as assignment targets for the tile layout: square, hexagonal, triangle, quadrilateral, and the 81 Grünbaum–Shephard isohedral types with customizable edge curves and an interactive design UI.
 
 ## Compaction
 

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from .layouts import Layout, LayoutResult
+    from .layouts.data_prep import LayoutData
     from .styling import Styling
 
 
@@ -73,7 +74,7 @@ def create_symbol_cartogram(
         ignores the grouping (see ``Layout.supports_group_by``).
     layout : Layout or str
         Layout instance or string shorthand, e.g. "packing", "grid",
-        or "mosaic". Defaults to "packing".
+        "mosaic", or "tiles". Defaults to "packing".
         Pass a Layout instance for full control over algorithm options.
     size_scale : str
         Scaling method for proportional sizing: "sqrt", "linear", or "log".
@@ -94,7 +95,10 @@ def create_symbol_cartogram(
 
         When omitted, each layout picks its own default: ``"total"`` for the
         layouts that place symbols by their radii, ``"max"`` for the grid
-        layout, whose tile lattice is calibrated from the largest symbol.
+        layout, whose tile lattice is calibrated from the largest symbol, and
+        for the tiles layout, whose tiles cover the input whatever the
+        normalization: with ``"max"`` the largest symbol fills its tile, with
+        ``"total"`` symbols can be larger than their tiles.
     collapse_group : float
         Pre-collapse starting positions toward each group's centroid (0-1).
         At 1.0 all items in a group start coincident at the group centroid,
@@ -103,7 +107,14 @@ def create_symbol_cartogram(
     adjacency_mode : AdjacencyMode
         How to compute adjacency: BINARY, WEIGHTED, or AREA_WEIGHTED.
     adjacency : np.ndarray, optional
-        Pre-computed adjacency matrix. If provided, adjacency_mode is ignored.
+        Pre-computed adjacency matrix with one row per region, in row order
+        (rows with a null ``size`` value are dropped). With ``tile_count`` it
+        may instead have one row per tile. If provided, adjacency_mode is
+        ignored. With one tile per region, the tiles layout
+        takes its neighbor pairs and their weights from this matrix instead of
+        from the geometries (values between 0 and 1, see ``TileLayout``); with
+        other tile counts it
+        ignores the matrix and warns.
     distance_tolerance : float, optional
         Buffer distance for adjacency detection.
     pre_scale : bool
@@ -190,6 +201,22 @@ def create_symbol_cartogram(
 # ---------------------------------------------------------------------------
 
 
+def _per_tile(matrix: np.ndarray, data: LayoutData) -> np.ndarray:
+    """A matrix with one row per region expanded to one per tile of ``tile_count``.
+
+    The tiles of a region are neighbors of each other.
+    """
+    n = len(data.positions)
+    source, regions = data.source_indices, data.geometry_positions
+    if source is None or regions is None or matrix.shape != (len(regions), len(regions)):
+        other = "" if source is None or regions is None else f" or ({len(regions)}, {len(regions)})"
+        raise ValueError(f"adjacency must have shape ({n}, {n}){other}, got {matrix.shape}")
+    out = matrix[np.ix_(source, source)]
+    out[source[:, None] == source[None, :]] = 1.0
+    np.fill_diagonal(out, 0.0)
+    return out
+
+
 def create_layout(
     gdf: gpd.GeoDataFrame,
     size: str | None = None,
@@ -232,7 +259,7 @@ def create_layout(
         (see ``Layout.supports_group_by``).
     layout : Layout or str
         Layout instance or string shorthand, e.g. "packing", "grid",
-        or "mosaic". Defaults to "packing".
+        "mosaic", or "tiles". Defaults to "packing".
     size_scale : str
         Scaling method for proportional sizing: "sqrt", "linear", or "log".
     size_max_value : float, optional
@@ -252,7 +279,10 @@ def create_layout(
 
         When omitted, each layout picks its own default: ``"total"`` for the
         layouts that place symbols by their radii, ``"max"`` for the grid
-        layout, whose tile lattice is calibrated from the largest symbol.
+        layout, whose tile lattice is calibrated from the largest symbol, and
+        for the tiles layout, whose tiles cover the input whatever the
+        normalization: with ``"max"`` the largest symbol fills its tile, with
+        ``"total"`` symbols can be larger than their tiles.
     collapse_group : float
         Pre-collapse starting positions toward each group's centroid (0-1).
         At 1.0 all items in a group start coincident at the group centroid,
@@ -261,7 +291,14 @@ def create_layout(
     adjacency_mode : AdjacencyMode
         How to compute adjacency: BINARY, WEIGHTED, or AREA_WEIGHTED.
     adjacency : np.ndarray, optional
-        Pre-computed adjacency matrix. If provided, adjacency_mode is ignored.
+        Pre-computed adjacency matrix with one row per region, in row order
+        (rows with a null ``size`` value are dropped). With ``tile_count`` it
+        may instead have one row per tile. If provided, adjacency_mode is
+        ignored. With one tile per region, the tiles layout
+        takes its neighbor pairs and their weights from this matrix instead of
+        from the geometries (values between 0 and 1, see ``TileLayout``); with
+        other tile counts it
+        ignores the matrix and warns.
     distance_tolerance : float, optional
         Buffer distance for adjacency detection.
     pre_scale : bool
@@ -329,10 +366,10 @@ def create_layout(
         n = len(data.positions)
         adj_matrix = np.asarray(adjacency, dtype=float)
         if adj_matrix.shape != (n, n):
-            raise ValueError(f"adjacency must have shape ({n}, {n}), got {adj_matrix.shape}")
+            adj_matrix = _per_tile(adj_matrix, data)
         import dataclasses
 
-        data = dataclasses.replace(data, adjacency=adj_matrix)
+        data = dataclasses.replace(data, adjacency=adj_matrix, user_adjacency=True)
 
     # Compute
     return layout.compute(data, show_progress=show_progress, save_history=save_history)

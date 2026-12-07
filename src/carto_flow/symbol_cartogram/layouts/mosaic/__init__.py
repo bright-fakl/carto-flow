@@ -1064,14 +1064,16 @@ def _build_transforms(
     tiling_result,
     sizes_G: np.ndarray,
     spacing: float = 0.0,
+    reference_size: float | None = None,
 ) -> tuple[list[Transform], np.ndarray]:
     """Build one Transform per assigned tile.
 
     assignment[t] is always a geometry index (0..G-1) from the Hungarian assignment.
     Returns transforms (one per tile) and geom_ids (tile → source geometry index).
     Scale encodes the geometry's relative size so within-tile symbols remain proportional.
+    A symbol of size *reference_size* fills its tile; None takes the largest size.
     """
-    max_size = float(np.max(sizes_G)) if len(sizes_G) > 0 else 1.0
+    max_size = reference_size if reference_size is not None else (float(np.max(sizes_G)) if len(sizes_G) > 0 else 1.0)
     transforms = []
     geom_ids = []
     for t in valid_tile_indices:

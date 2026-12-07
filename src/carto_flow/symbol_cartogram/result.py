@@ -826,6 +826,9 @@ class SymbolCartogram:
         # Prefer layout_result.positions (new API)
         if self.layout_result is not None:
             original = self.layout_result.positions
+            if self.layout_result.source_indices is not None:
+                # one origin per symbol: the centroid of the region the symbol belongs to
+                original = original[self.layout_result.source_indices]
         elif self._source_gdf is not None:
             # Fall back to computing from source geometries
             if self._valid_mask is not None:

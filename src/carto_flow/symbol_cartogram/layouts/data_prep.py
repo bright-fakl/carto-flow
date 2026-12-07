@@ -71,6 +71,10 @@ class LayoutData:
         MosaicLayout still enforces per-geometry contiguity. Layouts that
         group geometries rather than symbols (e.g. mosaic) must use this,
         not ``group_ids``.
+    user_adjacency : bool
+        Whether ``adjacency`` was supplied by the user rather than computed
+        from the geometries. Set by ``create_layout`` with ``adjacency=``;
+        set it as well when assigning your own matrix to ``adjacency``.
 
     """
 
@@ -89,6 +93,7 @@ class LayoutData:
     sizes_G: NDArray[np.floating] | None = None
     components: list[list[int]] | None = None
     component_labels: NDArray[np.intp] | None = None
+    user_adjacency: bool = False
 
 
 def compute_symbol_sizes(
@@ -239,13 +244,13 @@ def prepare_layout_data(
     tile_size_expansion : str
         How to expand symbol sizes when ``tile_count`` is set:
 
-        - ``"copied"`` *(default)*: each tile has the same radius as the
-          original geometry symbol (``r_g``).  Combined with
+        - ``"copied"`` *(default)*: each tile has the same area as the
+          original geometry symbol (radius ``r_g``).  Combined with
           ``size_normalization="total"``, tiles are all equal when
           ``size=None``.
-        - ``"shared"``: each tile's radius is scaled by ``1/√K_g`` so that
-          the K_g tiles of geometry g together cover the same area as one
-          un-expanded symbol.
+        - ``"shared"``: each tile's area is scaled by ``1/K_g`` (its radius by
+          ``1/√K_g``) so that the K_g tiles of geometry g together cover the
+          same area as one un-expanded symbol.
     collapse_group : float
         Pre-collapse starting positions toward each group's area-weighted
         centroid (0-1). At 1.0 all items in a group start coincident at the

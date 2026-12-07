@@ -35,6 +35,7 @@ carto-flow transforms geographic vector data into cartograms — maps where regi
 - Isohedral tile support for custom symbol shapes, and tile-count maps (mosaic layout)
 - Voronoi cartograms with exact and raster backends and topology repair
 - Non-contiguous (Olson) cartograms with a choice of reference density
+- Compaction: rounder regions at unchanged areas, for maps and finished cartograms
 - Split and shrink operations for proportional cartograms, and dot density maps
 - Plot styles (`default`, `dark`, `classic`, or your own) that set the look of every plot and animation in one place
 - Animations of the morph, the density and velocity fields

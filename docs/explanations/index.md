@@ -46,3 +46,8 @@ One layout for one tile per region, exact `tile_count` and `group_by` groups: a 
 
 ### [Tiling System](tiling-system.md)
 Regular grids of congruent polygon tiles used as assignment targets for the grid layout: square, hexagonal, triangle, quadrilateral, and the 81 Grünbaum–Shephard isohedral types with customizable edge curves and an interactive design UI.
+
+## Compaction
+
+### [How Compaction Works](compaction.md)
+Surface tension on the shared borders of a coverage: what is minimized, the soap bubble limit, and when borders are released.

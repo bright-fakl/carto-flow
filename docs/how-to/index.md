@@ -44,6 +44,11 @@ Use `tile_count` with the mosaic layout to give each region an integer number of
 ### [Choose Between the Grid and Mosaic Layouts](choose-grid-or-mosaic-layout.ipynb)
 Run both tile-lattice layouts on the same input and compare what each preserves — neighbor relationships, contiguity of a region's tiles, the outline of the whole tilegram — with a decision table and the capability differences (`group_by`, `tile_count`, `morph`, presets).
 
+## Compaction
+
+### [Compact the Regions of a Map](compact-regions.ipynb)
+Make regions rounder at unchanged areas: the effect of `strength`, `coast_weight` and `stickiness`, which neighbors change, and compacting a flow cartogram.
+
 ## Voronoi Cartogram
 
 ### [Choose the Right Backend](voronoi_cartogram/choose-backend.ipynb)

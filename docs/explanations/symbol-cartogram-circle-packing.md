@@ -2,7 +2,7 @@
 
 ## Overview
 
-The circle packing layout (`PackingLayout`, string key `"topology"`) uses a two-stage force-based simulator — `TopologyPreservingSimulator` — to place proportionally-sized circles while preserving the topological relationships between neighboring regions. The simulator uses position-based dynamics with explicit contact reaction constraints, enabling circles to slide along each other at contact points.
+The circle packing layout (`PackingLayout`, string key `"packing"`) uses a two-stage force-based simulator — `TopologyPreservingSimulator` — to place proportionally-sized circles while preserving the topological relationships between neighboring regions. The simulator uses position-based dynamics with explicit contact reaction constraints, enabling circles to slide along each other at contact points.
 
 Source: [layouts/packing/\_\_init\_\_.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/packing/__init__.py) (`PackingLayout`), [layouts/packing/\_simulator.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/layouts/packing/_simulator.py) (`TopologyPreservingSimulator`)
 
@@ -441,10 +441,10 @@ layout = sym.PackingLayout(
         max_iterations=500,
         convergence_tolerance=0.025,
         advanced=sym.PackingAdvancedOptions(
-            topology_gate_distance=2.5,   # gate topology forces at 2.5 * (r_i + r_j)
-            contact_tolerance=0.02,       # contact detection tolerance
-            contact_elasticity=0.0,       # neutral compression behavior
-            size_sensitivity=0.0,         # uniform step size for all circles
+            topology_gate_distance=2.5,  # gate topology forces at 2.5 * (r_i + r_j)
+            contact_tolerance=0.02,  # contact detection tolerance
+            contact_elasticity=0.0,  # neutral compression behavior
+            size_sensitivity=0.0,  # uniform step size for all circles
         ),
     )
 )
@@ -466,11 +466,11 @@ print(f"Final drift: {layout_result.metrics.algorithm.final_drift}")
 common to all force-based layouts plus a `PackingMetrics` subobject:
 
 ```python
-layout_result.metrics.converged          # bool  — convergence criteria met
-layout_result.metrics.iterations         # int   — Stage 1 + Stage 2 iterations
-layout_result.metrics.final_overlaps     # int   — remaining overlap count
-layout_result.metrics.algorithm.final_drift    # float — final smoothed drift metric
-layout_result.metrics.algorithm.final_jitter   # float — final jitter metric
+layout_result.metrics.converged  # bool  — convergence criteria met
+layout_result.metrics.iterations  # int   — Stage 1 + Stage 2 iterations
+layout_result.metrics.final_overlaps  # int   — remaining overlap count
+layout_result.metrics.algorithm.final_drift  # float — final smoothed drift metric
+layout_result.metrics.algorithm.final_jitter  # float — final jitter metric
 ```
 
 Per-iteration series (`drift`, `jitter`, `drift_rate`) live on

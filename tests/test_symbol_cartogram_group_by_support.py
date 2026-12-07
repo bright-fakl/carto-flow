@@ -31,7 +31,7 @@ from carto_flow.symbol_cartogram.presets import (
     geographic_grouped_cartogram,
 )
 
-SUPPORTING = ["centroid", "flow_density", "mosaic", "packing", "tiles", "topology"]
+SUPPORTING = ["centroid", "flow_density", "mosaic", "packing", "tiles"]
 NOT_SUPPORTING = ["grid"]
 
 
@@ -63,13 +63,11 @@ class TestSupportFlags:
         for name in _LAYOUT_REGISTRY:
             assert name in SUPPORTING or name in NOT_SUPPORTING
 
-    def test_group_by_layouts_lists_mosaic_without_aliases(self):
+    def test_group_by_layouts_lists_mosaic_once(self):
         names = group_by_layouts()
         assert "mosaic" in names
         assert "grid" not in names
-        # "topology" is an alias of "packing" and must not be listed twice
         assert len(names) == len(set(names))
-        assert "topology" not in names
 
 
 class TestCheckRaises:

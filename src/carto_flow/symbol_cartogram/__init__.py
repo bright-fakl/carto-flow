@@ -296,6 +296,6 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    from .layouts.packing import _deprecated_name
+    from .layouts.packing import _removed_name
 
-    return _deprecated_name(name, globals())
+    _removed_name(name, globals())

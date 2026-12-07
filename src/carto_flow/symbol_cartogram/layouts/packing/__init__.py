@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
-import warnings
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, NoReturn
 
 import numpy as np
 from numpy.typing import NDArray
@@ -24,28 +23,23 @@ __all__ = [
     "PackingMetrics",
 ]
 
-_DEPRECATED_NAMES = {
+_REMOVED_NAMES = {
     "CirclePackingLayout": "PackingLayout",
     "CirclePackingLayoutOptions": "PackingLayoutOptions",
     "CirclePackingAdvancedOptions": "PackingAdvancedOptions",
 }
 
 
-def _deprecated_name(name: str, namespace: dict):
-    """Return the class that replaces a deprecated ``CirclePacking*`` name, warning about the old name."""
-    new = _DEPRECATED_NAMES.get(name)
-    if new is None:
-        raise AttributeError(f"module {namespace['__name__']!r} has no attribute {name!r}")
-    warnings.warn(
-        f"{name} is deprecated and will be removed in the next major release; use {new}.",
-        DeprecationWarning,
-        stacklevel=3,
-    )
-    return namespace[new]
+def _removed_name(name: str, namespace: dict) -> NoReturn:
+    """Raise for an attribute that does not exist; name the replacement of a removed ``CirclePacking*`` name."""
+    new = _REMOVED_NAMES.get(name)
+    if new is not None:
+        raise ImportError(f"{name} was removed in carto-flow 3.0.0; use {new}.")
+    raise AttributeError(f"module {namespace['__name__']!r} has no attribute {name!r}")
 
 
-def __getattr__(name: str):
-    return _deprecated_name(name, globals())
+def __getattr__(name: str) -> NoReturn:
+    _removed_name(name, globals())
 
 
 @dataclass

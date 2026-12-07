@@ -553,9 +553,7 @@ class TestLayoutTypeProvenance:
     def test_serialize_round_trip_restores_the_result_class(self, name):
         from carto_flow.symbol_cartogram import create_layout
         from carto_flow.symbol_cartogram.layouts.layout_result import (
-            GridLayoutResult,
             LayoutResult,
-            MosaicLayoutResult,
             TileLayoutResult,
         )
 
@@ -564,9 +562,7 @@ class TestLayoutTypeProvenance:
 
         restored = LayoutResult.from_serialized(result.serialize())
 
-        expected_cls = {"grid": GridLayoutResult, "mosaic": MosaicLayoutResult, "tiles": TileLayoutResult}.get(
-            EXPECTED_LAYOUT_TYPES[name], LayoutResult
-        )
+        expected_cls = TileLayoutResult if EXPECTED_LAYOUT_TYPES[name] in ("grid", "mosaic", "tiles") else LayoutResult
         assert type(restored) is expected_cls
         assert restored.layout_type == EXPECTED_LAYOUT_TYPES[name]
         np.testing.assert_allclose(restored.positions, result.positions)

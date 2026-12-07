@@ -133,6 +133,18 @@ The breaking changes below make the next release 3.0.0.
   `plot_displacement` now take the origin of each symbol from `source_indices`, which also fixes them for `MosaicLayout`
   with a tile count. With `tile_count`, `group_index` is the region of the symbol; it was missing.
 
+- **`TileLayoutResult` has one field `allowed_tile_indices` and `plot_tiling` takes `show_allowed`.** The tiles the layout
+  was allowed to use were stored twice, as `core_tile_indices` and `pool_tile_indices`; both are replaced by
+  `allowed_tile_indices`. `plot_tiling` of a tile result marks them with `show_allowed=True` and one edge color
+  `allowed_edgecolor`, in place of `show_pool`, `core_edgecolor`, `ring_edgecolor` and `pool_linewidth`. `TileLayoutResult` no
+  longer derives from `MosaicLayoutResult`, and `TileLayout` no longer imports code of the mosaic layout. Results of
+  `GridBasedLayout` and `MosaicLayout` are unchanged.
+
+- **A saved grid or mosaic cartogram loads as a `TileLayoutResult`.** `SymbolCartogram.load` and
+  `LayoutResult.from_serialized` return a `TileLayoutResult` for `layout_type` `"grid"` and `"mosaic"`, with `layout_type`
+  kept. `plot`, `restyle` and `plot_tiling` work; metrics and `tiles_gdf` are not stored in the file and are not restored,
+  and nothing is recomputed.
+
 - **`rotation` and `offset` options of `GridBasedLayout` and `MosaicLayout`.** `rotation` is in degrees, counter-clockwise, about
   the center of the covered region (the mosaic layout had no rotation). `offset=(u, v)` shifts the lattice by `u` and `v` times
   its two translation vectors; it is periodic, and the default `(0, 0)` is the lattice anchored at the region center. The

@@ -44,6 +44,7 @@ from scipy.optimize import linear_sum_assignment
 from ..base import Layout, _apply_kwargs_to_options, _orient_tiling, _validate_lattice_options
 from ..data_prep import LayoutData
 from ..layout_result import AlgorithmMetrics, LayoutResult, TileLayoutResult
+from ._output import _build_geodataframes, _build_transforms
 
 __all__ = ["TileLayout", "TileLayoutOptions", "TileMetrics"]
 
@@ -389,7 +390,6 @@ class TileLayout(Layout):
             A :class:`TileLayoutResult`.
         """
         from ...tiling import resolve_tiling
-        from ..mosaic import _build_geodataframes, _build_transforms
         from ._allocation import allocate_tiles, allocation_size, land_parts
         from ._assignment import (
             FORBIDDEN,
@@ -723,8 +723,7 @@ class TileLayout(Layout):
             tiles_gdf=tiles_gdf,
             regions_gdf=regions_gdf,
             counts=counts,
-            core_tile_indices=allowed,
-            pool_tile_indices=allowed,
+            allowed_tile_indices=allowed,
             valid_mask=data.valid_mask,
             source_indices=src_idx,
             group_ids=group_ids,

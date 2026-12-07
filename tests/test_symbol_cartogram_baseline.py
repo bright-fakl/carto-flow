@@ -410,7 +410,7 @@ class TestSizeNormalizationDefault:
         from carto_flow.symbol_cartogram import create_layout
 
         gdf = make_grid_gdf()
-        for layout in ("packing", "topology", "centroid"):
+        for layout in ("packing", "centroid"):
             data_sizes = create_layout(gdf, "population", layout=layout, show_progress=False).sizes
             total_symbol_area = float(np.pi * np.sum(data_sizes**2))
             assert total_symbol_area == pytest.approx(float(gdf.geometry.area.sum())), layout
@@ -508,7 +508,7 @@ class TestSizeNormalizationValidation:
         from carto_flow.symbol_cartogram import create_layout
 
         gdf = make_grid_gdf()
-        packed = create_layout(gdf, "population", layout="topology", show_progress=False)
+        packed = create_layout(gdf, "population", layout="packing", show_progress=False)
         gridded = create_layout(gdf, "population", layout="grid", show_progress=False)
 
         assert float(np.pi * np.sum(packed.sizes**2)) == pytest.approx(float(gdf.geometry.area.sum()))
@@ -523,7 +523,6 @@ EXPECTED_LAYOUT_TYPES = {
     "mosaic": "mosaic",
     "packing": "packing",
     "tiles": "tiles",
-    "topology": "packing",  # registered alias of the packing layout
 }
 
 

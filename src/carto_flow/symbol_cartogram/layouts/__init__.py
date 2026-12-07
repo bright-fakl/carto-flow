@@ -68,10 +68,9 @@ register_layout("grid", GridBasedLayout)
 register_layout("mosaic", MosaicLayout)
 register_layout("packing", PackingLayout)
 register_layout("tiles", TileLayout)
-register_layout("topology", PackingLayout)  # backward-compat alias
 
 
 def __getattr__(name: str):
-    from .packing import _deprecated_name
+    from .packing import _removed_name
 
-    return _deprecated_name(name, globals())
+    _removed_name(name, globals())

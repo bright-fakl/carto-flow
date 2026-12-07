@@ -71,8 +71,9 @@ gives all tiles of a region the symbol of the region. These options act in the s
 region, `tile_count` and `group_by`.
 
 The lattice covers the bounds of the input, enlarged where needed so that it holds at least twice
-the needed tiles, which leaves room for tiles to move outward. `rotation` and `offset` turn and
-shift it as for the grid and mosaic layouts.
+the needed tiles, which leaves room for tiles to move outward. `rotation` turns the lattice about the center of
+the region it covers, and `offset` shifts it by multiples of its two translation vectors (see
+[Tiling System](tiling-system.md)).
 
 `tile_scale` changes the area of the tiles. It is a factor on the default tile area: 1 (the default)
 gives tiles that cover the input, 1.5 gives tiles with half as much area again, 0.7 gives tiles
@@ -407,7 +408,8 @@ stay those of the input.
 
 | Need | Layout |
 |---|---|
-| One tile per region, symbol size encodes a value | `grid` or `tiles` |
-| Exact tile counts per region | `mosaic` or `tiles` |
-| Groups of tiles kept together | `mosaic` or `tiles` |
+| One tile per region, symbol size encodes a value | `tiles` |
+| Exact tile counts per region | `tiles` |
+| Groups of tiles kept together | `tiles` |
 | Control of how far tiles may spread from the outline | `tiles` (`compactness`) |
+| Symbols that keep a circular form and touch their neighbors, without a lattice | `packing` |

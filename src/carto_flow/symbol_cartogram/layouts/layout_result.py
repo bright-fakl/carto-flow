@@ -390,14 +390,8 @@ class LayoutResult:
 
         layout_type = data.get("layout_type", "")
         result_cls: type[LayoutResult]
-        if layout_type == "grid":
-            result_cls = GridLayoutResult
-        elif layout_type == "mosaic":
-            result_cls = MosaicLayoutResult
-        elif layout_type == "tiles":
-            result_cls = TileLayoutResult
-        else:
-            result_cls = LayoutResult
+        # Saved grid and mosaic results load as tile results; ``layout_type`` keeps the name of the layout.
+        result_cls = TileLayoutResult if layout_type in ("grid", "mosaic", "tiles") else LayoutResult
 
         return result_cls(
             canonical_symbol=canonical_symbol,
@@ -416,7 +410,7 @@ class LayoutResult:
 
 @dataclass
 class TiledLayoutResult(LayoutResult):
-    """Base for grid and mosaic layouts that carry tiling-specific data.
+    """Base of the layout results that carry tiling-specific data.
 
     Attributes
     ----------
@@ -451,7 +445,7 @@ class TiledLayoutResult(LayoutResult):
         tile_alpha: float | None = None,
         **kwargs: Any,
     ) -> TilingPlotResult:
-        """Visualize the tiling grid underlying this layout result.
+        """Visualize the tiling grid underlying this layout result (grid and mosaic results).
 
         Parameters
         ----------
@@ -481,6 +475,59 @@ class TiledLayoutResult(LayoutResult):
         **kwargs
             Forwarded to ``cartogram.plot()`` when ``show_symbols=True``.
         """
+        pool_indices = getattr(self, "pool_tile_indices", None) if show_pool else None
+        core_set: set[int] = set()
+        ring_set: set[int] = set()
+        if pool_indices is not None:
+            pool_set = set(pool_indices.tolist())
+            core_indices = getattr(self, "core_tile_indices", None)
+            if core_indices is not None:
+                core_set = set(core_indices.tolist())
+                ring_set = pool_set - core_set
+            else:
+                core_set = pool_set
+        return self._draw_tiling(
+            cartogram,
+            ax,
+            show_symbols,
+            show_assigned,
+            show_unassigned,
+            assigned_facecolor,
+            unassigned_facecolor,
+            tile_edgecolor,
+            tile_linewidth,
+            tile_alpha,
+            marked=show_pool,
+            core_set=core_set,
+            ring_set=ring_set,
+            core_edgecolor=core_edgecolor,
+            ring_edgecolor=ring_edgecolor,
+            marked_linewidth=pool_linewidth,
+            **kwargs,
+        )
+
+    def _draw_tiling(
+        self,
+        cartogram: SymbolCartogram | None,
+        ax: plt.Axes | None,
+        show_symbols: bool,
+        show_assigned: bool,
+        show_unassigned: bool,
+        assigned_facecolor: str | None,
+        unassigned_facecolor: str | None,
+        tile_edgecolor: str | None,
+        tile_linewidth: float | None,
+        tile_alpha: float | None,
+        *,
+        marked: bool,
+        core_set: set[int],
+        ring_set: set[int],
+        core_edgecolor: str | None,
+        ring_edgecolor: str | None,
+        marked_linewidth: float,
+        **kwargs: Any,
+    ) -> TilingPlotResult:
+        """Draw the tiles; *core_set* and *ring_set* are the tiles given their own edge color when *marked*."""
         import matplotlib.pyplot as plt
         from matplotlib.collections import PatchCollection
         from matplotlib.patches import Polygon as MplPolygon
@@ -511,20 +558,6 @@ class TiledLayoutResult(LayoutResult):
 
         assigned_set = set(self.assignments.tolist()) if self.assignments is not None else set()
 
-        # Pool membership sets (MosaicLayoutResult only)
-        core_set_vis: set[int] = set()
-        ring_set_vis: set[int] = set()
-        if show_pool:
-            pool_indices = getattr(self, "pool_tile_indices", None)
-            if pool_indices is not None:
-                pool_set = set(pool_indices.tolist())
-                core_indices = getattr(self, "core_tile_indices", None)
-                if core_indices is not None:
-                    core_set_vis = set(core_indices.tolist())
-                    ring_set_vis = pool_set - core_set_vis
-                else:
-                    core_set_vis = pool_set
-
         # Classify each tile into one of five buckets:
         #   outside_unassigned, core_unassigned, ring_unassigned,
         #   core_assigned, ring_assigned
@@ -539,12 +572,12 @@ class TiledLayoutResult(LayoutResult):
             coords = np.array(poly.exterior.coords)
             patch = MplPolygon(coords, closed=True)
             is_assigned = i in assigned_set
-            if i in core_set_vis:
+            if i in core_set:
                 buckets["core_assigned" if is_assigned else "core_unassigned"].append(patch)
-            elif i in ring_set_vis:
+            elif i in ring_set:
                 buckets["ring_assigned" if is_assigned else "ring_unassigned"].append(patch)
             elif is_assigned:
-                # Assigned but pool membership unknown (non-mosaic result).
+                # Assigned but pool membership unknown (no pool membership).
                 buckets["core_assigned"].append(patch)
             else:
                 buckets["outside_unassigned"].append(patch)
@@ -568,14 +601,14 @@ class TiledLayoutResult(LayoutResult):
             pc_unassigned = _pc(buckets["outside_unassigned"], unassigned_facecolor, tile_edgecolor, tile_linewidth)
 
         pc_assigned = pc_core = pc_ring = None
-        if show_pool:
-            pc_ring = _pc(buckets["ring_unassigned"], unassigned_facecolor, ring_edgecolor, pool_linewidth)
+        if marked:
+            pc_ring = _pc(buckets["ring_unassigned"], unassigned_facecolor, ring_edgecolor, marked_linewidth)
             if show_assigned:
-                _pc(buckets["ring_assigned"], assigned_facecolor, ring_edgecolor, pool_linewidth)
-            pc_core = _pc(buckets["core_unassigned"], unassigned_facecolor, core_edgecolor, pool_linewidth)
+                _pc(buckets["ring_assigned"], assigned_facecolor, ring_edgecolor, marked_linewidth)
+            pc_core = _pc(buckets["core_unassigned"], unassigned_facecolor, core_edgecolor, marked_linewidth)
             if show_assigned:
                 # pc_assigned stays None: assigned tiles are split across core and ring.
-                _pc(buckets["core_assigned"], assigned_facecolor, core_edgecolor, pool_linewidth)
+                _pc(buckets["core_assigned"], assigned_facecolor, core_edgecolor, marked_linewidth)
         elif show_assigned:
             pc_assigned = _pc(
                 buckets["core_assigned"] + buckets["ring_assigned"],
@@ -649,14 +682,102 @@ class MosaicLayoutResult(TiledLayoutResult):
 
 
 @dataclass
-class TileLayoutResult(MosaicLayoutResult):
+class TileLayoutResult(TiledLayoutResult):
     """Layout result from TileLayout.
 
-    Carries the fields of :class:`MosaicLayoutResult`; ``core_tile_indices``
-    and ``pool_tile_indices`` both hold the tiles the layout was allowed to use.
+    Results of saved grid and mosaic layouts load as this class, with ``layout_type`` ``"grid"`` or ``"mosaic"``;
+    the fields below that are not stored in a file stay ``None``.
+
+    Attributes
+    ----------
+    tiles_gdf : gpd.GeoDataFrame | None
+        Tile-level GeoDataFrame with ``geometry_id`` column.
+    regions_gdf : gpd.GeoDataFrame | None
+        Region-level GeoDataFrame with ``tile_count`` and ``target_count``.
+    counts : NDArray[np.intp] | None
+        Target tile count per geometry, shape ``(n_geometries,)``.
+    allowed_tile_indices : NDArray[np.intp] | None
+        Indices of the lattice tiles the layout was allowed to use.
     """
 
     layout_type: str = "tiles"
+    tiles_gdf: Any = None
+    regions_gdf: Any = None
+    counts: NDArray[np.intp] | None = None
+    allowed_tile_indices: NDArray[np.intp] | None = None
+
+    @deprecated_params(assigned_facecolor="assigned_color", unassigned_facecolor="unassigned_color")
+    @styled
+    def plot_tiling(
+        self,
+        cartogram: SymbolCartogram | None = None,
+        ax: plt.Axes | None = None,
+        show_symbols: bool = True,
+        show_assigned: bool = True,
+        show_unassigned: bool = True,
+        show_allowed: bool = False,
+        assigned_facecolor: str | None = None,
+        unassigned_facecolor: str | None = None,
+        allowed_edgecolor: str | None = None,
+        tile_edgecolor: str | None = None,
+        tile_linewidth: float | None = None,
+        tile_alpha: float | None = None,
+        **kwargs: Any,
+    ) -> TilingPlotResult:
+        """Visualize the tiling grid underlying this layout result.
+
+        Parameters
+        ----------
+        cartogram : SymbolCartogram, optional
+            If provided and ``show_symbols=True``, overlays symbol geometries.
+        ax : plt.Axes, optional
+            Axes to plot on. Created if not provided.
+        show_symbols : bool
+            Overlay symbol geometries. Requires *cartogram*. Default True.
+        show_assigned : bool
+            Show occupied tiles. Default True.
+        show_unassigned : bool
+            Show empty tiles. Default True.
+        show_allowed : bool
+            Draw the tiles the layout was allowed to use (``allowed_tile_indices``) with *allowed_edgecolor*,
+            whether or not they are occupied. Tiles outside this set keep *tile_edgecolor*. Has no effect when the
+            result does not hold the allowed tiles (a loaded grid or mosaic result). Default False.
+        assigned_facecolor : str, optional
+            Fill color of occupied tiles. Default: the fill value of the style, else light blue.
+        unassigned_facecolor : str, optional
+            Fill color of empty tiles. Default: the reference fill of the style, else light gray.
+        allowed_edgecolor : str, optional
+            Edge color of the allowed tiles when *show_allowed* = True. Default: the highlight color of the style,
+            else amber.
+        tile_edgecolor : str, optional
+            Edge color of the other tiles. Default: the reference edge of the style, else gray.
+        tile_linewidth : float, optional
+            Line width of the tile outlines. Default: the reference line width of the style, else 0.5.
+        tile_alpha : float, optional
+            Fill transparency of the tiles. Default: the reference alpha of the style, else 0.5.
+        **kwargs
+            Forwarded to ``cartogram.plot()`` when ``show_symbols=True``.
+        """
+        allowed = self.allowed_tile_indices if show_allowed else None
+        return self._draw_tiling(
+            cartogram,
+            ax,
+            show_symbols,
+            show_assigned,
+            show_unassigned,
+            assigned_facecolor,
+            unassigned_facecolor,
+            tile_edgecolor,
+            tile_linewidth,
+            tile_alpha,
+            marked=allowed is not None,
+            core_set=set(allowed.tolist()) if allowed is not None else set(),
+            ring_set=set(),
+            core_edgecolor=allowed_edgecolor,
+            ring_edgecolor=None,
+            marked_linewidth=1.5,
+            **kwargs,
+        )
 
 
 # Import at end to avoid circular import

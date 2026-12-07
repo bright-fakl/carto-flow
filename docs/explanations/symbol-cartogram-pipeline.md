@@ -69,9 +69,9 @@ The `size_max_value` parameter fixes the reference maximum, enabling consistent 
 
 Under `"max"` the covered fraction follows the skew of the sizing column: a column whose mean is a sixth of its maximum leaves five sixths of the map empty, and a uniform column fills it.
 
-The factor is global, so it never changes the size *ratios* between symbols — only the scale of the whole set. Layouts that place symbols by their radii (circle packing, centroid, flow density) therefore lay out a differently sized set of symbols under each mode. Layouts that place symbols on a calibrated tile lattice react differently: the mosaic layout scales each symbol to its tile and is unaffected, while the grid layout derives its tile size from the largest symbol, so the mode rescales lattice and symbols together and leaves the arrangement alone.
+The factor is global, so it never changes the size *ratios* between symbols — only the scale of the whole set. Layouts that place symbols by their radii (circle packing, centroid, flow density) therefore lay out a differently sized set of symbols under each mode. The tiles layout reacts differently: its tile area is the total geometry area divided by the number of tiles, whatever the symbol sizes, so the mode does not change the lattice or the arrangement. It sets only the area of each symbol relative to its tile: under `"max"` the largest symbol fills its tile, and under `"total"` the symbol areas sum to the total geometry area, so when the sizes differ the largest symbols are larger than their tiles.
 
-Because of that, the default is per layout: the grid layout defaults to `"max"`, which keeps the lattice at the scale of the input geometries, and every other layout defaults to `"total"`. Passing `size_normalization` explicitly overrides the layout's default.
+Because of that, the default is per layout: the tiles layout defaults to `"max"`, which fills the largest tile with the largest symbol, and every other layout defaults to `"total"`. Passing `size_normalization` explicitly overrides the layout's default.
 
 A zero data value is valid and gives a symbol of zero size. Every layout keeps
 that symbol as a row of the result, aligned with the input GeoDataFrame, and
@@ -111,7 +111,7 @@ and is used to seed the initial tile assignment.
 **`group_by`** (column name): attaches an integer `group_ids` label to each item
 so that group-level styling overrides and `to_geodataframe(level="group")` can
 aggregate symbols by group. It also sets `group_ids_G`, the same labels at
-geometry level, for layouts that group geometries rather than symbols (mosaic).
+geometry level, for layouts that group geometries rather than symbols (tiles).
 Only layouts whose placement honors the grouping accept it: each layout class
 declares this with the `supports_group_by` class attribute, and `create_layout`
 raises `ValueError` for the others rather than silently placing symbols as if
@@ -134,7 +134,7 @@ so a converged result can still contain individual overlapping pairs.
 `tile_count` cannot be combined with `group_by`, so it leaves `group_ids_G` as
 `None` and `group_ids` simply records which geometry each tile came from.
 `None` means *each geometry is its own group* rather than *no grouping*: the
-mosaic layout still requires each geometry's tiles to form one connected block.
+tiles layout still keeps each geometry's tiles together.
 
 `size` and `tile_count` address different questions: `size` controls *how large* each
 symbol is; `tile_count` controls *how many* symbols represent each region.
@@ -155,17 +155,16 @@ class Layout(ABC):
     def compute(self, data: LayoutData, ...) -> LayoutResult: ...
 ```
 
-Five concrete implementations are registered under string keys and can be selected by name:
+Four concrete implementations are registered under string keys and can be selected by name:
 
 | String key | Class | Description |
 |-----------|-------|-------------|
 | `"packing"` | `PackingLayout` | Two-stage force-based simulation with contact constraints; good topology preservation. The default. `shape="square"` packs axis-aligned squares that touch along flat edges. |
 | `"flow_density"` | `FlowDensityLayout` | Gaussian density-field flow advection; covers full domain without background sink |
-| `"grid"` | `GridBasedLayout` | Hungarian assignment to a regular tile grid |
-| `"mosaic"` | `MosaicLayout` | Exact integer tile assignment with optional flow-morphing pre-step |
+| `"tiles"` | `TileLayout` | Assignment of regions to the tiles of a regular lattice: one tile per region, exactly `tile_count` tiles per region, or one block of tiles for each group of regions (`group_by`); optional flow-morphing pre-step (`pre_morph`) |
 | `"centroid"` | `CentroidLayout` | Symbol at centroid; optional local overlap removal; `shape="square"` separates axis-aligned squares so that their edges can touch |
 
-Algorithm details are in the [Grid Layout Algorithm](symbol-cartogram-grid-layout.md), [Circle Packing Layout Algorithm](symbol-cartogram-circle-packing.md), [Flow Density Layout Algorithm](symbol-cartogram-flow-density-layout.md), and [Mosaic Layout Algorithm](symbol-cartogram-mosaic-layout.md) explanations.
+Algorithm details are in the [Circle Packing Layout Algorithm](symbol-cartogram-circle-packing.md), [Flow Density Layout Algorithm](symbol-cartogram-flow-density-layout.md), and [Tile Layout Algorithm](symbol-cartogram-tile-layout.md) explanations.
 
 ### LayoutResult
 

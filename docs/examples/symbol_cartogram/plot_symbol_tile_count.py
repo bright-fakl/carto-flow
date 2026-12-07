@@ -1,13 +1,13 @@
 """
-Mosaic Tilegram
-===============
+Tilegram
+========
 
 A tilegram of the US states, where every state is drawn as a block of
 hexagons and the number of hexagons is fixed by a data column.
 
-``MosaicLayout`` gives each region *exactly* its requested number of tiles
-from one shared lattice, and keeps those tiles together as a single
-connected block, so the block shapes read as the states themselves rather
+``TileLayout`` with ``tile_count`` gives each region *exactly* its requested
+number of tiles from one shared lattice, and keeps those tiles together as
+a single block, so the block shapes read as the states themselves rather
 than as scattered symbols.
 """
 
@@ -36,7 +36,7 @@ us_states["Tiles"] = (us_states["Population"] / 2e6).round().clip(lower=1).astyp
 symbol_carto = smb.create_symbol_cartogram(
     us_states,
     tile_count="Tiles",
-    layout=smb.MosaicLayout(spacing=0.06),
+    layout=smb.TileLayout(spacing=0.06),
     show_progress=False,
 )
 

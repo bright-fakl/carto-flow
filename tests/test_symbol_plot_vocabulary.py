@@ -13,11 +13,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from carto_flow.symbol_cartogram import (
-    GridBasedLayout,
     IsohedralTiling,
     PackingLayout,
     SquareTiling,
     Styling,
+    TileLayout,
     create_symbol_cartogram,
     plot_adjacency,
     plot_adjacency_heatmap,
@@ -51,7 +51,7 @@ def tiled(gdf):
     return create_symbol_cartogram(
         gdf,
         "population",
-        layout=GridBasedLayout(tiling="square"),
+        layout=TileLayout(tiling="square"),
         styling=Styling(symbol="square"),
         show_progress=False,
     )

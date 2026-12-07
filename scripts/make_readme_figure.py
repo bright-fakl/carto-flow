@@ -41,7 +41,7 @@ def main(output: Path) -> None:
     ax_flow.set_title("Flow cartogram")
 
     symbols = smb.create_symbol_cartogram(
-        states, layout=smb.GridBasedLayout(tiling=smb.HexagonTiling()), show_progress=False
+        states, layout=smb.TileLayout(tiling=smb.HexagonTiling()), show_progress=False
     )
     symbols.plot(
         ax=ax_symbol,

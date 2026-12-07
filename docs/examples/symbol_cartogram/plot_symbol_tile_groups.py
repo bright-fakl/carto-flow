@@ -1,14 +1,13 @@
 """
-Mosaic Tilegram of Grouped Regions
-==================================
+Tilegram of Grouped Regions
+===========================
 
 One hexagon per US congressional district, with the districts of a state
 held together as a single connected block.
 
-``group_by`` names the column that defines the blocks. ``MosaicLayout``
-then keeps every group's tiles contiguous as well as every region's, so the
-states remain readable even though each state is drawn only as a cluster of
-its own districts.
+``group_by`` names the column that defines the blocks. ``TileLayout`` then
+keeps every group's tiles together, so the states remain readable even
+though each state is drawn only as a cluster of its own districts.
 """
 
 # %%
@@ -45,24 +44,18 @@ color_map = {f"band {i}": color for i, color in enumerate(palette)}
 symbol_carto = smb.create_symbol_cartogram(
     districts,
     group_by="State Name",
-    layout=smb.MosaicLayout(spacing=0.08),
+    layout=smb.TileLayout(spacing=0.08),
     show_progress=False,
 )
 
 # %%
 # Plot the result.
 #
-# No state's districts are split across the map: each state's tiles form one
-# connected patch of color, in roughly the place and with roughly the shape
-# the state has on the ground. The number of hexagons in a patch is that
-# state's district count, so patch size tracks population rather than area.
-#
-# A few lattice cells inside the outline are left empty and read as small
-# holes, with the same number of tiles taken from just outside the outline
-# instead; cells that could only be filled by breaking a state's block stay
-# unassigned. Tiles that look detached, such as Michigan's northern one, are
-# neighbors on the lattice: the gap between them is only the ``spacing``
-# the symbols are drawn with.
+# The districts of a state form one patch of color, in roughly the place
+# and with roughly the shape the state has on the ground. The number of
+# hexagons in a patch is that state's district count, so patch size tracks
+# population rather than area. Lattice tiles that no district uses stay
+# empty.
 fig, ax = plt.subplots(1, 1, figsize=(11, 7))
 get_style().apply(fig)
 

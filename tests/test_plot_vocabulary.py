@@ -268,6 +268,7 @@ ALLOWED = {
         "tile_edgecolor",
         "tile_linewidth",
         "tile_alpha",
+        "allowed_edgecolor",
         "core_edgecolor",
         "ring_edgecolor",
         "pool_linewidth",
@@ -283,6 +284,7 @@ ALLOWED = {
         # modes, toggles and layout
         "color_by",
         "figsize",
+        "show_allowed",
         "show_assigned",
         "show_labels",
         "show_original",

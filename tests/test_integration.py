@@ -85,13 +85,13 @@ class TestIntegration:
     def test_tiling_cartogram_workflow(self):
         """Test complete tiling cartogram workflow."""
         from carto_flow.symbol_cartogram import (
-            GridBasedLayout,
             Styling,
+            TileLayout,
             create_symbol_cartogram,
         )
 
         gdf = make_grid_gdf()
-        layout = GridBasedLayout(tiling="hexagon")
+        layout = TileLayout(tiling="hexagon")
         styling = Styling(symbol="hexagon")
         result = create_symbol_cartogram(
             gdf,

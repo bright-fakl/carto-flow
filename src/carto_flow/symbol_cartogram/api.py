@@ -73,8 +73,8 @@ def create_symbol_cartogram(
         with tile_count. Raises ValueError for layouts whose placement
         ignores the grouping (see ``Layout.supports_group_by``).
     layout : Layout or str
-        Layout instance or string shorthand, e.g. "packing", "grid",
-        "mosaic", or "tiles". Defaults to "packing".
+        Layout instance or string shorthand, e.g. "packing", "tiles",
+        or "centroid". Defaults to "packing".
         Pass a Layout instance for full control over algorithm options.
     size_scale : str
         Scaling method for proportional sizing: "sqrt", "linear", or "log".
@@ -156,11 +156,11 @@ def create_symbol_cartogram(
     >>> styling = Styling(symbol="hexagon", scale=0.9)
     >>> result = create_symbol_cartogram(gdf, "population", styling=styling)
 
-    Grid layout with preprocessing options:
+    Tiles layout with preprocessing options:
 
     >>> result = create_symbol_cartogram(
     ...     gdf, "population",
-    ...     layout="grid",
+    ...     layout="tiles",
     ...     size_scale="linear",
     ...     adjacency_mode=AdjacencyMode.WEIGHTED,
     ... )
@@ -263,8 +263,8 @@ def create_layout(
         Raises ValueError for layouts whose placement ignores the grouping
         (see ``Layout.supports_group_by``).
     layout : Layout or str
-        Layout instance or string shorthand, e.g. "packing", "grid",
-        "mosaic", or "tiles". Defaults to "packing".
+        Layout instance or string shorthand, e.g. "packing", "tiles",
+        or "centroid". Defaults to "packing".
     size_scale : str
         Scaling method for proportional sizing: "sqrt", "linear", or "log".
     size_max_value : float, optional
@@ -331,7 +331,7 @@ def create_layout(
     >>> result = create_layout(gdf, "population")
 
     >>> # String lookup with preprocessing options
-    >>> result = create_layout(gdf, "population", layout="grid", size_scale="linear")
+    >>> result = create_layout(gdf, "population", layout="tiles", size_scale="linear")
 
     >>> # Explicit Layout instance
     >>> from carto_flow.symbol_cartogram import PackingLayout, PackingLayoutOptions

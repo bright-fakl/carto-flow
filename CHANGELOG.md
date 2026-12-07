@@ -536,6 +536,10 @@ The breaking changes below make the next release 3.0.0.
 
 ### Fixed
 
+- **`TileLayout` prints progress, and empty or NaN `tile_count` columns give clear errors.** `show_progress=True` prints
+  one `[tiles]` line per phase (lattice, assignment, result, and the pre-morph when `pre_morph=True`). A `tile_count`
+  column that is zero in every row raises `ValueError` (it raised `ZeroDivisionError`), and a NaN in `tile_count` raises
+  `ValueError` naming the NaN (it reported negative values), for every layout.
 - **Square flow grids have a cell size that matches their coordinates.** With `grid_square=True` (the default of
   `LadderSpec`, so every multiresolution run), the cell size was set to the average of the two directions while the
   domain kept its own extent in the longer one, so the nodes of the grid were spaced slightly differently from the cell size

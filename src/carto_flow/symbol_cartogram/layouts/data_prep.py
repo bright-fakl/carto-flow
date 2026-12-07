@@ -416,6 +416,12 @@ def prepare_layout_data(
     source_indices = None
     if tile_count is not None:
         counts_raw = np.asarray(gdf[tile_count].values, dtype=float)
+        nan_mask = np.isnan(counts_raw)
+        if nan_mask.any():
+            raise ValueError(
+                f"Column '{tile_count}' contains {int(nan_mask.sum())} NaN value(s); "
+                "tile counts must be finite integers."
+            )
         inf_mask = np.isinf(counts_raw)
         if inf_mask.any():
             raise ValueError(
@@ -425,6 +431,8 @@ def prepare_layout_data(
         counts = counts_raw.astype(np.int32)
         if (counts < 0).any():
             raise ValueError(f"Column '{tile_count}' contains negative values.")
+        if not counts.any():
+            raise ValueError(f"Column '{tile_count}' is zero in every row; at least one tile is needed.")
         source_indices = np.repeat(np.arange(G, dtype=np.intp), counts)  # (N,)
 
         positions = geometry_positions[source_indices]  # (N, 2)

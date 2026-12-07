@@ -39,7 +39,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.sparse import csr_array
 from scipy.sparse.csgraph import connected_components, shortest_path
 
-from ....geo_utils.adjacency import find_bordering_pairs
+from ...adjacency import find_neighbor_pairs
 from ._anneal import Terms, anneal
 
 # Weights of the energy, in units of one squared tile step of displacement.
@@ -340,7 +340,7 @@ class _Problem:
         #    that the border takes, reaching 1 at a share of _FULL_SHARE. A supplied matrix gives
         #    the pairs and strengths directly.
         if links is None:
-            bordering = find_bordering_pairs(geometries)
+            bordering = find_neighbor_pairs(list(geometries))
             self.pairs = [(int(a), int(b)) for a, b, _ in bordering]
             outline = np.array([g.length for g in geometries])
             self.strength = [min(w / min(outline[a], outline[b]) / _FULL_SHARE, 1.0) for a, b, w in bordering]

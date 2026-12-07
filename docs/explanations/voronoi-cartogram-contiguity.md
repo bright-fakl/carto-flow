@@ -41,8 +41,8 @@ swapping it with another slot.
 
 ### Step 1 — Build the Adjacency Graph
 
-`find_adjacent_pairs(cells)` (from `geo_utils/adjacency.py`) identifies
-pairs of cells that share an edge (within a small tolerance). This gives
+`find_bordering_pairs` (from `geo_utils/adjacency.py`) identifies
+pairs of cells whose boundaries run alongside each other (within a small tolerance). This gives
 a cell-level adjacency graph $G$.
 
 ### Step 2 — Find Satellites

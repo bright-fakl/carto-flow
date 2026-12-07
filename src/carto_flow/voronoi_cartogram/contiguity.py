@@ -58,7 +58,7 @@ def _repair_orientation(
     slot_of : np.ndarray[int], shape (G,)
         Updated permutation array.
     """
-    from carto_flow.geo_utils.adjacency import find_adjacent_pairs
+    from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
     n = len(cells)
     dist_at = list(np.argsort(slot_of))  # slot → district (inverse of slot_of)
@@ -71,7 +71,8 @@ def _repair_orientation(
         return slot_of
 
     # Build Voronoi adjacency set and dict (for contiguity guard)
-    raw = find_adjacent_pairs(cells, min_shared_length=min_shared_length)
+    tolerance = contact_tolerance(cells)
+    raw = find_bordering_pairs(cells, buffer=tolerance, min_length=max(tolerance, min_shared_length or 0.0))
     voronoi_adj: set[tuple[int, int]] = set()
     voronoi_adj_dict: dict[int, set[int]] = defaultdict(set)
     for s1, s2, _ in raw:
@@ -204,7 +205,7 @@ def make_groups_contiguous(
     Algorithm
     ---------
     1. Build a slot-adjacency graph from ``gdf.geometry`` using
-       :func:`carto_flow.geo_utils.adjacency.find_adjacent_pairs`.
+       :func:`carto_flow.geo_utils.adjacency.find_bordering_pairs`.
     2. Maintain a permutation ``slot_of[d]`` (district → slot) and its inverse
        ``dist_at[s]`` (slot → district).
     3. Repeat up to *max_passes* times:

@@ -691,7 +691,7 @@ class RasterField(BaseField):
             # Clipping along the boundary can leave zero-area line/point parts,
             # or collapse the cell to a bare Line/MultiLineString; keep only the
             # polygonal parts so downstream code (shapely.boundary in
-            # find_adjacent_pairs, coverage_simplify below) sees a Polygon.
+            # find_bordering_pairs, coverage_simplify below) sees a Polygon.
             clipped = _keep_polygonal(clipped)
             if clipped.area <= min_cell_area < poly.area:
                 # The clip lost a cell that owns pixels.  This should not happen

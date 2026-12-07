@@ -64,11 +64,12 @@ def repair_contiguity(
     if adjacency is not None:
         adj: list[set[int]] = [set(a) for a in adjacency]
     else:
-        from .adjacency import find_adjacent_pairs
+        from .adjacency import contact_tolerance, find_bordering_pairs
 
         if cells is None:
             raise ValueError("repair_contiguity needs either cells or adjacency")
-        raw_pairs = find_adjacent_pairs(cells, min_shared_length=min_shared_length)
+        tolerance = contact_tolerance(cells)
+        raw_pairs = find_bordering_pairs(cells, buffer=tolerance, min_length=max(tolerance, min_shared_length or 0.0))
         adj = [set() for _ in range(n)]
         for i, j, _ in raw_pairs:
             adj[i].add(j)
@@ -394,7 +395,7 @@ def repair_adjacency(
     slot_of : np.ndarray[int], shape (n,)
         Permutation array. Identity if no improvement was found.
     """
-    from .adjacency import find_adjacent_pairs
+    from .adjacency import contact_tolerance, find_bordering_pairs
 
     n = len(cells)
     slot_of = np.arange(n, dtype=np.intp)
@@ -403,7 +404,8 @@ def repair_adjacency(
     if not adj_pairs:
         return slot_of
 
-    raw = find_adjacent_pairs(cells, min_shared_length=min_shared_length)
+    tolerance = contact_tolerance(cells)
+    raw = find_bordering_pairs(cells, buffer=tolerance, min_length=max(tolerance, min_shared_length or 0.0))
     voronoi_adj: set[tuple[int, int]] = set()
     voronoi_adj_dict: dict[int, set[int]] = defaultdict(set)
     for s1, s2, _ in raw:
@@ -547,13 +549,14 @@ def repair_compactness(
     slot_of : np.ndarray[int], shape (n,)
         Permutation array. Identity when no improvement was found.
     """
-    from .adjacency import find_adjacent_pairs
+    from .adjacency import contact_tolerance, find_bordering_pairs
 
     n = len(cells)
     slot_of = np.arange(n, dtype=np.intp)
     dist_at = list(range(n))
 
-    raw_pairs = find_adjacent_pairs(cells, min_shared_length=min_shared_length)
+    tolerance = contact_tolerance(cells)
+    raw_pairs = find_bordering_pairs(cells, buffer=tolerance, min_length=max(tolerance, min_shared_length or 0.0))
     adj: list[set[int]] = [set() for _ in range(n)]
     edge_len: dict[tuple[int, int], float] = {}
     for s1, s2, length in raw_pairs:

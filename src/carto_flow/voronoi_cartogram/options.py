@@ -117,8 +117,9 @@ class VoronoiOptions:
         Internal tuning setting (a non-default value is deprecated). Minimum shared border length for two cells to be considered adjacent
         in topology repair.  Pairs whose shared border is shorter than this
         value are not counted as adjacent.  ``None`` (default) = no extra
-        filter beyond the auto-computed ``distance_tolerance`` in
-        :func:`~carto_flow.geo_utils.adjacency.find_adjacent_pairs`.
+        filter beyond :func:`~carto_flow.geo_utils.adjacency.contact_tolerance`
+        (the buffer and minimum length of
+        :func:`~carto_flow.geo_utils.adjacency.find_bordering_pairs`).
     area_error_tol : float
         Area accuracy for weighted runs, as a relative error (``0.01`` =
         1 %).  With ``weights``, :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`

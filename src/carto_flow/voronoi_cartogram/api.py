@@ -243,7 +243,7 @@ def create_voronoi_cartogram(
     ...     ),
     ... )
     """
-    from carto_flow.geo_utils.adjacency import find_adjacent_pairs
+    from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
     if validate:
         check_input(gdf, weights, coverage=True, zero="ok")
@@ -314,8 +314,12 @@ def create_voronoi_cartogram(
     intra_adj_pairs: list[tuple[int, int]] | None = None
     need_adj = backend.adjacency_spring > 0 or backend.intra_group_spring is not None or topo is not None
     if need_adj:
+        tolerance = contact_tolerance(geometries)
         adj_pairs = [
-            (i, j) for i, j, _ in find_adjacent_pairs(geometries, min_shared_length=options.adj_min_shared_length)
+            (i, j)
+            for i, j, _ in find_bordering_pairs(
+                geometries, buffer=tolerance, min_length=max(tolerance, options.adj_min_shared_length or 0.0)
+            )
         ]
     # Split adj_pairs into cross-group and intra-group when intra_group_spring is active.
     # adjacency_spring then applies only to cross-group pairs; intra_group_spring to same-group.

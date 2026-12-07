@@ -5,14 +5,43 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-import shapely
 from numpy.typing import NDArray
 
-from ..geo_utils.adjacency import find_bordering_pairs
+from ..geo_utils.adjacency import find_bordering_pairs, mean_region_diameter
 from .options import AdjacencyMode
 
 if TYPE_CHECKING:
     import geopandas as gpd
+
+
+def find_neighbor_pairs(
+    geometries: list,
+    distance_tolerance: float | None = None,
+) -> list[tuple[int, int, float]]:
+    """Neighbor pairs of the symbol pipeline and the tiles layout.
+
+    Two regions are neighbors when their boundaries run alongside each other,
+    within ``distance_tolerance``, for more than 5 % of the mean region
+    diameter (the diameter of the circle with the mean region area). A corner
+    touch or a strait does not make regions neighbors.
+
+    Parameters
+    ----------
+    geometries : list of shapely.Geometry
+        Polygon geometries.
+    distance_tolerance : float, optional
+        Buffer width in coordinate units. Default: 1 % of the mean region
+        diameter.
+
+    Returns
+    -------
+    list[tuple[int, int, float]]
+        ``(i, j, shared_length)`` with ``i < j``, as from
+        :func:`~carto_flow.geo_utils.adjacency.find_bordering_pairs`.
+    """
+    diameter = mean_region_diameter(geometries)
+    buffer = 0.01 * diameter if distance_tolerance is None else distance_tolerance
+    return find_bordering_pairs(geometries, buffer=buffer, min_length=0.05 * diameter)
 
 
 def compute_adjacency(
@@ -22,12 +51,10 @@ def compute_adjacency(
 ) -> NDArray[np.floating]:
     """Compute adjacency matrix from polygon geometries.
 
-    Two regions are neighbors by the test of the tiles layout
-    (:func:`~carto_flow.geo_utils.adjacency.find_bordering_pairs`): their
-    boundaries run alongside each other for more than 5 % of the tile size,
-    where the tile size is the diameter of a circle with the mean area of the
-    regions. Regions that only touch at a corner or come close across a strait
-    are not neighbors.
+    Two regions are neighbors when their boundaries run alongside each other
+    for more than 5 % of the mean region diameter (the diameter of the circle
+    with the mean region area); see :func:`find_neighbor_pairs`. Regions that
+    only touch at a corner or come close across a strait are not neighbors.
 
     Parameters
     ----------
@@ -41,8 +68,8 @@ def compute_adjacency(
     distance_tolerance : float, optional
         Width, in coordinate units, of the buffer around each boundary within
         which boundaries count as running alongside each other. If None, 1 %
-        of the tile size. The minimum border length stays 5 % of the tile
-        size.
+        of the mean region diameter. The minimum border length stays 5 % of
+        the mean region diameter.
 
     Returns
     -------
@@ -53,17 +80,7 @@ def compute_adjacency(
     """
     n = len(gdf)
 
-    geometries = gdf.geometry.tolist()
-    if distance_tolerance is None:
-        pairs = find_bordering_pairs(geometries)
-    else:
-        mean_area = float(np.mean(shapely.area(np.asarray(geometries, dtype=object))))
-        tile_size = 2.0 * float(np.sqrt(max(mean_area, 0.0) / np.pi))
-        pairs = (
-            find_bordering_pairs(geometries, tile_size=tile_size, buffer_fraction=distance_tolerance / tile_size)
-            if tile_size > 0
-            else []
-        )
+    pairs = find_neighbor_pairs(gdf.geometry.tolist(), distance_tolerance)
     adjacency: NDArray[np.floating] = np.zeros((n, n), dtype=float)
 
     if mode == AdjacencyMode.BINARY:

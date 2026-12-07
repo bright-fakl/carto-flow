@@ -18,7 +18,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from .adjacency import find_adjacent_pairs
+from .adjacency import contact_tolerance, find_bordering_pairs
 
 __all__ = [
     "components_from_adjacency",
@@ -102,16 +102,18 @@ def compute_connected_components(
 ) -> tuple[np.ndarray, list[list[int]]]:
     """Detect connected components among geometries.
 
-    Two geometries belong to the same component when they are geographically
-    adjacent (share a boundary or overlap within *distance_tolerance*).
+    Two geometries belong to the same component when their boundaries run
+    alongside each other within *distance_tolerance* for more than
+    *distance_tolerance*.
 
     Parameters
     ----------
     geometries : list of shapely.Geometry
         Input polygon geometries.
     distance_tolerance : float or None
-        Passed to :func:`~carto_flow.geo_utils.adjacency.find_adjacent_pairs`.
-        ``None`` → auto-computed as 0.1 % of the average geometry diameter.
+        Buffer and minimum border length, in coordinate units, passed to
+        :func:`~carto_flow.geo_utils.adjacency.find_bordering_pairs`.
+        ``None`` = :func:`~carto_flow.geo_utils.adjacency.contact_tolerance`.
 
     Returns
     -------
@@ -121,7 +123,8 @@ def compute_connected_components(
         Each inner list contains the geometry indices of one component.
     """
     n = len(geometries)
-    pairs = find_adjacent_pairs(geometries, distance_tolerance)
+    tolerance = contact_tolerance(geometries) if distance_tolerance is None else distance_tolerance
+    pairs = find_bordering_pairs(geometries, buffer=tolerance, min_length=tolerance)
     groups = _union_find(n, pairs)
 
     component_labels = np.empty(n, dtype=np.int32)

@@ -107,7 +107,7 @@ def create_symbol_cartogram(
     adjacency_mode : AdjacencyMode
         How to weight neighbor pairs: BINARY, WEIGHTED, or AREA_WEIGHTED.
         Two regions are neighbors when their boundaries run alongside each
-        other for more than 5 % of the tile size (the tiles layout test); a
+        other for more than 5 % of the mean region diameter (the tiles layout test); a
         corner touch or a strait does not make regions neighbors.
     adjacency : np.ndarray, optional
         Pre-computed adjacency matrix with one row per region, in row order
@@ -120,8 +120,8 @@ def create_symbol_cartogram(
         ignores the matrix and warns.
     distance_tolerance : float, optional
         Width of the buffer around each boundary for adjacency detection, in
-        coordinate units. Default: 1 % of the tile size, the diameter of a
-        circle with the mean region area.
+        coordinate units. Default: 1 % of the mean region diameter, the diameter
+        of the circle with the mean region area.
     pre_scale : bool
         Uniformly scale each geographically connected component of the input
         so its area matches its share of the data before layout. Useful for
@@ -296,7 +296,7 @@ def create_layout(
     adjacency_mode : AdjacencyMode
         How to weight neighbor pairs: BINARY, WEIGHTED, or AREA_WEIGHTED.
         Two regions are neighbors when their boundaries run alongside each
-        other for more than 5 % of the tile size (the tiles layout test); a
+        other for more than 5 % of the mean region diameter (the tiles layout test); a
         corner touch or a strait does not make regions neighbors.
     adjacency : np.ndarray, optional
         Pre-computed adjacency matrix with one row per region, in row order
@@ -309,8 +309,8 @@ def create_layout(
         ignores the matrix and warns.
     distance_tolerance : float, optional
         Width of the buffer around each boundary for adjacency detection, in
-        coordinate units. Default: 1 % of the tile size, the diameter of a
-        circle with the mean region area.
+        coordinate units. Default: 1 % of the mean region diameter, the diameter
+        of the circle with the mean region area.
     pre_scale : bool
         Uniformly scale each geographically connected component of the input
         so its area matches its share of the data before layout. Useful for

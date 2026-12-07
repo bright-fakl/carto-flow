@@ -226,10 +226,10 @@ def prepare_layout_data(
         "binary" (neighbor or not), "weighted" (shared border fraction),
         or "area_weighted" (neighbor area fraction). Neighbors are regions
         whose boundaries run alongside each other for more than 5 % of the
-        tile size.
+        mean region diameter.
     distance_tolerance : float, optional
         Width of the buffer around each boundary for neighbor detection, in
-        coordinate units. Default: 1 % of the tile size.
+        coordinate units. Default: 1 % of the mean region diameter.
     size_normalization : {"max", "total"}
         How to normalize symbol sizes after tile expansion, relative to
         original geometry areas:

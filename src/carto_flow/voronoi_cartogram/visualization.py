@@ -587,7 +587,7 @@ def plot_displacement(
     import matplotlib.colors as mcolors
     import matplotlib.pyplot as plt
 
-    from carto_flow.geo_utils.adjacency import find_adjacent_pairs
+    from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
     from .result import VoronoiPlotResult
 
@@ -684,7 +684,12 @@ def plot_displacement(
     geometries = list(result._source_gdf.geometry)
     old_pos = np.array([[g.centroid.x, g.centroid.y] for g in geometries], dtype=np.float64)
     cell_centroids = np.array([[c.centroid.x, c.centroid.y] for c in result.cells], dtype=np.float64)
-    edges = [(int(a), int(b)) for a, b, _ in find_adjacent_pairs(geometries)] if show_adjacency else []
+    tolerance = contact_tolerance(geometries)
+    edges = (
+        [(int(a), int(b)) for a, b, _ in find_bordering_pairs(geometries, buffer=tolerance, min_length=tolerance)]
+        if show_adjacency
+        else []
+    )
     displacement = cell_centroids - old_pos
     disp_mag = np.linalg.norm(displacement, axis=1)
 

@@ -26,7 +26,7 @@ import pytest
 import shapely
 from shapely.geometry import box
 
-from carto_flow.geo_utils import find_adjacent_pairs
+from carto_flow.geo_utils import contact_tolerance, find_bordering_pairs
 from carto_flow.symbol_cartogram import (
     HexagonTiling,
     HungarianOptions,
@@ -74,7 +74,8 @@ def tile_adjacency(result: MosaicLayoutResult) -> dict[int, set[int]]:
     """Adjacency between the assigned tiles, keyed by position in ``assignments``."""
     polys = [result.tiling_result.polygons[int(t)] for t in result.assignments]
     adjacency: dict[int, set[int]] = {i: set() for i in range(len(polys))}
-    for i, j, _ in find_adjacent_pairs(polys):
+    tolerance = contact_tolerance(polys)
+    for i, j, _ in find_bordering_pairs(polys, buffer=tolerance, min_length=tolerance):
         adjacency[i].add(j)
         adjacency[j].add(i)
     return adjacency
@@ -113,7 +114,9 @@ def adjacency_preserved_fraction(result: MosaicLayoutResult, gdf: gpd.GeoDataFra
     """Fraction of input neighbour pairs whose tile sets touch in the output."""
     adjacency = tile_adjacency(result)
     grouped = tiles_by_key(result, list(range(len(gdf))))
-    pairs = find_adjacent_pairs(list(gdf.geometry))
+    geometries = list(gdf.geometry)
+    tolerance = contact_tolerance(geometries)
+    pairs = find_bordering_pairs(geometries, buffer=tolerance, min_length=tolerance)
     if not pairs:
         return 1.0
     kept = 0

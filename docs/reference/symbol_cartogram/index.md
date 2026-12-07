@@ -12,7 +12,7 @@ a data value or uniform.
 **Core Concepts**:
 - **Layout**: Computation of symbol positions and sizes
 - **Styling**: Application of symbol shapes, colors, and transforms
-- **Tiling**: Grid-based symbol placement and arrangement
+- **Tiling**: Regular lattices of tiles for symbol placement
 
 ```mermaid
 graph TD
@@ -28,7 +28,7 @@ graph TD
 | Sub-module | Description |
 |------------|-------------|
 | **[API](api.md)** | Main functions: `create_symbol_cartogram`, `create_layout` |
-| **[Layouts](layout.md)** | Layout algorithms: `PackingLayout`, `FlowDensityLayout`, `GridBasedLayout`, `MosaicLayout`, `TileLayout`, etc. |
+| **[Layouts](layout.md)** | Layout algorithms: `PackingLayout`, `FlowDensityLayout`, `TileLayout`, etc. |
 | **[LayoutResult](layout_result.md)** | Immutable layout output with transforms |
 | **[Result](result.md)** | `SymbolCartogram` result container |
 | **[Styling](styling.md)** | Symbol styling configuration |
@@ -127,7 +127,7 @@ Each one returns a `SymbolCartogram` directly.
 ```python
 from carto_flow.symbol_cartogram import tile_map_cartogram
 
-# Uniform hexagons on a grid; no size column — a tile map, not a proportional cartogram
+# One hexagonal tile per region; no size column — a tile map, not a proportional cartogram
 result = tile_map_cartogram(gdf)
 result.plot(facecolor="region", cmap="Set3", source_gdf=gdf)
 ```
@@ -150,11 +150,11 @@ The full set is `centroid_cartogram`, `dorling_cartogram`, `geographic_cartogram
 from carto_flow.symbol_cartogram import create_symbol_cartogram, PackingLayout
 
 # tile_count: each region gets an integer number of symbols
-result = create_symbol_cartogram(gdf, tile_count="seats", layout="grid")
+result = create_symbol_cartogram(gdf, tile_count="seats", layout="tiles")
 result.plot()
 
 # group_by: group symbols by region (layouts that honor it: centroid,
-# flow_density, mosaic, packing)
+# flow_density, tiles, packing)
 result = create_symbol_cartogram(
     gdf, size="population", group_by="region", layout=PackingLayout(group_weight=0.5)
 )
@@ -166,7 +166,7 @@ gdf_regions = result.to_geodataframe(level="group")  # one row per region, union
 ```python
 from carto_flow.symbol_cartogram import create_layout, Styling
 
-layout_result = create_layout(gdf, tile_count="seats", layout="grid")
+layout_result = create_layout(gdf, tile_count="seats", layout="tiles")
 
 styling = (
     Styling(symbol="hexagon")

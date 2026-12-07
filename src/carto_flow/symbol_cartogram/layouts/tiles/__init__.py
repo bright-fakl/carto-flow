@@ -336,16 +336,17 @@ class TileLayout(Layout):
     The default tile has the area that makes the tiles cover the input: the
     area of the geometries divided by the number of tiles. It does not depend
     on the symbol sizes or on ``size_normalization``. Every symbol is drawn in
-    its tile at its size from the pipeline (``LayoutData.sizes``) divided by the
-    radius of a default tile, so the size of a symbol relative to its tile is
-    what ``size_normalization`` sets. With ``"max"``, the default of this
-    layout, the largest symbol fills its tile. With ``"total"`` the symbol
-    areas sum to the area of the geometries; when the sizes differ, the largest
-    symbols are larger than their tiles. With ``tile_count``,
-    ``tile_size_expansion="shared"`` makes each symbol of a region with k tiles
-    ``1 / sqrt(k)`` times as large as the symbol of a region with one tile. A
-    ``tile_scale`` other than 1 changes the tiles and the symbols together, so
-    the size of a symbol relative to its tile does not change.
+    its tile at the area the pipeline computed for it (``LayoutData.sizes``
+    holds the radii of the circles with those areas), so the area of a symbol
+    relative to the area of its tile is what ``size_normalization`` sets. With
+    ``"max"``, the default of this layout, the largest symbol has the area of
+    a tile and fills it. With ``"total"`` the symbol areas sum to the area of
+    the geometries; when the sizes differ, the largest symbols are larger than
+    their tiles. With ``tile_count``, ``tile_size_expansion="shared"`` gives
+    each symbol of a region with k tiles ``1 / k`` of the area (``1 / sqrt(k)``
+    of the radius) of the symbol of a region with one tile. A ``tile_scale``
+    other than 1 changes the areas of the tiles and of the symbols together, so
+    the area of a symbol relative to its tile does not change.
     """
 
     supports_group_by = True
@@ -646,9 +647,10 @@ class TileLayout(Layout):
         # entry per tile with `tile_count` (`source_indices` gives the geometry of each) and one per
         # geometry otherwise. They are radii in the units of the input, set by the `size` column,
         # `size_normalization` and `tile_size_expansion`. A symbol is drawn at its radius divided by
-        # the coverage radius, as a fraction of its tile. So with "max" the largest symbol fills its
-        # tile, with "total" symbols can be larger than their tiles, and with a `tile_scale` other than 1
-        # the symbols grow and shrink with the tile: the fraction does not change.
+        # the coverage radius, as a fraction of the radius of its tile (its area is the square of that
+        # fraction times the tile area). So with "max" the largest symbol fills its tile, with "total"
+        # symbols can be larger than their tiles, and with a `tile_scale` other than 1 the symbols grow
+        # and shrink with the tile: the fraction does not change.
         # Without a positive size every symbol fills its tile.
         symbol_sizes = np.zeros(n_geoms)
         symbol_sizes[data.source_indices if data.source_indices is not None else slice(None)] = data.sizes

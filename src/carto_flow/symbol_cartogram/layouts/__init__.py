@@ -11,9 +11,7 @@ from .base import (
 from .centroid import CentroidLayout, CentroidLayoutOptions, CentroidMetrics
 from .data_prep import LayoutData, compute_symbol_sizes, prepare_layout_data
 from .flow import FlowDensityHistory, FlowDensityLayout, FlowDensityLayoutOptions, FlowDensityMetrics
-from .grid import GridBasedLayout, GridBasedLayoutOptions, GridMetrics
 from .layout_result import AlgorithmMetrics, LayoutResult, SimulationHistory, TileLayoutResult, Transform
-from .mosaic import HungarianOptions, MosaicLayout, MosaicLayoutOptions, MosaicMetrics
 from .packing import (
     PackingAdvancedOptions,
     PackingHistory,
@@ -32,16 +30,9 @@ __all__ = [
     "FlowDensityLayout",
     "FlowDensityLayoutOptions",
     "FlowDensityMetrics",
-    "GridBasedLayout",
-    "GridBasedLayoutOptions",
-    "GridMetrics",
-    "HungarianOptions",
     "Layout",
     "LayoutData",
     "LayoutResult",
-    "MosaicLayout",
-    "MosaicLayoutOptions",
-    "MosaicMetrics",
     "PackingAdvancedOptions",
     "PackingHistory",
     "PackingLayout",
@@ -64,13 +55,11 @@ __all__ = [
 
 register_layout("centroid", CentroidLayout)
 register_layout("flow_density", FlowDensityLayout)
-register_layout("grid", GridBasedLayout)
-register_layout("mosaic", MosaicLayout)
 register_layout("packing", PackingLayout)
 register_layout("tiles", TileLayout)
 
 
 def __getattr__(name: str):
-    from .packing import _removed_name
+    from .base import removed_name
 
-    _removed_name(name, globals())
+    removed_name(name, globals())

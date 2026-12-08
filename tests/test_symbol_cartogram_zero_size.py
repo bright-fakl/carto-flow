@@ -18,14 +18,13 @@ from carto_flow.symbol_cartogram.layouts import get_layout, prepare_layout_data
 from carto_flow.symbol_cartogram.layouts.packing._simulator import _distance_in_radii
 from carto_flow.symbol_cartogram.tiling import resolve_tiling
 
-# Layouts that place symbols from a sizing variable. Mosaic is exercised with
+# Layouts that place symbols from a sizing variable. Tiles is exercised with
 # and without its pre-morph step.
 LAYOUT_CASES = [
     ("centroid", {}),
     ("flow_density", {"max_iterations": 50}),
-    ("grid", {}),
-    ("mosaic", {"morph": True}),
-    ("mosaic", {"morph": False}),
+    ("tiles", {"pre_morph": True}),
+    ("tiles", {"pre_morph": False}),
     ("packing", {"max_iterations": 200}),
 ]
 
@@ -151,19 +150,6 @@ class TestAllZeroSizingColumn:
         assert len(result.transforms) == len(gdf)
         assert np.isfinite(positions).all()
         assert (data.sizes == 0).all()
-
-
-@pytest.mark.parametrize("input_name", sorted(ALL_ZERO_INPUTS))
-def test_grid_layout_terminates_with_all_zero_sizes(input_name):
-    """The grid lattice must have a positive cell size.
-
-    A zero cell size gives a lattice step of zero, so tile generation walks
-    the bounds forever.
-    """
-    gdf = ALL_ZERO_INPUTS[input_name]()
-    _, result, _ = run_layout(gdf, "grid", {})
-    assert result.metrics.algorithm.tile_size > 0
-    assert 0 < result.metrics.algorithm.n_tiles < 10_000
 
 
 @pytest.mark.parametrize("tiling_name", ["square", "hexagon", "triangle"])

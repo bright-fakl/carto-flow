@@ -761,7 +761,7 @@ def plot_tiling(
     tile_alpha: float | None = None,
     **kwargs: Any,
 ) -> TilingPlotResult:
-    """Visualize the tiling grid underlying a grid-placement cartogram.
+    """Visualize the tiling grid underlying a tile cartogram.
 
     Plots all tile polygons, distinguishing assigned tiles (with a region)
     from unassigned tiles (empty). Optionally overlays the symbol geometries.
@@ -769,7 +769,7 @@ def plot_tiling(
     Parameters
     ----------
     result : SymbolCartogram
-        Symbol cartogram result from grid-based placement.
+        Symbol cartogram result from the tiles layout.
     ax : plt.Axes, optional
         Axes to plot on. Created if not provided.
     show_symbols : bool
@@ -799,7 +799,7 @@ def plot_tiling(
     Raises
     ------
     ValueError
-        If the result is not from grid-based placement.
+        If the result is not from the tiles layout.
 
     """
     return result.plot_tiling(

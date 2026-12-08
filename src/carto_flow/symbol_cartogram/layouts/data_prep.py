@@ -67,10 +67,8 @@ class LayoutData:
         User grouping at G-level (one entry per geometry), shape (G,).
         Set only when ``group_by`` was used (``tile_count`` and ``group_by``
         cannot be combined). None means each geometry is its own group: with
-        ``tile_count``, a geometry and its tiles form one block and
-        MosaicLayout still enforces per-geometry contiguity. Layouts that
-        group geometries rather than symbols (e.g. mosaic) must use this,
-        not ``group_ids``.
+        ``tile_count``, a geometry and its tiles form one block. Layouts that
+        group geometries rather than symbols must use this, not ``group_ids``.
     user_adjacency : bool
         Whether ``adjacency`` was supplied by the user rather than computed
         from the geometries. Set by ``create_layout`` with ``adjacency=``;
@@ -91,8 +89,6 @@ class LayoutData:
     group_ids_G: NDArray[np.intp] | None = None
     counts_G: NDArray[np.int32] | None = None
     sizes_G: NDArray[np.floating] | None = None
-    components: list[list[int]] | None = None
-    component_labels: NDArray[np.intp] | None = None
     user_adjacency: bool = False
 
 
@@ -270,7 +266,7 @@ def prepare_layout_data(
         matches its share of the data (``tile_count`` if given, else ``size``)
         before any layout step. No effect for single-component inputs.
         This rescales geometry positions and areas, which affects layouts
-        that read component geometry (e.g. mosaic). Symbol sizing under
+        that read component geometry. Symbol sizing under
         ``size_normalization="max"`` and the ``mean_area``
         reported on the returned ``LayoutData`` are recomputed from the
         rescaled geometries, but are unaffected in practice: each
@@ -479,14 +475,12 @@ def prepare_layout_data(
             norm_factor = float(effective_ucr / max_size)
     sizes = sizes * norm_factor
 
-    # 5c. G-level counts/sizes and connected components, for layouts that
-    # operate on geometries rather than expanded tiles (e.g. mosaic, grid).
+    # 5c. G-level counts/sizes, for layouts that operate on geometries rather than expanded tiles.
     counts_G_out = None
     sizes_G_out = None
     if tile_count is not None:
         counts_G_out = counts
         sizes_G_out = sizes_G * norm_factor
-    component_labels_out, components_out = components_from_adjacency(adjacency_G)
 
     # 6. group_by / tile_count group encoding — always expanded to N-level
     # When tile_count is set, each geometry is its own group: group k = geometry k.
@@ -542,6 +536,4 @@ def prepare_layout_data(
         group_ids_G=group_ids_G,
         counts_G=counts_G_out,
         sizes_G=sizes_G_out,
-        components=components_out,
-        component_labels=component_labels_out,
     )

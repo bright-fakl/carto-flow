@@ -53,7 +53,7 @@ def test_loaded_result_plots_and_restyles(file, layout_type, n_symbols):
     assert loaded.plot() is not None
     assert plot_tiling(loaded).assigned_tiles is not None
     # nothing is known about the allowed tiles: show_allowed draws the tiles as without it
-    assert loaded.plot_tiling(show_allowed=True, show_symbols=False).core_tiles is None
+    assert loaded.plot_tiling(show_allowed=True, show_symbols=False).allowed_tiles is None
     again = loaded.restyle(symbol="circle")
     assert len(again.symbols) == n_symbols
     assert again.layout_result.layout_type == layout_type
@@ -102,7 +102,7 @@ def test_plot_tiling_show_allowed_marks_the_allowed_tiles():
     lr = result.layout_result
     plain = result.plot_tiling(show_symbols=False)
     marked = result.plot_tiling(show_allowed=True, allowed_edgecolor="red", show_symbols=False)
-    assert plain.core_tiles is None
+    assert plain.allowed_tiles is None
     assert plain.assigned_tiles is not None
     # all allowed tiles are drawn with the edge color; the assigned ones are in the same collections
     assert marked.assigned_tiles is None

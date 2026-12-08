@@ -34,7 +34,6 @@ nav:
     - Symbol Cartogram:
       - Style Symbols by Category: how-to/style-symbols-by-category.ipynb
       - Create a Tile-Count Map: how-to/tile-count-maps.ipynb
-      - Choose Between the Grid and Mosaic Layouts: how-to/choose-grid-or-mosaic-layout.ipynb
       - Pre-Morph Before Symbol and Voronoi Layouts: how-to/premorph-before-layouts.ipynb
     - Compaction:
       - Compact the Regions of a Map: how-to/compact-regions.ipynb
@@ -143,10 +142,8 @@ nav:
         - Scaling Regions: explanations/noncontiguous-cartogram.md
     - Symbol Cartogram:
         - Pipeline Overview: explanations/symbol-cartogram-pipeline.md
-        - Grid Layout Algorithm: explanations/symbol-cartogram-grid-layout.md
         - Circle Packing Layout Algorithm: explanations/symbol-cartogram-circle-packing.md
         - Flow Density Layout Algorithm: explanations/symbol-cartogram-flow-density-layout.md
-        - Mosaic Layout Algorithm: explanations/symbol-cartogram-mosaic-layout.md
         - Tile Layout Algorithm: explanations/symbol-cartogram-tile-layout.md
         - Tiling System: explanations/tiling-system.md
     - Voronoi Cartogram:

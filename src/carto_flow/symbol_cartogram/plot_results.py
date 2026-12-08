@@ -168,19 +168,14 @@ class TilingPlotResult:
         The axes containing all artists.
     assigned_tiles : PatchCollection or None
         Tiles that have a region assigned.  ``None`` when *show_assigned* =
-        ``False``, when no assigned tiles exist, or when *show_pool* or
-        *show_allowed* marks tiles (assigned tiles are then split across the
+        ``False``, when no assigned tiles exist, or when *show_allowed*
+        marks tiles (assigned tiles are then split across the
         marked and the other collections).
     unassigned_tiles : PatchCollection or None
-        Empty tiles outside the solver pool.  ``None`` when
+        Empty tiles that are not marked.  ``None`` when
         *show_unassigned* = ``False`` or all tiles are assigned.
-    core_tiles : PatchCollection or None
-        Unassigned marked tiles: the core tiles (inside the study union) when
-        *show_pool* = ``True`` on a mosaic result, the allowed tiles when
-        *show_allowed* = ``True`` on a tile result.
-    ring_tiles : PatchCollection or None
-        Unassigned extra-ring tiles (outside the study union, added as reserve).
-        Only populated when *show_pool* = ``True`` on a mosaic result.
+    allowed_tiles : PatchCollection or None
+        Unassigned allowed tiles, when *show_allowed* = ``True``.
     symbols : SymbolsPlotResult or None
         Result from the symbol overlay when *show_symbols* = ``True``.
         ``None`` otherwise.
@@ -189,8 +184,7 @@ class TilingPlotResult:
     ax: plt.Axes
     assigned_tiles: PatchCollection | None
     unassigned_tiles: PatchCollection | None
-    core_tiles: PatchCollection | None = None
-    ring_tiles: PatchCollection | None = None
+    allowed_tiles: PatchCollection | None = None
     symbols: SymbolsPlotResult | None = None
 
 

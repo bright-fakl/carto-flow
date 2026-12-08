@@ -3,7 +3,7 @@
 
 Create cartograms where each geographic region is represented by a single symbol.
 Symbol size can be proportional to a data value or uniform, and placement can be
-free (with overlap resolution) or grid-constrained.
+free (with overlap resolution) or tile-constrained.
 
 Main Function
 -------------
@@ -16,8 +16,8 @@ Layout
     Abstract base for layout algorithms.
 PackingLayout
     Layout from circle packing simulation.
-GridBasedLayout
-    Layout from grid-based assignment.
+TileLayout
+    Layout that places symbols on the tiles of a tiling.
 CentroidLayout
     Layout that places symbols at geometry centroids.
 LayoutResult
@@ -31,14 +31,12 @@ prepare_layout_data
 
 Configuration
 -------------
-GridBasedLayoutOptions
-    Options for grid-based placement.
+TileLayoutOptions
+    Options for tile-based placement.
 PackingLayoutOptions
     Options for PackingLayout.
 CentroidLayoutOptions
     Options for centroid-based placement.
-SymbolShape
-    Shape of the symbols (CIRCLE, SQUARE, HEXAGON).
 AdjacencyMode
     How adjacency is computed (BINARY or WEIGHTED).
 
@@ -125,16 +123,9 @@ from .layouts import (
     CentroidMetrics,
     FlowDensityLayout,
     FlowDensityLayoutOptions,
-    GridBasedLayout,
-    GridBasedLayoutOptions,
-    GridMetrics,
-    HungarianOptions,
     Layout,
     LayoutData,
     LayoutResult,
-    MosaicLayout,
-    MosaicLayoutOptions,
-    MosaicMetrics,
     PackingAdvancedOptions,
     PackingLayout,
     PackingLayoutOptions,
@@ -151,8 +142,6 @@ from .layouts import (
 from .options import (
     AdjacencyMode,
     ForceMode,
-    SymbolOrientation,
-    SymbolShape,
 )
 from .plot_results import (
     AdjacencyHeatmapResult,
@@ -222,20 +211,13 @@ __all__ = [
     "FlowDensityLayoutOptions",
     "FlowDensityMetrics",
     "ForceMode",
-    "GridBasedLayout",
-    "GridBasedLayoutOptions",
-    "GridMetrics",
     "HexagonSymbol",
     "HexagonTiling",
-    "HungarianOptions",
     "IsohedralTileSymbol",
     "IsohedralTiling",
     "Layout",
     "LayoutData",
     "LayoutResult",
-    "MosaicLayout",
-    "MosaicLayoutOptions",
-    "MosaicMetrics",
     "PackingAdvancedOptions",
     "PackingHistory",
     "PackingLayout",
@@ -250,9 +232,7 @@ __all__ = [
     "Symbol",
     "SymbolCartogram",
     "SymbolCartogramStatus",
-    "SymbolOrientation",
     "SymbolParam",
-    "SymbolShape",
     "SymbolSpec",
     "SymbolsPlotResult",
     "TileLayout",
@@ -296,6 +276,6 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    from .layouts.packing import _removed_name
+    from .layouts.base import removed_name
 
-    _removed_name(name, globals())
+    removed_name(name, globals())

@@ -94,9 +94,8 @@ def create_symbol_cartogram(
           depends on how skewed the sizing column is.
 
         When omitted, each layout picks its own default: ``"total"`` for the
-        layouts that place symbols by their radii, ``"max"`` for the grid
-        layout, whose tile lattice is calibrated from the largest symbol, and
-        for the tiles layout, whose tiles cover the input whatever the
+        layouts that place symbols by their radii, ``"max"`` for the tiles
+        layout, whose tiles cover the input whatever the
         normalization: with ``"max"`` the largest symbol fills its tile, with
         ``"total"`` symbols can be larger than their tiles.
     collapse_group : float
@@ -283,9 +282,8 @@ def create_layout(
           depends on how skewed the sizing column is.
 
         When omitted, each layout picks its own default: ``"total"`` for the
-        layouts that place symbols by their radii, ``"max"`` for the grid
-        layout, whose tile lattice is calibrated from the largest symbol, and
-        for the tiles layout, whose tiles cover the input whatever the
+        layouts that place symbols by their radii, ``"max"`` for the tiles
+        layout, whose tiles cover the input whatever the
         normalization: with ``"max"`` the largest symbol fills its tile, with
         ``"total"`` symbols can be larger than their tiles.
     collapse_group : float

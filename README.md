@@ -99,7 +99,9 @@ Full documentation is available at **<https://bright-fakl.github.io/carto-flow/>
 [CHANGELOG.md](CHANGELOG.md) lists the changes in each release. Upgrading from
 1.x requires code changes in the symbol cartogram API; the
 [migration guide](https://bright-fakl.github.io/carto-flow/migrating-to-2.0/)
-gives the old and new form of every affected call.
+gives the old and new form of every affected call. Upgrading from 2.x to 3.0
+removes the grid and mosaic layouts; see the
+[3.0 migration guide](https://bright-fakl.github.io/carto-flow/migrating-to-3.0/).
 
 ## License
 

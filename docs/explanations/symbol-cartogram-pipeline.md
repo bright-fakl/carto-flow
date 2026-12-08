@@ -88,7 +88,7 @@ cell size in place of the largest symbol.
 
 ### Adjacency Matrix
 
-`compute_adjacency(gdf, mode, distance_tolerance)` builds a symmetric or asymmetric matrix from polygon boundary relationships. A distance tolerance (default: 0.1% of the mean region diameter) handles small gaps common in real-world boundary data.
+`compute_adjacency(gdf, mode, distance_tolerance)` builds a symmetric or asymmetric matrix from polygon boundary relationships. Two regions are neighbors when their boundaries run alongside each other for more than 5% of the mean region diameter (the diameter of the circle with the mean region area), the same test the tiles layout uses; corner touches and straits do not count. `distance_tolerance` is the width of the buffer around each boundary (default: 1% of the mean region diameter) and handles small gaps common in real-world boundary data.
 
 | Mode | Formula | Property |
 |------|---------|---------|

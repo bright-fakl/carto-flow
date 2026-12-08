@@ -19,6 +19,11 @@ The breaking changes below make the next release 3.0.0.
   `Cartogram.best` (the returned state) or `Cartogram.last` (the last stored snapshot). `CartogramWorkflow.latest` is
   removed; use `CartogramWorkflow.last`. `History.latest()` is removed; use `History.last()`, or `History.best()` for the
   result of the run.
+- **`carto_flow.geo_utils.find_adjacent_pairs` is removed.** Use `find_bordering_pairs(geometries, buffer, min_length)`, which
+  takes both distances in coordinate units. `find_adjacent_pairs(g, distance_tolerance=t, min_shared_length=m)` is
+  `find_bordering_pairs(g, buffer=t, min_length=max(t, m))`; its default `t` is `contact_tolerance(g)`, 0.1 % of the mean
+  of `sqrt(area)`. The shared lengths are now the mean of both directions, and a pair whose border is as long as the minimum
+  can fall on the other side. New: `carto_flow.geo_utils.mean_region_diameter` and `contact_tolerance`.
 - **`CirclePackingLayout`, `CirclePackingLayoutOptions`, `CirclePackingAdvancedOptions` and the layout key `"topology"` are removed.**
   Use `PackingLayout`, `PackingLayoutOptions`, `PackingAdvancedOptions` and the key `"packing"`. Importing an old class name
   raises `ImportError`; `layout="topology"` raises `ValueError` as an unknown layout.
@@ -381,6 +386,11 @@ The breaking changes below make the next release 3.0.0.
   the grid layout; the signature is unchanged and the tile choice differs.
 - **The README, the tutorial, the how-to guides and the gallery use the tiles layout** (`layout="tiles"`) instead of the
   grid and mosaic layouts.
+- **The symbol pipeline and the tiles layout use one neighbor test.** `compute_adjacency` (the `adjacency_mode` and
+  `distance_tolerance` arguments of `create_symbol_cartogram` and `create_layout`) finds neighbors by the border they share:
+  boundaries must run alongside each other for more than 5 % of the mean region diameter. Regions that only touch at a
+  corner are no longer neighbors (US states: Utah-New Mexico and Arizona-Colorado). `distance_tolerance` is now the buffer
+  width around each boundary (default 1 % of the mean region diameter) and no longer also the minimum length.
 - **The overlay colors of `PlotStyle.dark()` differ under red-green color vision deficiency.** The series, accent, positive and highlight colors changed slightly (`#85b7e0`, `#facc38`, `#54d497`, `#bf9cfc`).
 - **`demers_cartogram` packs squares that touch their neighbors.** The preset used the grid layout with a square tiling,
   which put each square in a lattice cell: with the default `size_normalization="max"` the squares covered 15 % of the

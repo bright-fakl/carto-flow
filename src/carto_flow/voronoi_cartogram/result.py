@@ -594,7 +594,7 @@ class VoronoiCartogram:
         TopologyAnalysis
             Snapshot of the current topology state with GDF index labels.
         """
-        from carto_flow.geo_utils.adjacency import find_adjacent_pairs
+        from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
         from .contiguity import _repair_contiguity
 
@@ -629,18 +629,22 @@ class VoronoiCartogram:
             # Resolve adj_pairs
             _adj: list[tuple[int, int]] | None = adj_pairs
             if _adj is None and self._source_gdf is not None:
+                _geoms = list(self._source_gdf.geometry)
+                _tol = contact_tolerance(_geoms)
                 _adj = [
                     (i, j)
-                    for i, j, _ in find_adjacent_pairs(
-                        list(self._source_gdf.geometry),
-                        min_shared_length=adj_min_shared_length,
+                    for i, j, _ in find_bordering_pairs(
+                        _geoms, buffer=_tol, min_length=max(_tol, adj_min_shared_length or 0.0)
                     )
                 ]
 
             if _adj:
                 # Build Voronoi adjacency set (slot-indexed)
                 voronoi_adj: set[tuple[int, int]] = set()
-                for s1, s2, _ in find_adjacent_pairs(cells, min_shared_length=adj_min_shared_length):
+                _tol_cells = contact_tolerance(cells)
+                for s1, s2, _ in find_bordering_pairs(
+                    cells, buffer=_tol_cells, min_length=max(_tol_cells, adj_min_shared_length or 0.0)
+                ):
                     voronoi_adj.add((min(s1, s2), max(s1, s2)))
 
                 def _v_adj(s1: int, s2: int) -> bool:
@@ -743,7 +747,7 @@ class VoronoiCartogram:
         import dataclasses
         import warnings
 
-        from carto_flow.geo_utils.adjacency import find_adjacent_pairs
+        from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
         from .contiguity import _compose_topology_permutation
 
@@ -780,11 +784,12 @@ class VoronoiCartogram:
         # Resolve adj_pairs for repair
         _adj: list[tuple[int, int]] | None = adj_pairs
         if _adj is None and self._source_gdf is not None:
+            _geoms = list(self._source_gdf.geometry)
+            _tol = contact_tolerance(_geoms)
             _adj = [
                 (i, j)
-                for i, j, _ in find_adjacent_pairs(
-                    list(self._source_gdf.geometry),
-                    min_shared_length=adj_min_shared_length,
+                for i, j, _ in find_bordering_pairs(
+                    _geoms, buffer=_tol, min_length=max(_tol, adj_min_shared_length or 0.0)
                 )
             ]
 

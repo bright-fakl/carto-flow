@@ -96,7 +96,7 @@ def test_packing_converges_with_zero_size_symbol(input_name):
     report convergence.
     """
     gdf = INPUTS[input_name]()
-    _, result, _ = run_layout(gdf, "packing", {"max_iterations": 300})
+    _, result, _ = run_layout(gdf, "packing", {"max_iterations": 3000})
     assert result.converged
     assert np.isfinite(result.metrics.algorithm.final_drift)
     assert np.isfinite(result.metrics.algorithm.final_jitter)

@@ -223,10 +223,13 @@ def prepare_layout_data(
     size_clip : bool
         Whether to clip values exceeding size_max_value.
     adjacency_mode : str
-        "binary" (adjacent or not), "weighted" (shared border fraction),
-        or "area_weighted" (neighbor area fraction).
+        "binary" (neighbor or not), "weighted" (shared border fraction),
+        or "area_weighted" (neighbor area fraction). Neighbors are regions
+        whose boundaries run alongside each other for more than 5 % of the
+        mean region diameter.
     distance_tolerance : float, optional
-        Buffer for adjacency detection.
+        Width of the buffer around each boundary for neighbor detection, in
+        coordinate units. Default: 1 % of the mean region diameter.
     size_normalization : {"max", "total"}
         How to normalize symbol sizes after tile expansion, relative to
         original geometry areas:

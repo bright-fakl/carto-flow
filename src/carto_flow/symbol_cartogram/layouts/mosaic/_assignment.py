@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ....geo_utils.adjacency import find_adjacent_pairs
+from ....geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
 if TYPE_CHECKING:
     from ...tiling import TilingResult
@@ -266,7 +266,8 @@ def hungarian_morphed_assignment(
                         queue.append(nb)
 
     # Geometry adjacency for inter-state gap detection
-    geom_adj_pairs = find_adjacent_pairs(geometries)
+    tolerance = contact_tolerance(geometries)
+    geom_adj_pairs = find_bordering_pairs(geometries, buffer=tolerance, min_length=tolerance)
     geom_neighbors: dict[int, set[int]] = {g: set() for g in range(G)}
     for g1, g2, _ in geom_adj_pairs:
         geom_neighbors[g1].add(g2)

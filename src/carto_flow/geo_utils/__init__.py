@@ -25,10 +25,12 @@ compute_polygon_area_numba
     Fast shoelace formula for single polygon ring.
 compute_complex_polygon_areas_numba
     Parallel area computation for polygons with holes.
-find_adjacent_pairs
-    Find touching geometry pairs using buffered intersection.
+contact_tolerance
+    Default buffer and minimum length for polygons that share edges exactly.
 find_bordering_pairs
-    Find geometry pairs that share a border of a minimum length.
+    Find geometry pairs whose boundaries run alongside each other for a minimum length.
+mean_region_diameter
+    Diameter of the circle with the mean area of the geometries.
 find_crossing_segments
     Mask of the segments of a set of rings that cross another segment.
 find_crossing_pairs
@@ -99,7 +101,7 @@ See Also
 """
 
 # Import and re-export main functions and classes from geometry module
-from .adjacency import find_adjacent_pairs, find_bordering_pairs
+from .adjacency import contact_tolerance, find_bordering_pairs, mean_region_diameter
 from .contiguity import (
     repair_adjacency,
     repair_compactness,
@@ -138,12 +140,13 @@ __all__ = [
     "compute_complex_polygon_areas_numba",
     "compute_connected_components",
     "compute_polygon_area_numba",
+    "contact_tolerance",
     "densify_coverage",
     "explode_geodataframe",
-    "find_adjacent_pairs",
     "find_bordering_pairs",
     "find_crossing_pairs",
     "find_crossing_segments",
+    "mean_region_diameter",
     "prescale_connected_components",
     "reconstruct_geometries",
     "reconstruct_geometry",

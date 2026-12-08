@@ -7,35 +7,41 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
+from ..geo_utils.adjacency import find_bordering_pairs, mean_region_diameter
 from .options import AdjacencyMode
 
 if TYPE_CHECKING:
     import geopandas as gpd
 
 
-def _find_adjacent_pairs(
-    gdf: gpd.GeoDataFrame,
-    distance_tolerance: float,
+def find_neighbor_pairs(
+    geometries: list,
+    distance_tolerance: float | None = None,
 ) -> list[tuple[int, int, float]]:
-    """Find adjacent geometry pairs using buffered intersection.
+    """Neighbor pairs of the symbol pipeline and the tiles layout.
+
+    Two regions are neighbors when their boundaries run alongside each other,
+    within ``distance_tolerance``, for more than 5 % of the mean region
+    diameter (the diameter of the circle with the mean region area). A corner
+    touch or a strait does not make regions neighbors.
 
     Parameters
     ----------
-    gdf : gpd.GeoDataFrame
-        GeoDataFrame with polygon geometries.
-    distance_tolerance : float
-        Buffer distance for detecting adjacency.
+    geometries : list of shapely.Geometry
+        Polygon geometries.
+    distance_tolerance : float, optional
+        Buffer width in coordinate units. Default: 1 % of the mean region
+        diameter.
 
     Returns
     -------
     list[tuple[int, int, float]]
-        List of ``(i, j, shared_length)`` tuples for each adjacent pair
-        where ``i < j``.
-
+        ``(i, j, shared_length)`` with ``i < j``, as from
+        :func:`~carto_flow.geo_utils.adjacency.find_bordering_pairs`.
     """
-    from carto_flow.geo_utils.adjacency import find_adjacent_pairs
-
-    return find_adjacent_pairs(gdf.geometry.tolist(), distance_tolerance)
+    diameter = mean_region_diameter(geometries)
+    buffer = 0.01 * diameter if distance_tolerance is None else distance_tolerance
+    return find_bordering_pairs(geometries, buffer=buffer, min_length=0.05 * diameter)
 
 
 def compute_adjacency(
@@ -45,7 +51,10 @@ def compute_adjacency(
 ) -> NDArray[np.floating]:
     """Compute adjacency matrix from polygon geometries.
 
-    Uses buffering to handle small gaps in real-world data.
+    Two regions are neighbors when their boundaries run alongside each other
+    for more than 5 % of the mean region diameter (the diameter of the circle
+    with the mean region area); see :func:`find_neighbor_pairs`. Regions that
+    only touch at a corner or come close across a strait are not neighbors.
 
     Parameters
     ----------
@@ -57,8 +66,10 @@ def compute_adjacency(
         - ``AREA_WEIGHTED``: ``w[i,j] = area[j] / sum(neighbor_areas_of_i)``.
           Rows sum to 1. Larger neighbors pull more strongly.
     distance_tolerance : float, optional
-        Buffer distance for detecting adjacency. If None, auto-computed
-        as 0.1% of average region diameter.
+        Width, in coordinate units, of the buffer around each boundary within
+        which boundaries count as running alongside each other. If None, 1 %
+        of the mean region diameter. The minimum border length stays 5 % of
+        the mean region diameter.
 
     Returns
     -------
@@ -69,12 +80,7 @@ def compute_adjacency(
     """
     n = len(gdf)
 
-    # Auto-compute tolerance if not provided
-    if distance_tolerance is None:
-        avg_diameter = np.mean([np.sqrt(g.area) for g in gdf.geometry])
-        distance_tolerance = avg_diameter * 0.001
-
-    pairs = _find_adjacent_pairs(gdf, distance_tolerance)
+    pairs = find_neighbor_pairs(gdf.geometry.tolist(), distance_tolerance)
     adjacency: NDArray[np.floating] = np.zeros((n, n), dtype=float)
 
     if mode == AdjacencyMode.BINARY:

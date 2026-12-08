@@ -9,7 +9,8 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
-The breaking changes below make the next release 3.0.0.
+The breaking changes below make the next release 3.0.0. The
+[migration guide](https://bright-fakl.github.io/carto-flow/migrating-to-3.0/) gives the old and new form of every affected call.
 
 ### Breaking changes
 

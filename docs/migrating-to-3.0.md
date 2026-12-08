@@ -1,0 +1,358 @@
+# Migrating to 3.0
+
+carto-flow 3.0 replaces the grid and mosaic symbol layouts with one tile layout (`layout="tiles"`), removes the names that
+were deprecated in 2.x, and generates all tilings with [isotile](https://github.com/bright-fakl/isotile). The flow,
+proportional, Voronoi and non-contiguous cartogram APIs keep their calls; the removed deprecated names in them are listed
+[below](#removed-deprecated-names).
+
+Each section gives the 2.x call, the 3.0 call, and what happens if the 2.x call is left in place: an exception, a warning,
+or silently different output. Code blocks that start with `# 2.x` show code for carto-flow 2.x and do not run in 3.0; the
+other blocks run in 3.0 and share the variable `states`. The full list of changes is in the [changelog](changelog.md).
+
+```python
+import carto_flow.data as examples
+import carto_flow.symbol_cartogram as smb
+
+states = examples.load_us_census(population=True)
+```
+
+## What changes for the results
+
+Every grid and mosaic result differs from the result of 2.x, and so does the result of any other layout that places
+symbols on a tiling. The tile layout is another algorithm, and the tilings place their lattice at the center of the region
+instead of at a corner or at the origin, so no tile index of 2.x is valid in 3.0. There is no option that reproduces a 2.x
+layout. Arrays of tile indices, assignments and positions saved from 2.x code do not carry over.
+
+The `packing`, `centroid` and `flow_density` layouts are not affected by the tile layout. They are affected by the neighbor
+test (see [Neighbors](#neighbors)).
+
+## From the grid layout to the tile layout
+
+The key `"grid"`, the class `GridBasedLayout` and the options class `GridBasedLayoutOptions` are replaced by `"tiles"`,
+`TileLayout` and `TileLayoutOptions`.
+
+```python
+# 2.x
+carto = smb.create_symbol_cartogram(
+    states,
+    "Population",
+    layout=smb.GridBasedLayout(tiling="hexagon", spacing=0.05),
+)
+```
+
+```python
+# 3.0
+carto = smb.create_symbol_cartogram(
+    states,
+    "Population",
+    layout=smb.TileLayout(tiling="hexagon", spacing=0.05),
+    show_progress=False,
+)
+carto.plot(facecolor="Population (Millions)")
+```
+
+`create_symbol_cartogram(states, "Population", layout="tiles")` gives the same result with the default options.
+
+**If you change nothing:** `layout="grid"` raises `ValueError` ("The 'grid' layout was removed in carto-flow 3.0.0; use
+'tiles'."). Importing `GridBasedLayout`, `GridBasedLayoutOptions` or `GridMetrics` raises `ImportError`
+with the same message. Importing `carto_flow.symbol_cartogram.layouts.grid` raises `ModuleNotFoundError`.
+
+### Tile size and symbol size
+
+`tile_size`, a length, is replaced by `tile_scale`, a factor on the tile area. The tile layout gives every tile the area
+that makes the tiles cover the input: the total area of the geometries divided by the number of tiles. The option scales
+that area:
+
+```python
+carto = smb.create_symbol_cartogram(
+    states,
+    "Population",
+    layout=smb.TileLayout(tile_scale=1.5),
+    show_progress=False,
+)
+```
+
+At `tile_scale=1.5` a tile has 1.5 times the area (1.22 times the edge length of a square tile), the layout extends beyond
+the land, and symbols grow with their tiles. At `tile_scale=0.7` a tile has 70 percent of the area and unused tiles remain
+under the land. A larger scale gives a rounder, more spread-out layout and a different assignment, because distances are
+counted in tile steps while the input positions stay fixed. There is no conversion from a 2.x `tile_size`: the grid layout
+derived the tile from the largest symbol, and the tile layout derives it from the total area, so start from the default 1.
+`TileMetrics.tile_size` remains a length.
+
+Symbols keep their size relative to the tile. With `size_normalization="max"` (the default of the tile layout, as of the grid
+layout) the largest symbol fills its tile. With `"total"` the areas of the symbols add up to the total area of the
+geometries, so the largest symbols can be larger than their tile. The tile does not depend on `size_normalization`.
+
+With `tile_size_expansion="shared"` and `tile_count`, a region with k tiles draws each of its symbols with 1/k of the area
+of the symbol of a region with one tile.
+
+### Options of the grid layout
+
+| 2.x | 3.0 |
+|---|---|
+| `tiling`, `spacing`, `rotation`, `offset`, `morph_options` | same names |
+| `tile_size` | `tile_scale`, a factor on the tile area (default 1) |
+| `morph` | `pre_morph` (default False) |
+| `origin_weight`, `neighbor_weight`, `topology_weight` | removed; the tile layout keeps neighbors in contact and close to their direction without weights |
+| `compactness` (a weight of the grid layout) | removed; `TileLayout.compactness` has another meaning (see below) |
+| `fill_holes`, `min_hole_fraction`, `fix_islands`, `verbose`, `grid_size` | removed |
+| `symbol_shape`, `symbol_orientation` | removed; symbols follow the tile |
+
+Passing a removed option to `TileLayout` raises `TypeError` for an unknown argument.
+
+## From the mosaic layout to the tile layout
+
+```python
+# 2.x
+carto = smb.create_symbol_cartogram(
+    states,
+    "Population",
+    layout=smb.MosaicLayout(tiling="hexagon", morph=True, extra_tile_rings=1),
+)
+```
+
+```python
+# 3.0
+carto = smb.create_symbol_cartogram(
+    states,
+    "Population",
+    layout=smb.TileLayout(tiling="hexagon", pre_morph=True),
+    show_progress=False,
+)
+```
+
+**`pre_morph` defaults to False.** `MosaicLayout(morph=True)` was the default, so a 2.x call that did not pass `morph`
+morphed the input, and `TileLayout()` does not. Pass `pre_morph=True` to keep the pre-morph. It is recommended when region
+sizes differ widely; with `pre_morph=False` the tile layout assigns by the input geometries. `morph_options` is
+unchanged and defaults to `MorphOptions(n_iter=100)`.
+
+**If you change nothing:** `layout="mosaic"` raises `ValueError` ("The 'mosaic' layout was removed in carto-flow 3.0.0; use
+'tiles'."), and the removed classes raise `ImportError`, as for the grid layout. `HungarianOptions` and `MosaicMetrics` are
+removed.
+
+### Options of the mosaic layout
+
+| 2.x | 3.0 |
+|---|---|
+| `tiling`, `spacing`, `rotation`, `offset`, `morph_options` | same names |
+| `morph` | `pre_morph` (default False; the mosaic default was True) |
+| `tile_size` | `tile_scale`, a factor on the tile area (default 1) |
+| `extra_tile_rings`, `min_overlap_frac` | removed; `compactness` sets how many spare tiles the layout may use |
+| `min_one_tile_per_region` | removed; a region gets the number of tiles in `tile_count`, and a count of 0 gives it no tile |
+| `hungarian_options` | removed |
+
+`extra_tile_rings` and `min_overlap_frac` chose which lattice tiles were available to a region. In the tile layout
+`compactness` does this on a geometric scale: with `n` tiles needed and `m` lattice tiles, the layout may use
+`round(n * (m / n) ** (1 - compactness))` tiles. At 1 it uses exactly `n` tiles and follows the outline of the map, at the cost
+of larger displacements, and groups may be left in more than one piece. Below 1, surplus tiles let regions stay near their
+position, and the layout repairs groups that are split. `components` sets how separate land masses are placed: `"separate"`
+at their own position (default), `"connected"` against the block of the largest land mass, or `"spaced"` with one unused tile
+between them and the block. A region only uses tiles of its own land mass.
+
+`compactness=None` is the default. It resolves to 0.75 with `tile_count` or `group_by`, and to 0 with one tile per region. With
+one tile per region, `compactness=0` and `components="separate"` restrict nothing.
+
+### Tile counts and groups
+
+`tile_count` and `group_by` work as in the mosaic layout; the grid layout raised `ValueError` for `group_by`. Regions with a tile count get
+one symbol for each tile, and a group's tiles form one block:
+
+```python
+states["Seats"] = (states["Population"] / states["Population"].sum() * 435).round().clip(lower=1).astype(int)
+
+layout = smb.create_layout(
+    states,
+    tile_count="Seats",
+    layout=smb.TileLayout(compactness=0.75),
+    show_progress=False,
+)
+tilegram = layout.style()
+tilegram.plot(source_gdf=states, facecolor="Region")
+
+carto = smb.create_symbol_cartogram(
+    states,
+    tile_count="Seats",
+    tile_size_expansion="shared",
+    layout="tiles",
+    show_progress=False,
+)
+
+grouped = smb.create_layout(states, group_by="Region", layout="tiles", show_progress=False)
+```
+
+A column of tile counts that contains NaN raises `ValueError`.
+
+### `tile_map_cartogram`
+
+`tile_map_cartogram(gdf)` keeps its name and signature. It places one hexagon per region with `TileLayout`, so it returns
+other tiles than in 2.x.
+
+## Results, plotting and saved files
+
+### The result class
+
+`GridLayoutResult` and `MosaicLayoutResult` are replaced by `TileLayoutResult`, which has the fields `tiles_gdf`,
+`regions_gdf`, `counts` and `allowed_tile_indices`. `allowed_tile_indices` replaces `core_tile_indices` and
+`pool_tile_indices`: the lattice tiles the layout was allowed to use. The metrics are `TileMetrics`
+(`result.layout_result.metrics.algorithm`), which replaces `GridMetrics` and `MosaicMetrics`.
+
+```python
+carto = smb.create_symbol_cartogram(states, "Population", layout="tiles", show_progress=False)
+lr = carto.layout_result
+print(type(lr).__name__, lr.layout_type)
+print(lr.metrics.algorithm.n_tiles, lr.metrics.algorithm.n_allowed, lr.metrics.algorithm.tile_size)
+```
+
+### Symbol order
+
+The symbols of a tile result are listed by region in input row order, then by tile. For one tile per region, row `i` of
+`carto.symbols` is input row `i`, as for the grid layout. With `tile_count` the column `original_index` gives the region of
+each symbol, and `group_index` is the region of the symbol. Code that relied on the symbols following the tile index of the
+mosaic layout must use these columns.
+
+### Plotting the tiling
+
+`plot_tiling` of a tile result marks the allowed tiles with `show_allowed=True` and one edge color `allowed_edgecolor`. It
+replaces `show_pool`, `core_edgecolor`, `ring_edgecolor` and `pool_linewidth`:
+
+```python
+carto.plot_tiling(show_allowed=True, allowed_edgecolor="gray")
+```
+
+The other arguments (`show_symbols`, `show_assigned`, `show_unassigned`, `assigned_color`, `unassigned_color`,
+`tile_edgecolor`, `tile_linewidth`, `tile_alpha`) are unchanged. The removed arguments raise `TypeError`.
+
+### `SymbolShape` and `SymbolOrientation`
+
+Both enums are removed, with `GridBasedLayoutOptions.symbol_shape` and `symbol_orientation`; nothing read them. Symbols
+follow the orientation of their tile. Importing them from `carto_flow` or `carto_flow.symbol_cartogram` raises `ImportError`.
+Use `Styling(symbol="hexagon")` (or `"circle"`, `"square"`) to choose the drawn shape.
+
+### Saved results
+
+`SymbolCartogram.load` and `LayoutResult.from_serialized` load files saved by 2.x with `layout_type` `"grid"` or `"mosaic"`
+as a `TileLayoutResult` that keeps that `layout_type`. `plot`, `restyle` and `plot_tiling` work. The file does not store the
+metrics and `tiles_gdf`, and nothing is recomputed, so both are `None`:
+
+```python
+loaded = smb.SymbolCartogram.load("cartogram_2x.json")  # a file saved by 2.x with the grid layout
+loaded.plot()
+print(type(loaded.layout_result).__name__, loaded.layout_result.layout_type, loaded.layout_result.metrics)
+```
+
+The file format of `save` and `load` has not changed, and files written by 2.x load. To get a tile layout for the same
+data, compute it again with `layout="tiles"`.
+
+## Neighbors
+
+The symbol pipeline and the tile layout use one neighbor test. `compute_adjacency` (the arguments `adjacency_mode` and
+`distance_tolerance` of `create_symbol_cartogram` and `create_layout`) finds neighbors by the border they share: boundaries
+must run alongside each other for more than 5 percent of the mean region diameter. Two changes follow.
+
+- Regions that only touch at a corner are no longer neighbors (US states: Utah and New Mexico, Arizona and Colorado).
+- `distance_tolerance` is the width of the buffer around each boundary (default 1 percent of the mean region diameter, the
+  diameter of the circle with the mean region area). It was also the minimum shared length.
+
+The adjacency affects `pre_scale` and the `packing` layout. With `pre_scale=True` the connected groups of regions are scaled
+to their share of the data, and a group that was held together only by corner contacts is now several groups.
+The `packing` layout applies neighbor forces between neighbors, so regions that only touch at a corner no longer attract each other.
+Pass `adjacency=` (a boolean matrix) to use your own neighbors. The tile layout does not read `adjacency_mode` and
+`distance_tolerance` for its placement; they only build the matrix stored on the result and used by `pre_scale`. The tile layout
+uses a supplied `adjacency` only with one tile per region and warns when it ignores it.
+
+```python
+carto = smb.create_symbol_cartogram(states, "Population", layout="packing", pre_scale=True, show_progress=False)
+```
+
+## Helper functions in `geo_utils`
+
+`find_adjacent_pairs` is removed. `find_bordering_pairs(geometries, buffer, min_length)` takes both distances in coordinate
+units and returns `(i, j, shared_length)` tuples:
+
+```python
+# 2.x
+pairs = find_adjacent_pairs(geometries, distance_tolerance=t, min_shared_length=m)
+```
+
+```python
+from carto_flow.geo_utils import contact_tolerance, find_bordering_pairs, mean_region_diameter
+
+geometries = list(states.geometry)
+t = contact_tolerance(geometries)  # 0.1 percent of the mean of sqrt(area)
+m = 0.05 * mean_region_diameter(geometries)
+pairs = find_bordering_pairs(geometries, buffer=t, min_length=max(t, m))
+print(len(pairs), pairs[0])
+```
+
+`find_adjacent_pairs(g, distance_tolerance=t, min_shared_length=m)` is `find_bordering_pairs(g, buffer=t, min_length=max(t, m))`.
+Its default `t` is `contact_tolerance(g)`. The shared lengths are now the mean of both directions, and a pair whose border is as
+long as the minimum can fall on the other side of the threshold. `mean_region_diameter` and `contact_tolerance` are new.
+
+## Packing names
+
+`CirclePackingLayout`, `CirclePackingLayoutOptions` and `CirclePackingAdvancedOptions` are replaced by `PackingLayout`,
+`PackingLayoutOptions` and `PackingAdvancedOptions`, and the layout key `"topology"` by `"packing"`.
+
+| 2.x | 3.0 |
+|---|---|
+| `CirclePackingLayout` | `PackingLayout` |
+| `CirclePackingLayoutOptions` | `PackingLayoutOptions` |
+| `CirclePackingAdvancedOptions` | `PackingAdvancedOptions` |
+| `layout="topology"` | `layout="packing"` |
+
+**If you change nothing:** importing an old class name raises `ImportError` ("CirclePackingLayout was removed in carto-flow
+3.0.0; use PackingLayout."), and `layout="topology"` raises `ValueError` as an unknown layout.
+
+## Removed deprecated names
+
+| 2.x | 3.0 |
+|---|---|
+| `morph_gdf`, `multiresolution_morph` | `create_flow_cartogram`; a ladder is `MorphOptions(grid=LadderSpec(...))`, per-level option lists are available through `CartogramWorkflow.morph_multiresolution` |
+| `Cartogram.latest` | `Cartogram.best` (the returned state) or `Cartogram.last` (the last stored snapshot) |
+| `CartogramWorkflow.latest` | `CartogramWorkflow.last` |
+| `History.latest()` | `History.last()`, or `History.best()` for the result of the run |
+
+## Tilings
+
+The tilings (`SquareTiling`, `HexagonTiling`, `TriangleTiling`, `QuadrilateralTiling`, `IsohedralTiling`) keep their
+constructors and convenience classmethods, and `tactile` is no longer a dependency. What changes:
+
+- `generate` returns a tile when it overlaps the region (bounds expanded by `margin`) with positive area. Tiles that lie
+  outside the region are no longer returned, and no tile is missing at the boundary.
+- The lattice is anchored at the center of the region for all tilings. The order of the tiles is not part of the interface.
+- `HexagonTiling(pointy_top=False)` generates flat-top tiles.
+- `TileAdjacencyType` is removed. `generate(adjacency_type=)` takes `"edge"` (default), `"vertex"` or `"vertex-only"`; a call
+  that passed the former enum values as strings works.
+- `TilingResult.adjacency` and `TilingResult.vertex_adjacency` are `scipy.sparse.csr_array`, not dense arrays. Use
+  `adjacency[i, j]`, `adjacency.nnz` or `adjacency.toarray()`; the neighbors of tile `t` are
+  `adjacency.indices[adjacency.indptr[t]:adjacency.indptr[t + 1]]`.
+- `generate` has no `compute_adjacency` parameter; remove the argument.
+- `generate_grid` and `compute_grid_symbol_size` are removed; `SquareTiling().generate(bounds, tile_size=...)` and
+  `HexagonTiling().generate(...)` return the cells and their polygons.
+- `IsohedralTiling` raises `ValueError` for edge curves that make the prototile self-intersecting, or for a curve on a
+  straight (`I`) edge. Its private attributes (`_PRESETS`, `_ih`, `_type`, `_edge_curves`, `_edge_curve_modes`) are gone; the
+  isotile tiling is `IsohedralTiling.isotile`.
+
+```python
+res = smb.SquareTiling().generate(tuple(states.total_bounds), tile_size=100000.0)
+neighbors_of_0 = res.adjacency.indices[res.adjacency.indptr[0] : res.adjacency.indptr[1]]
+print(type(res.adjacency).__name__, neighbors_of_0)
+```
+
+## Checklist
+
+1. Replace `layout="grid"` and `layout="mosaic"` with `layout="tiles"`, and the layout classes and options classes with
+   `TileLayout` and `TileLayoutOptions`.
+2. For a mosaic call that relied on the default `morph=True`, pass `pre_morph=True`.
+3. Replace `tile_size` with `tile_scale` (an area factor, default 1), and `morph` with `pre_morph`.
+4. Remove `extra_tile_rings`, `min_overlap_frac`, `min_one_tile_per_region`, `hungarian_options` and the grid weights; use
+   `compactness` and `components` for spare tiles and land masses.
+5. Replace `show_pool`, `core_edgecolor`, `ring_edgecolor` and `pool_linewidth` with `show_allowed` and `allowed_edgecolor`;
+   replace `core_tile_indices` and `pool_tile_indices` with `allowed_tile_indices`.
+6. Replace `GridMetrics` and `MosaicMetrics` with `TileMetrics`, and remove imports of `SymbolShape`, `SymbolOrientation`,
+   `HungarianOptions`.
+7. Rename `CirclePacking*` to `Packing*` and `layout="topology"` to `layout="packing"`.
+8. Replace `find_adjacent_pairs` with `find_bordering_pairs`, and the deprecated flow-cartogram names with their replacements.
+9. Check code that uses `pre_scale`, `packing` or an adjacency matrix: corner contacts no longer make neighbors.
+10. Check code that uses the adjacency of a tiling: it is a sparse array.
+11. Recompute stored symbol cartograms; do not reuse tile indices of 2.x.

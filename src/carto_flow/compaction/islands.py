@@ -72,6 +72,17 @@ def _search_offsets(step: float, rings: int = 60, directions: int = 16) -> np.nd
     return np.concatenate([np.zeros((1, 2)), *(circle * (step * k) for k in range(1, rings + 1))])
 
 
+def _translated(geometry: Any, offsets: np.ndarray) -> np.ndarray:
+    """Copies of a geometry, one shifted by each offset; the coordinates are those ``shapely.affinity.translate``
+    gives."""
+    shift = np.repeat(offsets, shapely.get_num_coordinates(geometry), axis=0)
+    return shapely.transform(np.full(len(offsets), geometry, dtype=object), lambda coords: coords + shift)
+
+
+# Offsets are tested in batches of these sizes (the first batch is the start position alone).
+_BATCH_ENDS = (1, 17, 49, 113, 241, 497)
+
+
 def _place_islands(
     mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[Any], gap_rel: float, regions: list
 ) -> None:
@@ -114,12 +125,14 @@ def _place_islands(
             required += [floor if placed_region[i] == region else wanted for i in near]
         q = start  # the position used if no free position is found
         if obstacles:
-            o = np.asarray(obstacles, dtype=object)
-            need = np.asarray(required)
-            for offset in offsets:  # the nearest free position
-                candidate = shapely.affinity.translate(start, *offset)
-                if not shapely.dwithin(o, candidate, need * (1 - 1e-9)).any():
-                    q = candidate
+            o = np.asarray(obstacles, dtype=object)[:, None]
+            need = (np.asarray(required) * (1 - 1e-9))[:, None]
+            # the first offset at which no obstacle is too close, tested a batch of offsets at a time
+            for lo, hi in zip((0, *_BATCH_ENDS), (*_BATCH_ENDS, len(offsets)), strict=True):
+                candidates = _translated(start, offsets[lo:hi])
+                free = np.flatnonzero(~shapely.dwithin(o, candidates[None, :], need).any(axis=0))
+                if len(free):
+                    q = candidates[free[0]]
                     break
         placed.append(q)
         bounds.append(q.bounds)

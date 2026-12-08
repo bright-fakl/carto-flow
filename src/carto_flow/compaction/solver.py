@@ -80,6 +80,25 @@ class _Safety:
         return step * factor[:, None]
 
 
+def percentile95(values: np.ndarray) -> float:
+    """``np.percentile(values, 95)`` of a 1-d array, bit for bit, from a partial sort of the two elements it
+    interpolates between.
+
+    With n values, the 95th percentile lies at the position ``(n - 1) * 0.95`` of the sorted values, between the values
+    a and b at the two neighboring integer positions, at the fraction g between them. It is computed as numpy computes
+    it: ``a + (b - a) * g``, or ``b - (b - a) * (1 - g)`` if g is at least 0.5.
+    """
+    n = len(values)
+    position = (n - 1) * 0.95
+    if n < 2 or np.isnan(values).any():
+        return float(np.percentile(values, 95))
+    lower = int(position)
+    a, b = np.partition(values, (lower, lower + 1))[lower : lower + 2]
+    fraction = position - lower
+    difference = b - a
+    return float(b - difference * (1 - fraction) if fraction >= 0.5 else a + difference * fraction)
+
+
 def _limit(step: np.ndarray, longest: float) -> np.ndarray:
     """The step with every vertex displacement longer than ``longest`` shortened to that length."""
     length = np.linalg.norm(step, axis=1)
@@ -166,7 +185,7 @@ def solve(
         # steepest descent direction in the smoothing metric with the areas held to first order
         direction = -problem.tangent(gradient, prepared)
         # most vertices move about step_size * h; the few with much larger directions are clamped
-        alpha = step_size * h / max(np.percentile(np.linalg.norm(direction, axis=1), 95), 1e-300)
+        alpha = step_size * h / max(percentile95(np.linalg.norm(direction, axis=1)), 1e-300)
         step = _limit(alpha * direction, 0.4 * h)
         new = None  # accepted new positions
         for _ in range(6):
@@ -196,7 +215,7 @@ def solve(
         history.append(energy)
         k = len(history)
         if (k - 1) % window == 0:
-            if checkpoint is not None and np.percentile(np.linalg.norm(X - checkpoint, axis=1), 95) < move_tol * h:
+            if checkpoint is not None and percentile95(np.linalg.norm(X - checkpoint, axis=1)) < move_tol * h:
                 break
             checkpoint = X.copy()
         if k > window and history[-window] - energy < energy_tol * (history[0] - energy):

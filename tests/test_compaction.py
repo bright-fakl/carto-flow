@@ -8,12 +8,15 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
+import shapely.affinity
 from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from carto_flow import compact_coverage
+from carto_flow.compaction import islands
 from carto_flow.compaction.engine import _outline_segments
 from carto_flow.compaction.mesh import build_mesh
 from carto_flow.compaction.problem import Problem
+from carto_flow.compaction.solver import percentile95
 
 S = 1000.0
 
@@ -297,3 +300,26 @@ def test_bad_arguments(options, message):
 def test_non_polygon_input():
     with pytest.raises(ValueError, match="Polygon"):
         compact_coverage(frame([LineString([(0, 0), (S, S)])]))
+
+
+def test_percentile95_is_numpy_percentile():
+    rng = np.random.default_rng(0)
+    for n in [*range(1, 60), 1000, 1241]:
+        for values in (rng.random(n), np.round(rng.exponential(size=n), 1), np.repeat(rng.random(n // 2 + 1), 2)):
+            assert percentile95(values) == np.percentile(values, 95)
+
+
+def test_island_placement_matches_one_offset_at_a_time(monkeypatch):
+    offsets = islands._search_offsets(3.0)
+    island = Polygon([(0, 0), (10, 1), (4, 7)])
+    shifted = islands._translated(island, offsets)
+    for geometry, offset in zip(shifted, offsets, strict=True):
+        expected = shapely.affinity.translate(island, *offset)
+        assert np.array_equal(shapely.get_coordinates(geometry), shapely.get_coordinates(expected))
+    # the crowded islands of test_crowded_islands_do_not_overlap_or_enclose_water, placed in batches and one by one
+    parts = [box(S + 0.5 + 12 * i, 45 * j + 5, S + 10.5 + 12 * i, 45 * j + 45) for j in range(20) for i in range(2)]
+    gdf = frame([MultiPolygon([box(0, 0, S, S), *parts])])
+    batched = compact_coverage(gdf)
+    monkeypatch.setattr(islands, "_BATCH_ENDS", tuple(range(1, len(islands._search_offsets(1.0)))))
+    single = compact_coverage(gdf)
+    assert shapely.equals_exact(batched.geometry.values, single.geometry.values, tolerance=0).all()

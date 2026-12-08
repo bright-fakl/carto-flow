@@ -75,7 +75,7 @@ def compact_coverage(
     ``(1 - strength) * E_position + strength * E_tension + coast_weight * E_coast``,
 
     where ``E_position`` is the mean squared distance of the mesh vertices from their original positions, ``E_tension``
-    is the boundary length (a shared border counts ``2 - stickiness`` times, a stretch of coast once), divided by the
+    is the boundary length (a shared border counts ``5 - 4 * stickiness`` times, a stretch of coast once), divided by the
     total circumference of disks that have the target areas, and ``E_coast`` is the mean squared distance of the coast
     from the original outline. Every region keeps its target area throughout. A common measure of compactness is
     ``4 * pi * area / perimeter ** 2``, which is 1 for a disk; the function does not compute it.
@@ -94,9 +94,9 @@ def compact_coverage(
         limit compaction; 0 lets the coast move as freely as borders do. A vertex of the coast is pulled to the nearest
         point of the original outline, so it may slide along the outline.
     stickiness : float, default=1.0
-        Between 0 and 1: how strongly neighbors cling to each other. With 1 a shared border costs as much as a
-        stretch of coast; lower values raise the cost of shared borders, so that they shorten and are released sooner.
-        With 0 a shared border costs as much as the two stretches of coast it would turn into.
+        Between 0 and 1: how strongly neighbors cling to each other. A shared border counts ``5 - 4 * stickiness``
+        times a stretch of coast: once with 1, five times with 0. Lower values raise the cost of shared borders, so
+        that they shorten, the coast lengthens and the regions part from each other sooner.
     allow_split : bool, default=False
         Whether the last land connection between two regions may be broken. A land connection is a border that
         has open water (coast) at both of its ends; by default such a border is never released.

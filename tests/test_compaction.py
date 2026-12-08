@@ -9,6 +9,7 @@ import shapely
 from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from carto_flow import compact_coverage
+from carto_flow.compaction.problem import MAX_BORDER_COST, border_cost
 
 S = 1000.0
 
@@ -84,6 +85,33 @@ def test_strength_controls_compaction():
     gdf = frame([box(0, 0, 3 * S, S)])
     values = [compactness(compact_coverage(gdf, strength=s, coast_weight=0.0).geometry)[0] for s in (0.05, 0.3, 0.95)]
     assert values[0] < values[1] < values[2]
+
+
+def test_border_cost_mapping():
+    assert border_cost(1.0) / 2 == (2.0 - 1.0) / 2  # the default weight is that of the former formula
+    assert border_cost(1.0) == 1.0
+    assert border_cost(0.5) == 3.0
+    assert border_cost(0.0) == MAX_BORDER_COST == 5.0
+    costs = [border_cost(k) for k in np.linspace(1, 0, 11)]
+    assert np.all(np.diff(costs) > 0)
+
+
+def test_default_stickiness_is_one():
+    gdf = frame(irregular_coverage())
+    default, explicit = compact_coverage(gdf), compact_coverage(gdf, stickiness=1.0)
+    assert shapely.equals_exact(default.geometry.values, explicit.geometry.values, tolerance=0).all()
+
+
+def test_stickiness_shortens_shared_borders():
+    gdf = frame(irregular_coverage())
+
+    def borders(k):
+        result = compact_coverage(gdf, strength=0.95, coast_weight=0.0, stickiness=k)
+        g = np.asarray(result.geometry.values, dtype=object)
+        return (shapely.length(g).sum() - shapely.union_all(g).length) / 2
+
+    lengths = [borders(k) for k in (1.0, 0.5, 0.0)]
+    assert lengths[0] > lengths[1] > lengths[2]
 
 
 def test_coast_weight_keeps_outline():

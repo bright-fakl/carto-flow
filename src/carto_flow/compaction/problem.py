@@ -9,15 +9,15 @@ The vertex positions minimize
 
 subject to one area constraint per polygon part. ``anchor`` is the mean squared vertex displacement from the
 original positions and ``coast`` the mean squared distance of the coast vertices from the original outline, both in
-units of the local target region area. ``tension`` is the boundary length, with shared borders weighted by
-(2 - stickiness) / 2 in each of their two regions, divided by the total perimeter of disks with the target areas.
+units of the local target region area. ``tension`` is the boundary length, with a shared border counted
+``border_cost(stickiness)`` times, divided by the total perimeter of disks with the target areas.
 
 Terms:
 
 - *Anchor*: the original position of each vertex. The anchor term keeps the map from drifting.
 - *Tension*: the length of all boundaries. Shortening it makes shapes rounder, as in a soap film. Each ring edge is
   counted for the ring it belongs to, so a shared edge is counted twice, once for each region, with weight
-  (2 - stickiness) / 2 each, that is 2 - stickiness in all, and a coast edge once with weight 1.
+  ``border_cost(stickiness) / 2`` each, and a coast edge once with weight 1.
 - *Normalization*: the tension is divided by the sum over regions of 2 * sqrt(pi * target area), the circumference of a
   disk of that area. A map of regions that are all disks that do not touch would have tension 1. The other terms
   are divided by the target area at the vertex, so that all terms are dimensionless and the weights do not depend on
@@ -30,7 +30,7 @@ Terms:
 
 Worked example: two squares of 10 x 10 side by side, targets 100 each. The normalization is 2 * 2 * sqrt(pi * 100) =
 70.9. Their shared border has tension weight 0.5 per ring edge at stickiness 1, so it counts once, like a coast;
-at stickiness 0 the weight is 1 per ring edge, so it counts twice. The release length is 0.05 * sqrt(100) = 0.5.
+at stickiness 0 the weight is 2.5 per ring edge, so it counts five times. The release length is 0.05 * sqrt(100) = 0.5.
 """
 
 from __future__ import annotations
@@ -42,6 +42,15 @@ import shapely
 
 from . import _kernels as K
 from .mesh import WATER, Mesh, topology
+
+# How many times a stretch of coast a shared border counts at stickiness 0 (it counts once at stickiness 1).
+MAX_BORDER_COST = 5.0
+
+
+def border_cost(stickiness: float) -> float:
+    """How many times a stretch of coast a shared border counts in the tension: 1 at stickiness 1, rising linearly to
+    ``MAX_BORDER_COST`` at stickiness 0."""
+    return 1.0 + (MAX_BORDER_COST - 1.0) * (1.0 - stickiness)
 
 
 class Factorization:
@@ -129,8 +138,8 @@ class Problem:
         self.ua, self.ub = und[:, 0], und[:, 1]
         # ua, ub: every undirected edge once (smaller vertex number first). count is 2 for an edge in two rings.
         self.shared = count[inverse.ravel()] == 2  # per directed ring edge
-        # tension weight of a ring edge: 1 on the coast, (2 - stickiness) / 2 on a shared edge, of which there are two
-        self.tension = np.where(self.shared, (2.0 - stickiness) / 2, 1.0)
+        # tension weight of a ring edge: 1 on the coast, border_cost / 2 on a shared edge, of which there are two
+        self.tension = np.where(self.shared, border_cost(stickiness) / 2, 1.0)
 
         # Target area of each part (Tp). A region's target Tr is shared between its parts: islands keep the area they
         # have and the meshed parts share the rest in proportion to their current areas. Example: a target of 100 with

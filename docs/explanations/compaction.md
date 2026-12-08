@@ -136,14 +136,14 @@ the pull on the coast keeps the outline of the map recognizable.
 ### Stickiness
 
 A shared border is counted in the boundary length once for each of its two regions. `stickiness` $k$
-sets how much each copy weighs: $(2 - k)/2$. A border therefore counts $2 - k$ times, and a stretch of
+sets how much each copy weighs: $(5 - 4k)/2$. A border therefore counts $5 - 4k$ times, and a stretch of
 coast counts once.
 
 | `stickiness` | A shared border costs | Effect |
 |---|---|---|
 | 1 (default) | as much as one stretch of coast | As between soap bubbles. |
-| 0.5 | 1.5 stretches of coast | Shared borders shorten sooner and are released sooner. |
-| 0 | two stretches of coast | Neighbors touch without clinging: the border costs as much as the two coasts it would turn into. |
+| 0.5 | 3 stretches of coast | Shared borders shorten and the coast lengthens. |
+| 0 | 5 stretches of coast | Neighbors cling little: regions round off one by one and part from each other along the coast. |
 
 ![Two squares compacted with stickiness 1, 0.5 and 0](../generated/diagrams/compaction_stickiness.png)
 
@@ -277,7 +277,7 @@ twentieth of the gap. An island that finds no position stays where the vertex to
 |---|---|
 | `strength` ($s$, default 0.3) | Weight of tension against the pull to the original positions. At 0.05 the map changes little; at 1 only tension and the coast pull act. |
 | `coast_weight` ($\mu$, default 30) | Pull of the coast toward the original outline. Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. |
-| `stickiness` ($k$, default 1) | Cost of a shared border relative to coast, from 1 (as coast) to 0 (as two coasts). |
+| `stickiness` ($k$, default 1) | Cost of a shared border relative to coast, from 1 (as coast) to 0 (five times coast). |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
 | `cut_thin_arms` (default `True`) | Cuts back thin arms ([above](#thin-arms)). |
 | `target_areas` | Areas proportional to the given values instead of the input areas. For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |

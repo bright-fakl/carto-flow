@@ -111,7 +111,7 @@ The breaking changes below make the next release 3.0.0. The
 ### Added
 
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
-  move as if under surface tension; `strength`, `coast_weight` and `stickiness` set how far. Very short borders are
+  move as if under surface tension; `strength`, `coast_weight` and `stickiness` set how far (a shared border counts `5 - 4 * stickiness` times a stretch of coast, from once at the default 1 to five times at 0). Very short borders are
   released and thin arms cut back (`cut_thin_arms=False` keeps them), so some neighbors change; the last land connection between two regions is kept unless
   `allow_split=True`. The keyword `target_areas` adjusts areas that are already close, for example after a flow
   cartogram. The module is `carto_flow.compaction`.

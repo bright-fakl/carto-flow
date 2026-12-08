@@ -17,7 +17,7 @@ counter-forces that keep the result recognizable (a pull of every point toward i
 and a pull of the coast toward the original outline) and one rule that is never broken: every region
 keeps its area. Neighbors keep sharing their borders, so no gaps or overlaps open.
 
-The method has five stages:
+The method has six stages:
 
 1. **Mesh.** The borders become a mesh of vertices that neighboring regions share
    ([below](#the-mesh)).
@@ -25,9 +25,12 @@ The method has five stages:
    ([below](#what-is-minimized)).
 3. **Minimization.** The vertices move so that the energy falls while the areas stay at their
    targets ([below](#areas-and-the-minimization)).
-4. **Changes of neighbors.** When a border has become very short or a region has a thin arm, the
-   mesh is changed, and the minimization continues ([below](#changes-of-neighbors)).
-5. **Islands.** Small detached parts are placed back ([below](#small-detached-parts)).
+4. **Changes of neighbors.** When tension has shortened a border to the release length, or pulled the
+   two walls of a thin arm together, the mesh is changed, and the minimization continues
+   ([below](#changes-of-neighbors)).
+5. **Continuation.** Stages 3 and 4 run five times, with the parameters moving in steps from the
+   input to the requested values ([below](#continuation)).
+6. **Islands.** Small detached parts are placed back ([below](#small-detached-parts)).
 
 Source: [compaction/api.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/api.py),
 [compaction/mesh.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/mesh.py),
@@ -60,7 +63,9 @@ compacted = compact_coverage(states, strength=0.3)
 | **Energy** | A number that measures how far a placement is from the goal. Lower is better. |
 | **Anchor** | The original position of a vertex. |
 | **Release** | Removing a very short border, so that the two regions part and the regions at its ends meet. |
+| **Release length** | The length at which a border is released: `release` times the square root of the target area of the smaller of its two regions. |
 | **Thin arm** | A narrow part of a region that sticks out, such as a panhandle. |
+| **Zip** | Cutting a thin arm whose two walls have nearly met. |
 
 ## The mesh
 
@@ -137,15 +142,26 @@ the pull on the coast keeps the outline of the map recognizable.
 
 A shared border is counted in the boundary length once for each of its two regions. `stickiness` $k$
 sets how much each copy weighs: $(2 - k)/2$. A border therefore counts $2 - k$ times, and a stretch of
-coast counts once.
+coast counts once. Values of $k$ below 0.2 count as 0.2, so a border costs at most 1.8 stretches of
+coast.
 
 | `stickiness` | A shared border costs | Effect |
 |---|---|---|
 | 1 (default) | as much as one stretch of coast | As between soap bubbles. |
-| 0.5 | 1.5 stretches of coast | Shared borders shorten sooner and are released sooner. |
-| 0 | two stretches of coast | Neighbors touch without clinging: the border costs as much as the two coasts it would turn into. |
+| 0.6 | 1.4 stretches of coast | Shared borders are shorter and the coast longer; the water reaches further in between neighbors. |
+| 0.2 to 0 | 1.8 stretches of coast | Neighbors touch along short borders, and more borders reach the release length. |
 
-![Two squares compacted with stickiness 1, 0.5 and 0](../generated/diagrams/compaction_stickiness.png)
+The limit has a physical reason. Where a border meets the coast, its cost $c$ and the two stretches of
+coast are in balance when the water between the two regions spans an angle of $2 \arccos(c/2)$:
+120 degrees for $c = 1$, 0 degrees for $c = 2$. At $c = 2$ and above no balance exists, and the
+water would cut in between the two regions along the whole border.
+
+Stickiness weighs only the tension, whose share of the energy is `strength`, so its effect grows
+with `strength`. With the default `strength` of 0.3 the total border length of a map falls by about 2
+to 5 % from stickiness 1 to stickiness 0; with `strength=1` it falls by about 3 to 18 %, and the regions
+become separate bubbles that touch along short borders.
+
+![Two squares compacted with stickiness 1, 0.6 and 0.2](../generated/diagrams/compaction_stickiness.png)
 
 ## Areas and the minimization
 
@@ -179,8 +195,8 @@ The minimization has two parts.
 
 The descent ends when the energy has stopped falling (over 30 accepted steps it fell by less than
 0.2 % of the total fall), when 95 % of the vertices moved by less than a tenth of the spacing over
-30 steps, after 600 iterations, or as soon as a border that may be released has become shorter than its
-release length ([below](#changes-of-neighbors)).
+30 steps, or after 2,000 iterations. A border that tension shortens does not end the descent: a
+barrier holds it at about its release length ([below](#borders-held-at-the-release-length)).
 
 ### No crossings
 
@@ -195,22 +211,26 @@ narrow part can still move as a whole. A vertex that is almost touching another 
 ## Changes of neighbors
 
 Compaction cannot keep every neighbor relation: some borders shrink to nothing, and some regions have
-thin parts that rounding removes. The mesh is changed in two ways, after which the minimization
-continues. The run ends when no change is pending, after two rounds in which no change could be applied, or
-after 40 rounds.
+thin parts that rounding removes. After every descent the mesh is changed in two ways, release and
+zip, and a new descent follows. Both are decided on the shape at the end of a descent, and both use
+the parameter `release` $r$ (default 0.05): with $A$ a target area, lengths below $r\sqrt{A}$ count
+as short.
 
-### Short borders
+### Borders held at the release length
 
-A shared border is released when
+A shared border that may be released ([below](#borders-that-are-never-released)) has a release
+length $l = r\sqrt{A}$, with $A$ the target area of the smaller of its two regions. For a smaller
+region of 2,500 km² and the default $r$, $l$ = 2.5 km. A penalty in the energy grows as the border
+gets shorter than $l$, and no step may make it shorter than $l/2$. Tension that pulls the border
+together therefore holds it at about $l$ until the descent ends.
 
-- it is shorter than 1/20 of the square root of the target area of the smaller of its two regions
-  (for a smaller region of 2,500 km², shorter than 2.5 km), and
-- it is shorter than half of its length when the round began.
+### Release
 
-The two regions then part. Where the border ran between region C at one end and region D at the other, C and D
-now meet across a new border that crosses the old one at a right angle. It has the release length, or less
-if that would give an invalid mesh.
-At the coast, open water reaches in instead of one of the two regions.
+A border shorter than $1.1\,l$ at the end of a descent is released. The two regions then part.
+Where the border ran between region C at one end and region D at the other, C and D now meet across
+a new border of length $1.5\,l$ that crosses the old one at its middle at a right angle (shorter, by
+factors of 0.6, if that would give an invalid mesh). At the coast, open water reaches in instead of
+one of the two regions.
 
 ```text
           C                    C
@@ -218,33 +238,36 @@ At the coast, open water reaches in instead of one of the two regions.
           D                    D
 ```
 
-### Thin arms
+A border that a change of neighbors has left shorter than $l$ is released at the start of the next
+round, without a descent.
 
-Where the boundary of a region folds back on itself within a short distance, the region has a thin
-arm. The test takes every boundary point $p(s)$, with $s$ the distance along the boundary, and compares
-the straight distance between the points at $s + l$ and $s - l$ with $l$:
+### Zip
 
-- on a straight boundary the ratio is 1,
-- at a corner of 120 degrees it is $2 \sin 60° = 1.73$,
-- at the tip of an arm of width $w$ it is about $w/l$, because the two points lie on the two sides of the arm.
+Tension can thin an arm of a region until its two walls meet. A vertex of the boundary is pinched if
+an edge of the same boundary, across the region and not next to the vertex along the boundary, is
+closer than $r\sqrt{A}/2$, with $A$ the target area of the region (2.5 km for a region of
+10,000 km² and the default $r$). A run of pinched vertices that folds back on itself, with its two ends
+closer than $r\sqrt{A} + h/2$ ($h$ the mesh spacing), is a collapsed arm. Its tip is the vertex of
+the run farthest from the middle of its two ends.
 
-A point where the ratio is below 0.7 and is the smallest within $l/2$ along the boundary is a tip. The
-length $l$ is half the square root of the target area of the region, and then 0.7 and 0.5 times that.
-For a region of 10,000 km², $l = 50$ km, and an arm narrower than about 35 km at the tip is found. Only
-regions that share a border with a neighbor are examined, so a region with no neighbors keeps its arms.
+The arm is zipped from the tip: the boundary along both walls, up to the end of the run, the next
+junction or $0.25\sqrt{A}$ from the tip, is replaced by a straight chord between the two end
+points, and the sliver of land between the old boundary and the chord goes to the neighbor on that
+side, or to water. Because the walls have nearly met, the sliver has almost no area; the region keeps
+its area elsewhere, because the areas are constraints. If the result would be invalid, a shorter
+stretch is tried.
 
-If a releasable border runs from the tip to the junction where the arm ends, it is released.
-Otherwise the arm is **retracted**: the boundary at the tip is replaced by a straight chord between
-the two points about $l/2$ along the boundary on either side (less where a junction comes sooner), and the sliver of land between the old
-boundary and the chord goes to the neighbor on that side. If water lies on both sides of the arm, there is
-no neighbor to give the land to, and the arm stays. The region keeps its area elsewhere, because
-the areas are constraints.
+An arm whose walls are still apart is not cut, however thin the input draws it: tension has to pull
+the walls together first. A gentle setting therefore keeps the panhandles of the input.
 
-The thin-arm test looks at the current shape and does not depend on `strength`. With weak compaction
-(a low `strength` or a high `coast_weight`), thin parts that the input already has, such as a
-panhandle, are cut before tension has widened them, so a gentle setting can change more neighbors
-than a moderate one. `cut_thin_arms=False` switches the test off: thin parts then stay as far as
-tension leaves them thin, and neighbors change only where a border becomes very short.
+### Order and rounds
+
+The releases of a round are applied in the order of their length relative to $l$, shortest first,
+then the zips. A change that touches a vertex that an earlier change of the round has moved is
+left for the next round. After the changes every arc of the mesh is divided again into equal
+pieces at the mesh spacing, and the next round starts with a descent. The rounds of a step end when
+no change is pending, at the second round in which no pending change could be applied, or after 60
+rounds.
 
 ### Borders that are never released
 
@@ -260,7 +283,19 @@ tension leaves them thin, and neighbors change only where a border becomes very 
 A border that must stay is kept from vanishing. Let $m$ be the smaller of its length at the start of
 the round and a tenth of the square root of the target area at its vertices. A penalty in the energy
 grows as the border gets shorter than $m$, and a step that makes it shorter than $m/2$ is rejected.
-A region whose arms have been retracted 12 times is not retracted again (an attempt that fails counts as 4).
+
+## Continuation
+
+The requested parameters are not applied at once. The run passes through five steps, $t$ = 0.2,
+0.4, 0.6, 0.8 and 1. Step $t$ uses the strength $t \cdot s$ and the border cost
+$1 + t\,(c - 1)$, with $s$ the requested `strength` and $c = 2 - k$ the requested border cost. Each
+step runs rounds of descent and changes of neighbors until no change is pending, and the next step
+starts from its result. `coast_weight`, `release` and the target areas are the same in every step.
+
+The shape therefore moves toward the result in small steps, and each release or zip is decided on a
+shape that is close to the balance of its step. Releases happen in the order in which tension
+shortens the borders. Borders that are protected, and earlier releases that may not be undone, stay
+so over all steps.
 
 ## Small detached parts
 
@@ -277,16 +312,20 @@ twentieth of the gap. An island that finds no position stays where the vertex to
 |---|---|
 | `strength` ($s$, default 0.3) | Weight of tension against the pull to the original positions. At 0.05 the map changes little; at 1 only tension and the coast pull act. |
 | `coast_weight` ($\mu$, default 30) | Pull of the coast toward the original outline. Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. |
-| `stickiness` ($k$, default 1) | Cost of a shared border relative to coast, from 1 (as coast) to 0 (as two coasts). |
+| `stickiness` ($k$, default 1) | Cost of a shared border relative to coast, $2 - k$: from 1 (as coast) to 1.8 at 0.2 and below. Its effect grows with `strength`. |
+| `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm is zipped where its walls are closer than $r\sqrt{A}/2$ ($A$ a target area). Larger values cut links sooner. |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
-| `cut_thin_arms` (default `True`) | Cuts back thin arms ([above](#thin-arms)). |
 | `target_areas` | Areas proportional to the given values instead of the input areas. For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |
 
 ## Limits
 
 - The input must be a clean coverage. Borders that do not match are treated as separate coasts.
 - The method is meant for maps of the size of countries or states. Run time grows faster than linearly with
-  the number of regions, and maps with hundreds of regions may stop at the maximum number of rounds while
-  thin strips remain.
+  the number of regions.
+- At `strength=1` with a low `coast_weight` the regions rearrange like a foam: several arrangements have
+  nearly the same energy, and small differences in the input or the parameters can select another one.
+  A region in the middle of the input can end without coast.
+- A zip at the coast can enclose a speck of water smaller than a mesh cell, and can change the area of a
+  region by up to about 0.2 %.
 - A region that misses its target area by more than 1 % is reported in a warning.
 - Very large changes of target areas can open small holes.

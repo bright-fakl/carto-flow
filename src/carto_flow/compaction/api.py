@@ -106,7 +106,7 @@ def compact_coverage(
         stretches of coast: as much as one with 1, 1.8 times as much with 0.2 or less. Lower values shorten the shared
         borders and lengthen the coast, so regions touch along shorter borders and more of them are released. Only
         the tension term weighs the cost, so the effect grows with ``strength``: at the default strength the total
-        border length falls by a few percent from 1 to 0, at strength 1 by up to about a third.
+        border length of a map falls by about 2 to 5 % from 1 to 0, at strength 1 by about 3 to 18 %.
     release : float, default=0.05
         Between 0.01 and 0.2: when a link between regions is cut, relative to the square root of the target area. A
         border that may be released is released when tension has shortened it to ``release`` times the square root

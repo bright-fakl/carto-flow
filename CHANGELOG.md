@@ -111,10 +111,12 @@ The breaking changes below make the next release 3.0.0. The
 ### Added
 
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
-  move as if under surface tension; `strength`, `coast_weight` and `stickiness` set how far. Very short borders are
-  released and thin arms cut back (`cut_thin_arms=False` keeps them), so some neighbors change; the last land connection between two regions is kept unless
-  `allow_split=True`. The keyword `target_areas` adjusts areas that are already close, for example after a flow
-  cartogram. The module is `carto_flow.compaction`.
+  move as if under surface tension; `strength` and `coast_weight` set how far, and `stickiness` the cost of a shared
+  border (`2 - stickiness` stretches of coast, at most 1.8). The requested parameters are reached in five continuation
+  steps. A border that tension shortens to `release` times the square root of the smaller area (default 0.05) is
+  released, and an arm whose walls tension pulls closer than half that is cut, so some neighbors change; the last land
+  connection between two regions is kept unless `allow_split=True`. The keyword `target_areas` adjusts areas that are
+  already close, for example after a flow cartogram. The module is `carto_flow.compaction`.
 - **`to_geojson(path=None, ...)` on every cartogram result** (`Cartogram`, `CartogramWorkflow`, `SymbolCartogram`,
   `VoronoiCartogram`, `NoncontiguousCartogram`) returns the rows of `to_geodataframe` as GeoJSON text, or writes them to
   `path`. It takes the arguments of `to_geodataframe`. The coordinates stay in the CRS of the cartogram, which is written as the

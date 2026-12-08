@@ -10,14 +10,14 @@ The vertex positions minimize
 subject to one area constraint per polygon part. ``anchor`` is the mean squared vertex displacement from the
 original positions and ``coast`` the mean squared distance of the coast vertices from the original outline, both in
 units of the local target region area. ``tension`` is the boundary length, with shared borders weighted by
-(2 - stickiness) / 2 in each of their two regions, divided by the total perimeter of disks with the target areas.
+border_cost / 2 in each of their two regions, divided by the total perimeter of disks with the target areas.
 
 Terms:
 
 - *Anchor*: the original position of each vertex. The anchor term keeps the map from drifting.
 - *Tension*: the length of all boundaries. Shortening it makes shapes rounder, as in a soap film. Each ring edge is
   counted for the ring it belongs to, so a shared edge is counted twice, once for each region, with weight
-  (2 - stickiness) / 2 each, that is 2 - stickiness in all, and a coast edge once with weight 1.
+  border_cost / 2 each, that is border_cost in all, and a coast edge once with weight 1.
 - *Normalization*: the tension is divided by the sum over regions of 2 * sqrt(pi * target area), the circumference of a
   disk of that area. A map of regions that are all disks that do not touch would have tension 1. The other terms
   are divided by the target area at the vertex, so that all terms are dimensionless and the weights do not depend on
@@ -32,8 +32,8 @@ Terms:
   release length, so tension can shorten it to about its release length and no further; the engine then releases it.
 
 Worked example: two squares of 10 x 10 side by side, targets 100 each. The normalization is 2 * 2 * sqrt(pi * 100) =
-70.9. Their shared border has tension weight 0.5 per ring edge at stickiness 1, so it counts once, like a coast;
-at stickiness 0.5 the weight is 0.75 per ring edge, so it counts 1.5 times. With release_rel 0.05 the release length
+70.9. Their shared border has tension weight 0.5 per ring edge at border_cost 1, so it counts once, like a coast;
+at border_cost 1.4 the weight is 0.7 per ring edge, so it counts 1.4 times. With release_rel 0.05 the release length
 is 0.05 * sqrt(100) = 0.5, and the barrier of the border starts at 0.5.
 """
 
@@ -92,8 +92,10 @@ class Problem:
         Vertices pulled to the original outline.
     outline : tuple
         (STRtree, starts, ends) of the segments of the original outline.
-    strength, coast_weight, stickiness : float
+    strength, coast_weight : float
         Weights of the energy.
+    border_cost : float
+        How many stretches of coast a shared border costs in the tension.
     allow_split : bool
         Whether the last land connection between two regions may be released.
     protected : set
@@ -111,7 +113,7 @@ class Problem:
         outline: tuple,
         strength: float,
         coast_weight: float,
-        stickiness: float,
+        border_cost: float,
         allow_split: bool = False,
         protected: set | frozenset = frozenset(),
         release_rel: float = 0.05,
@@ -132,8 +134,8 @@ class Problem:
         self.ua, self.ub = und[:, 0], und[:, 1]
         # ua, ub: every undirected edge once (smaller vertex number first). count is 2 for an edge in two rings.
         self.shared = count[inverse.ravel()] == 2  # per directed ring edge
-        # tension weight of a ring edge: 1 on the coast, (2 - stickiness) / 2 on a shared edge, of which there are two
-        self.tension = np.where(self.shared, (2.0 - stickiness) / 2, 1.0)
+        # tension weight of a ring edge: 1 on the coast, border_cost / 2 on a shared edge, of which there are two
+        self.tension = np.where(self.shared, border_cost / 2, 1.0)
 
         # Target area of each part (Tp). A region's target Tr is shared between its parts: islands keep the area they
         # have and the meshed parts share the rest in proportion to their current areas. Example: a target of 100 with

@@ -12,7 +12,7 @@ import shapely.affinity
 from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from carto_flow import compact_coverage
-from carto_flow.compaction import islands
+from carto_flow.compaction import api, islands
 from carto_flow.compaction.engine import _outline_segments
 from carto_flow.compaction.mesh import build_mesh
 from carto_flow.compaction.problem import Problem
@@ -164,27 +164,36 @@ def test_soap_bubbles_meet_at_120_degrees():
     assert np.abs(angles - 120).max() < 5
 
 
-def test_stickiness_shortens_shared_borders():
+def test_adhesion_lengthens_shared_borders():
     gdf = frame(brick_wall())
     lengths = [
-        border_length(compact_coverage(gdf, strength=1.0, coast_weight=0.0, stickiness=k)) for k in (1, 0.6, 0.2)
+        border_length(compact_coverage(gdf, strength=1.0, coast_weight=0.0, adhesion=a)) for a in (-1, -0.5, 0, 0.5, 1)
     ]
-    assert lengths[0] > lengths[1] > lengths[2]
+    assert all(a < b for a, b in pairwise(lengths))
 
 
-def test_border_cost():
-    # a shared border counts 2 - stickiness times, a coast once; stickiness below 0.2 counts as 0.2 (cost 1.8)
-    geometries = [box(0, 0, S, S), box(S, 0, 2 * S, S)]
-    mesh = build_mesh(geometries)
-    targets = shapely.area(np.asarray(geometries, dtype=object))
-    for k in (1.0, 0.5, 0.2):
-        problem = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh), 0.3, 30.0, k)
-        assert set(problem.tension[problem.shared]) == {(2 - k) / 2}
+def test_border_cost(monkeypatch):
+    # a shared border counts 1 - 0.8 * adhesion times, a coast once
+    costs = []
+    real = api.compact
+
+    def spy(*args):
+        costs.append(args[4])
+        return real(*args)
+
+    monkeypatch.setattr(api, "compact", spy)
+    gdf = frame([box(0, 0, S, S), box(S, 0, 2 * S, S)])
+    for a in (-1.0, -0.5, 0.0, 0.5, 1.0):
+        compact_coverage(gdf, adhesion=a)
+    np.testing.assert_allclose(costs, [1.8, 1.4, 1.0, 0.6, 0.2])
+    assert costs[2] == 1.0  # the default is exactly the cost of a coast
+    # the problem of a step weighs each of the two ring edges of a shared border by half the cost
+    mesh = build_mesh(list(gdf.geometry))
+    targets = gdf.area.values
+    for cost in (1.8, 1.0, 0.2):
+        problem = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh), 0.3, 30.0, cost)
+        assert set(problem.tension[problem.shared]) == {cost / 2}
         assert set(problem.tension[~problem.shared]) == {1.0}
-    gdf = frame(brick_wall())
-    capped = compact_coverage(gdf, strength=1.0, coast_weight=0.0, stickiness=0.0)
-    limit = compact_coverage(gdf, strength=1.0, coast_weight=0.0, stickiness=0.2)
-    assert shapely.equals_exact(capped.geometry.values, limit.geometry.values, tolerance=0).all()
 
 
 def test_release_cuts_short_borders():
@@ -283,7 +292,8 @@ def test_overlapping_input_warns():
         ({"strength": 0.0}, "strength"),
         ({"strength": 1.5}, "strength"),
         ({"coast_weight": -1.0}, "coast_weight"),
-        ({"stickiness": 2.0}, "stickiness"),
+        ({"adhesion": 1.5}, "adhesion"),
+        ({"adhesion": -1.5}, "adhesion"),
         ({"release": 0.005}, "release"),
         ({"release": 0.3}, "release"),
         ({"target_areas": [1.0]}, "one value per row"),

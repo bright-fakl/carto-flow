@@ -44,7 +44,7 @@ Use `tile_count` with the tiles layout to give each region an integer number of 
 ## Compaction
 
 ### [Compact the Regions of a Map](compact-regions.ipynb)
-Make regions rounder at unchanged areas: the effect of `strength`, `coast_weight`, `release` and `stickiness`, which neighbors change, and compacting a flow cartogram.
+Make regions rounder at unchanged areas: the effect of `strength`, `coast_weight`, `adhesion` and `release`, which neighbors change, and compacting a flow cartogram.
 
 ## Voronoi Cartogram
 

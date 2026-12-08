@@ -10,7 +10,7 @@ The `compaction` module takes any polygon coverage, for example a country's stat
 
 | Sub-module | Description |
 |------------|-------------|
-| **[API](api.md)** | `compact_coverage`: compaction strength, coast weight, stickiness, release, splitting, target areas |
+| **[API](api.md)** | `compact_coverage`: compaction strength, coast weight, adhesion, release, splitting, target areas |
 
 ## Quick Start
 

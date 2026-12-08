@@ -138,30 +138,31 @@ meet at angles of 120 degrees.
 With the default weights the pull toward the original positions bends the walls away from arcs, and
 the pull on the coast keeps the outline of the map recognizable.
 
-### Stickiness
+### Adhesion
 
-A shared border is counted in the boundary length once for each of its two regions. `stickiness` $k$
-sets how much each copy weighs: $(2 - k)/2$. A border therefore counts $2 - k$ times, and a stretch of
-coast counts once. Values of $k$ below 0.2 count as 0.2, so a border costs at most 1.8 stretches of
-coast.
+A shared border is counted in the boundary length once for each of its two regions. `adhesion` $a$,
+between -1 and 1, sets its cost $c = 1 - 0.8\,a$, and each copy weighs $c/2$. A stretch of coast counts
+once.
 
-| `stickiness` | A shared border costs | Effect |
+| `adhesion` | A shared border costs | Effect |
 |---|---|---|
-| 1 (default) | as much as one stretch of coast | As between soap bubbles. |
-| 0.6 | 1.4 stretches of coast | Shared borders are shorter and the coast longer; the water reaches further in between neighbors. |
-| 0.2 to 0 | 1.8 stretches of coast | Neighbors touch along short borders, and more borders reach the release length. |
+| -1 | 1.8 stretches of coast | Shared borders are shorter and the coast longer; the water reaches further in between neighbors, and more borders reach the release length. |
+| 0 (default) | as much as one stretch of coast | As between soap bubbles. |
+| 1 | 0.2 stretches of coast | Shared borders are longer and the coast shorter; the map rounds into one lump. |
 
-The limit has a physical reason. Where a border meets the coast, its cost $c$ and the two stretches of
-coast are in balance when the water between the two regions spans an angle of $2 \arccos(c/2)$:
-120 degrees for $c = 1$, 0 degrees for $c = 2$. At $c = 2$ and above no balance exists, and the
-water would cut in between the two regions along the whole border.
+The cost stays between 0 and 2 for a physical reason. Where a border meets the coast, its cost $c$ and the two
+stretches of coast are in balance when the water between the two regions spans an angle of $2 \arccos(c/2)$:
+120 degrees for $c = 1$, 52 degrees for $c = 1.8$ and 168 degrees for $c = 0.2$. At $c = 2$ and above no balance
+exists, and the water would cut in between the two regions along the whole border. At $c = 0$ a border costs
+nothing, and the coast would run straight past every border.
 
-Stickiness weighs only the tension, whose share of the energy is `strength`, so its effect grows
-with `strength`. With the default `strength` of 0.3 the total border length of a map falls by about 2
-to 5 % from stickiness 1 to stickiness 0; with `strength=1` it falls by about 3 to 18 %, and the regions
-become separate bubbles that touch along short borders.
+Adhesion weighs only the tension, whose share of the energy is `strength`, so its effect grows with `strength`.
+With the default `strength` of 0.3 the total border length of a map is about 2 to 5 % shorter at adhesion -1
+and 4 to 13 % longer at adhesion 1 than at 0, and the coast changes by less than 3 %. With `strength=1` and
+`coast_weight=0` the border length is 7 to 18 % shorter at -1 and 7 to 22 % longer at 1, and the coast is 13 to
+25 % longer at -1 and 6 to 14 % shorter at 1.
 
-![Two squares compacted with stickiness 1, 0.6 and 0.2](../generated/diagrams/compaction_stickiness.png)
+![Two squares compacted with adhesion -1, 0 and 1](../generated/diagrams/compaction_adhesion.png)
 
 ## Areas and the minimization
 
@@ -288,7 +289,7 @@ grows as the border gets shorter than $m$, and a step that makes it shorter than
 
 The requested parameters are not applied at once. The run passes through five steps, $t$ = 0.2,
 0.4, 0.6, 0.8 and 1. Step $t$ uses the strength $t \cdot s$ and the border cost
-$1 + t\,(c - 1)$, with $s$ the requested `strength` and $c = 2 - k$ the requested border cost. Each
+$1 - 0.8\,t\,a$, with $s$ the requested `strength` and $a$ the requested `adhesion`. Each
 step runs rounds of descent and changes of neighbors until no change is pending, and the next step
 starts from its result. `coast_weight`, `release` and the target areas are the same in every step.
 
@@ -308,11 +309,14 @@ twentieth of the gap. An island that finds no position stays where the vertex to
 
 ## Parameters
 
+The positional order is `compact_coverage(gdf, strength, coast_weight, adhesion, release, allow_split)`;
+`target_areas` is keyword-only.
+
 | Parameter | Effect |
 |---|---|
 | `strength` ($s$, default 0.3) | Weight of tension against the pull to the original positions. At 0.05 the map changes little; at 1 only tension and the coast pull act. |
 | `coast_weight` ($\mu$, default 30) | Pull of the coast toward the original outline. Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. |
-| `stickiness` ($k$, default 1) | Cost of a shared border relative to coast, $2 - k$: from 1 (as coast) to 1.8 at 0.2 and below. Its effect grows with `strength`. |
+| `adhesion` ($a$, default 0) | From -1 to 1. Cost of a shared border relative to coast, $1 - 0.8\,a$: 1.8 at -1, 1 (as coast) at 0, 0.2 at 1. Negative values part neighbors along the coast, positive values round the map into one lump. Its effect grows with `strength`. |
 | `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm is zipped where its walls are closer than $r\sqrt{A}/2$ ($A$ a target area). Larger values cut links sooner. |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
 | `target_areas` | Areas proportional to the given values instead of the input areas. For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |

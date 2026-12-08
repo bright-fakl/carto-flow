@@ -149,14 +149,14 @@ def compact(
     targets: np.ndarray,
     strength: float,
     coast_weight: float,
-    stickiness: float,
+    border_cost: float,
     release: float,
     allow_split: bool,
 ) -> EngineResult:
     """Compact a coverage so that region i has area targets[i].
 
-    Parameters are those of :func:`carto_flow.compaction.compact_coverage`, with ``stickiness`` already limited to the
-    stable range; ``geometries`` are one shapely geometry per region and ``targets`` the target areas. Returns the
+    Parameters are those of :func:`carto_flow.compaction.compact_coverage`, with ``border_cost`` the cost of a shared
+    border in stretches of coast (from ``adhesion``); ``geometries`` are one shapely geometry per region and ``targets`` the target areas. Returns the
     output polygons with the statistics of the run.
     """
     original = list(geometries)
@@ -170,8 +170,7 @@ def compact(
     iterations = rounds = 0
     finished = False
     for t in np.arange(1, STEPS + 1) / STEPS:
-        # stickiness 1 - t (1 - k) is border cost 1 + t (cost - 1)
-        step_strength, step_stickiness = strength * t, 1 - (1 - stickiness) * t
+        step_strength, step_cost = strength * t, 1 + (border_cost - 1) * t
         step_rounds = idle = 0
         finished = False
         while step_rounds < MAX_ROUNDS:
@@ -184,7 +183,7 @@ def compact(
                 outline,
                 step_strength,
                 coast_weight,
-                step_stickiness,
+                step_cost,
                 allow_split,
                 protected,
                 release,
@@ -232,7 +231,7 @@ def compact(
                 outline,
                 step_strength,
                 coast_weight,
-                step_stickiness,
+                step_cost,
                 allow_split,
                 protected,
                 release,

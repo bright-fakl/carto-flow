@@ -53,16 +53,17 @@ __all__ = ["compact_coverage"]
 
 _AREA_TOLERANCE = 0.01
 _MAX_AREA_CHANGE = 1.5  # larger requested changes of a region's area distort the shapes and change neighbors
-# A shared border costs 2 - stickiness stretches of coast. At a cost of 2 a border costs as much as the two coasts it
-# would turn into, and regions part along the coast without limit; the cost is held at 1.8 or less.
-_MIN_STICKINESS = 0.2
+# A shared border costs 1 - 0.8 * adhesion stretches of coast: from 1.8 at adhesion -1 to 0.2 at +1. At a cost of 2
+# a border costs as much as the two coasts it would turn into, and regions would part along the coast without limit;
+# at 0 regions would merge into one lump without resistance.
+_ADHESION_COST = 0.8
 
 
 def compact_coverage(
     gdf: gpd.GeoDataFrame,
     strength: float = 0.3,
     coast_weight: float = 30.0,
-    stickiness: float = 1.0,
+    adhesion: float = 0.0,
     release: float = 0.05,
     allow_split: bool = False,
     *,
@@ -79,13 +80,13 @@ def compact_coverage(
     ``(1 - strength) * E_position + strength * E_tension + coast_weight * E_coast``,
 
     where ``E_position`` is the mean squared distance of the mesh vertices from their original positions, ``E_tension``
-    is the boundary length (a shared border counts ``2 - stickiness`` times, at most 1.8 times, a stretch of coast
-    once), divided by the total circumference of disks that have the target areas, and ``E_coast`` is the mean squared
-    distance of the coast from the original outline. Every region keeps its target area throughout. A common measure of
+    is the boundary length (a shared border counts ``1 - 0.8 * adhesion`` times, a stretch of coast once), divided by
+    the total circumference of disks that have the target areas, and ``E_coast`` is the mean squared distance of the
+    coast from the original outline. Every region keeps its target area throughout. A common measure of
     compactness is ``4 * pi * area / perimeter ** 2``, which is 1 for a disk; the function does not compute it.
 
-    The requested ``strength`` and ``stickiness`` are reached in five steps from the input: at step t (0.2, 0.4, ...,
-    1) the strength is ``t * strength`` and the border cost ``1 + t * (cost - 1)``. Each step minimizes the energy and
+    The requested ``strength`` and ``adhesion`` are reached in five steps from the input: at step t (0.2, 0.4, ...,
+    1) the strength is ``t * strength`` and a shared border costs ``1 - 0.8 * t * adhesion``. Each step minimizes the energy and
     changes the neighbors until no change is pending, and the next step starts from its result.
 
     Parameters
@@ -101,12 +102,16 @@ def compact_coverage(
         Additional pull of the coast toward the original outline, 0 or more. Large values keep coastline detail and
         limit compaction; 0 lets the coast move as freely as borders do. A vertex of the coast is pulled to the nearest
         point of the original outline, so it may slide along the outline.
-    stickiness : float, default=1.0
-        Between 0 and 1: how strongly neighbors cling to each other. A shared border costs ``2 - stickiness``
-        stretches of coast: as much as one with 1, 1.8 times as much with 0.2 or less. Lower values shorten the shared
-        borders and lengthen the coast, so regions touch along shorter borders and more of them are released. Only
-        the tension term weighs the cost, so the effect grows with ``strength``: at the default strength the total
-        border length of a map falls by about 2 to 5 % from 1 to 0, at strength 1 by about 3 to 18 %.
+    adhesion : float, default=0.0
+        Between -1 and 1: how strongly neighbors hold together. A shared border costs ``1 - 0.8 * adhesion``
+        stretches of coast: as much as one with 0, 1.8 times as much with -1, 0.2 times as much with 1. Negative
+        values shorten the shared borders and lengthen the coast, so regions part along the coast, touch along
+        shorter borders and more borders are released. Positive values lengthen the shared borders and shorten the
+        coast, so the map rounds into one lump. Only the tension term weighs the cost, so the effect grows with
+        ``strength``. At the default strength the total border length of a map is about 2 to 5 % shorter at -1 and
+        4 to 13 % longer at 1 than at 0, and the coast changes by less than 3 %. At ``strength=1`` with
+        ``coast_weight=0`` the border length is 7 to 18 % shorter at -1 and 7 to 22 % longer at 1, and the coast 13
+        to 25 % longer at -1 and 6 to 14 % shorter at 1.
     release : float, default=0.05
         Between 0.01 and 0.2: when a link between regions is cut, relative to the square root of the target area. A
         border that may be released is released when tension has shortened it to ``release`` times the square root
@@ -163,8 +168,8 @@ def compact_coverage(
         raise ValueError(f"strength must be greater than 0 and at most 1, got {strength}")
     if not coast_weight >= 0:
         raise ValueError(f"coast_weight must be 0 or more, got {coast_weight}")
-    if not 0 <= stickiness <= 1:
-        raise ValueError(f"stickiness must be between 0 and 1, got {stickiness}")
+    if not -1 <= adhesion <= 1:
+        raise ValueError(f"adhesion must be between -1 and 1, got {adhesion}")
     if not 0.01 <= release <= 0.2:
         raise ValueError(f"release must be between 0.01 and 0.2, got {release}")
     if len(gdf) == 0:
@@ -201,7 +206,7 @@ def compact_coverage(
         targets,
         strength,
         coast_weight,
-        max(stickiness, _MIN_STICKINESS),
+        1 - _ADHESION_COST * adhesion,
         release,
         allow_split,
     )

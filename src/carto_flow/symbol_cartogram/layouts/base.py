@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import warnings
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, NoReturn
 
 import numpy as np
 from numpy.typing import NDArray
@@ -87,6 +87,44 @@ def register_layout(name: str, cls: type) -> None:
     _LAYOUT_REGISTRY[name] = cls
 
 
+_MIGRATION = "See the 3.0 migration guide."
+
+# Layout keys removed in 3.0.0; each maps to the layout that replaces it.
+_REMOVED_LAYOUTS: dict[str, str] = {
+    "grid": "tiles",
+    "mosaic": "tiles",
+}
+
+# Names removed from the package namespaces in 3.0.0; each maps to its replacement (None: no replacement).
+_REMOVED_NAMES: dict[str, str | None] = {
+    "CirclePackingLayout": "PackingLayout",
+    "CirclePackingLayoutOptions": "PackingLayoutOptions",
+    "CirclePackingAdvancedOptions": "PackingAdvancedOptions",
+    "GridBasedLayout": "TileLayout",
+    "MosaicLayout": "TileLayout",
+    "GridBasedLayoutOptions": "TileLayoutOptions",
+    "MosaicLayoutOptions": "TileLayoutOptions",
+    "GridMetrics": "TileMetrics",
+    "MosaicMetrics": "TileMetrics",
+    "HungarianOptions": None,
+    "SymbolShape": None,
+    "SymbolOrientation": None,
+}
+
+
+def removed_name(name: str, namespace: dict) -> NoReturn:
+    """Raise for an attribute that does not exist in a package namespace.
+
+    A name removed in 3.0.0 raises ``ImportError`` that names the replacement, so that the message
+    survives ``from package import name``. Any other name raises ``AttributeError``.
+    """
+    if name in _REMOVED_NAMES:
+        new = _REMOVED_NAMES[name]
+        hint = f"use {new}" if new else "there is no replacement"
+        raise ImportError(f"{name} was removed in carto-flow 3.0.0; {hint}. {_MIGRATION}")
+    raise AttributeError(f"module {namespace['__name__']!r} has no attribute {name!r}")
+
+
 def get_layout(name: str) -> Layout:
     """Instantiate a registered layout by name.
 
@@ -103,9 +141,13 @@ def get_layout(name: str) -> Layout:
     Raises
     ------
     ValueError
-        If name is not registered.
+        If name is not registered, or names a layout removed in 3.0.0.
 
     """
+    if name in _REMOVED_LAYOUTS:
+        raise ValueError(
+            f"The {name!r} layout was removed in carto-flow 3.0.0; use {_REMOVED_LAYOUTS[name]!r}. {_MIGRATION}"
+        )
     if name not in _LAYOUT_REGISTRY:
         valid = ", ".join(sorted(_LAYOUT_REGISTRY.keys()))
         raise ValueError(f"Unknown layout {name!r}. Valid layouts: {valid}")

@@ -34,7 +34,7 @@ class AlgorithmMetrics:
         Number of overlapping nearest-neighbor pairs at termination.
     algorithm : Any
         Algorithm-specific final scalars (PackingMetrics,
-        FlowDensityMetrics, CentroidMetrics, GridMetrics, etc.).
+        FlowDensityMetrics, CentroidMetrics, TileMetrics, etc.).
     """
 
     converged: bool | None = None
@@ -167,7 +167,7 @@ class LayoutResult:
         CRS information as WKT string from source GeoDataFrame.
     layout_type : str
         Registry key of the layout that produced the result (``"packing"``,
-        ``"flow_density"``, ``"centroid"``, ``"grid"``, ``"mosaic"``, ``"tiles"``). It
+        ``"flow_density"``, ``"centroid"``, ``"tiles"``; ``"grid"`` and ``"mosaic"`` in files saved before 3.0.0). It
         records which layout ran, and selects the result class to rebuild
         when a serialized result is read back with :meth:`from_dict`.
     metrics : AlgorithmMetrics | None
@@ -425,87 +425,6 @@ class TiledLayoutResult(LayoutResult):
     tiling_result: TilingResult | None = None
     assignments: NDArray[np.intp] | None = None
 
-    @deprecated_params(assigned_facecolor="assigned_color", unassigned_facecolor="unassigned_color")
-    @styled
-    def plot_tiling(
-        self,
-        cartogram: SymbolCartogram | None = None,
-        ax: plt.Axes | None = None,
-        show_symbols: bool = True,
-        show_assigned: bool = True,
-        show_unassigned: bool = True,
-        show_pool: bool = False,
-        assigned_facecolor: str | None = None,
-        unassigned_facecolor: str | None = None,
-        core_edgecolor: str | None = None,
-        ring_edgecolor: str | None = None,
-        tile_edgecolor: str | None = None,
-        tile_linewidth: float | None = None,
-        pool_linewidth: float = 1.5,
-        tile_alpha: float | None = None,
-        **kwargs: Any,
-    ) -> TilingPlotResult:
-        """Visualize the tiling grid underlying this layout result (grid and mosaic results).
-
-        Parameters
-        ----------
-        cartogram : SymbolCartogram, optional
-            If provided and ``show_symbols=True``, overlays symbol geometries.
-        ax : plt.Axes, optional
-            Axes to plot on. Created if not provided.
-        show_symbols : bool
-            Overlay symbol geometries. Requires *cartogram*. Default True.
-        show_assigned : bool
-            Show occupied tiles. Default True.
-        show_unassigned : bool
-            Show empty tiles. Default True.
-        show_pool : bool
-            Use edge color to mark solver-pool membership on every tile
-            (``MosaicLayoutResult`` only). Core tiles get *core_edgecolor*
-            and extra-ring tiles get *ring_edgecolor* regardless of whether
-            they are assigned; tiles outside the pool keep *tile_edgecolor*.
-            Default False.
-        core_edgecolor : str, optional
-            Edge color for core tiles when *show_pool* = True. Default: the highlight color of the style, else amber.
-        ring_edgecolor : str, optional
-            Edge color for extra-ring tiles when *show_pool* = True. Default: the accent color of the style, else
-            salmon.
-        pool_linewidth : float
-            Line width for pool-tile borders. Default 1.5.
-        **kwargs
-            Forwarded to ``cartogram.plot()`` when ``show_symbols=True``.
-        """
-        pool_indices = getattr(self, "pool_tile_indices", None) if show_pool else None
-        core_set: set[int] = set()
-        ring_set: set[int] = set()
-        if pool_indices is not None:
-            pool_set = set(pool_indices.tolist())
-            core_indices = getattr(self, "core_tile_indices", None)
-            if core_indices is not None:
-                core_set = set(core_indices.tolist())
-                ring_set = pool_set - core_set
-            else:
-                core_set = pool_set
-        return self._draw_tiling(
-            cartogram,
-            ax,
-            show_symbols,
-            show_assigned,
-            show_unassigned,
-            assigned_facecolor,
-            unassigned_facecolor,
-            tile_edgecolor,
-            tile_linewidth,
-            tile_alpha,
-            marked=show_pool,
-            core_set=core_set,
-            ring_set=ring_set,
-            core_edgecolor=core_edgecolor,
-            ring_edgecolor=ring_edgecolor,
-            marked_linewidth=pool_linewidth,
-            **kwargs,
-        )
-
     def _draw_tiling(
         self,
         cartogram: SymbolCartogram | None,
@@ -520,14 +439,12 @@ class TiledLayoutResult(LayoutResult):
         tile_alpha: float | None,
         *,
         marked: bool,
-        core_set: set[int],
-        ring_set: set[int],
-        core_edgecolor: str | None,
-        ring_edgecolor: str | None,
+        allowed_set: set[int],
+        allowed_edgecolor: str | None,
         marked_linewidth: float,
         **kwargs: Any,
     ) -> TilingPlotResult:
-        """Draw the tiles; *core_set* and *ring_set* are the tiles given their own edge color when *marked*."""
+        """Draw the tiles; *allowed_set* holds the tiles given their own edge color when *marked*."""
         import matplotlib.pyplot as plt
         from matplotlib.collections import PatchCollection
         from matplotlib.patches import Polygon as MplPolygon
@@ -539,10 +456,8 @@ class TiledLayoutResult(LayoutResult):
             assigned_facecolor = st.channel_value("fill") or _assigned_color(st)
         if unassigned_facecolor is None:
             unassigned_facecolor = st.reference_facecolor or "#f5f5f5"
-        if core_edgecolor is None:
-            core_edgecolor = st.pick("highlight_color", "#e6972a")
-        if ring_edgecolor is None:
-            ring_edgecolor = st.pick("accent_color", "#d9534f")
+        if allowed_edgecolor is None:
+            allowed_edgecolor = st.pick("highlight_color", "#e6972a")
         if tile_edgecolor is None:
             tile_edgecolor = st.reference_edgecolor or "#999999"
         if tile_linewidth is None:
@@ -558,29 +473,17 @@ class TiledLayoutResult(LayoutResult):
 
         assigned_set = set(self.assignments.tolist()) if self.assignments is not None else set()
 
-        # Classify each tile into one of five buckets:
-        #   outside_unassigned, core_unassigned, ring_unassigned,
-        #   core_assigned, ring_assigned
+        # Classify each tile: allowed or not, occupied or not.
         buckets: dict[str, list[MplPolygon]] = {
-            "outside_unassigned": [],
-            "core_unassigned": [],
-            "ring_unassigned": [],
-            "core_assigned": [],
-            "ring_assigned": [],
+            "other_unassigned": [],
+            "allowed_unassigned": [],
+            "allowed_assigned": [],
+            "other_assigned": [],
         }
         for i, poly in enumerate(self.tiling_result.polygons):
-            coords = np.array(poly.exterior.coords)
-            patch = MplPolygon(coords, closed=True)
-            is_assigned = i in assigned_set
-            if i in core_set:
-                buckets["core_assigned" if is_assigned else "core_unassigned"].append(patch)
-            elif i in ring_set:
-                buckets["ring_assigned" if is_assigned else "ring_unassigned"].append(patch)
-            elif is_assigned:
-                # Assigned but pool membership unknown (no pool membership).
-                buckets["core_assigned"].append(patch)
-            else:
-                buckets["outside_unassigned"].append(patch)
+            patch = MplPolygon(np.array(poly.exterior.coords), closed=True)
+            kind = "allowed" if i in allowed_set else "other"
+            buckets[f"{kind}_{'assigned' if i in assigned_set else 'unassigned'}"].append(patch)
 
         def _pc(patches: list[MplPolygon], facecolor: str, edgecolor: str, linewidth: float) -> PatchCollection | None:
             if not patches:
@@ -595,23 +498,20 @@ class TiledLayoutResult(LayoutResult):
             ax.add_collection(pc)
             return pc
 
-        # Draw order: outside -> ring -> core (pool membership visible through z-order)
         pc_unassigned = None
         if show_unassigned:
-            pc_unassigned = _pc(buckets["outside_unassigned"], unassigned_facecolor, tile_edgecolor, tile_linewidth)
+            pc_unassigned = _pc(buckets["other_unassigned"], unassigned_facecolor, tile_edgecolor, tile_linewidth)
 
-        pc_assigned = pc_core = pc_ring = None
+        pc_assigned = pc_allowed = None
         if marked:
-            pc_ring = _pc(buckets["ring_unassigned"], unassigned_facecolor, ring_edgecolor, marked_linewidth)
+            pc_allowed = _pc(buckets["allowed_unassigned"], unassigned_facecolor, allowed_edgecolor, marked_linewidth)
             if show_assigned:
-                _pc(buckets["ring_assigned"], assigned_facecolor, ring_edgecolor, marked_linewidth)
-            pc_core = _pc(buckets["core_unassigned"], unassigned_facecolor, core_edgecolor, marked_linewidth)
-            if show_assigned:
-                # pc_assigned stays None: assigned tiles are split across core and ring.
-                _pc(buckets["core_assigned"], assigned_facecolor, core_edgecolor, marked_linewidth)
+                # pc_assigned stays None: assigned tiles are split across the allowed and the other tiles.
+                _pc(buckets["other_assigned"], assigned_facecolor, tile_edgecolor, tile_linewidth)
+                _pc(buckets["allowed_assigned"], assigned_facecolor, allowed_edgecolor, marked_linewidth)
         elif show_assigned:
             pc_assigned = _pc(
-                buckets["core_assigned"] + buckets["ring_assigned"],
+                buckets["other_assigned"] + buckets["allowed_assigned"],
                 assigned_facecolor,
                 tile_edgecolor,
                 tile_linewidth,
@@ -632,8 +532,7 @@ class TiledLayoutResult(LayoutResult):
             ax=ax,
             assigned_tiles=pc_assigned,
             unassigned_tiles=pc_unassigned,
-            core_tiles=pc_core,
-            ring_tiles=pc_ring,
+            core_tiles=pc_allowed,
             symbols=symbols_result,
         )
 
@@ -644,41 +543,6 @@ def _assigned_color(st: Any) -> str:
     if st.reference_facecolor is None or text is None:
         return "#d4e6f1"
     return _mix(st.reference_facecolor, text, 0.25)
-
-
-@dataclass
-class GridLayoutResult(TiledLayoutResult):
-    """Layout result from GridBasedLayout."""
-
-    layout_type: str = "grid"
-
-
-@dataclass
-class MosaicLayoutResult(TiledLayoutResult):
-    """Layout result from MosaicLayout.
-
-    Attributes
-    ----------
-    tiles_gdf : gpd.GeoDataFrame | None
-        Tile-level GeoDataFrame with ``geometry_id`` column.
-    regions_gdf : gpd.GeoDataFrame | None
-        Region-level GeoDataFrame with ``tile_count`` and ``target_count``.
-    counts : NDArray[np.intp] | None
-        Target tile count per geometry, shape ``(n_geometries,)``.
-    core_tile_indices : NDArray[np.intp] | None
-        Indices of tiles whose overlap with the study union reached
-        ``min_overlap_frac`` (the calibrated core pool).
-    pool_tile_indices : NDArray[np.intp] | None
-        Indices of all tiles in the solver pool (core + extra rings).
-        Useful for visualizing which tiles were available to the solver.
-    """
-
-    layout_type: str = "mosaic"
-    tiles_gdf: Any = None
-    regions_gdf: Any = None
-    counts: NDArray[np.intp] | None = None
-    core_tile_indices: NDArray[np.intp] | None = None
-    pool_tile_indices: NDArray[np.intp] | None = None
 
 
 @dataclass
@@ -771,10 +635,8 @@ class TileLayoutResult(TiledLayoutResult):
             tile_linewidth,
             tile_alpha,
             marked=allowed is not None,
-            core_set=set(allowed.tolist()) if allowed is not None else set(),
-            ring_set=set(),
-            core_edgecolor=allowed_edgecolor,
-            ring_edgecolor=None,
+            allowed_set=set(allowed.tolist()) if allowed is not None else set(),
+            allowed_edgecolor=allowed_edgecolor,
             marked_linewidth=1.5,
             **kwargs,
         )

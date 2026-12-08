@@ -385,7 +385,7 @@ class TestVisualization:
         assert plot_result.ax is not None
 
     def test_plot_tiling_raises_for_packing(self):
-        """plot_tiling raises ValueError for non-grid placement result."""
+        """plot_tiling raises ValueError for non-tile placement result."""
         import matplotlib
 
         matplotlib.use("Agg")
@@ -399,7 +399,7 @@ class TestVisualization:
             layout=layout,
             show_progress=False,
         )
-        with pytest.raises(TypeError, match="grid or mosaic"):
+        with pytest.raises(TypeError, match="tile layout"):
             plot_tiling(result)
 
 
@@ -426,17 +426,12 @@ class TestSizeNormalizationDefault:
             total_symbol_area = float(np.pi * np.sum(data_sizes**2))
             assert total_symbol_area == pytest.approx(float(gdf.geometry.area.sum())), layout
 
-    def test_grid_layout_defaults_to_max(self):
-        """The grid layout keeps ``"max"``: the largest symbol is one unit cell.
-
-        Its tile lattice is calibrated from the largest symbol, so ``"total"``
-        would rescale lattice and symbols together and move the whole grid off
-        the scale of the input geometries.
-        """
+    def test_tiles_layout_defaults_to_max(self):
+        """The tiles layout keeps ``"max"``: the largest symbol fills one tile."""
         from carto_flow.symbol_cartogram import create_layout
 
         gdf = make_grid_gdf()
-        result = create_layout(gdf, "population", layout="grid", show_progress=False)
+        result = create_layout(gdf, "population", layout="tiles", show_progress=False)
 
         mean_area = float(gdf.geometry.area.mean())
         largest_symbol_area = float(np.pi * np.max(result.sizes) ** 2)
@@ -447,27 +442,10 @@ class TestSizeNormalizationDefault:
         from carto_flow.symbol_cartogram import create_layout
 
         gdf = make_grid_gdf()
-        result = create_layout(gdf, "population", layout="grid", size_normalization="total", show_progress=False)
+        result = create_layout(gdf, "population", layout="tiles", size_normalization="total", show_progress=False)
 
         total_symbol_area = float(np.pi * np.sum(result.sizes**2))
         assert total_symbol_area == pytest.approx(float(gdf.geometry.area.sum()))
-
-    def test_mosaic_layout_is_unaffected(self):
-        """Mosaic symbol scale comes from the tile lattice, not the normalisation."""
-        from carto_flow.symbol_cartogram import create_symbol_cartogram
-
-        gdf = make_grid_gdf()
-        as_max = create_symbol_cartogram(
-            gdf, "population", layout="mosaic", size_normalization="max", show_progress=False
-        )
-        as_total = create_symbol_cartogram(
-            gdf, "population", layout="mosaic", size_normalization="total", show_progress=False
-        )
-
-        np.testing.assert_allclose(
-            as_max.symbols.geometry.area.to_numpy(),
-            as_total.symbols.geometry.area.to_numpy(),
-        )
 
 
 class TestSizeNormalizationValidation:
@@ -520,7 +498,7 @@ class TestSizeNormalizationValidation:
 
         gdf = make_grid_gdf()
         packed = create_layout(gdf, "population", layout="packing", show_progress=False)
-        gridded = create_layout(gdf, "population", layout="grid", show_progress=False)
+        gridded = create_layout(gdf, "population", layout="tiles", show_progress=False)
 
         assert float(np.pi * np.sum(packed.sizes**2)) == pytest.approx(float(gdf.geometry.area.sum()))
         assert float(np.pi * np.max(gridded.sizes) ** 2) == pytest.approx(float(gdf.geometry.area.mean()))
@@ -530,8 +508,6 @@ class TestSizeNormalizationValidation:
 EXPECTED_LAYOUT_TYPES = {
     "centroid": "centroid",
     "flow_density": "flow_density",
-    "grid": "grid",
-    "mosaic": "mosaic",
     "packing": "packing",
     "tiles": "tiles",
 }
@@ -572,7 +548,7 @@ class TestLayoutTypeProvenance:
 
         restored = LayoutResult.from_serialized(result.serialize())
 
-        expected_cls = TileLayoutResult if EXPECTED_LAYOUT_TYPES[name] in ("grid", "mosaic", "tiles") else LayoutResult
+        expected_cls = TileLayoutResult if EXPECTED_LAYOUT_TYPES[name] == "tiles" else LayoutResult
         assert type(restored) is expected_cls
         assert restored.layout_type == EXPECTED_LAYOUT_TYPES[name]
         np.testing.assert_allclose(restored.positions, result.positions)

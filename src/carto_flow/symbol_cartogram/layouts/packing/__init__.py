@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import Literal, NoReturn
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -22,24 +22,6 @@ __all__ = [
     "PackingLayoutOptions",
     "PackingMetrics",
 ]
-
-_REMOVED_NAMES = {
-    "CirclePackingLayout": "PackingLayout",
-    "CirclePackingLayoutOptions": "PackingLayoutOptions",
-    "CirclePackingAdvancedOptions": "PackingAdvancedOptions",
-}
-
-
-def _removed_name(name: str, namespace: dict) -> NoReturn:
-    """Raise for an attribute that does not exist; name the replacement of a removed ``CirclePacking*`` name."""
-    new = _REMOVED_NAMES.get(name)
-    if new is not None:
-        raise ImportError(f"{name} was removed in carto-flow 3.0.0; use {new}.")
-    raise AttributeError(f"module {namespace['__name__']!r} has no attribute {name!r}")
-
-
-def __getattr__(name: str) -> NoReturn:
-    _removed_name(name, globals())
 
 
 @dataclass

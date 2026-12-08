@@ -150,16 +150,16 @@ class SymbolCartogram:
         tile_alpha: float | None = None,
         **kwargs,
     ) -> TilingPlotResult:
-        """Visualize the tiling grid underlying a tile, grid or mosaic layout.
+        """Visualize the tiling grid underlying a tile layout.
 
         Delegates to ``layout_result.plot_tiling()``; further keyword arguments
         (for example ``show_allowed`` for a tile result) are passed on. Raises
         ``TypeError`` if the layout does not use a tiling.
         """
-        from .layouts.layout_result import TiledLayoutResult
+        from .layouts.layout_result import TileLayoutResult
 
-        if not isinstance(self.layout_result, TiledLayoutResult):
-            raise TypeError("plot_tiling() requires a grid or mosaic layout result.")
+        if not isinstance(self.layout_result, TileLayoutResult):
+            raise TypeError("plot_tiling() requires a tile layout result.")
         return self.layout_result.plot_tiling(
             cartogram=self,
             ax=ax,
@@ -670,7 +670,7 @@ class SymbolCartogram:
         if self._valid_mask is not None:
             data["valid_mask"] = self._valid_mask.tolist()
 
-        # Grid/mosaic layout data: tiling polygons/transforms and symbol assignments.
+        # Tile layout data: tiling polygons/transforms and symbol assignments.
         # adjacency is NOT saved — it's only used during assignment (already done)
         # and is not needed by plot_tiling().
         from .layouts.layout_result import TiledLayoutResult
@@ -757,7 +757,7 @@ class SymbolCartogram:
         if "valid_mask" in data:
             valid_mask = np.array(data["valid_mask"])
 
-        # Reconstruct tiling data (grid layouts only)
+        # Reconstruct tiling data (tile layouts only)
         tiling_result = None
         if "tiling_result" in data:
             from scipy.sparse import csr_array

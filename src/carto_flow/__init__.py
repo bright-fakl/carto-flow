@@ -134,7 +134,6 @@ from .symbol_cartogram import (
     AdjacencyMode,
     SymbolCartogram,
     SymbolCartogramStatus,
-    SymbolShape,
     create_symbol_cartogram,
 )
 
@@ -161,7 +160,6 @@ __all__ = [
     "PlotStyle",
     "SymbolCartogram",
     "SymbolCartogramStatus",
-    "SymbolShape",
     # Cartogram sub-modules
     "anisotropy",
     "compact_coverage",
@@ -199,3 +197,9 @@ try:
     __all__.append("data")
 except Exception:  # noqa: S110
     pass
+
+
+def __getattr__(name: str):
+    from .symbol_cartogram.layouts.base import removed_name
+
+    removed_name(name, globals())

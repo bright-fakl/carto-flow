@@ -17,22 +17,34 @@ from carto_flow.symbol_cartogram import create_layout
 from carto_flow.symbol_cartogram.layouts import (
     CentroidLayout,
     FlowDensityLayout,
-    GridBasedLayout,
-    MosaicLayout,
     PackingLayout,
+    TileLayout,
     check_group_by_support,
     get_layout,
     group_by_layouts,
     prepare_layout_data,
 )
-from carto_flow.symbol_cartogram.layouts.base import _LAYOUT_REGISTRY
+from carto_flow.symbol_cartogram.layouts.base import _LAYOUT_REGISTRY, register_layout
 from carto_flow.symbol_cartogram.presets import (
     dorling_grouped_cartogram,
     geographic_grouped_cartogram,
 )
 
-SUPPORTING = ["centroid", "flow_density", "mosaic", "packing", "tiles"]
-NOT_SUPPORTING = ["grid"]
+SUPPORTING = ["centroid", "flow_density", "packing", "tiles"]
+NOT_SUPPORTING = ["ignores_group_by"]
+
+
+class _IgnoresGroupBy(CentroidLayout):
+    """Stand-in for a layout whose placement does not read ``group_by`` (every shipped layout reads it)."""
+
+    supports_group_by = False
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _register_ignoring_layout():
+    register_layout("ignores_group_by", _IgnoresGroupBy)
+    yield
+    del _LAYOUT_REGISTRY["ignores_group_by"]
 
 
 def grouped_gdf() -> gpd.GeoDataFrame:
@@ -50,12 +62,12 @@ class TestSupportFlags:
 
     @pytest.mark.parametrize(
         "cls",
-        [CentroidLayout, PackingLayout, FlowDensityLayout, MosaicLayout],
+        [CentroidLayout, PackingLayout, FlowDensityLayout, TileLayout],
     )
     def test_supporting_layouts_declare_support(self, cls):
         assert cls.supports_group_by is True
 
-    @pytest.mark.parametrize("cls", [GridBasedLayout])
+    @pytest.mark.parametrize("cls", [_IgnoresGroupBy])
     def test_non_supporting_layouts_do_not(self, cls):
         assert cls.supports_group_by is False
 
@@ -63,10 +75,9 @@ class TestSupportFlags:
         for name in _LAYOUT_REGISTRY:
             assert name in SUPPORTING or name in NOT_SUPPORTING
 
-    def test_group_by_layouts_lists_mosaic_once(self):
+    def test_group_by_layouts_lists_each_supporting_layout_once(self):
         names = group_by_layouts()
-        assert "mosaic" in names
-        assert "grid" not in names
+        assert set(names) == set(SUPPORTING)
         assert len(names) == len(set(names))
 
 
@@ -80,9 +91,9 @@ class TestCheckRaises:
             create_layout(gdf, "value", group_by="grp", layout=name, show_progress=False)
 
     @pytest.mark.parametrize("name", NOT_SUPPORTING)
-    def test_error_message_names_mosaic(self, name):
+    def test_error_message_names_the_supporting_layouts(self, name):
         gdf = grouped_gdf()
-        with pytest.raises(ValueError, match="mosaic"):
+        with pytest.raises(ValueError, match="tiles"):
             create_layout(gdf, "value", group_by="grp", layout=name, show_progress=False)
 
     @pytest.mark.parametrize("name", NOT_SUPPORTING)
@@ -185,7 +196,7 @@ class TestInertGroupingWarning:
             preset(grouped_gdf(), "value", group_by="grp", show_progress=False)
 
     def test_layouts_without_an_inert_option_say_nothing(self):
-        for name in ("centroid", "mosaic"):
+        for name in ("centroid", "tiles"):
             assert get_layout(name)._inert_group_by_warning() is None
 
 
@@ -200,7 +211,7 @@ class TestGroupLevelExport:
         gdf["grp"] = ["a", "a", "a", "b", "b", "b"]
         gdf["label"] = ["a0", "a1", "a2", "b0", "b1", "b2"]
 
-        result = create_layout(gdf, group_by="grp", layout=MosaicLayout(morph=False), show_progress=False).style()
+        result = create_layout(gdf, group_by="grp", layout=TileLayout(), show_progress=False).style()
         exported = result.to_geodataframe(source_gdf=gdf, level="group")
 
         assert exported["grp"].tolist() == ["a", "b"]

@@ -240,7 +240,7 @@ boundary and the chord goes to the neighbor on that side. If water lies on both 
 no neighbor to give the land to, and the arm stays. The region keeps its area elsewhere, because
 the areas are constraints.
 
-The thin-arm test looks at the current shape and does not depend on `strength`. With weak compaction
+The thin-arm test looks at the current shape and does not depend on `strength` or `stickiness`. With weak compaction
 (a low `strength` or a high `coast_weight`), thin parts that the input already has, such as a
 panhandle, are cut before tension has widened them, so a gentle setting can change more neighbors
 than a moderate one. `cut_thin_arms=False` switches the test off: thin parts then stay as far as

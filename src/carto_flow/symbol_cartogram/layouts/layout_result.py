@@ -532,7 +532,7 @@ class TiledLayoutResult(LayoutResult):
             ax=ax,
             assigned_tiles=pc_assigned,
             unassigned_tiles=pc_unassigned,
-            core_tiles=pc_allowed,
+            allowed_tiles=pc_allowed,
             symbols=symbols_result,
         )
 

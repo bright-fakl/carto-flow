@@ -174,7 +174,7 @@ class TilingPlotResult:
     unassigned_tiles : PatchCollection or None
         Empty tiles that are not marked.  ``None`` when
         *show_unassigned* = ``False`` or all tiles are assigned.
-    core_tiles : PatchCollection or None
+    allowed_tiles : PatchCollection or None
         Unassigned allowed tiles, when *show_allowed* = ``True``.
     symbols : SymbolsPlotResult or None
         Result from the symbol overlay when *show_symbols* = ``True``.
@@ -184,7 +184,7 @@ class TilingPlotResult:
     ax: plt.Axes
     assigned_tiles: PatchCollection | None
     unassigned_tiles: PatchCollection | None
-    core_tiles: PatchCollection | None = None
+    allowed_tiles: PatchCollection | None = None
     symbols: SymbolsPlotResult | None = None
 
 

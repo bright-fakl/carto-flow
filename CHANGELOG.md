@@ -38,7 +38,7 @@ The breaking changes below make the next release 3.0.0.
     `hungarian_options`, and the grid weights (`origin_weight`, `neighbor_weight`, `topology_weight`), `fill_holes`, `fix_islands`. The
     `compactness` of the grid layout is not the `compactness` of `TileLayout`. `tile_size` is `tile_scale` (an area factor) and `morph` is `pre_morph` (default `False`).
   - `plot_tiling` has no `show_pool`, `core_edgecolor`, `ring_edgecolor` or `pool_linewidth`; `show_allowed` and
-    `allowed_edgecolor` draw the allowed tiles. `TilingPlotResult.ring_tiles` is removed. `LayoutData.components` and
+    `allowed_edgecolor` draw the allowed tiles. `TilingPlotResult.ring_tiles` is removed and `TilingPlotResult.core_tiles` is renamed `allowed_tiles`. `LayoutData.components` and
     `LayoutData.component_labels` are removed.
   - Saved grid and mosaic cartograms still load, as `TileLayoutResult` with `layout_type` `"grid"` or `"mosaic"`.
     All results differ from those of the removed layouts; arrays of tile indices do not carry over. See the 3.0 migration guide.

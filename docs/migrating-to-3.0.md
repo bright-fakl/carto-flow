@@ -339,6 +339,33 @@ neighbors_of_0 = res.adjacency.indices[res.adjacency.indptr[0] : res.adjacency.i
 print(type(res.adjacency).__name__, neighbors_of_0)
 ```
 
+## New in 3.0
+
+### GeoJSON export
+
+Every cartogram result (`Cartogram`, `CartogramWorkflow`, `SymbolCartogram`, `VoronoiCartogram`,
+`NoncontiguousCartogram`) has `to_geojson(path=None, to_wgs84=False, ...)`. The features are the rows of `to_geodataframe`,
+and the remaining arguments are those of `to_geodataframe` of the result (for a `SymbolCartogram`: `source_gdf` and `level`).
+With `path=None` the method returns the GeoJSON text; with a path it writes the file and returns `None`. The coordinates
+stay in the CRS of the cartogram, which is written as the `crs` member (the EPSG URN, or the WKT string for a CRS without an
+EPSG code); GDAL, GeoPandas and GIS software read it, and web map libraries ignore it and assume WGS 84. `to_wgs84=True`
+converts the coordinates to WGS 84, as RFC 7946 requires, and writes no CRS; a web map then draws the areas in its own
+projection, so they are no longer proportional to the data.
+
+```python
+import tempfile
+from pathlib import Path
+
+import carto_flow.flow_cartogram as flow
+
+flow_carto = flow.create_flow_cartogram(states, "Population")
+text = flow_carto.to_geojson()  # GeoJSON text, in the CRS of the cartogram
+symbol_carto = smb.create_symbol_cartogram(states, "Population", layout="tiles", show_progress=False)
+with tempfile.TemporaryDirectory() as folder:
+    symbol_carto.to_geojson(Path(folder) / "symbols.geojson", to_wgs84=True)  # writes the file, returns None
+    print(len(text), (Path(folder) / "symbols.geojson").stat().st_size > 0)
+```
+
 ## Checklist
 
 1. Replace `layout="grid"` and `layout="mosaic"` with `layout="tiles"`, and the layout classes and options classes with

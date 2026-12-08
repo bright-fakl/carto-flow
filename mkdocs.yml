@@ -161,8 +161,9 @@ nav:
     - Voronoi and Proportional Cartograms: performance/voronoi-and-proportional.ipynb
     - Comparison with Other Implementations: performance/comparison.ipynb
   - Changelog: changelog.md
-  - Migrating to 3.0: migrating-to-3.0.md
-  - Migrating to 2.0: migrating-to-2.0.md
+  - Migration:
+    - Migrating to 3.0: migrating-to-3.0.md
+    - Migrating to 2.0: migrating-to-2.0.md
   - Logo and Branding: branding.md
 
 hooks:

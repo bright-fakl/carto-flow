@@ -20,17 +20,18 @@ Steps
    This module does only this and the final area check; the work is in the modules below.
 2. ``mesh.build_mesh``: turn the borders into a mesh of vertices that are shared between neighboring regions. Moving
    a vertex then moves every border through it, so neighbors cannot separate or overlap.
-3. ``engine.compact``: repeat rounds of (a) ``solver.solve``, which moves the vertices to the target areas and then
-   lowers the energy of ``problem.Problem`` with the areas held, and (b) ``surgery``, which changes the neighbor
-   relations when a border has become very short or a region has a thin arm.
+3. ``engine.compact``: approach the requested parameters in five steps; in each, repeat rounds of (a)
+   ``solver.solve``, which moves the vertices to the target areas and then lowers the energy of ``problem.Problem``
+   with the areas held, and (b) ``surgery``, which changes the neighbor relations where a border has become as short
+   as its release length or the walls of a thin arm have met.
 4. ``islands.assemble``: build the output polygons and place the small detached parts (islands) back in the water.
 5. Compare the areas of the result with the targets and warn if a region is more than 1 % off.
 
 Modules
 -------
 ``mesh`` (shared-border mesh), ``problem`` (energy, constraints, which borders may be released), ``solver``
-(minimization), ``surgery`` (neighbor exchanges, thin-arm retraction), ``engine`` (the rounds), ``islands`` (output
-polygons), ``_kernels`` (compiled inner loops).
+(minimization), ``surgery`` (neighbor exchanges, zips of collapsed arms), ``engine`` (continuation and rounds),
+``islands`` (output polygons), ``_kernels`` (compiled inner loops).
 """
 
 from __future__ import annotations
@@ -52,6 +53,9 @@ __all__ = ["compact_coverage"]
 
 _AREA_TOLERANCE = 0.01
 _MAX_AREA_CHANGE = 1.5  # larger requested changes of a region's area distort the shapes and change neighbors
+# A shared border costs 2 - stickiness stretches of coast. At a cost of 2 a border costs as much as the two coasts it
+# would turn into, and regions part along the coast without limit; the cost is held at 1.8 or less.
+_MIN_STICKINESS = 0.2
 
 
 def compact_coverage(
@@ -59,26 +63,30 @@ def compact_coverage(
     strength: float = 0.3,
     coast_weight: float = 30.0,
     stickiness: float = 1.0,
+    release: float = 0.05,
     allow_split: bool = False,
-    cut_thin_arms: bool = True,
     *,
     target_areas: str | ArrayLike | None = None,
 ) -> gpd.GeoDataFrame:
     """Make the regions of a polygon coverage more compact while holding their areas.
 
     The shared borders and the coast move as if under surface tension: boundaries shorten and regions become
-    rounder, while every region keeps its area. Borders that become very short are released, so some neighbors part
-    and others meet, and thin arms are cut back.
+    rounder, while every region keeps its area. Borders that tension shortens to the release length are released,
+    so some neighbors part and others meet, and arms whose walls tension has pulled together are cut.
 
     The function minimizes one number, the energy
 
     ``(1 - strength) * E_position + strength * E_tension + coast_weight * E_coast``,
 
     where ``E_position`` is the mean squared distance of the mesh vertices from their original positions, ``E_tension``
-    is the boundary length (a shared border counts ``2 - stickiness`` times, a stretch of coast once), divided by the
-    total circumference of disks that have the target areas, and ``E_coast`` is the mean squared distance of the coast
-    from the original outline. Every region keeps its target area throughout. A common measure of compactness is
-    ``4 * pi * area / perimeter ** 2``, which is 1 for a disk; the function does not compute it.
+    is the boundary length (a shared border counts ``2 - stickiness`` times, at most 1.8 times, a stretch of coast
+    once), divided by the total circumference of disks that have the target areas, and ``E_coast`` is the mean squared
+    distance of the coast from the original outline. Every region keeps its target area throughout. A common measure of
+    compactness is ``4 * pi * area / perimeter ** 2``, which is 1 for a disk; the function does not compute it.
+
+    The requested ``strength`` and ``stickiness`` are reached in five steps from the input: at step t (0.2, 0.4, ...,
+    1) the strength is ``t * strength`` and the border cost ``1 + t * (cost - 1)``. Each step minimizes the energy and
+    changes the neighbors until no change is pending, and the next step starts from its result.
 
     Parameters
     ----------
@@ -94,15 +102,20 @@ def compact_coverage(
         limit compaction; 0 lets the coast move as freely as borders do. A vertex of the coast is pulled to the nearest
         point of the original outline, so it may slide along the outline.
     stickiness : float, default=1.0
-        Between 0 and 1: how strongly neighbors cling to each other. With 1 a shared border costs as much as a
-        stretch of coast; lower values raise the cost of shared borders, so that they shorten and are released sooner.
-        With 0 a shared border costs as much as the two stretches of coast it would turn into.
+        Between 0 and 1: how strongly neighbors cling to each other. A shared border costs ``2 - stickiness``
+        stretches of coast: as much as one with 1, 1.8 times as much with 0.2 or less. Lower values shorten the shared
+        borders and lengthen the coast, so regions touch along shorter borders and more of them are released. Only
+        the tension term weighs the cost, so the effect grows with ``strength``: at the default strength the total
+        border length falls by a few percent from 1 to 0, at strength 1 by up to about a third.
+    release : float, default=0.05
+        Between 0.01 and 0.2: when a link between regions is cut, relative to the square root of the target area. A
+        border that may be released is released when tension has shortened it to ``release`` times the square root
+        of the target area of the smaller of its two regions; until then the energy holds it at that length. A thin
+        arm is cut where tension has pulled its two walls closer than ``release / 2`` times the square root of the
+        target area of its region. Larger values cut links sooner.
     allow_split : bool, default=False
         Whether the last land connection between two regions may be broken. A land connection is a border that
         has open water (coast) at both of its ends; by default such a border is never released.
-    cut_thin_arms : bool, default=True
-        Whether thin arms are cut: a releasable border along the arm is released, or the arm is drawn back. With
-        False, thin parts stay as far as tension leaves them thin, and only borders that become very short are released.
     target_areas : str or array-like, optional
         Advanced. Column name, or one positive value per row, to which the areas are made proportional; the total
         area stays that of the input. For adjustments of areas that are already close, such as the remaining errors
@@ -132,17 +145,14 @@ def compact_coverage(
     vertices. Small detached parts keep their shape: a part that shares no border with another region, is not the
     largest part of its region and is smaller than 1 % of its region is not meshed; it moves with the nearest mesh
     vertex and is placed at the nearest position in open water that keeps a gap from other land. The method is meant
-    for maps of the size of countries or states; run time grows faster than linearly with the number of regions, and
-    the run stops after at most 40 rounds of mesh changes.
+    for maps of the size of countries or states; run time grows faster than linearly with the number of regions.
 
-    A border is released when it is shorter than 1/20 of the square root of the target area of the smaller of its two
-    regions (a region of 2,500 km2 releases borders shorter than 2.5 km) and shorter than half of its
-    length at the start of the round. Borders that may not be released keep at least half of the smaller of their
-    length at the start of the round and a tenth of the square root of the target area at their vertices.
-
-    Thin arms are cut whatever the strength. With weak compaction, thin parts that the input already has are cut
-    before tension has widened them, so a gentle setting can change more neighbors than a moderate one;
-    ``cut_thin_arms=False`` prevents this.
+    With the default ``release`` a border is released when tension has shortened it to 1/20 of the square root of
+    the target area of the smaller of its two regions (2.5 km for a region of 2,500 km2), and the new border between
+    the regions at its ends is 1.5 times as long. The decision is made on the shape at the end of a descent. Borders
+    that may not be released keep at least half of the smaller of their length at the start of the round and a tenth
+    of the square root of the target area at their vertices. Thin parts that the input already has stay as long as
+    tension leaves their walls apart.
 
     Examples
     --------
@@ -155,6 +165,8 @@ def compact_coverage(
         raise ValueError(f"coast_weight must be 0 or more, got {coast_weight}")
     if not 0 <= stickiness <= 1:
         raise ValueError(f"stickiness must be between 0 and 1, got {stickiness}")
+    if not 0.01 <= release <= 0.2:
+        raise ValueError(f"release must be between 0.01 and 0.2, got {release}")
     if len(gdf) == 0:
         raise ValueError("gdf has no rows")
     values: Any = target_areas
@@ -184,7 +196,15 @@ def compact_coverage(
                 stacklevel=2,
             )
 
-    result = compact(list(geometries), targets, strength, coast_weight, stickiness, allow_split, cut_thin_arms)
+    result = compact(
+        list(geometries),
+        targets,
+        strength,
+        coast_weight,
+        max(stickiness, _MIN_STICKINESS),
+        release,
+        allow_split,
+    )
 
     errors = np.abs(shapely.area(np.asarray(result.geometries, dtype=object)) / targets - 1)
     if errors.max() > _AREA_TOLERANCE:

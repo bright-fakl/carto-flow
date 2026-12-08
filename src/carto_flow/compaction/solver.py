@@ -11,9 +11,8 @@ Steps of :func:`solve`:
    against it, and project back onto the target areas (``Problem.project``). A step is accepted only if it is safe
    (``_Safety``), keeps every area, keeps protected borders long enough and lowers the energy. Otherwise the step size
    is halved. After an accepted step the step size grows by a factor of 1.2.
-3. Stop when the energy no longer falls, the vertices no longer move, the iteration limit is reached, or a border that
-   may be released has become shorter than its release length. In the last case the engine changes the topology and
-   calls the solver again.
+3. Stop when the energy no longer falls, the vertices no longer move, or the iteration limit is reached. A border that
+   tension shortens stops at the barrier of ``Problem.energy``; the engine decides afterwards whether to release it.
 
 This is a projected gradient descent with a backtracking line search ("backtracking": try a step, halve it until it
 works). The step length is measured in mesh spacings ``h``: a typical vertex moves ``step_size * h``
@@ -22,7 +21,7 @@ works). The step length is measured in mesh spacings ``h``: a typical vertex mov
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -34,7 +33,6 @@ from .problem import Problem
 class Solution:
     X: np.ndarray
     iterations: int
-    releases: list = field(default_factory=list)  # arcs that reached their release length
 
 
 class _Safety:
@@ -137,7 +135,7 @@ def _areas_held(problem: Problem, new: np.ndarray, old: np.ndarray) -> bool:
 
 def solve(
     problem: Problem,
-    max_iterations: int = 600,
+    max_iterations: int = 2000,
     window: int = 30,
     energy_tol: float = 2e-3,
     move_tol: float = 0.1,
@@ -146,13 +144,10 @@ def solve(
     """Minimize the energy of a problem.
 
     Stops when over ``window`` accepted steps the energy decreased by less than ``energy_tol`` of the total
-    decrease, or 95 % of the vertices moved less than ``move_tol`` spacings, or the iteration limit is reached; and
-    as soon as a releasable border is shorter than its release length.
+    decrease, or 95 % of the vertices moved less than ``move_tol`` spacings, or the iteration limit is reached.
 
-    The movement test compares the positions with those at the last checkpoint, one every ``window`` accepted steps. It
-    is not applied while a releasable border that is shorter than four times its release length is still getting
-    shorter, so that a shrinking border can reach its release length. The factorization is recomputed every
-    ``refresh`` iterations and reused in between.
+    The movement test compares the positions with those at the last checkpoint, one every ``window`` accepted steps.
+    The factorization is recomputed every ``refresh`` iterations and reused in between.
     """
     h = problem.h
     safety = _Safety(problem)
@@ -161,7 +156,7 @@ def solve(
     energy, gradient = problem.energy(X)
     history = [energy]
     prepared: tuple | None = None
-    checkpoint: tuple | None = None
+    checkpoint: np.ndarray | None = None
     it = 0
     while it < max_iterations and step_size > 1e-4:
         it += 1
@@ -199,21 +194,11 @@ def solve(
         X, energy, gradient = new, new_energy, new_gradient
         step_size = min(step_size * 1.2, 0.45)
         history.append(energy)
-        lengths = problem.arc_lengths(X)
-        # a releasable border that has shrunk below its release length (and below half of its starting length)
-        # ends this solve: the engine changes the topology
-        releases = np.where(problem.releasable & (lengths < problem.release_length) & (lengths < 0.5 * problem.L0))[0]
-        if len(releases):
-            return Solution(X, it, list(releases))
         k = len(history)
         if (k - 1) % window == 0:
-            if checkpoint is not None and np.percentile(np.linalg.norm(X - checkpoint[0], axis=1), 95) < move_tol * h:
-                # keep going while a releasable border is still shrinking toward its release length
-                shrinking = problem.releasable & (lengths < 4 * problem.release_length)
-                shrinking &= checkpoint[1] - lengths > 0.05 * problem.release_length
-                if not shrinking.any():
-                    break
-            checkpoint = (X.copy(), lengths)
+            if checkpoint is not None and np.percentile(np.linalg.norm(X - checkpoint, axis=1), 95) < move_tol * h:
+                break
+            checkpoint = X.copy()
         if k > window and history[-window] - energy < energy_tol * (history[0] - energy):
             break
     return Solution(X, it)

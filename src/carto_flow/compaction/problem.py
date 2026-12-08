@@ -27,10 +27,14 @@ Terms:
 - *Release*: a shared border between two regions that has become very short is removed, and the regions that lie at
   its two ends become neighbors (see ``surgery.py``). This class decides which borders may be released
   (``kind``) and how short is short (``release_length``).
+- *Barrier*: every arc has a minimum length ``arc_min``. The energy rises steeply as an arc gets shorter than twice
+  ``arc_min``, and no step may make it shorter than ``arc_min``. A border that may be released has ``arc_min`` half its
+  release length, so tension can shorten it to about its release length and no further; the engine then releases it.
 
 Worked example: two squares of 10 x 10 side by side, targets 100 each. The normalization is 2 * 2 * sqrt(pi * 100) =
 70.9. Their shared border has tension weight 0.5 per ring edge at stickiness 1, so it counts once, like a coast;
-at stickiness 0 the weight is 1 per ring edge, so it counts twice. The release length is 0.05 * sqrt(100) = 0.5.
+at stickiness 0.5 the weight is 0.75 per ring edge, so it counts 1.5 times. With release_rel 0.05 the release length
+is 0.05 * sqrt(100) = 0.5, and the barrier of the border starts at 0.5.
 """
 
 from __future__ import annotations
@@ -95,8 +99,7 @@ class Problem:
     protected : set
         Keys (see :meth:`arc_key`) of borders that must not be released.
     release_rel : float
-        A releasable border shorter than this fraction of the square root of the smaller adjacent target area is
-        released.
+        Release length of a border, as a fraction of the square root of the smaller adjacent target area.
     """
 
     def __init__(
@@ -167,12 +170,12 @@ class Problem:
             if self.kind[i] is not None and self.arc_key(i) in protected:
                 self.kind[i] = None
         self.releasable = np.array([k is not None for k in self.kind])
-        # A border is short when it is below release_rel * sqrt(smaller adjacent target area). Protected borders may
-        # not shrink below arc_min: half of the smaller of their length and a tenth of the area scale (the energy has
-        # a barrier for this, see ``_kernels.energy``).
+        # A border is short when it is below release_rel * sqrt(smaller adjacent target area). No arc may shrink below
+        # arc_min (the energy has a barrier for this, see ``_kernels.energy``): a releasable border half its release
+        # length, any other arc half of the smaller of its length and a tenth of the area scale.
         smaller = [min((self.Tr[mesh.part_region[p]] for p in sd if p != WATER), default=1.0) for sd in self.sides]
         self.release_length = release_rel * np.sqrt(smaller)
-        self.arc_min = np.where(self.releasable, 0.0, 0.5 * np.minimum(self.L0, 0.1 * scale))
+        self.arc_min = np.where(self.releasable, 0.5 * self.release_length, 0.5 * np.minimum(self.L0, 0.1 * scale))
         self.arc_row = np.concatenate([np.full(len(ids) - 1, i) for i, ids in enumerate(mesh.arcs)])
         self.arc_a = np.concatenate([ids[:-1] for ids in mesh.arcs])
         self.arc_b = np.concatenate([ids[1:] for ids in mesh.arcs])
@@ -223,12 +226,10 @@ class Problem:
         return K.arc_lengths(X, self.arc_a, self.arc_b, self.arc_row, len(self.mesh.arcs))
 
     def arcs_ok(self, X: np.ndarray) -> bool:
-        """Whether X is an admissible state: every part has positive area and no protected border is shorter than
-        ``arc_min``."""
+        """Whether X is an admissible state: every part has positive area and no arc is shorter than ``arc_min``."""
         if np.any(self.part_area(X) <= 0):
             return False
-        short = self.arc_lengths(X) < self.arc_min
-        return not np.any(short & ~self.releasable)
+        return not np.any(self.arc_lengths(X) < self.arc_min)
 
     def coast_offset(self, X: np.ndarray) -> np.ndarray:
         """Offset of each coast vertex from the nearest point of the original outline, so that vertices can slide
@@ -259,8 +260,8 @@ class Problem:
         return out
 
     def energy(self, X: np.ndarray) -> tuple[float, np.ndarray]:
-        """Energy and its gradient at X (see the module docstring). The energy includes a barrier that grows as a
-        protected border gets shorter than twice ``arc_min``. Infinite if X has non-finite entries."""
+        """Energy and its gradient at X (see the module docstring). The energy includes a barrier that grows as an
+        arc gets shorter than twice ``arc_min``. Infinite if X has non-finite entries."""
         if not np.all(np.isfinite(X)):
             return np.inf, np.zeros_like(X)
         return K.energy(
@@ -277,7 +278,6 @@ class Problem:
             self.arc_a,
             self.arc_b,
             self.arc_row,
-            ~self.releasable,
             self.arc_min,
             self.mesh.n_regions,
         )

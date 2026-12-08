@@ -188,6 +188,65 @@ def mesh_from_rings(
     return _assemble(X[used], rings, n_regions, len(parts), arcs, spacing, islands), used
 
 
+def resample_arcs(mesh: Mesh, anchor: np.ndarray, coast: np.ndarray) -> tuple[Mesh, np.ndarray, np.ndarray]:
+    """The mesh with every arc divided into equal pieces of about the mesh spacing; junctions stay.
+
+    The engine calls it after a topology change, which leaves short and long edges near the changed arcs. Each arc of
+    length L gets ``ceil(L / spacing)`` pieces (at least 2, at least 3 for a closed loop); the new vertices are placed
+    at equal distances along the old polyline. Their anchors are interpolated along the anchors of the old vertices
+    at the same parameters, and a new vertex is on the coast if an inner vertex of the old arc was (for an arc
+    without inner vertices, if both ends were).
+
+    Returns the new mesh with its anchors and coast marks.
+    """
+    X, h, arcs = mesh.X, mesh.spacing, mesh.arcs
+    # the arc that starts with a given pair of consecutive vertices, and in which direction
+    key = {}
+    for i, ids in enumerate(arcs):
+        key[(int(ids[0]), int(ids[1]))] = (i, 1)
+        key[(int(ids[-1]), int(ids[-2]))] = (i, -1)
+    positions, anchors, marks = list(X), list(anchor), list(coast)
+    divided = []  # vertex ids of every arc after resampling
+    for ids in arcs:
+        P = X[ids]
+        s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        pieces = max(int(np.ceil(s[-1] / h)), 3 if ids[0] == ids[-1] else 2)
+        t = np.linspace(0, s[-1], pieces + 1)[1:-1]
+        A = anchor[ids]
+        on_coast = bool(coast[ids[1:-1]].any()) if len(ids) > 2 else bool(coast[ids[0]] and coast[ids[-1]])
+        new = list(range(len(positions), len(positions) + len(t)))
+        positions.extend(np.column_stack([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])]))
+        anchors.extend(np.column_stack([np.interp(t, s, A[:, 0]), np.interp(t, s, A[:, 1])]))
+        marks.extend([on_coast] * len(t))
+        divided.append([int(ids[0]), *new, int(ids[-1])])
+    loop_of = {int(v): i for i, ids in enumerate(arcs) if ids[0] == ids[-1] for v in ids}
+    junctions = {int(v) for ids in arcs if ids[0] != ids[-1] for v in (ids[0], ids[-1])}
+    rings = []
+    for region, part, ring in mesh.rings:
+        ids = [int(v) for v in ring]
+        starts = [k for k, v in enumerate(ids) if v in junctions]
+        if not starts:  # a ring without junctions is one closed arc
+            arc = loop_of.get(ids[0])
+            if arc is None:
+                rings.append((region, part, np.array(ids)))
+                continue
+            loop = [int(v) for v in arcs[arc][:-1]]
+            j = loop.index(ids[0])
+            same_direction = loop[(j + 1) % len(loop)] == ids[1]
+            rings.append((region, part, np.array(divided[arc][:-1] if same_direction else divided[arc][::-1][:-1])))
+            continue
+        ids = ids[starts[0] :] + ids[: starts[0]]
+        out: list = []
+        k = 0
+        while k < len(ids):
+            i, direction = key[(ids[k], ids[(k + 1) % len(ids)])]
+            out.extend((divided[i] if direction == 1 else divided[i][::-1])[:-1])
+            k += len(arcs[i]) - 1
+        rings.append((region, part, np.array(out)))
+    new_mesh, used = mesh_from_rings(np.asarray(positions), rings, mesh.n_regions, h, mesh.islands)
+    return new_mesh, np.asarray(anchors)[used], np.asarray(marks)[used]
+
+
 def _clean_ring(ids: np.ndarray) -> np.ndarray:
     """Drop repeated vertices and back-and-forth spikes (a, b, a) left by snapping."""
     # Snapping can merge two vertices of one ring. Delete a vertex equal to its successor, and the middle vertex of

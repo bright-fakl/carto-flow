@@ -1,6 +1,8 @@
 """Tests for compact_coverage."""
 
 import warnings
+from collections import defaultdict
+from itertools import pairwise
 
 import geopandas as gpd
 import numpy as np
@@ -9,6 +11,9 @@ import shapely
 from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from carto_flow import compact_coverage
+from carto_flow.compaction.engine import _outline_segments
+from carto_flow.compaction.mesh import build_mesh
+from carto_flow.compaction.problem import Problem
 
 S = 1000.0
 
@@ -38,6 +43,56 @@ def irregular_coverage():
     horizontal = LineString(np.column_stack([t, S + wave]))
     lines = shapely.union_all([vertical, horizontal, box(0, 0, 2 * S, 2 * S).boundary])
     return list(shapely.get_parts(shapely.polygonize(shapely.get_parts(lines))))
+
+
+def noded(polygons):
+    """The polygons with a vertex wherever a neighbor has one on their boundary, so that they form a coverage."""
+    lines = shapely.union_all([p.boundary for p in polygons])
+    pieces = list(shapely.get_parts(shapely.polygonize(shapely.get_parts(lines))))
+    return [next(q for q in pieces if q.equals(p)) for p in polygons]
+
+
+def brick_wall():
+    """Three rows of rectangles, the middle row offset: every inner junction is a T of three regions."""
+    rows = [[0, 1, 2, 3], [0, 1.5, 3], [0, 1, 2, 3]]
+    return noded([box(a * S, j * S, b * S, (j + 1) * S) for j, xs in enumerate(rows) for a, b in pairwise(xs)])
+
+
+def shifted_squares(d):
+    """Two rows of two squares, the upper row shifted by d: a border of length d between regions 1 and 2."""
+    return noded([box(0, 0, S, S), box(S, 0, 2 * S, S), box(0, S, S + d, 2 * S), box(S + d, S, 2 * S, 2 * S)])
+
+
+def border_length(result):
+    g = np.asarray(result.geometry.values, dtype=object)
+    return (shapely.length(g).sum() - shapely.union_all(g).length) / 2
+
+
+def neighbor_pairs(result, minimum=1.0):
+    g = list(result.geometry)
+    return {(j, i) for i in range(len(g)) for j in range(i) if g[i].intersection(g[j]).length > minimum}
+
+
+def inner_junction_angles(geometries, reach=0.04 * S):
+    """The three angles at every point where three regions meet away from the coast, in degrees."""
+    g = list(geometries)
+    coast = shapely.union_all(g).boundary
+    directions = defaultdict(list)
+    for i in range(len(g)):
+        for j in range(i):
+            for line in shapely.get_parts(shapely.line_merge(g[i].boundary.intersection(g[j].boundary))):
+                if line.geom_type != "LineString" or line.length < 2 * reach:
+                    continue
+                c = np.asarray(line.coords)
+                for end, at in ((c[0], reach), (c[-1], line.length - reach)):
+                    directions[tuple(end)].append(np.asarray(line.interpolate(at).coords[0]) - end)
+    angles = []
+    for end, vectors in directions.items():
+        if len(vectors) != 3 or coast.distance(shapely.Point(end)) < 1e-6 * S:
+            continue
+        a = np.sort([np.arctan2(v[1], v[0]) for v in vectors])
+        angles.append(np.degrees(np.diff(np.append(a, a[0] + 2 * np.pi))))
+    return np.asarray(angles)
 
 
 def test_square_becomes_round():
@@ -96,18 +151,66 @@ def test_coast_weight_keeps_outline():
     assert moved(300.0) < moved(30.0) < moved(0.0)
 
 
-def test_thin_arms_can_be_kept():
-    # the top region reaches along the right one in an arm 120 wide
-    left = Polygon([(0, 0), (S, 0), (S, S), (2.2 * S, S), (2.2 * S, 1.12 * S), (S, 1.12 * S), (0, 1.12 * S)])
-    gdf = frame([left, box(S, 0, 2.2 * S, S)])
+def test_soap_bubbles_meet_at_120_degrees():
+    # without the pulls toward the input, three walls meet at 120 degrees as in a cluster of soap bubbles
+    gdf = frame(brick_wall())
+    result = compact_coverage(gdf, strength=1.0, coast_weight=0.0)
+    check_coverage(result, gdf.area.values)
+    angles = inner_junction_angles(result.geometry)
+    assert len(angles) == 6
+    assert np.abs(angles - 120).max() < 5
 
-    def shared(result):
-        return result.geometry[0].intersection(result.geometry[1]).length
 
-    cut = compact_coverage(gdf, strength=0.05)
-    kept = compact_coverage(gdf, strength=0.05, cut_thin_arms=False)
-    check_coverage(kept, gdf.area.values)
-    assert shared(kept) > shared(cut) + 0.3 * S
+def test_stickiness_shortens_shared_borders():
+    gdf = frame(brick_wall())
+    lengths = [
+        border_length(compact_coverage(gdf, strength=1.0, coast_weight=0.0, stickiness=k)) for k in (1, 0.6, 0.2)
+    ]
+    assert lengths[0] > lengths[1] > lengths[2]
+
+
+def test_border_cost():
+    # a shared border counts 2 - stickiness times, a coast once; stickiness below 0.2 counts as 0.2 (cost 1.8)
+    geometries = [box(0, 0, S, S), box(S, 0, 2 * S, S)]
+    mesh = build_mesh(geometries)
+    targets = shapely.area(np.asarray(geometries, dtype=object))
+    for k in (1.0, 0.5, 0.2):
+        problem = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh), 0.3, 30.0, k)
+        assert set(problem.tension[problem.shared]) == {(2 - k) / 2}
+        assert set(problem.tension[~problem.shared]) == {1.0}
+    gdf = frame(brick_wall())
+    capped = compact_coverage(gdf, strength=1.0, coast_weight=0.0, stickiness=0.0)
+    limit = compact_coverage(gdf, strength=1.0, coast_weight=0.0, stickiness=0.2)
+    assert shapely.equals_exact(capped.geometry.values, limit.geometry.values, tolerance=0).all()
+
+
+def test_release_cuts_short_borders():
+    # the border between regions 1 and 2 is 0.1 times the square root of their areas long
+    gdf = frame(shifted_squares(0.1 * S))
+    kept = compact_coverage(gdf, release=0.05)
+    cut = compact_coverage(gdf, release=0.15)
+    check_coverage(cut, gdf.area.values)
+    assert (1, 2) in neighbor_pairs(kept)
+    assert neighbor_pairs(cut) == neighbor_pairs(kept) - {(1, 2)} | {(0, 3)}
+
+
+def test_collapsed_arm_is_zipped():
+    # a spike into the water 1 % of the square root of the area wide, narrower than release / 2 of it
+    w = 0.01 * S
+    spike = Polygon([
+        (0, 0),
+        (S, 0),
+        (S, 0.5 * (S - w)),
+        (2 * S, 0.5 * (S - w)),
+        (2 * S, 0.5 * (S + w)),
+        (S, 0.5 * (S + w)),
+        (S, S),
+        (0, S),
+    ])
+    gdf = frame([spike, box(-S, 0, 0, S)])
+    result = compact_coverage(gdf)
+    check_coverage(result, gdf.area.values)
+    assert result.geometry[0].bounds[2] < 1.1 * S
 
 
 def test_enclave():
@@ -178,6 +281,8 @@ def test_overlapping_input_warns():
         ({"strength": 1.5}, "strength"),
         ({"coast_weight": -1.0}, "coast_weight"),
         ({"stickiness": 2.0}, "stickiness"),
+        ({"release": 0.005}, "release"),
+        ({"release": 0.3}, "release"),
         ({"target_areas": [1.0]}, "one value per row"),
         ({"target_areas": [1.0, 0.0]}, "zero"),
         ({"target_areas": "missing"}, "not found"),

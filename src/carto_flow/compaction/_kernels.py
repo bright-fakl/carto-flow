@@ -152,12 +152,11 @@ def energy(
     arc_a,
     arc_b,
     arc_row,
-    protected,
     arc_min,
     n_regions,
 ):
     """Energy of the mesh and its gradient: the pull to the original positions, the boundary tension,
-    the pull of the coast to the original outline (offset) and a barrier on borders that must not vanish."""
+    the pull of the coast to the original outline (offset) and a barrier that keeps every arc longer than arc_min."""
     # Every term below is added to the value and to the gradient g (derivative with respect to each vertex).
     n = len(X)
     g = np.zeros_like(X)
@@ -192,17 +191,17 @@ def energy(
         g[v, 1] += ca * dy / Av[v] + co * offset[v, 1] / Av[v]
     Ea /= n
     Eo /= n
-    # Barrier: a protected arc shorter than twice its minimum length arc_min gets a penalty that grows with the square
-    # of the shortfall, 10 * (1 - length / (2 * arc_min)) ** 2 per arc, divided by the number of regions. It keeps
-    # borders that must stay from vanishing.
-    AL = arc_lengths(X, arc_a, arc_b, arc_row, len(protected))
+    # Barrier: an arc shorter than twice its minimum length arc_min gets a penalty that grows with the square of the
+    # shortfall, 10 * (1 - length / (2 * arc_min)) ** 2 per arc, divided by the number of regions. It keeps borders
+    # that must stay from vanishing, and holds a border that may be released at its release length until the engine
+    # releases it.
+    AL = arc_lengths(X, arc_a, arc_b, arc_row, len(arc_min))
     Eb = 0.0
-    cb = np.zeros(len(protected))
-    for i in range(len(protected)):
-        if protected[i]:
-            viol = max(0.0, 1 - AL[i] / (2 * arc_min[i]))
-            Eb += viol * viol
-            cb[i] = -10.0 * 2 * viol / (2 * arc_min[i]) / n_regions
+    cb = np.zeros(len(arc_min))
+    for i in range(len(arc_min)):
+        viol = max(0.0, 1 - AL[i] / (2 * arc_min[i]))
+        Eb += viol * viol
+        cb[i] = -10.0 * 2 * viol / (2 * arc_min[i]) / n_regions
     Eb = 10.0 * Eb / n_regions
     for k in range(len(arc_a)):
         c = cb[arc_row[k]]

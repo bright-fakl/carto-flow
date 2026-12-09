@@ -113,7 +113,10 @@ The breaking changes below make the next release 3.0.0. The
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
   move as if under surface tension; `strength` and `coast_weight` set how far, and `adhesion` (between -1 and 1,
   default 0) the cost of a shared border: `1 - 0.8 * adhesion` stretches of coast, so neighbors part along the coast
-  at -1 and the map rounds into one lump at 1. The positional order is `gdf, strength, coast_weight, adhesion, release,
+  at -1 and the map rounds into one lump at 1. `coast_floor` (between 0 and 1, default 0, off) keeps a minimum coast
+  for every coastal region: `coast_floor` times its input share of coast times the circumference of a disk of its
+  target area. Coast below the floor is penalized as much as coast tension rewards shortening it, so the floor holds
+  with a small shortfall. The positional order is `gdf, strength, coast_weight, adhesion, release, coast_floor,
   allow_split`; `target_areas` is keyword-only. The requested parameters are reached in five continuation steps. A border that tension shortens to `release` times the square root of the smaller area (default 0.05) is
   released, and an arm whose walls tension pulls closer than half that is cut, so some neighbors change; the last land
   connection between two regions is kept unless `allow_split=True`. The keyword `target_areas` adjusts areas that are

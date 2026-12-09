@@ -164,6 +164,42 @@ Adhesion changes only the tension term, so its effect grows with `strength`.
 
 ![Two squares compacted with adhesion -1, 0 and 1](../generated/diagrams/compaction_adhesion.png)
 
+### Coast floor
+
+At high `strength` and low `coast_weight` a coastal region can lose almost all of its coast: tension pulls
+the map into a round cluster of cells, and a region that borders many others can end in its middle with only
+a short stretch of coast. `coast_floor` $q$, between 0 and 1, keeps a minimum coast for every region that has
+coast in the input. The default 0 turns it off.
+
+Let $f_i$ be the share of the input perimeter of region $i$ that is coast, and $T_i$ its target area. The
+region keeps a coast of at least
+
+$$
+q \, f_i \, 2\sqrt{\pi T_i},
+$$
+
+the share $f_i$ of the circumference of a disk with its target area. A region whose input perimeter is half
+coast keeps, at $q = 1$, half the circumference of a disk of its size as coast, and a quarter at $q = 0.5$.
+Regions without coast in the input get no floor.
+
+The floor is a one-sided restoring force. Let $C_i$ be the current coast length of region $i$: the length
+of its boundary that it shares with no other region, plus the perimeter of its islands. While $C_i$ is below
+the floor $F_i$, the energy contains the term
+
+$$
+\frac{s}{N}\,(F_i - C_i),
+$$
+
+with $s$ the strength and $N$ the normalization of the tension. Every unit of coast that is missing costs as
+much as a unit of coast saves in the tension, so the coast of a region below its floor is pulled outward with
+the same force with which tension pulls it in. A region at or above its floor feels nothing: the floor never
+lengthens a coast beyond it, and below the floor the pull does not grow with the shortfall.
+
+The floor is a soft target, not a constraint: where the coast of a region meets neighbors whose borders
+pull hard, the region can stay somewhat below its floor. Coast that the floor keeps is coast that the region
+cannot round off, so the regions it holds on the coast are less round. When the floor of a region starts to act, the releases of the following rounds can differ, so an
+increase of $q$ can also change which regions are neighbors.
+
 ## Keeping the areas
 
 The areas are constraints, not a term of the energy: the solver never trades area for a shorter
@@ -276,7 +312,7 @@ The requested parameters are not applied at once. The run passes through five st
 0.4, 0.6, 0.8 and 1. Step $t$ uses the strength $t \cdot s$ and the border cost
 $1 - 0.8\,t\,a$, with $s$ the requested `strength` and $a$ the requested `adhesion`. Each step runs
 rounds of descent and changes of neighbors until no change is pending, and the next step starts
-from its result. `coast_weight`, `release` and the target areas are the same in every step.
+from its result. `coast_weight`, `release`, `coast_floor` and the target areas are the same in every step.
 
 The shape therefore moves toward the result in small steps, and each release or zip is decided on a
 shape that is close to the balance of its step. Releases happen in the order in which tension
@@ -294,7 +330,8 @@ that distance. An island that finds no such position stays where the vertex took
 
 ## Parameters
 
-The positional order is `compact_coverage(gdf, strength, coast_weight, adhesion, release, allow_split)`;
+The positional order is
+`compact_coverage(gdf, strength, coast_weight, adhesion, release, coast_floor, allow_split)`;
 `target_areas` is keyword-only.
 
 | Parameter | Effect |
@@ -303,6 +340,7 @@ The positional order is `compact_coverage(gdf, strength, coast_weight, adhesion,
 | `coast_weight` ($\mu$, default 30) | Pull of the coast toward the original outline. Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. |
 | `adhesion` ($a$, default 0) | From -1 to 1. Cost of a shared border relative to coast, $1 - 0.8\,a$. Negative values part neighbors along the coast, positive values round the map into one lump. Its effect grows with `strength`. |
 | `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm is zipped where its walls are closer than $r\sqrt{A}/2$. Larger values cut links sooner. |
+| `coast_floor` ($q$, default 0) | From 0 to 1. Every region with coast in the input keeps a coast of at least $q$ times its input share of coast times the circumference of a disk of its target area. 0 turns it off. A soft target. |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
 | `target_areas` | Areas proportional to the given values instead of the input areas. For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |
 
@@ -313,7 +351,8 @@ The positional order is `compact_coverage(gdf, strength, coast_weight, adhesion,
   with the number of regions.
 - At `strength=1` with a low `coast_weight` the regions rearrange like a foam: several arrangements
   have nearly the same energy, and small differences in the input or the parameters can select
-  another one. A region in the middle of the input can end without coast.
+  another one. A region in the middle of the input can end without coast; `coast_floor` keeps coast for regions that
+  have coast in the input.
 - A zip at the coast can enclose a speck of water smaller than a mesh cell, and can change the area
   of a region slightly.
 - A region that misses its target area by more than 1 % is reported in a warning.

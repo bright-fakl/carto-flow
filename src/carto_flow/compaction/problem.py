@@ -30,6 +30,10 @@ Terms:
 - *Barrier*: every arc has a minimum length ``arc_min``. The energy rises steeply as an arc gets shorter than twice
   ``arc_min``, and no step may make it shorter than ``arc_min``. A border that may be released has ``arc_min`` half its
   release length, so tension can shorten it to about its release length and no further; the engine then releases it.
+- *Coast floor*: optionally, region i should keep a coast of at least F_i. A one-sided penalty
+  ``strength / norm * FLOOR_WEIGHT * (F_i - C_i)`` is added for every region whose coast length C_i is below F_i, so
+  each unit of missing coast costs as much as a unit of coast tension saves (with ``FLOOR_WEIGHT`` 1). C_i is the
+  length of the region's unshared ring edges plus the perimeters of its islands.
 
 Worked example: two squares of 10 x 10 side by side, targets 100 each. The normalization is 2 * 2 * sqrt(pi * 100) =
 70.9. Their shared border has tension weight 0.5 per ring edge at border_cost 1, so it counts once, like a coast;
@@ -46,6 +50,9 @@ import shapely
 
 from . import _kernels as K
 from .mesh import WATER, Mesh, topology
+
+# Weight of the coast floor penalty: the pull on a coast below its floor, relative to the tension of a coast edge.
+FLOOR_WEIGHT = 1.0
 
 
 class Factorization:
@@ -102,6 +109,8 @@ class Problem:
         Keys (see :meth:`arc_key`) of borders that must not be released.
     release_rel : float
         Release length of a border, as a fraction of the square root of the smaller adjacent target area.
+    coast_floor : ndarray, optional
+        Coast length F that each region should keep (0 for none); see the coast floor in the module docstring.
 
     Attributes
     ----------
@@ -137,6 +146,7 @@ class Problem:
         allow_split: bool = False,
         protected: set | frozenset = frozenset(),
         release_rel: float = 0.05,
+        coast_floor: np.ndarray | None = None,
     ):
         # Ring edges, as parallel arrays over all rings: edge k runs from vertex ei[k] to ej[k], eprev[k] is the vertex
         # before ei[k] in its ring and ep[k] the part that owns the edge.
@@ -201,6 +211,14 @@ class Problem:
         self.arc_min = np.where(self.releasable, 0.5 * self.release_length, 0.5 * np.minimum(self.L0, 0.1 * scale))
         # the segments of all arcs as parallel arrays (segment k runs from vertex arc_a[k] to arc_b[k] of arc arc_row[k]),
         # for the barrier on arc lengths
+        # Coast floor: the unshared ring edges are coast, edge_region their region; island_coast the fixed coast of the
+        # unmeshed islands of each region.
+        self.floor = None if coast_floor is None else np.asarray(coast_floor, float)
+        self.coast_edge = ~self.shared
+        self.edge_region = mesh.part_region[self.ep].astype(np.int64)
+        self.island_coast = np.zeros(mesh.n_regions)
+        for r, poly in mesh.islands:
+            self.island_coast[r] += poly.length
         self.arc_row = np.concatenate([np.full(len(ids) - 1, i) for i, ids in enumerate(mesh.arcs)])
         self.arc_a = np.concatenate([ids[:-1] for ids in mesh.arcs])
         self.arc_b = np.concatenate([ids[1:] for ids in mesh.arcs])
@@ -290,10 +308,11 @@ class Problem:
 
     def energy(self, X: np.ndarray) -> tuple[float, np.ndarray]:
         """Energy and its gradient at X (see the module docstring). The energy includes a barrier that grows as an
-        arc gets shorter than twice ``arc_min``. Infinite if X has non-finite entries."""
+        arc gets shorter than twice ``arc_min`` and, with a coast floor, the penalty on coast below the floor. Infinite
+        if X has non-finite entries."""
         if not np.all(np.isfinite(X)):
             return np.inf, np.zeros_like(X)
-        return K.energy(
+        E, g = K.energy(
             X,
             self.anchor,
             self.coast_offset(X),
@@ -310,6 +329,19 @@ class Problem:
             self.arc_min,
             self.mesh.n_regions,
         )
+        if self.floor is not None and np.isfinite(E):
+            Ef, gf, _ = K.floor_energy(
+                X,
+                self.ei,
+                self.ej,
+                self.coast_edge,
+                self.edge_region,
+                self.floor,
+                self.island_coast,
+                self.strength / self.norm * FLOOR_WEIGHT,
+            )
+            return E + Ef, g + gf
+        return E, g
 
     # ---------------------------------------------------------------- step safety
     def near_pairs(self, X: np.ndarray, radius: float) -> tuple:

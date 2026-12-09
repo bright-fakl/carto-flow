@@ -12,7 +12,8 @@ Steps of :func:`compact`:
 3. Round: build a :class:`~carto_flow.compaction.problem.Problem` for the current mesh and solve it to convergence.
    Every border that may be released has a barrier at its release length ``l``, so the descent holds it at about
    ``l`` instead of shortening it to nothing. If a releasable border is already shorter than ``l`` at the start of the
-   round (after a topology change), it is released at once, without a descent.
+   round (after a topology change), it is released at once, without a descent. With a coast floor, the energy has
+   a penalty on the coast that each region has below its floor.
 4. Plan the topology changes on the converged shape: release the borders shorter than ``RELEASE_SLACK * l``, in the
    order of their length relative to ``l``, and zip the collapsed arms that ``surgery.find_thin_arms`` reports (walls
    closer than ``l_w / 2``, with ``l_w = release * sqrt(target area)`` of the region).
@@ -76,6 +77,13 @@ def _outline_segments(mesh: Mesh) -> tuple:
     edges = np.array([k for k, c in use.items() if c == 1])
     A, B = mesh.X[edges[:, 0]], mesh.X[edges[:, 1]]
     return shapely.STRtree(shapely.linestrings(np.stack([A, B], axis=1))), A, B
+
+
+def coast_share(geometries: Sequence[Any]) -> np.ndarray:
+    """Share of the perimeter of each geometry that is coast (borders no other geometry of the coverage)."""
+    g = np.asarray(geometries, dtype=object)
+    outline = shapely.union_all(g).boundary
+    return shapely.length(shapely.intersection(shapely.boundary(g), outline)) / shapely.length(g)
 
 
 def _apply(
@@ -159,12 +167,13 @@ def compact(
     border_cost: float,
     release: float,
     allow_split: bool,
+    coast_floor: float,
 ) -> EngineResult:
     """Compact a coverage so that region i has area targets[i].
 
     Parameters are those of :func:`carto_flow.compaction.compact_coverage`, with ``border_cost`` the cost of a shared
-    border in stretches of coast (from ``adhesion``); ``geometries`` are one shapely geometry per region and ``targets`` the target areas. Returns the
-    output polygons with the statistics of the run.
+    border in stretches of coast (from ``adhesion``); ``geometries`` are one shapely geometry per region and ``targets``
+    the target areas. Returns the output polygons with the statistics of the run.
     """
     original = list(geometries)
     first = build_mesh(original)  # the mesh of the input; the original outline and the islands come from it
@@ -173,6 +182,8 @@ def compact(
     outline = _outline_segments(first)
     protected: set = set()  # keys of borders that may not be released any more
     history: set = set()
+    # coast floor: region i keeps a coast of at least coast_floor * f_i * (perimeter of a disk of its target area)
+    floor = coast_floor * coast_share(original) * 2 * np.sqrt(np.pi * np.asarray(targets)) if coast_floor else None
 
     iterations = rounds = 0
     finished = False
@@ -197,6 +208,7 @@ def compact(
                 allow_split,
                 protected,
                 release,
+                floor,
             )
             lengths = problem.arc_lengths(mesh.X)
             short = np.where(problem.releasable & (lengths < problem.release_length))[0]
@@ -247,6 +259,7 @@ def compact(
                 allow_split,
                 protected,
                 release,
+                floor,
             )
             solution = solve(problem, MAX_ITERATIONS)
             iterations += solution.iterations

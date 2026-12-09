@@ -217,6 +217,42 @@ def energy(
 
 
 @njit(cache=True)
+def floor_energy(X, ei, ej, coast_edge, er, F, C0, c):
+    """Coast floor penalty, its gradient and the coast length of every region.
+
+    The coast length C of region r is C0[r] (its islands) plus the lengths of the ring edges k with coast_edge[k] and
+    er[k] == r. A region with F > 0 and C < F adds c * (F - C), a linear hinge: it pulls every coast edge of the region
+    outward with the constant force c per unit length, and is zero once C reaches F. At C = F the hinge has a kink;
+    the gradient there is taken from the side without penalty (zero).
+    """
+    n_regions = len(F)
+    C = C0.copy()
+    for k in range(len(ei)):
+        if coast_edge[k]:
+            i, j = ei[k], ej[k]
+            C[er[k]] += np.sqrt((X[j, 0] - X[i, 0]) ** 2 + (X[j, 1] - X[i, 1]) ** 2)
+    E = 0.0
+    dEdC = np.zeros(n_regions)
+    for r in range(n_regions):
+        if F[r] > 0 and C[r] < F[r]:
+            s = (F[r] - C[r]) / F[r]  # relative shortfall; F * s is the missing length
+            E += c * F[r] * s
+            dEdC[r] = -c
+    g = np.zeros_like(X)
+    for k in range(len(ei)):
+        if coast_edge[k] and dEdC[er[k]] != 0.0:
+            i, j = ei[k], ej[k]
+            dx, dy = X[j, 0] - X[i, 0], X[j, 1] - X[i, 1]
+            L = max(np.sqrt(dx * dx + dy * dy), 1e-300)
+            w = dEdC[er[k]] / L
+            g[j, 0] += w * dx
+            g[j, 1] += w * dy
+            g[i, 0] -= w * dx
+            g[i, 1] -= w * dy
+    return E, g, C
+
+
+@njit(cache=True)
 def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
     """Entries of the saddle-point matrix [[sig kron(H, I2), J^T], [J, -1e-12 I]] over the free vertices (x and y
     interleaved). H is the smoothing metric and J the area Jacobian with rows scaled to unit length. Vertices that

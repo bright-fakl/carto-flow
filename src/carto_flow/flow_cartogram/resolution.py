@@ -152,6 +152,8 @@ def check_segments(geometries: Any, target_areas: Any, cell: float, stacklevel: 
         if geom is None or geom.is_empty:
             continue
         for poly in shapely.get_parts(geom):
+            if not hasattr(poly, "exterior"):  # a region collapsed to a point has no rings
+                continue
             for ring in (poly.exterior, *poly.interiors):
                 coords = np.asarray(ring.coords)
                 if len(coords) < 2:

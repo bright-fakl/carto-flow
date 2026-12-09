@@ -155,7 +155,9 @@ def _coasts(geometries: list, step: float) -> tuple[NDArray[np.float64], NDArray
     The outline is sampled at ``_COAST_SAMPLES`` evenly spaced points. A point is
     *shared* if another region lies within a small distance. The coast share is
     the fraction of points that are not shared, and the direction is the average
-    of the unit vectors from the region centroid to those points.
+    of the unit vectors from the region centroid to those points. A region
+    without an outline (a point, or a polygon collapsed to one) has no coast:
+    its share is 0 and its direction is the zero vector.
     """
     n = len(geometries)
     shapes = np.asarray(geometries, dtype=object)
@@ -168,6 +170,8 @@ def _coasts(geometries: list, step: float) -> tuple[NDArray[np.float64], NDArray
     direction = np.zeros((n, 2))
     fractions = (np.arange(_COAST_SAMPLES) + 0.5) / _COAST_SAMPLES
     for r, g in enumerate(geometries):
+        if g.length == 0:
+            continue
         coords = _outline_points(g, fractions)
         shared = np.zeros(_COAST_SAMPLES, dtype=bool)
         for other in second[(first == r) & (second != r)]:

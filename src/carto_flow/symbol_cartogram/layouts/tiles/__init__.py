@@ -40,6 +40,7 @@ import numpy as np
 import shapely
 from numpy.typing import NDArray
 from scipy.optimize import linear_sum_assignment
+from shapely.geometry import Polygon
 
 from ..base import Layout, _apply_kwargs_to_options, _orient_tiling, _validate_lattice_options
 from ..data_prep import LayoutData
@@ -750,7 +751,9 @@ class TileLayout(Layout):
         that the area of each is in proportion to its tile count. Regions then sit
         nearer to the places where their tiles will be, which helps when the sizes
         differ a lot. The land parts and the usable tiles still come from the
-        undeformed input.
+        undeformed input. A piece of zero area (a region that ``pre_scale`` collapsed)
+        has no area to grow, so it enters the flow cartogram with a count of zero and
+        stays a point.
         """
         if not self._options.pre_morph or len(pieces) < 2:
             return list(pieces), False
@@ -762,7 +765,10 @@ class TileLayout(Layout):
         morph_opts = self._options.morph_options or MorphOptions(n_iter=100, show_progress=show_progress)
         if show_progress:
             print("[tiles] pre-morph")
-        source = gpd.GeoDataFrame({"count": capacity.astype(np.float64)}, geometry=list(pieces))
+        flat = np.array([g.area == 0 for g in pieces])
+        # the flow cartogram takes polygons only: a collapsed piece (a point) goes in as a polygon of one point
+        shapes = [Polygon([g.bounds[:2]] * 4) if is_flat else g for g, is_flat in zip(pieces, flat, strict=True)]
+        source = gpd.GeoDataFrame({"count": np.where(flat, 0.0, capacity.astype(np.float64))}, geometry=shapes)
         try:
             best = create_flow_cartogram(source, "count", options=morph_opts, validate=False).best
             morphed = None if best is None else list(shapely.make_valid(np.asarray(best.geometry, dtype=object)))

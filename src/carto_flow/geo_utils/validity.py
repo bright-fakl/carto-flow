@@ -24,6 +24,16 @@ def invalid_indices(geometries: Sequence[Any]) -> np.ndarray:
     return np.flatnonzero(~shapely.is_valid(arr))
 
 
+def collapsed_indices(geometries: Sequence[Any]) -> np.ndarray:
+    """Indices of the geometries collapsed to a single point (non-empty, with a zero-size bounding box)."""
+    arr = np.empty(len(geometries), dtype=object)
+    arr[:] = list(geometries)
+    present = ~(shapely.is_missing(arr) | shapely.is_empty(arr))
+    bounds = shapely.bounds(arr)
+    point = (bounds[:, 0] == bounds[:, 2]) & (bounds[:, 1] == bounds[:, 3])
+    return np.flatnonzero(present & point)
+
+
 def _polygon_parts(geometry: Any) -> list[Polygon]:
     """Polygons of a geometry or geometry collection."""
     if isinstance(geometry, Polygon):
@@ -162,7 +172,6 @@ def validate_geometries(
         Whether to check that the polygons form a valid coverage; for methods that need neighbors to touch.
     zero : {"error", "ok"}, default="error"
         Whether a value of zero is an error.
-
     Returns
     -------
     GeometryReport

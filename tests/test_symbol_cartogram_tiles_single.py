@@ -85,6 +85,20 @@ def test_coast_share_and_direction():
     assert direction[5][0] > 0.9
 
 
+@pytest.mark.parametrize("collapsed", [shapely.Point(5.5, 5.5), shapely.Polygon([(5.5, 5.5)] * 4)])
+def test_region_without_outline_has_no_coast(collapsed):
+    share, direction = _single._coasts([*_grid(2, 2), collapsed], 1.0)
+    assert share[4] == 0.0
+    assert not direction[4].any()
+    assert share[0] > 0.2  # the other regions are unaffected
+
+
+def test_pre_scale_with_collapsed_island_assigns_every_region():
+    gdf = gpd.GeoDataFrame({"size": [4.0, 4.0, 4.0, 4.0, 0.0]}, geometry=[*_grid(2, 2), box(5, 5, 6, 6)])
+    result = create_symbol_cartogram(gdf, layout=TileLayout(), size="size", pre_scale=True, show_progress=False)
+    assert len(result.layout_result.transforms) == len(gdf)
+
+
 def test_only_nearby_small_land_masses_form_an_island_group():
     # a land mass of two regions, two islands 0.3 apart and one far away
     geoms = [box(0, 0, 10, 10), box(0, 10, 10, 11), box(20, 0, 21, 1), box(21.3, 0, 22.3, 1), box(40, 0, 41, 1)]

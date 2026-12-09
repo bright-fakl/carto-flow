@@ -36,7 +36,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from ..geo_utils.validity import check_input
+from ..geo_utils.validity import check_input, collapsed_indices
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
 from .errors import compute_error_metrics
@@ -129,7 +129,9 @@ class CartogramWorkflow:
     validate : bool, default=True
         Whether to check the input first (see :func:`~carto_flow.geo_utils.validate_geometries`): invalid, empty or
         null geometries and values that are not finite or are negative raise a ValueError that names the rows;
-        overlapping polygons and geographic coordinates give a warning.
+        overlapping polygons and geographic coordinates give a warning. A polygon collapsed to a single point
+        (zero area) is accepted if its value is zero: it keeps zero area and density 0. With a nonzero value it
+        raises a ValueError, because a region without area cannot grow.
 
     Examples
     --------
@@ -160,7 +162,18 @@ class CartogramWorkflow:
         validate: bool = True,
     ):
         if validate:
-            check_input(gdf, column, coverage=True, zero="ok", stacklevel=3)
+            # A region collapsed to a point (zero area) is valid input if its value is zero: it has nothing to check
+            # and stays a point that the flow moves. With a value it cannot grow.
+            collapsed = collapsed_indices(gdf.geometry.values)
+            if (np.asarray(gdf[column], dtype=float)[collapsed] != 0).any():
+                rows = gdf.index[collapsed][np.asarray(gdf[column], dtype=float)[collapsed] != 0].tolist()
+                raise ValueError(
+                    f"invalid input: region collapsed to a point has a value other than zero in rows {rows}. "
+                    "A region without area cannot grow; give it the value 0 or restore its geometry."
+                )
+            keep = np.ones(len(gdf), dtype=bool)
+            keep[collapsed] = False
+            check_input(gdf[keep], column, coverage=True, zero="ok", stacklevel=3)
 
         # Handle density_per by computing area_scale
         if density_per is not None:
@@ -202,7 +215,9 @@ class CartogramWorkflow:
             original_areas, target_areas, eps=options.error_floor * float(np.mean(target_areas))
         )
         # Apply area_scale for density calculation (e.g., m² to km²)
-        density = values / (original_areas * options.area_scale)
+        density = np.divide(
+            values, original_areas * options.area_scale, out=np.zeros(len(values)), where=original_areas > 0
+        )
         landmarks_geoms = (
             self._original_landmarks_gdf.geometry.values if self._original_landmarks_gdf is not None else None
         )

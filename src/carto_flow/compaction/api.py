@@ -65,6 +65,7 @@ def compact_coverage(
     coast_weight: float = 30.0,
     adhesion: float = 0.0,
     release: float = 0.05,
+    coast_floor: float = 0.0,
     allow_split: bool = False,
     *,
     target_areas: str | ArrayLike | None = None,
@@ -85,7 +86,7 @@ def compact_coverage(
 
     while every region keeps its target area. ``E_tension`` is the total boundary length relative to the total
     circumference of disks with the target areas (a stretch of coast counts once, a shared border counts
-    ``1 - 0.8 * adhesion`` times). ``E_position`` is the mean squared distance of the boundary vertices from their
+    ``1 - 0.8 * adhesion`` times; with ``coast_floor``, the coast that a region lacks below its floor is added). ``E_position`` is the mean squared distance of the boundary vertices from their
     original positions. ``E_coast`` is the mean squared distance of the coast vertices from the original outline.
 
     The requested ``strength`` and ``adhesion`` are applied in five steps from the input: at step ``t`` (0.2, 0.4,
@@ -117,6 +118,16 @@ def compact_coverage(
         with ``A`` the target area of the smaller of its two regions; until then the energy holds it at that
         length. A thin arm is cut where tension has pulled its two walls closer than ``release / 2 * sqrt(A)``,
         with ``A`` the target area of its region. Larger values cut links sooner.
+    coast_floor : float, default=0.0
+        Between 0 and 1: the coast that every coastal region keeps. A region whose input perimeter is the share ``f``
+        coast keeps a coast of at least ``coast_floor * f`` times the circumference of a disk of its target area; at
+        1 it keeps, relative to a round shape of its size, the share of coast it had in the input. 0 turns the floor
+        off. Regions without coast in the input get no floor, and the floor has no effect while a region has more
+        coast than that. It matters at high ``strength`` and low ``coast_weight``, where the other regions can close
+        around a coastal one. The floor is a penalty in the energy, not a hard constraint: each unit of coast below
+        the floor costs as much as a unit of coast saves in the tension, so a coast below its floor is pulled outward
+        with the force with which tension pulls it in. Regions end at their floor or within a few percent of it, and
+        at most about 10 % below where their coast meets neighbors that pull hard.
     allow_split : bool, default=False
         Whether the last land connection between two regions may be released. A land connection is a border that
         has open water (coast) at both of its ends; by default such a border is never released.
@@ -171,6 +182,8 @@ def compact_coverage(
         raise ValueError(f"adhesion must be between -1 and 1, got {adhesion}")
     if not 0.01 <= release <= 0.2:
         raise ValueError(f"release must be between 0.01 and 0.2, got {release}")
+    if not 0 <= coast_floor <= 1:
+        raise ValueError(f"coast_floor must be between 0 and 1, got {coast_floor}")
     if len(gdf) == 0:
         raise ValueError("gdf has no rows")
     values: Any = target_areas
@@ -208,6 +221,7 @@ def compact_coverage(
         1 - _ADHESION_COST * adhesion,
         release,
         allow_split,
+        coast_floor,
     )
 
     errors = np.abs(shapely.area(np.asarray(result.geometries, dtype=object)) / targets - 1)

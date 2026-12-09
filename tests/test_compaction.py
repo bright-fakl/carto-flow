@@ -12,8 +12,8 @@ import shapely.affinity
 from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from carto_flow import compact_coverage
-from carto_flow.compaction import api, islands
-from carto_flow.compaction.engine import _outline_segments
+from carto_flow.compaction import _kernels, api, islands
+from carto_flow.compaction.engine import _outline_segments, coast_share
 from carto_flow.compaction.mesh import build_mesh
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
@@ -64,6 +64,18 @@ def brick_wall():
 def shifted_squares(d):
     """Two rows of two squares, the upper row shifted by d: a border of length d between regions 1 and 2."""
     return noded([box(0, 0, S, S), box(S, 0, 2 * S, S), box(0, S, S + d, 2 * S), box(S + d, S, 2 * S, 2 * S)])
+
+
+def sawtooth_coast(teeth=5, depth=1.0):
+    """Two rows of three squares; the bottom middle one (the last region) has a sawtooth coast of 2 * teeth edges."""
+    saw = [(S * (2 - k / (2 * teeth)), -depth * S * (k % 2)) for k in range(2 * teeth + 1)]
+    squares = [box(i * S, j * S, (i + 1) * S, (j + 1) * S) for j in (0, 1) for i in range(3) if (i, j) != (1, 0)]
+    return noded([*squares, Polygon([(S, S), (2 * S, S), *saw])])
+
+
+def coast_length(geometries):
+    g = np.asarray(geometries, dtype=object)
+    return coast_share(g) * shapely.length(g)
 
 
 def border_length(result):
@@ -196,6 +208,69 @@ def test_border_cost(monkeypatch):
         assert set(problem.tension[~problem.shared]) == {1.0}
 
 
+def test_coast_floor_keeps_coast():
+    # tension shortens the sawtooth coast of the last region; the floor q * f * 2 * sqrt(pi * area) pulls it back
+    gdf = frame(sawtooth_coast())
+    areas = gdf.area.values
+    disk = 2 * np.sqrt(np.pi * areas)
+    share = coast_share(list(gdf.geometry))
+    results = {q: compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=q) for q in (0.0, 0.25, 0.5, 1.0)}
+    coast = {q: coast_length(r.geometry) for q, r in results.items()}
+    assert coast[0.0][-1] < 0.5 * share[-1] * disk[-1]  # without the floor, the coast ends below the floor of q = 0.5
+    for q in (0.25, 0.5):
+        assert (coast[q] >= 0.9 * q * share * disk).all()
+    assert coast[1.0][-1] > 1.2 * coast[0.0][-1]
+    shares = [coast_share(list(r.geometry))[-1] for r in results.values()]
+    assert all(a <= b for a, b in pairwise(shares))
+    check_coverage(results[1.0], areas)
+
+
+def test_inactive_coast_floor_changes_nothing():
+    # at q = 0.25 every region keeps more coast than its floor, so the floor never acts
+    gdf = frame(sawtooth_coast())
+    off = compact_coverage(gdf, strength=1.0, coast_weight=0.0)
+    for q in (0.0, 0.25):
+        result = compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=q)
+        assert shapely.equals_exact(off.geometry.values, result.geometry.values, tolerance=0).all()
+
+
+def test_coast_floor_is_deterministic():
+    gdf = frame(sawtooth_coast())
+    first, second = (compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=0.75) for _ in range(2))
+    assert shapely.equals_exact(first.geometry.values, second.geometry.values, tolerance=0).all()
+
+
+def test_coast_floor_gradient():
+    # central differences of the floor penalty and of the whole energy, with half of the regions below their floor
+    gdf = frame(sawtooth_coast())
+    geometries = list(gdf.geometry)
+    mesh = build_mesh(geometries)
+    targets = gdf.area.values
+    rng = np.random.default_rng(0)
+    floor = np.ones(len(targets))
+    problem = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh), 1.0, 3.0, 1.0, coast_floor=floor)
+    X = mesh.X + 0.05 * problem.h * rng.standard_normal(mesh.X.shape)
+
+    def penalty(X):
+        args = (problem.ei, problem.ej, problem.coast_edge, problem.edge_region, problem.floor, problem.island_coast)
+        return _kernels.floor_energy(X, *args, problem.strength / problem.norm)
+
+    coast = penalty(X)[2]
+    problem.floor = np.where(np.arange(len(coast)) % 2 == 0, 1.3 * coast, 0.7 * coast)
+    gradient, total_gradient = penalty(X)[1], problem.energy(X)[1]
+    assert np.abs(gradient).max() > 0
+    eps = 1e-4 * problem.h
+    for v in rng.choice(len(X), 60, replace=False):
+        for c in range(2):
+            plus, minus = X.copy(), X.copy()
+            plus[v, c] += eps
+            minus[v, c] -= eps
+            numeric = (penalty(plus)[0] - penalty(minus)[0]) / (2 * eps)
+            assert numeric == pytest.approx(gradient[v, c], abs=1e-6 * np.abs(gradient).max())
+            numeric = (problem.energy(plus)[0] - problem.energy(minus)[0]) / (2 * eps)
+            assert numeric == pytest.approx(total_gradient[v, c], abs=1e-5 * np.abs(total_gradient).max())
+
+
 def test_release_cuts_short_borders():
     # the border between regions 1 and 2 is 0.1 times the square root of their areas long
     gdf = frame(shifted_squares(0.1 * S))
@@ -296,6 +371,8 @@ def test_overlapping_input_warns():
         ({"adhesion": -1.5}, "adhesion"),
         ({"release": 0.005}, "release"),
         ({"release": 0.3}, "release"),
+        ({"coast_floor": -0.1}, "coast_floor"),
+        ({"coast_floor": 1.5}, "coast_floor"),
         ({"target_areas": [1.0]}, "one value per row"),
         ({"target_areas": [1.0, 0.0]}, "zero"),
         ({"target_areas": "missing"}, "not found"),

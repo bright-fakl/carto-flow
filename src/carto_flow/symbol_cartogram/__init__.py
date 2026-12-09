@@ -97,6 +97,8 @@ compute_adjacency
     Compute adjacency matrix from polygon geometries.
 create_circle, create_square, create_hexagon
     Create symbol polygons.
+tilegram_schema
+    JSON Schema of the document that ``SymbolCartogram.to_tilegram`` writes.
 
 Examples
 --------
@@ -181,6 +183,7 @@ from .symbols import (
     create_symbols,
     resolve_symbol,
 )
+from .tilegram import tilegram_schema
 from .tiling import (
     HexagonTiling,
     IsohedralTiling,
@@ -272,6 +275,7 @@ __all__ = [
     "resolve_symbol",
     "resolve_tiling",
     "tile_map_cartogram",
+    "tilegram_schema",
 ]
 
 

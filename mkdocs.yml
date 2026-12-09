@@ -94,6 +94,7 @@ nav:
         - Symbols and Tiling:
             - Symbols: reference/symbol_cartogram/symbols.md
             - Tiling: reference/symbol_cartogram/tiling.md
+            - Tilegram: reference/symbol_cartogram/tilegram.md
         - Output:
             - Visualization: reference/symbol_cartogram/visualization.md
     - Voronoi Cartogram:
@@ -146,6 +147,7 @@ nav:
         - Flow Density Layout Algorithm: explanations/symbol-cartogram-flow-density-layout.md
         - Tile Layout Algorithm: explanations/symbol-cartogram-tile-layout.md
         - Tiling System: explanations/tiling-system.md
+        - Tilegram Document: explanations/tilegram-document.md
     - Voronoi Cartogram:
         - Algorithm: explanations/voronoi-cartogram-algorithm.md
         - Geodesic Labeling: explanations/voronoi-cartogram-geodesic-labeling.md

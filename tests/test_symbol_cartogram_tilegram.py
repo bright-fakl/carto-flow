@@ -1,0 +1,399 @@
+"""Tilegram document: export of a tile layout, import of the edited tiles, and the schema."""
+
+from __future__ import annotations
+
+import copy
+import json
+
+import geopandas as gpd
+import matplotlib
+import numpy as np
+import pytest
+from shapely.geometry import box
+
+matplotlib.use("Agg")
+
+from carto_flow.symbol_cartogram import SymbolCartogram, TileLayout, create_symbol_cartogram, tilegram_schema
+
+
+def _grid(nx: int, ny: int, x0: float = 0.0, y0: float = 0.0) -> list:
+    return [box(x0 + i, y0 + j, x0 + i + 1, y0 + j + 1) for j in range(ny) for i in range(nx)]
+
+
+def _gdf(geoms, **cols) -> gpd.GeoDataFrame:
+    return gpd.GeoDataFrame(cols, geometry=geoms)
+
+
+def _make(kind: str = "single", tiling: str = "hexagon", **layout) -> SymbolCartogram:
+    geoms = _grid(5, 4)
+    if kind == "single":
+        gdf = _gdf(geoms, v=np.arange(1.0, 21.0), name=[f"r{i}" for i in range(20)])
+        return create_symbol_cartogram(gdf, "v", layout=TileLayout(tiling=tiling, **layout), show_progress=False)
+    if kind == "count":
+        gdf = _gdf(geoms + _grid(2, 2, x0=8.0), n=[2] * 20 + [3] * 4)
+        return create_symbol_cartogram(
+            gdf, tile_count="n", layout=TileLayout(tiling=tiling, compactness=0.6, **layout), show_progress=False
+        )
+    if kind == "group":
+        groups = [f"g{(i // 2) % 3 + 3 * (j // 2)}" for j in range(4) for i in range(5)]
+        gdf = _gdf(geoms, g=groups)
+        return create_symbol_cartogram(
+            gdf, group_by="g", layout=TileLayout(tiling=tiling, compactness=0.6, **layout), show_progress=False
+        )
+    raise ValueError(kind)
+
+
+def _same_tiles(a: SymbolCartogram, b: SymbolCartogram) -> None:
+    la, lb = a.layout_result, b.layout_result
+    assert np.array_equal(la.assignments, lb.assignments)
+    assert np.array_equal(la.source_indices, lb.source_indices)
+    assert la.tiles_gdf.geometry_id.tolist() == lb.tiles_gdf.geometry_id.tolist()
+    assert la.regions_gdf.drop(columns="geometry").equals(lb.regions_gdf.drop(columns="geometry"))
+    assert la.metrics == lb.metrics
+    assert np.allclose(a.symbols.geometry.area, b.symbols.geometry.area)
+    assert np.allclose(a.symbols["_symbol_x"], b.symbols["_symbol_x"])
+
+
+def _free_tile(document: dict) -> list[int]:
+    """A window tile that no region holds."""
+    taken = {tuple(tile) for tile, _ in document["assignment"]}
+    return next(list(t) for t in document["lattice"]["window"] if tuple(t) not in taken)
+
+
+# --- Round trip ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tiling", ["hexagon", "square", "triangle", "quadrilateral"])
+def test_round_trip_one_tile_per_region(tiling):
+    cartogram = _make("single", tiling)
+    document = json.loads(json.dumps(cartogram.to_tilegram()))
+    _same_tiles(cartogram, cartogram.apply_tilegram(document))
+
+
+@pytest.mark.parametrize("kind", ["count", "group"])
+def test_round_trip_tile_count_and_group_by(kind):
+    cartogram = _make(kind)
+    document = json.loads(json.dumps(cartogram.to_tilegram()))
+    _same_tiles(cartogram, cartogram.apply_tilegram(document))
+
+
+def test_round_trip_rotated_and_offset_lattice():
+    cartogram = _make("single", "triangle", rotation=17.0, offset=(0.3, 0.2))
+    _same_tiles(cartogram, cartogram.apply_tilegram(cartogram.to_tilegram()))
+
+
+def test_round_trip_with_null_sizes_and_string_labels():
+    gdf = _gdf(_grid(4, 3), v=[1.0, 2.0, np.nan, 3.0] * 3)
+    gdf.index = [f"id{i}" for i in range(12)]
+    cartogram = create_symbol_cartogram(gdf, "v", layout=TileLayout(), show_progress=False)
+    document = cartogram.to_tilegram()
+    ids = [r["id"] for r in document["regions"]]
+    assert ids == [f"id{i}" for i in range(12) if i % 4 != 2]
+    assert {r for _, r in document["assignment"]} == set(ids)
+    _same_tiles(cartogram, cartogram.apply_tilegram(document))
+
+
+# --- Content of the document -----------------------------------------------------------------
+
+
+def test_document_content():
+    cartogram = _make("single", "triangle")
+    document = cartogram.to_tilegram(properties=["v"], name="name", title="grid")
+    assert document["format"] == "tilegram" and document["version"] == "1.0" and document["title"] == "grid"
+    lattice = document["lattice"]
+    assert lattice["type"] == "periodic" and len(lattice["prototiles"]) == 2
+    assert len(lattice["window"]) == cartogram.layout_result.metrics.algorithm.n_tiles
+    first = document["regions"][3]
+    assert first["id"] == "3" and first["tiles"] == 1 and first["name"] == "r3"
+    assert first["properties"] == {"v": 4.0} and first["scale"] > 0
+    assert "groups" not in document
+    assert document["constraints"] == {"tile_counts": "fixed"}
+    pairs = {(r["a"], r["b"]) for r in document["relations"]}
+    assert ("0", "1") in pairs and ("0", "5") in pairs and ("0", "2") not in pairs
+    shapes = document["references"][0]["shapes"]
+    assert len(shapes) == 20 and shapes[0]["region"] == "0"
+    # the prototile of the lattice is the tile of cell (0, 0): neighbors are given as cell offsets
+    for tile in lattice["prototiles"]:
+        assert len(tile["neighbors"]) == 3
+
+
+def test_tile_count_and_group_by_in_the_document():
+    document = _make("count").to_tilegram()
+    assert [r["tiles"] for r in document["regions"]] == [2] * 20 + [3] * 4
+    assert len(document["assignment"]) == 52
+    document = _make("group").to_tilegram()
+    assert {g["id"] for g in document["groups"]} == {r["group"] for r in document["regions"]}
+    assert len(document["groups"]) == 6
+
+
+def test_document_is_valid_against_the_schema():
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = tilegram_schema()
+    jsonschema.Draft202012Validator.check_schema(schema)
+    validator = jsonschema.Draft202012Validator(schema)
+    for kind, tiling in [("single", "hexagon"), ("single", "triangle"), ("count", "square"), ("group", "hexagon")]:
+        validator.validate(_make(kind, tiling).to_tilegram(properties=["g"] if kind == "group" else None, name=None))
+
+
+def test_schema_rejects_a_broken_document():
+    jsonschema = pytest.importorskip("jsonschema")
+    validator = jsonschema.Draft202012Validator(tilegram_schema())
+    document = _make("single").to_tilegram()
+    for key in ("format", "version", "lattice", "regions", "assignment"):
+        broken = {k: v for k, v in document.items() if k != key}
+        assert not validator.is_valid(broken)
+    broken = copy.deepcopy(document)
+    broken["assignment"][0] = [[1, 2], "0"]
+    assert not validator.is_valid(broken)
+
+
+def test_schema_accepts_an_explicit_lattice_and_unknown_fields():
+    jsonschema = pytest.importorskip("jsonschema")
+    document = {
+        "format": "tilegram",
+        "version": "1.3",
+        "lattice": {
+            "type": "explicit",
+            "tiles": [{"polygon": [[0, 0], [1, 0], [0, 1]], "center": [0.3, 0.3]}] * 2,
+            "edges": [[0, 1]],
+        },
+        "regions": [{"id": "a", "tiles": 1, "future": 1}],
+        "assignment": [[0, "a"]],
+        "something_new": {},
+    }
+    jsonschema.Draft202012Validator(tilegram_schema()).validate(document)
+
+
+# --- Edits -----------------------------------------------------------------------------------
+
+
+def test_edit_moves_a_tile_and_recomputes_the_metrics():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    free = _free_tile(document)
+    document["assignment"] = [[free if r == "0" else t, r] for t, r in document["assignment"]]
+    edited = cartogram.apply_tilegram(document)
+    centers = np.asarray(edited.layout_result.tiling_result.centers)
+    moved = edited.layout_result.assignments[edited.layout_result.source_indices == 0][0]
+    in_document = edited.layout_result.tiling_result.tile_set
+    assert (*in_document.cell[moved].tolist(), int(in_document.aspect[moved])) == tuple(free)
+    assert np.allclose(edited.symbols.geometry.iloc[0].centroid.coords[0], centers[moved], atol=1e-6)
+    assert cartogram.layout_result.assignments is not edited.layout_result.assignments
+    assert edited.layout_result.metrics.algorithm.regions_correct == 20
+
+
+def test_swapping_tiles_between_regions():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    entries = document["assignment"]
+    entries[0][1], entries[19][1] = entries[19][1], entries[0][1]
+    edited = cartogram.apply_tilegram(document)
+    assert edited.layout_result.tiles_gdf.geometry_id.tolist() == list(range(20))
+    tile_of = dict(
+        zip(edited.layout_result.source_indices.tolist(), edited.layout_result.assignments.tolist(), strict=False)
+    )
+    old_of = dict(
+        zip(cartogram.layout_result.source_indices.tolist(), cartogram.layout_result.assignments.tolist(), strict=False)
+    )
+    assert tile_of[0] == old_of[19] and tile_of[19] == old_of[0]
+
+
+def test_splitting_a_group_is_counted():
+    cartogram = _make("group")
+    document = cartogram.to_tilegram()
+    assert cartogram.layout_result.metrics.algorithm.n_split_groups == 0
+    by_group: dict[str, list[int]] = {}
+    group_of = {r["id"]: r["group"] for r in document["regions"]}
+    for i, (_, region) in enumerate(document["assignment"]):
+        by_group.setdefault(group_of[region], []).append(i)
+    g0, g1 = list(by_group.values())[:2]
+    # swap one tile of each group with a tile of the other that is far away: the groups split
+    far = max(
+        g1,
+        key=lambda i: np.hypot(*(np.subtract(document["assignment"][i][0][:2], document["assignment"][g0[0]][0][:2]))),
+    )
+    a, b = document["assignment"][g0[0]], document["assignment"][far]
+    a[1], b[1] = b[1], a[1]
+    edited = cartogram.apply_tilegram(document)
+    metrics = edited.layout_result.metrics.algorithm
+    assert metrics.n_split_groups >= 1 and metrics.n_stray_tiles >= 1
+    assert not edited.layout_result.metrics.converged
+
+
+def test_a_hole_is_counted():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    tiling = cartogram.layout_result.tiling_result
+    cell, aspect = tiling.tile_set.cell, tiling.tile_set.aspect
+    key = [[int(u), int(v), int(a)] for (u, v), a in zip(cell.tolist(), aspect.tolist(), strict=False)]
+    used = {tuple(t) for t, _ in document["assignment"]}
+    adjacency = tiling.adjacency.tocsr()
+    inner = next(
+        key[t]
+        for t in range(len(key))
+        if tuple(key[t]) in used
+        and all(tuple(key[n]) in used for n in adjacency.indices[adjacency.indptr[t] : adjacency.indptr[t + 1]])
+    )
+    free = _free_tile(document)
+    document["assignment"] = [[free if t == inner else t, r] for t, r in document["assignment"]]
+    edited = cartogram.apply_tilegram(document)
+    assert edited.layout_result.metrics.algorithm.n_holes == 1
+
+
+def test_edits_and_unknown_fields_are_ignored():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    document["edits"] = [{"op": "swap", "changes": []}]
+    document["version"] = "1.7"
+    document["ext"] = {"editor": {"state": 1}}
+    document["regions"][0]["future"] = True
+    _same_tiles(cartogram, cartogram.apply_tilegram(document))
+
+
+# --- Result behaves like a computed one ------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["single", "count", "group"])
+def test_applied_result_plots_restyles_and_saves(kind, tmp_path):
+    cartogram = _make(kind)
+    edited = cartogram.apply_tilegram(cartogram.to_tilegram())
+    assert edited.styling is cartogram.styling or edited.styling == cartogram.styling
+    assert len(edited.symbols) == len(cartogram.symbols)
+    edited.plot()
+    edited.plot_tiling()
+    edited.restyle(symbol="circle")
+    edited.to_geodataframe()
+    edited.to_geojson()
+    path = tmp_path / "edited.json"
+    edited.save(path)
+    loaded = SymbolCartogram.load(path)
+    assert np.allclose(loaded.symbols.geometry.area, edited.symbols.geometry.area)
+    loaded.plot()
+
+
+def test_applied_result_can_be_exported_again():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    entries = document["assignment"]
+    entries[0][1], entries[1][1] = entries[1][1], entries[0][1]
+    again = cartogram.apply_tilegram(document).to_tilegram()
+    assert sorted(map(str, again["assignment"])) == sorted(map(str, document["assignment"]))
+
+
+def test_styling_is_kept():
+    gdf = _gdf(_grid(4, 3), v=np.arange(1.0, 13.0))
+    cartogram = create_symbol_cartogram(
+        gdf, "v", layout=TileLayout(), styling={"symbol": "circle", "scale": 0.8}, show_progress=False
+    )
+    edited = cartogram.apply_tilegram(cartogram.to_tilegram())
+    assert np.allclose(edited.symbols.geometry.area, cartogram.symbols.geometry.area)
+
+
+# --- Errors ----------------------------------------------------------------------------------
+
+
+def _problems(cartogram, document) -> str:
+    with pytest.raises(ValueError) as info:
+        cartogram.apply_tilegram(document)
+    return str(info.value)
+
+
+def test_a_tile_used_twice_and_missing_tiles():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    document["assignment"][1][0] = document["assignment"][0][0]
+    text = _problems(cartogram, document)
+    assert "used more than once" in text and "without their number of tiles: '1' has 0 of 1" in text
+
+
+def test_wrong_number_of_tiles():
+    cartogram = _make("count")
+    document = cartogram.to_tilegram()
+    del document["assignment"][0]
+    assert "'0' has 1 of 2" in _problems(cartogram, document)
+    document = cartogram.to_tilegram()
+    document["regions"][0]["tiles"] = 5
+    assert "'tiles' differs from the data: '0' (5 instead of 2)" in _problems(cartogram, document)
+
+
+def test_labels_must_match_the_data():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    document["regions"][0]["id"] = "zz"
+    document["assignment"] = [[t, "zz" if r == "0" else r] for t, r in document["assignment"]]
+    text = _problems(cartogram, document)
+    assert "missing from the document: 0" in text and "not in the data: zz" in text
+    assert "assignment names regions that are not in the data: zz" in text
+
+
+def test_tile_outside_the_window():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    document["assignment"][0][0] = [500, 500, 0]
+    assert "outside the window of the layout: [500, 500, 0]" in _problems(cartogram, document)
+
+
+def test_other_lattice_is_rejected():
+    cartogram = _make("single", "hexagon")
+    other = _make("single", "square").to_tilegram()
+    assert "differs from the lattice of the cartogram" in _problems(cartogram, other)
+    document = cartogram.to_tilegram()
+    document["lattice"]["basis"][0][0] *= 1.01
+    assert "differs from the lattice" in _problems(cartogram, document)
+    document = cartogram.to_tilegram()
+    document["lattice"] = {"type": "explicit", "tiles": [], "edges": []}
+    assert "must be of type 'periodic'" in _problems(cartogram, document)
+
+
+def test_format_and_version():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    for key, value, message in [
+        ("format", "other", "Not a tilegram"),
+        ("version", "2.0", "Unsupported"),
+        ("version", "x", "Unsupported"),
+    ]:
+        broken = {**document, key: value}
+        with pytest.raises(ValueError, match=message):
+            cartogram.apply_tilegram(broken)
+    with pytest.raises(TypeError):
+        cartogram.apply_tilegram([])  # type: ignore[arg-type]
+
+
+def test_malformed_assignment_entries():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    document["assignment"][0] = "oops"
+    assert "malformed assignment entry" in _problems(cartogram, document)
+
+
+def test_all_problems_are_listed_together():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    document["assignment"] = document["assignment"][5:]
+    document["lattice"]["basis"][0][0] += 1.0
+    text = _problems(cartogram, document)
+    assert text.count("\n- ") == 2 and "differs from the lattice" in text and "'0' has 0 of 1" in text
+    assert "and 0 more" not in text
+
+
+def test_cartogram_that_cannot_be_exported(tmp_path):
+    cartogram = _make("single")
+    path = tmp_path / "saved.json"
+    cartogram.save(path)
+    with pytest.raises(ValueError, match="no tile set"):
+        SymbolCartogram.load(path).to_tilegram()
+    gdf = _gdf(_grid(3, 3), v=np.arange(1.0, 10.0))
+    packed = create_symbol_cartogram(gdf, "v", layout="packing", show_progress=False)
+    with pytest.raises(ValueError, match="layout='tiles'"):
+        packed.to_tilegram()
+
+
+def test_duplicate_index_labels_and_unknown_columns():
+    gdf = _gdf(_grid(3, 3), v=np.arange(1.0, 10.0))
+    gdf.index = [0, 0, *range(2, 9)]
+    cartogram = create_symbol_cartogram(gdf, "v", layout=TileLayout(), show_progress=False)
+    with pytest.raises(ValueError, match="must be unique"):
+        cartogram.to_tilegram()
+    with pytest.raises(ValueError, match="'nope'"):
+        _make("single").to_tilegram(properties=["nope"])

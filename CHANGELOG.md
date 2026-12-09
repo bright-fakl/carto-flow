@@ -584,6 +584,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **`TileLayout` no longer raises `IndexError` for a region collapsed to a point.** With `pre_scale=True`, a
+  zero-size island has no outline; it now gets no coast share and no coast direction instead of failing in the coast computation.
 - **`TileLayout` prints progress, and empty or NaN `tile_count` columns give clear errors.** `show_progress=True` prints
   one `[tiles]` line per phase (lattice, assignment, result, and the pre-morph when `pre_morph=True`). A `tile_count`
   column that is zero in every row raises `ValueError` (it raised `ZeroDivisionError`), and a NaN in `tile_count` raises

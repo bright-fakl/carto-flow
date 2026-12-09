@@ -33,7 +33,7 @@ from ..geo_utils.geometry import (
     reconstruct_geometries,
     unpack_geometries,
 )
-from ..geo_utils.validity import invalid_indices
+from ..geo_utils.validity import collapsed_indices, invalid_indices
 from .cartogram import Cartogram
 from .density import DensityModulator, compute_density_field_from_geometries
 from .displacement import (
@@ -235,7 +235,7 @@ def _check_output(snapshot) -> tuple[int, ...]:
     """Indices of the invalid regions of the returned snapshot; warns if there are any."""
     if snapshot is None or snapshot.geometry is None:
         return ()
-    invalid = invalid_indices(snapshot.geometry)
+    invalid = np.setdiff1d(invalid_indices(snapshot.geometry), collapsed_indices(snapshot.geometry))
     if len(invalid):
         warnings.warn(
             f"{len(invalid)} output regions are not valid polygons (self-intersecting boundary), "
@@ -566,7 +566,7 @@ def morph_geometries(
             if flat_coords is not None
             else None,
             errors=errors,
-            density=values_array / (areas * options.area_scale),
+            density=np.divide(values_array, areas * options.area_scale, out=np.zeros(len(areas)), where=areas > 0),
             landmark_area_scaling=np.exp(landmark_log_scaling) if landmark_log_scaling is not None else None,
             coords_area_scaling=np.exp(coords_log_scaling) if coords_log_scaling is not None else None,
             probe_positions=probe_xy.copy() if probe_xy is not None else None,

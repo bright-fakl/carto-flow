@@ -182,3 +182,44 @@ def test_clean_input_gives_no_warning():
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         FUNCTIONS["noncontiguous"](grid())
+
+
+COLLAPSED = Polygon([(5.5, 5.5)] * 4)
+
+
+def _with_collapsed(value):
+    gdf = grid()
+    gdf.loc["r8"] = [value, COLLAPSED]
+    return gdf
+
+
+def test_flow_cartogram_keeps_a_collapsed_region_with_value_zero():
+    gdf = _with_collapsed(0.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        warnings.simplefilter("ignore", UserWarning)
+        result = create_flow_cartogram(gdf, "v", options=MorphOptions(n_iter=40, show_progress=False))
+    final = result.best
+    assert np.asarray(final.geometry)[8].area == 0.0
+    assert np.isfinite(final.errors.log_errors).all()
+    assert final.density[8] == 0.0
+
+
+def test_flow_cartogram_moves_a_collapsed_region_with_the_flow():
+    gdf = _with_collapsed(0.0)
+    gdf.loc["r8", "geometry"] = Polygon([(1.2, 1.2)] * 4)
+    gdf.loc["r4", "v"] = 20.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = create_flow_cartogram(gdf, "v", options=MorphOptions(n_iter=40, show_progress=False))
+    x, y = np.asarray(result.best.geometry)[8].exterior.coords[0]
+    assert (x, y) != (1.2, 1.2)
+
+
+def test_collapsed_region_is_invalid_for_other_checks():
+    assert "invalid" in kinds(validate_geometries(_with_collapsed(0.0), "v"))
+
+
+def test_flow_cartogram_rejects_a_collapsed_region_with_a_value():
+    with pytest.raises(ValueError, match="collapsed to a point"):
+        create_flow_cartogram(_with_collapsed(3.0), "v")

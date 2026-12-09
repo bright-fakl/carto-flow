@@ -72,7 +72,9 @@ def create_flow_cartogram(
     validate : bool, default=True
         Whether to check the input first (see :func:`~carto_flow.geo_utils.validate_geometries`): invalid, empty or
         null geometries and values that are not finite or are negative raise a ValueError that names the rows;
-        overlapping polygons and geographic coordinates give a warning.
+        overlapping polygons and geographic coordinates give a warning. A polygon collapsed to a single point
+        (zero area) is accepted if its value is zero: it keeps zero area and density 0. With a nonzero value it
+        raises a ValueError, because a region without area cannot grow.
 
     Returns
     -------

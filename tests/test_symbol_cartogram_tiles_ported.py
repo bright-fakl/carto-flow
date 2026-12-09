@@ -90,12 +90,21 @@ class TestCollapsedComponent:
 
     @pytest.mark.parametrize("pre_morph", [False, True])
     def test_tiles_handles_collapsed_component(self, pre_morph):
-        with warnings.catch_warnings():
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             warnings.simplefilter("error", RuntimeWarning)
-            warnings.simplefilter("error", UserWarning)  # a failed pre-morph is reported as a UserWarning
             result = TileLayout(pre_morph=pre_morph).compute(self._data(), show_progress=False)
         assert len(result.positions) == 4
         assert np.all(np.isfinite(result.positions))
+        # the layout reports a failed pre-morph as a UserWarning
+        assert not [w for w in caught if "pre_morph" in str(w.message)]
+
+    def test_pre_morph_keeps_the_other_regions_morphed(self):
+        # a collapsed region must not switch the pre-morph off for the rest of the map
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            result = TileLayout(pre_morph=True).compute(self._data(), show_progress=False)
+        assert result.metrics.algorithm.pre_morphed
 
 
 _TILINGS = {

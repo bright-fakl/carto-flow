@@ -144,7 +144,10 @@ def compact_coverage(
 
     Notes
     -----
-    Borders and coasts are resampled at 1/20 of the square root of the mean region area, so finer detail is lost.
+    The number of vertices changes. Borders and coasts are resampled into equal pieces of 1/20 of the square root of
+    the mean region area. Detail finer than a piece is lost, so detailed coastlines get fewer vertices, and
+    coarse input gets more. Junctions, where three or more regions meet, keep their vertices. The output vertex count
+    depends on the length of the boundaries and not on the input vertex count.
 
     Small detached parts keep their shape: a part that shares no border with another region, is not the largest
     part of its region and is smaller than 1 % of its region is not meshed. It moves with the nearest mesh vertex

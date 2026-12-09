@@ -31,6 +31,8 @@ from .problem import Problem
 
 @dataclass
 class Solution:
+    """Result of :func:`solve`: the vertex positions and the number of descent iterations used."""
+
     X: np.ndarray
     iterations: int
 

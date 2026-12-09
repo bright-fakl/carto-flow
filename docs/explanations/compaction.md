@@ -99,7 +99,7 @@ The mesh is built in four steps:
 
 The length of a piece, the *mesh spacing*, is 1/20 of the square root of the mean region area. For a
 mean area of 10,000 km² the square root is 100 km, the spacing is 5 km, and a border of 60 km gets
-13 vertices. Detail finer than the spacing is lost. Very small rings get a finer spacing, and an
+13 vertices. The vertex count of the output therefore depends on the length of the boundaries, not on the input: detailed coastlines get fewer vertices, coarse straight borders get more. Detail finer than the spacing is lost. Very small rings get a finer spacing, and an
 arc that runs close to another arc gets a finer spacing where the two would otherwise cross.
 
 ## The energy

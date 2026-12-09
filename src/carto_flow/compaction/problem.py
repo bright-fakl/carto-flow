@@ -102,6 +102,26 @@ class Problem:
         Keys (see :meth:`arc_key`) of borders that must not be released.
     release_rel : float
         Release length of a border, as a fraction of the square root of the smaller adjacent target area.
+
+    Attributes
+    ----------
+    ei, ej, eprev, ep : ndarray
+        Directed ring edges: edge k runs from vertex ``ei[k]`` to ``ej[k]``, ``eprev[k]`` is the vertex before
+        ``ei[k]`` in its ring and ``ep[k]`` is the part that owns the edge.
+    shared : ndarray of bool
+        Per directed ring edge, whether another ring uses the same edge (a border), not a coast.
+    tension : ndarray
+        Weight of each directed ring edge in the tension: 1 on the coast, ``border_cost / 2`` on a shared edge.
+    Tr, Tp : ndarray
+        Target area of each region and of each part.
+    norm : float
+        Sum over regions of the circumference of a disk with the target area; divides the tension.
+    Av : ndarray
+        Area unit at each vertex: the mean target area of the regions that use it.
+    kind : list
+        Per arc, ``None`` if it must stay, else the data that :mod:`surgery` needs to release it.
+    release_length, arc_min : ndarray
+        Per arc, the length below which a border is released, and the length that no step may go below.
     """
 
     def __init__(

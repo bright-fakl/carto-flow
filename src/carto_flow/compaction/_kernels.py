@@ -152,12 +152,11 @@ def energy(
     arc_a,
     arc_b,
     arc_row,
-    protected,
     arc_min,
     n_regions,
 ):
     """Energy of the mesh and its gradient: the pull to the original positions, the boundary tension,
-    the pull of the coast to the original outline (offset) and a barrier on borders that must not vanish."""
+    the pull of the coast to the original outline (offset) and a barrier that keeps every arc longer than arc_min."""
     # Every term below is added to the value and to the gradient g (derivative with respect to each vertex).
     n = len(X)
     g = np.zeros_like(X)
@@ -192,17 +191,17 @@ def energy(
         g[v, 1] += ca * dy / Av[v] + co * offset[v, 1] / Av[v]
     Ea /= n
     Eo /= n
-    # Barrier: a protected arc shorter than twice its minimum length arc_min gets a penalty that grows with the square
-    # of the shortfall, 10 * (1 - length / (2 * arc_min)) ** 2 per arc, divided by the number of regions. It keeps
-    # borders that must stay from vanishing.
-    AL = arc_lengths(X, arc_a, arc_b, arc_row, len(protected))
+    # Barrier: an arc shorter than twice its minimum length arc_min gets a penalty that grows with the square of the
+    # shortfall, 10 * (1 - length / (2 * arc_min)) ** 2 per arc, divided by the number of regions. It keeps borders
+    # that must stay from vanishing, and holds a border that may be released at its release length until the engine
+    # releases it.
+    AL = arc_lengths(X, arc_a, arc_b, arc_row, len(arc_min))
     Eb = 0.0
-    cb = np.zeros(len(protected))
-    for i in range(len(protected)):
-        if protected[i]:
-            viol = max(0.0, 1 - AL[i] / (2 * arc_min[i]))
-            Eb += viol * viol
-            cb[i] = -10.0 * 2 * viol / (2 * arc_min[i]) / n_regions
+    cb = np.zeros(len(arc_min))
+    for i in range(len(arc_min)):
+        viol = max(0.0, 1 - AL[i] / (2 * arc_min[i]))
+        Eb += viol * viol
+        cb[i] = -10.0 * 2 * viol / (2 * arc_min[i]) / n_regions
     Eb = 10.0 * Eb / n_regions
     for k in range(len(arc_a)):
         c = cb[arc_row[k]]
@@ -229,6 +228,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
     # neighbors in the ring, turned by 90 degrees (the derivative of the shoelace area).
     n = len(X)
     m = len(ua)
+    # squared length of every undirected edge (el2) and the length of the shortest edge at each vertex (lv)
     el2 = np.empty(m)
     lv = np.full(n, np.inf)
     for k in range(m):
@@ -247,6 +247,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
         if cv[v] > 0.01 * min(lv[v], h):
             idx[v] = nf
             nf += 1
+    # idx maps a vertex to its position among the free vertices (-1 if pinned); free is the inverse map
     free = np.empty(nf, np.int64)
     for v in range(n):
         if idx[v] >= 0:
@@ -268,6 +269,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
         nrm[p] += jx[k] ** 2 + jy[k] ** 2
     nrm = np.sqrt(nrm)
     med = np.median(nrm)
+    # arow: constraint row of each part (-1 for none); act: the inverse map; rowscale: factor that makes a row unit length
     arow = -np.ones(n_parts, np.int64)
     na = 0
     for p in range(n_parts):
@@ -280,11 +282,14 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
         if arow[p] >= 0:
             act[arow[p]] = p
             rowscale[arow[p]] = 1.0 / nrm[p]
+    # the matrix is returned as coordinate lists (rows, cols, vals); cap is an upper bound of the number of entries
     cap = 2 * nf + 4 * m + 4 * ne + na
     rows = np.empty(cap, np.int64)
     cols = np.empty(cap, np.int64)
     vals = np.empty(cap)
     q = 0
+    # top-left block, sig * H: the diagonal starts at 1 / Av and each edge adds 1 / length^2 to the diagonal of both of
+    # its ends and subtracts it from the entry that couples them (for x and for y)
     diag = np.zeros(nf)
     for i in range(nf):
         diag[i] = 1.0 / Av[free[i]]
@@ -311,6 +316,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
             cols[q] = 2 * i + c
             vals[q] = sig * diag[i]
             q += 1
+    # off-diagonal blocks: the scaled Jacobian J (rows after the 2 * nf unknowns) and its transpose
     o = 2 * nf
     for k in range(ne):
         v = ei[k]
@@ -328,6 +334,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
             cols[q] = o + r
             vals[q] = val
             q += 1
+    # bottom-right block: a tiny negative diagonal keeps the system solvable if two constraints are dependent
     for r in range(na):
         rows[q] = o + r
         cols[q] = o + r

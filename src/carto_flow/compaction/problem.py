@@ -10,14 +10,14 @@ The vertex positions minimize
 subject to one area constraint per polygon part. ``anchor`` is the mean squared vertex displacement from the
 original positions and ``coast`` the mean squared distance of the coast vertices from the original outline, both in
 units of the local target region area. ``tension`` is the boundary length, with shared borders weighted by
-(2 - stickiness) / 2 in each of their two regions, divided by the total perimeter of disks with the target areas.
+border_cost / 2 in each of their two regions, divided by the total perimeter of disks with the target areas.
 
 Terms:
 
 - *Anchor*: the original position of each vertex. The anchor term keeps the map from drifting.
 - *Tension*: the length of all boundaries. Shortening it makes shapes rounder, as in a soap film. Each ring edge is
   counted for the ring it belongs to, so a shared edge is counted twice, once for each region, with weight
-  (2 - stickiness) / 2 each, that is 2 - stickiness in all, and a coast edge once with weight 1.
+  border_cost / 2 each, that is border_cost in all, and a coast edge once with weight 1.
 - *Normalization*: the tension is divided by the sum over regions of 2 * sqrt(pi * target area), the circumference of a
   disk of that area. A map of regions that are all disks that do not touch would have tension 1. The other terms
   are divided by the target area at the vertex, so that all terms are dimensionless and the weights do not depend on
@@ -27,10 +27,14 @@ Terms:
 - *Release*: a shared border between two regions that has become very short is removed, and the regions that lie at
   its two ends become neighbors (see ``surgery.py``). This class decides which borders may be released
   (``kind``) and how short is short (``release_length``).
+- *Barrier*: every arc has a minimum length ``arc_min``. The energy rises steeply as an arc gets shorter than twice
+  ``arc_min``, and no step may make it shorter than ``arc_min``. A border that may be released has ``arc_min`` half its
+  release length, so tension can shorten it to about its release length and no further; the engine then releases it.
 
 Worked example: two squares of 10 x 10 side by side, targets 100 each. The normalization is 2 * 2 * sqrt(pi * 100) =
-70.9. Their shared border has tension weight 0.5 per ring edge at stickiness 1, so it counts once, like a coast;
-at stickiness 0 the weight is 1 per ring edge, so it counts twice. The release length is 0.05 * sqrt(100) = 0.5.
+70.9. Their shared border has tension weight 0.5 per ring edge at border_cost 1, so it counts once, like a coast;
+at border_cost 1.4 the weight is 0.7 per ring edge, so it counts 1.4 times. With release_rel 0.05 the release length
+is 0.05 * sqrt(100) = 0.5, and the barrier of the border starts at 0.5.
 """
 
 from __future__ import annotations
@@ -88,15 +92,36 @@ class Problem:
         Vertices pulled to the original outline.
     outline : tuple
         (STRtree, starts, ends) of the segments of the original outline.
-    strength, coast_weight, stickiness : float
+    strength, coast_weight : float
         Weights of the energy.
+    border_cost : float
+        How many stretches of coast a shared border costs in the tension.
     allow_split : bool
         Whether the last land connection between two regions may be released.
     protected : set
         Keys (see :meth:`arc_key`) of borders that must not be released.
     release_rel : float
-        A releasable border shorter than this fraction of the square root of the smaller adjacent target area is
-        released.
+        Release length of a border, as a fraction of the square root of the smaller adjacent target area.
+
+    Attributes
+    ----------
+    ei, ej, eprev, ep : ndarray
+        Directed ring edges: edge k runs from vertex ``ei[k]`` to ``ej[k]``, ``eprev[k]`` is the vertex before
+        ``ei[k]`` in its ring and ``ep[k]`` is the part that owns the edge.
+    shared : ndarray of bool
+        Per directed ring edge, whether another ring uses the same edge (a border), not a coast.
+    tension : ndarray
+        Weight of each directed ring edge in the tension: 1 on the coast, ``border_cost / 2`` on a shared edge.
+    Tr, Tp : ndarray
+        Target area of each region and of each part.
+    norm : float
+        Sum over regions of the circumference of a disk with the target area; divides the tension.
+    Av : ndarray
+        Area unit at each vertex: the mean target area of the regions that use it.
+    kind : list
+        Per arc, ``None`` if it must stay, else the data that :mod:`surgery` needs to release it.
+    release_length, arc_min : ndarray
+        Per arc, the length below which a border is released, and the length that no step may go below.
     """
 
     def __init__(
@@ -108,7 +133,7 @@ class Problem:
         outline: tuple,
         strength: float,
         coast_weight: float,
-        stickiness: float,
+        border_cost: float,
         allow_split: bool = False,
         protected: set | frozenset = frozenset(),
         release_rel: float = 0.05,
@@ -116,7 +141,7 @@ class Problem:
         # Ring edges, as parallel arrays over all rings: edge k runs from vertex ei[k] to ej[k], eprev[k] is the vertex
         # before ei[k] in its ring and ep[k] the part that owns the edge.
         self.mesh, self.strength, self.coast_weight = mesh, float(strength), float(coast_weight)
-        X0 = mesh.X
+        X0 = mesh.X  # the vertex positions at the start of the round
         self.n = n = len(X0)
         self.anchor = anchor
         self.h = mesh.spacing
@@ -129,8 +154,8 @@ class Problem:
         self.ua, self.ub = und[:, 0], und[:, 1]
         # ua, ub: every undirected edge once (smaller vertex number first). count is 2 for an edge in two rings.
         self.shared = count[inverse.ravel()] == 2  # per directed ring edge
-        # tension weight of a ring edge: 1 on the coast, (2 - stickiness) / 2 on a shared edge, of which there are two
-        self.tension = np.where(self.shared, (2.0 - stickiness) / 2, 1.0)
+        # tension weight of a ring edge: 1 on the coast, border_cost / 2 on a shared edge, of which there are two
+        self.tension = np.where(self.shared, border_cost / 2, 1.0)
 
         # Target area of each part (Tp). A region's target Tr is shared between its parts: islands keep the area they
         # have and the meshed parts share the rest in proportion to their current areas. Example: a target of 100 with
@@ -152,6 +177,7 @@ class Problem:
         np.add.at(count_v, self.ei, 1)
         self.Av = total / count_v  # target area scale at each vertex
 
+        # the coast pull: the original outline and the vertices that are pulled to it
         self.outline = outline
         self.coast_ids = np.where(coast)[0]
         self._candidates: tuple | None = None
@@ -167,12 +193,14 @@ class Problem:
             if self.kind[i] is not None and self.arc_key(i) in protected:
                 self.kind[i] = None
         self.releasable = np.array([k is not None for k in self.kind])
-        # A border is short when it is below release_rel * sqrt(smaller adjacent target area). Protected borders may
-        # not shrink below arc_min: half of the smaller of their length and a tenth of the area scale (the energy has
-        # a barrier for this, see ``_kernels.energy``).
+        # A border is short when it is below release_rel * sqrt(smaller adjacent target area). No arc may shrink below
+        # arc_min (the energy has a barrier for this, see ``_kernels.energy``): a releasable border half its release
+        # length, any other arc half of the smaller of its length and a tenth of the area scale.
         smaller = [min((self.Tr[mesh.part_region[p]] for p in sd if p != WATER), default=1.0) for sd in self.sides]
         self.release_length = release_rel * np.sqrt(smaller)
-        self.arc_min = np.where(self.releasable, 0.0, 0.5 * np.minimum(self.L0, 0.1 * scale))
+        self.arc_min = np.where(self.releasable, 0.5 * self.release_length, 0.5 * np.minimum(self.L0, 0.1 * scale))
+        # the segments of all arcs as parallel arrays (segment k runs from vertex arc_a[k] to arc_b[k] of arc arc_row[k]),
+        # for the barrier on arc lengths
         self.arc_row = np.concatenate([np.full(len(ids) - 1, i) for i, ids in enumerate(mesh.arcs)])
         self.arc_a = np.concatenate([ids[:-1] for ids in mesh.arcs])
         self.arc_b = np.concatenate([ids[1:] for ids in mesh.arcs])
@@ -223,12 +251,10 @@ class Problem:
         return K.arc_lengths(X, self.arc_a, self.arc_b, self.arc_row, len(self.mesh.arcs))
 
     def arcs_ok(self, X: np.ndarray) -> bool:
-        """Whether X is an admissible state: every part has positive area and no protected border is shorter than
-        ``arc_min``."""
+        """Whether X is an admissible state: every part has positive area and no arc is shorter than ``arc_min``."""
         if np.any(self.part_area(X) <= 0):
             return False
-        short = self.arc_lengths(X) < self.arc_min
-        return not np.any(short & ~self.releasable)
+        return not np.any(self.arc_lengths(X) < self.arc_min)
 
     def coast_offset(self, X: np.ndarray) -> np.ndarray:
         """Offset of each coast vertex from the nearest point of the original outline, so that vertices can slide
@@ -246,12 +272,16 @@ class Problem:
             return out
         P = X[ids]
         margin = 0.5 * self.h
+        # The nearest outline segment of a vertex is searched among a candidate list that is kept until some vertex
+        # has moved by more than ``margin``; the list holds every segment within the nearest distance plus 2 margins,
+        # so the true nearest segment cannot be missed in between.
         if self._candidates is None or K.max_norm(P - self._candidates[0]) > margin:
             points = shapely.points(P)
             (qi, _), d = tree.query_nearest(points, all_matches=False, return_distance=True)
             nearest = np.empty(len(P))
             nearest[qi] = d
             i, j = tree.query(points, predicate="dwithin", distance=nearest + 2.001 * margin)
+            # candidates in compressed form: j[order][start[v]:start[v + 1]] are the segments for vertex v
             order = np.argsort(i, kind="stable")
             start = np.concatenate([[0], np.cumsum(np.bincount(i, minlength=len(P)))])
             self._candidates = (P.copy(), start, j[order])
@@ -259,8 +289,8 @@ class Problem:
         return out
 
     def energy(self, X: np.ndarray) -> tuple[float, np.ndarray]:
-        """Energy and its gradient at X (see the module docstring). The energy includes a barrier that grows as a
-        protected border gets shorter than twice ``arc_min``. Infinite if X has non-finite entries."""
+        """Energy and its gradient at X (see the module docstring). The energy includes a barrier that grows as an
+        arc gets shorter than twice ``arc_min``. Infinite if X has non-finite entries."""
         if not np.all(np.isfinite(X)):
             return np.inf, np.zeros_like(X)
         return K.energy(
@@ -277,7 +307,6 @@ class Problem:
             self.arc_a,
             self.arc_b,
             self.arc_row,
-            ~self.releasable,
             self.arc_min,
             self.mesh.n_regions,
         )
@@ -291,18 +320,23 @@ class Problem:
         point-segment distance selects those below radius.
         """
         a, b = self.ua, self.ub
+        # a padded box per edge; two edges whose boxes overlap can have a vertex of one within radius of the other
         lo = np.minimum(X[a], X[b]) - radius / 2
         hi = np.maximum(X[a], X[b]) + radius / 2
         boxes = shapely.box(lo[:, 0], lo[:, 1], hi[:, 0], hi[:, 1])
         i, j = shapely.STRtree(boxes).query(boxes)
-        i, j = i[i < j], j[i < j]
+        i, j = i[i < j], j[i < j]  # each pair of edges once
+        # for each pair of edges: both ends of the first against the second edge, and both ends of the second against
+        # the first; p is the vertex, (sa, sb) the edge
         p = np.concatenate([a[i], b[i], a[j], b[j]])
         sa = np.concatenate([a[j], a[j], a[i], a[i]])
         sb = np.concatenate([b[j], b[j], b[i], b[i]])
         edge = np.concatenate([j, j, i, i])
-        keep = (p != sa) & (p != sb)
+        keep = (p != sa) & (p != sb)  # a vertex is not compared with an edge that it ends
         p, sa, sb, edge = p[keep], sa[keep], sb[keep], edge[keep]
-        _, first = np.unique(p.astype(np.int64) * len(a) + edge, return_index=True)
+        _, first = np.unique(
+            p.astype(np.int64) * len(a) + edge, return_index=True
+        )  # drop duplicate (vertex, edge) pairs
         p, sa, sb = p[first], sa[first], sb[first]
         keep = K.pair_dist(X, p, sa, sb) < radius
         return p[keep], sa[keep], sb[keep]

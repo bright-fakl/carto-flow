@@ -61,9 +61,9 @@ def generate(out=OUT):
         Path(out),
     )
     _panels(
-        "compaction_stickiness.png",
+        "compaction_adhesion.png",
         [box(0, 0, 1000, 1000), box(1000, 0, 2000, 1000)],
-        [(f"stickiness={k:g}", {"strength": 1.0, "coast_weight": 0.0, "stickiness": k}) for k in (1.0, 0.5, 0.0)],
+        [(f"adhesion={a:g}", {"strength": 1.0, "coast_weight": 0.0, "adhesion": a}) for a in (-1.0, 0.0, 1.0)],
         Path(out),
     )
 

@@ -72,9 +72,34 @@ def _search_offsets(step: float, rings: int = 60, directions: int = 16) -> np.nd
     return np.concatenate([np.zeros((1, 2)), *(circle * (step * k) for k in range(1, rings + 1))])
 
 
+def _translated(geometry: Any, offsets: np.ndarray) -> np.ndarray:
+    """Copies of a geometry, one shifted by each offset; the coordinates are those ``shapely.affinity.translate``
+    gives."""
+    shift = np.repeat(offsets, shapely.get_num_coordinates(geometry), axis=0)
+    return shapely.transform(np.full(len(offsets), geometry, dtype=object), lambda coords: coords + shift)
+
+
+# Offsets are tested in batches of these sizes (the first batch is the start position alone).
+_BATCH_ENDS = (1, 17, 49, 113, 241, 497)
+
+
 def _place_islands(
     mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[Any], gap_rel: float, regions: list
 ) -> None:
+    """Add the islands to ``regions``, each at a position that keeps a gap from other land.
+
+    ``regions[r]`` is the list of polygons of region r built from the mesh; the placed islands are appended to it.
+    Islands are handled from the largest to the smallest, and an island placed earlier counts as land for the next.
+
+    For each island:
+
+    1. It is moved by the displacement of the mesh vertex whose original position (``anchor``) is nearest to it.
+    2. The gap it must keep from the land of other regions is ``gap_rel`` times the square root of the mean region
+       area, or its distance to them in the input if that was smaller. From land of its own region it keeps 1/20 of
+       that gap.
+    3. If the moved island is closer than that to any land, it is shifted to the nearest of a set of offsets (see
+       :func:`_search_offsets`) at which the gap holds. If no offset works, it stays where step 1 put it.
+    """
     # ``others[r]``: all land of the input except region r, to measure the gap an island had in the input
     originals = np.asarray(list(original), dtype=object)
     everything = shapely.union_all(originals)
@@ -114,12 +139,14 @@ def _place_islands(
             required += [floor if placed_region[i] == region else wanted for i in near]
         q = start  # the position used if no free position is found
         if obstacles:
-            o = np.asarray(obstacles, dtype=object)
-            need = np.asarray(required)
-            for offset in offsets:  # the nearest free position
-                candidate = shapely.affinity.translate(start, *offset)
-                if not shapely.dwithin(o, candidate, need * (1 - 1e-9)).any():
-                    q = candidate
+            o = np.asarray(obstacles, dtype=object)[:, None]
+            need = (np.asarray(required) * (1 - 1e-9))[:, None]
+            # the first offset at which no obstacle is too close, tested a batch of offsets at a time
+            for lo, hi in zip((0, *_BATCH_ENDS), (*_BATCH_ENDS, len(offsets)), strict=True):
+                candidates = _translated(start, offsets[lo:hi])
+                free = np.flatnonzero(~shapely.dwithin(o, candidates[None, :], need).any(axis=0))
+                if len(free):
+                    q = candidates[free[0]]
                     break
         placed.append(q)
         bounds.append(q.bounds)

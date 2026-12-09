@@ -13,16 +13,16 @@ across a new border that crosses the old one at its middle at a right angle, wit
         A | B        becomes   A --- B     (the line between the two new vertices separates C from D)
           D                      D
 
-The new border has length ``release_length`` (0.5 for a release length of 0.5). At the coast, C or D is water: a
-stretch of open water then reaches in between A and B.
+The engine makes the new border 1.5 times the release length (shorter if that gives an invalid mesh). At the coast, C
+or D is water: a stretch of open water then reaches in between A and B.
 
-Thin-arm retraction (``retract``). The boundary of a region folds back at a tip. The part of the boundary near the tip
-is replaced by a straight chord between two vertices at either side, and the sliver of land between the old boundary and
-the chord goes to the neighbor on that side, or to water if there is none. If the two sides have different
-neighbors, a new vertex at the middle of the chord is the junction of three phases.
+Zip of a collapsed arm (``retract``). Tension can pull the two walls of a thin arm of a region together until the arm
+has almost no width. ``find_thin_arms`` finds the stretches of boundary whose walls are closer than a width
+threshold; ``retract`` replaces such a stretch by a straight chord between its two ends, and the sliver of land between
+the old boundary and the chord goes to the neighbor on that side, or to water if there is none. If the two sides have
+different neighbors, a new vertex at the middle of the chord is the junction of three phases.
 
-Detection (``find_tips``) looks at the shape of every boundary, ``rings_valid`` checks that a change left valid,
-non-overlapping polygons.
+``rings_valid`` checks that a change left valid, non-overlapping polygons.
 
 The operations edit a list of rings ``(region, part, vertex ids)`` and append new vertices to the lists of positions
 and anchors. Each returns the vertices it touched, or None if it does not apply.
@@ -121,8 +121,8 @@ def retract(
     backward: list,
 ) -> set | None:
     """Retract an arm of a part at its tip. Ring ``ring_index`` runs ... backward[-1] .. tip .. forward[-1] ...; the
-    stretch between the two ends goes to the neighbors. With one neighbor on both sides the tip is cut off by a
-    chord. At a junction of two neighbors a new vertex at the middle of the chord ends a new border between them.
+    stretch between the two ends goes to the neighbors. With one neighbor, or water, on both sides the tip is cut off by
+    a chord. At a junction of two neighbors a new vertex at the middle of the chord ends a new border between them.
 
     ``tip`` is the vertex of the tip, ``forward`` and ``backward`` the vertices from the tip along the ring in the two
     directions (each starting with the tip); the last vertex of each is where the chord is attached. Example: if the
@@ -132,8 +132,8 @@ def retract(
     neighbors lie on the two sides, the tip vertex stays as the end of their common border, which runs from a new
     vertex at the middle of the chord to the tip, and each takes the arm area on its side.
 
-    Returns None if water lies on both sides of the arm (a peninsula: there is nobody to give the area to) or if the
-    rings do not contain the expected runs of vertices.
+    With water on both sides the land of the stretch goes to water. The engine retracts only arms whose walls have
+    almost met, so that land is negligible. Returns None if the rings do not contain the expected runs of vertices.
     """
     ring = rings[ring_index][2]
     owner = problem.owner
@@ -143,7 +143,7 @@ def retract(
     stretch = list(backward[::-1]) + list(forward[1:])
     # ahead and behind: what lies on the other side of the boundary just after and just before the tip (a part or WATER)
     rest = _after_run(list(ring), stretch)
-    if rest is None or (ahead == behind == WATER):
+    if rest is None:
         return None
     new_junction = None if ahead == behind else len(positions)
     own = [start, end, *rest] if new_junction is None else [start, new_junction, end, *rest]
@@ -152,7 +152,7 @@ def retract(
         other = list(other)
         if k == ring_index:
             other = own
-        elif ahead == behind and p == ahead:
+        elif ahead == behind and p == ahead and ahead != WATER:
             tail = _after_run(other, stretch[::-1])
             if tail is None:
                 return None
@@ -185,75 +185,110 @@ def retraction_parts(problem: Problem, part: int, forward: list, backward: list)
     return {part} | {p for p in sides if p != WATER}
 
 
-def find_tips(problem: Problem, X: np.ndarray, threshold: float = 0.7, reach: float = 0.5) -> list:
-    """Tips of thin arms: vertices where the boundary of a part folds back.
+def find_thin_arms(problem: Problem, X: np.ndarray, width_rel: float, walk_rel: float = 0.25) -> list:
+    """Collapsed arms: stretches of boundary whose two walls are closer than ``w = width_rel * sqrt(target area)``.
 
-    With p(s) the point at boundary length s and l = reach * sqrt(target area), the ratio |p(s + l) - p(s - l)| / l
-    is small at the tip of an arm narrower than the ratio times l, and about 1.7 at a corner of 120 degrees. Three
-    lengths l are tried. Returns (ring index, tip vertex, forward vertices, backward vertices, junctions at which the
-    walks stopped).
+    Only exterior rings with at least 8 vertices are examined. For every vertex of a ring, the edges of the same ring
+    within distance w are candidates; an edge counts if it lies at least ``max(4 d, h)`` away along the ring (d the
+    distance, h the mesh spacing), so that the neighbors of the vertex along the ring do not count, and across the
+    part: the point halfway between the vertex and the edge is inside the part, or the two touch (d below h / 1000).
+    Such a vertex is pinched.
 
-    The ratio compares the straight distance between two boundary points a length l ahead and behind with l. On a
-    straight boundary it is 1. At a corner of 120 degrees it is 2 sin(60 degrees) = 1.73. At the tip of an arm of width
-    w it is about w / l, because the points l ahead and behind lie on the two sides of the arm. Example: for a region of
-    area 10,000 (sqrt = 100) and l = 50, a tip where the ratio is below 0.7 has an arm narrower than 35 units. A vertex
-    is a tip if its ratio is below ``threshold`` and the smallest within a distance of l / 2 along the boundary. Only
-    counterclockwise (exterior) rings of parts that share a border with a neighbor are examined. A tip near a junction
-    (within l / 4) moves to the junction, and a tip on a vertex where more than three phases meet is skipped.
-    From the tip the boundary is followed in both directions for half of l, stopping at a junction: ``forward`` and
-    ``backward`` are the vertices walked, and the stop is the junction reached (None if there is none).
+    Pinched vertices form runs along the ring; a gap of more than ``h + 4 w`` along the ring between two pinched
+    vertices starts a new run. A run is an arm if it is at least 2 h long along the ring and its two ends are closer
+    than ``2 w + h / 2`` (the run folds back on itself). The tip is the vertex of the run farthest from the middle
+    of its two ends; if the run contains junctions, the junction farthest from it. A tip where more than three phases
+    meet is skipped. From the tip the walks follow the ring in both directions to the ends of the run, stopping before
+    a junction and after ``walk_rel * sqrt(target area)``, and the longer walk is cut to the length of the shorter.
+
+    Returns (ring index, tip vertex, forward walk, backward walk) per arm; each walk starts at the tip.
     """
     mesh = problem.mesh
-    degree = {v: len(phases) for v, phases in problem.phases.items()}  # number of phases around a vertex
-    with_neighbor = set(problem.ep[problem.shared])
+    h = problem.h
+    degree = {v: len(p) for v, p in problem.phases.items()}  # number of phases around a vertex
     out = []
-    for ri, (region, part, ids) in enumerate(mesh.rings):
-        if part not in with_neighbor:
-            continue
+    for ri, (region, _, ids) in enumerate(mesh.rings):
         P = X[ids]
-        if signed_area(P) <= 0:
+        # only exterior rings (counterclockwise) can have arms
+        if signed_area(P) <= 0 or len(ids) < 8:
             continue
-        s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.roll(P, -1, axis=0) - P, axis=1))])
-        perimeter = s[-1]
-        closed = np.vstack([P, P[:1]])
         n = len(ids)
-        found: set = set()
-        for length in reach * np.sqrt(problem.Tr[region]) * np.array([1.0, 0.7, 0.5]):
-            if perimeter < 4 * length:
+        # s: distance along the ring to each vertex (s[k] to s[k+1] is edge k)
+        width = width_rel * np.sqrt(problem.Tr[region])
+        seg = np.linalg.norm(np.roll(P, -1, axis=0) - P, axis=1)
+        s = np.concatenate([[0], np.cumsum(seg)])
+        perimeter = s[-1]
+        lines = shapely.linestrings(np.stack([P, np.roll(P, -1, axis=0)], axis=1))
+        points = shapely.points(P)
+        # all (vertex, edge) pairs of this ring that are closer than the width
+        qi, qe = shapely.STRtree(lines).query(points, predicate="dwithin", distance=width)
+        if len(qi) == 0:
+            continue
+        d = shapely.distance(points[qi], lines[qe])
+        # distance along the ring from the vertex to the middle of the edge
+        along = np.abs(((s[qi] - (s[qe] + 0.5 * seg[qe]) + perimeter / 2) % perimeter) - perimeter / 2)
+        ok = along > np.maximum(4 * d, h)
+        qi, qe, d = qi[ok], qe[ok], d[ok]
+        if len(qi) == 0:
+            continue
+        # the closest point on each edge; the pair is across the part if the point halfway lies inside the polygon
+        near = shapely.get_coordinates(shapely.shortest_line(points[qi], lines[qe]))[1::2]
+        middle = 0.5 * (P[qi] + near)
+        inside = shapely.contains_xy(shapely.Polygon(P), middle[:, 0], middle[:, 1]) | (d < 1e-3 * h)
+        pinched = np.zeros(n, bool)
+        pinched[qi[inside]] = True
+        if not pinched.any() or pinched.all():
+            continue
+        # runs of pinched vertices around the ring, starting after the largest gap
+        idx = np.where(pinched)[0]
+        start = idx[np.argmax(np.diff(np.concatenate([idx, [idx[0] + n]])))] + 1
+        runs: list = []
+        current: list = []
+        last = 0.0
+        for k in ((start + t) % n for t in range(n)):
+            if not pinched[k]:
                 continue
-            ahead, behind = (np.mod(s[:-1] + d, perimeter) for d in (length, -length))
-            chord = np.hypot(*(np.interp(ahead, s, closed[:, c]) - np.interp(behind, s, closed[:, c]) for c in (0, 1)))
-            ratio = chord / length
-            for i in np.where(ratio < threshold)[0]:
-                away = np.abs(((s[:-1] - s[i] + perimeter / 2) % perimeter) - perimeter / 2)
-                if ratio[i] > ratio[away < length / 2].min():
-                    continue  # not a local minimum
-                junctions = [k for k in np.where(away < length / 4)[0] if degree[ids[k]] >= 3]
-                if junctions:
-                    i = min(junctions, key=lambda k: away[k])
-                tip = int(ids[i])
-                if degree[tip] > 3:
-                    continue
-                walks, stops = ([tip], [tip]), []
-                for walk, direction in zip(
-                    walks, (1, -1), strict=False
-                ):  # half a length each way, stopping before a junction
-                    k, stop = i, None
-                    travelled = np.float64(0.0)
-                    while True:
-                        k2 = (k + direction) % n
-                        travelled += np.linalg.norm(X[ids[k2]] - X[ids[k]])
-                        if degree[ids[k2]] >= 3:
-                            stop = int(ids[k2])
-                            break
-                        if travelled > length / 2 or len(walk) > n // 3:
-                            break
-                        walk.append(int(ids[k2]))
-                        k = k2
-                    stops.append(stop)
-                if tip not in found:
-                    found.add(tip)
-                    out.append((ri, tip, walks[0], walks[1], stops))
+            if current and ((s[k] - last) % perimeter) > h + 4 * width:
+                runs.append(current)
+                current = []
+            current.append(k)
+            last = s[k]
+        if current:
+            runs.append(current)
+        for run in runs:
+            # a and b: first and last vertex of the run; an arm is a run of some length that folds back on itself
+            a, b = run[0], run[-1]
+            if (s[b] - s[a]) % perimeter < 2 * h or not np.linalg.norm(P[a] - P[b]) < 2 * width + 0.5 * h:
+                continue
+            base = 0.5 * (P[a] + P[b])  # middle of the two ends: where the arm joins the rest of the region
+            ks = [(a + t) % n for t in range(((b - a) % n) + 1)]
+            junctions = [k for k in ks if degree.get(int(ids[k]), 2) >= 3]
+            tip = max(junctions or ks, key=lambda k: np.linalg.norm(P[k] - base))
+            if degree.get(int(ids[tip]), 2) > 3:
+                continue
+            cap = walk_rel * np.sqrt(problem.Tr[region])
+            walks = []
+            # follow the ring from the tip to each end of the run; stop at a junction or when the walk is too long
+            for direction, end in ((1, b), (-1, a)):
+                walk = [int(ids[tip])]
+                k = tip
+                travelled = 0.0
+                while k != end:
+                    k2 = (k + direction) % n
+                    travelled += float(np.linalg.norm(P[k2] - P[k]))
+                    if degree.get(int(ids[k2]), 2) >= 3 or travelled > cap:
+                        break
+                    walk.append(int(ids[k2]))
+                    k = k2
+                walks.append(walk)
+            # equal reach on both walls: cut the longer walk to the length of the shorter one
+            reached = [np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(X[w], axis=0), axis=1))]) for w in walks]
+            reach = min(reached[0][-1], reached[1][-1])
+            forward, backward = (
+                w[: max(2, int(np.searchsorted(r, reach * 1.0001)))] for w, r in zip(walks, reached, strict=True)
+            )
+            if len(forward) > 1 and len(backward) > 1:
+                out.append((ri, int(ids[tip]), forward, backward))
     return out
 
 

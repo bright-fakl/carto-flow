@@ -209,15 +209,18 @@ def find_thin_arms(problem: Problem, X: np.ndarray, width_rel: float, walk_rel: 
     out = []
     for ri, (region, _, ids) in enumerate(mesh.rings):
         P = X[ids]
+        # only exterior rings (counterclockwise) can have arms
         if signed_area(P) <= 0 or len(ids) < 8:
             continue
         n = len(ids)
+        # s: distance along the ring to each vertex (s[k] to s[k+1] is edge k)
         width = width_rel * np.sqrt(problem.Tr[region])
         seg = np.linalg.norm(np.roll(P, -1, axis=0) - P, axis=1)
         s = np.concatenate([[0], np.cumsum(seg)])
         perimeter = s[-1]
         lines = shapely.linestrings(np.stack([P, np.roll(P, -1, axis=0)], axis=1))
         points = shapely.points(P)
+        # all (vertex, edge) pairs of this ring that are closer than the width
         qi, qe = shapely.STRtree(lines).query(points, predicate="dwithin", distance=width)
         if len(qi) == 0:
             continue
@@ -228,6 +231,7 @@ def find_thin_arms(problem: Problem, X: np.ndarray, width_rel: float, walk_rel: 
         qi, qe, d = qi[ok], qe[ok], d[ok]
         if len(qi) == 0:
             continue
+        # the closest point on each edge; the pair is across the part if the point halfway lies inside the polygon
         near = shapely.get_coordinates(shapely.shortest_line(points[qi], lines[qe]))[1::2]
         middle = 0.5 * (P[qi] + near)
         inside = shapely.contains_xy(shapely.Polygon(P), middle[:, 0], middle[:, 1]) | (d < 1e-3 * h)
@@ -252,10 +256,11 @@ def find_thin_arms(problem: Problem, X: np.ndarray, width_rel: float, walk_rel: 
         if current:
             runs.append(current)
         for run in runs:
+            # a and b: first and last vertex of the run; an arm is a run of some length that folds back on itself
             a, b = run[0], run[-1]
             if (s[b] - s[a]) % perimeter < 2 * h or not np.linalg.norm(P[a] - P[b]) < 2 * width + 0.5 * h:
                 continue
-            base = 0.5 * (P[a] + P[b])
+            base = 0.5 * (P[a] + P[b])  # middle of the two ends: where the arm joins the rest of the region
             ks = [(a + t) % n for t in range(((b - a) % n) + 1)]
             junctions = [k for k in ks if degree.get(int(ids[k]), 2) >= 3]
             tip = max(junctions or ks, key=lambda k: np.linalg.norm(P[k] - base))
@@ -263,6 +268,7 @@ def find_thin_arms(problem: Problem, X: np.ndarray, width_rel: float, walk_rel: 
                 continue
             cap = walk_rel * np.sqrt(problem.Tr[region])
             walks = []
+            # follow the ring from the tip to each end of the run; stop at a junction or when the walk is too long
             for direction, end in ((1, b), (-1, a)):
                 walk = [int(ids[tip])]
                 k = tip

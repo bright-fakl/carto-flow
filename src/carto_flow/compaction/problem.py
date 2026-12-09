@@ -141,7 +141,7 @@ class Problem:
         # Ring edges, as parallel arrays over all rings: edge k runs from vertex ei[k] to ej[k], eprev[k] is the vertex
         # before ei[k] in its ring and ep[k] the part that owns the edge.
         self.mesh, self.strength, self.coast_weight = mesh, float(strength), float(coast_weight)
-        X0 = mesh.X
+        X0 = mesh.X  # the vertex positions at the start of the round
         self.n = n = len(X0)
         self.anchor = anchor
         self.h = mesh.spacing
@@ -177,6 +177,7 @@ class Problem:
         np.add.at(count_v, self.ei, 1)
         self.Av = total / count_v  # target area scale at each vertex
 
+        # the coast pull: the original outline and the vertices that are pulled to it
         self.outline = outline
         self.coast_ids = np.where(coast)[0]
         self._candidates: tuple | None = None
@@ -198,6 +199,8 @@ class Problem:
         smaller = [min((self.Tr[mesh.part_region[p]] for p in sd if p != WATER), default=1.0) for sd in self.sides]
         self.release_length = release_rel * np.sqrt(smaller)
         self.arc_min = np.where(self.releasable, 0.5 * self.release_length, 0.5 * np.minimum(self.L0, 0.1 * scale))
+        # the segments of all arcs as parallel arrays (segment k runs from vertex arc_a[k] to arc_b[k] of arc arc_row[k]),
+        # for the barrier on arc lengths
         self.arc_row = np.concatenate([np.full(len(ids) - 1, i) for i, ids in enumerate(mesh.arcs)])
         self.arc_a = np.concatenate([ids[:-1] for ids in mesh.arcs])
         self.arc_b = np.concatenate([ids[1:] for ids in mesh.arcs])
@@ -269,12 +272,16 @@ class Problem:
             return out
         P = X[ids]
         margin = 0.5 * self.h
+        # The nearest outline segment of a vertex is searched among a candidate list that is kept until some vertex
+        # has moved by more than ``margin``; the list holds every segment within the nearest distance plus 2 margins,
+        # so the true nearest segment cannot be missed in between.
         if self._candidates is None or K.max_norm(P - self._candidates[0]) > margin:
             points = shapely.points(P)
             (qi, _), d = tree.query_nearest(points, all_matches=False, return_distance=True)
             nearest = np.empty(len(P))
             nearest[qi] = d
             i, j = tree.query(points, predicate="dwithin", distance=nearest + 2.001 * margin)
+            # candidates in compressed form: j[order][start[v]:start[v + 1]] are the segments for vertex v
             order = np.argsort(i, kind="stable")
             start = np.concatenate([[0], np.cumsum(np.bincount(i, minlength=len(P)))])
             self._candidates = (P.copy(), start, j[order])
@@ -313,18 +320,23 @@ class Problem:
         point-segment distance selects those below radius.
         """
         a, b = self.ua, self.ub
+        # a padded box per edge; two edges whose boxes overlap can have a vertex of one within radius of the other
         lo = np.minimum(X[a], X[b]) - radius / 2
         hi = np.maximum(X[a], X[b]) + radius / 2
         boxes = shapely.box(lo[:, 0], lo[:, 1], hi[:, 0], hi[:, 1])
         i, j = shapely.STRtree(boxes).query(boxes)
-        i, j = i[i < j], j[i < j]
+        i, j = i[i < j], j[i < j]  # each pair of edges once
+        # for each pair of edges: both ends of the first against the second edge, and both ends of the second against
+        # the first; p is the vertex, (sa, sb) the edge
         p = np.concatenate([a[i], b[i], a[j], b[j]])
         sa = np.concatenate([a[j], a[j], a[i], a[i]])
         sb = np.concatenate([b[j], b[j], b[i], b[i]])
         edge = np.concatenate([j, j, i, i])
-        keep = (p != sa) & (p != sb)
+        keep = (p != sa) & (p != sb)  # a vertex is not compared with an edge that it ends
         p, sa, sb, edge = p[keep], sa[keep], sb[keep], edge[keep]
-        _, first = np.unique(p.astype(np.int64) * len(a) + edge, return_index=True)
+        _, first = np.unique(
+            p.astype(np.int64) * len(a) + edge, return_index=True
+        )  # drop duplicate (vertex, edge) pairs
         p, sa, sb = p[first], sa[first], sb[first]
         keep = K.pair_dist(X, p, sa, sb) < radius
         return p[keep], sa[keep], sb[keep]

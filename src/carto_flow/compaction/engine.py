@@ -92,13 +92,17 @@ def _apply(
     """
     mesh = problem.mesh
     region = mesh.part_region
+    # working copies of the mesh data; each change edits these lists, and ``touched`` collects the vertices that
+    # earlier changes of this round have edited
     rings = [(r, p, [int(v) for v in ids]) for r, p, ids in mesh.rings]
     positions, anchors = list(X), list(anchor)
     touched: set = set()
     applied = False
+    # releases first, shortest border (relative to its release length) first
     for arc in releases:
         if problem.kind[arc] is None or touched.intersection(int(v) for v in mesh.arcs[arc]):
             continue
+        # left, right: the parts on the two sides of the border; k, m: the parts (or water) at its two ends
         left, right, k, m = problem.kind[arc]
         parted = frozenset((int(region[left]), int(region[right])))
         joined = frozenset(int(region[x]) if x != WATER else WATER for x in (k, m))
@@ -106,10 +110,11 @@ def _apply(
         if (joined, parted) in history:  # would undo an earlier release: keep the border instead
             protected.add(problem.arc_key(arc))
             continue
-        parts = {x for x in problem.kind[arc] if x != WATER}
+        parts = {x for x in problem.kind[arc] if x != WATER}  # the polygons that the release changes
+        # half the length of the new border: its end points lie this far from the middle of the old border
         offset = 0.5 * NEW_BORDER * problem.release_length[arc]
         changed = None
-        for _ in range(4):
+        for _ in range(4):  # try on a copy; if the result is invalid, retry with a shorter new border
             trial = list(rings), list(positions), list(anchors)
             changed = exchange(*trial, problem, X, arc, offset)
             if changed is not None and rings_valid(trial[0], np.asarray(trial[1]), parts):
@@ -119,16 +124,18 @@ def _apply(
         if changed is None:
             protected.add(problem.arc_key(arc))
             continue
-        history.add((parted, joined))
+        history.add((parted, joined))  # remembered so that this release is never undone
         rings, positions, anchors = trial
         touched |= changed
         applied = True
+    # then the zips of collapsed arms: ring index, tip vertex and the vertices along the two walls
     for ri, tip, forward, backward in arms:
         if touched.intersection(forward) or touched.intersection(backward):
             continue
         parts = retraction_parts(problem, mesh.rings[ri][1], forward, backward)
         n_forward, n_backward = len(forward), len(backward)
         changed = None
+        # try on a copy; if the result is invalid, retry on half of each wall, down to two vertices
         while changed is None and min(n_forward, n_backward) >= 2:
             trial = list(rings), list(positions), list(anchors)
             changed = retract(*trial, problem, X, ri, tip, forward[:n_forward], backward[:n_backward])
@@ -160,7 +167,7 @@ def compact(
     output polygons with the statistics of the run.
     """
     original = list(geometries)
-    first = build_mesh(original)
+    first = build_mesh(original)  # the mesh of the input; the original outline and the islands come from it
     # anchor: the position each vertex is pulled back to; coast: the vertices pulled to the original outline
     mesh, anchor, coast = first, first.X.copy(), first.outline.copy()
     outline = _outline_segments(first)
@@ -169,12 +176,15 @@ def compact(
 
     iterations = rounds = 0
     finished = False
+    # continuation: strength and border cost grow from the input values (strength 0, cost 1) to the requested ones
     for t in np.arange(1, STEPS + 1) / STEPS:
         step_strength, step_cost = strength * t, 1 + (border_cost - 1) * t
         step_rounds = idle = 0
         finished = False
+        # a round: descent, then changes of neighbors; ends when nothing changes any more
         while step_rounds < MAX_ROUNDS:
             step_rounds += 1
+            # the energy, constraints and releasable borders of the current mesh; rebuilt because the mesh changes
             problem = Problem(
                 mesh,
                 targets,
@@ -198,18 +208,19 @@ def compact(
                 solution = solve(problem, MAX_ITERATIONS)
                 iterations += solution.iterations
                 X = solution.X
+                # borders that tension has shortened to about their release length, and collapsed arms
                 lengths = problem.arc_lengths(X)
                 waiting = np.where(problem.releasable & (lengths < RELEASE_SLACK * problem.release_length))[0]
                 releases = sorted(waiting, key=lambda a: lengths[a] / problem.release_length[a])
                 arms = find_thin_arms(problem, X, ZIP_WIDTH * release)
-            if not releases and not arms:
+            if not releases and not arms:  # no change pending: this step is done
                 finished = True
                 mesh.X = X
                 break
             rings, positions, anchors, applied = _apply(
                 problem, X, anchor, [int(a) for a in releases], arms, history, protected
             )
-            if not applied:
+            if not applied:  # every pending change was skipped or failed; the failed releases are now protected
                 mesh.X = X
                 idle += 1
                 if idle >= 2:  # the pending changes could not be applied and are now protected or failed
@@ -221,6 +232,7 @@ def compact(
             mesh, used = mesh_from_rings(np.asarray(positions), rings, mesh.n_regions, mesh.spacing, first.islands)
             anchor = np.asarray(anchors)[used]
             coast = np.concatenate([coast, np.zeros(len(positions) - len(coast), bool)])[used]
+            # the new borders have uneven spacing: divide every arc into equal pieces again
             mesh, anchor, coast = resample_arcs(mesh, anchor, coast)
         if not finished:  # the round limit ended the step right after a topology change: relax once more
             problem = Problem(

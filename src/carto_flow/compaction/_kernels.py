@@ -228,6 +228,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
     # neighbors in the ring, turned by 90 degrees (the derivative of the shoelace area).
     n = len(X)
     m = len(ua)
+    # squared length of every undirected edge (el2) and the length of the shortest edge at each vertex (lv)
     el2 = np.empty(m)
     lv = np.full(n, np.inf)
     for k in range(m):
@@ -246,6 +247,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
         if cv[v] > 0.01 * min(lv[v], h):
             idx[v] = nf
             nf += 1
+    # idx maps a vertex to its position among the free vertices (-1 if pinned); free is the inverse map
     free = np.empty(nf, np.int64)
     for v in range(n):
         if idx[v] >= 0:
@@ -267,6 +269,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
         nrm[p] += jx[k] ** 2 + jy[k] ** 2
     nrm = np.sqrt(nrm)
     med = np.median(nrm)
+    # arow: constraint row of each part (-1 for none); act: the inverse map; rowscale: factor that makes a row unit length
     arow = -np.ones(n_parts, np.int64)
     na = 0
     for p in range(n_parts):
@@ -279,11 +282,14 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
         if arow[p] >= 0:
             act[arow[p]] = p
             rowscale[arow[p]] = 1.0 / nrm[p]
+    # the matrix is returned as coordinate lists (rows, cols, vals); cap is an upper bound of the number of entries
     cap = 2 * nf + 4 * m + 4 * ne + na
     rows = np.empty(cap, np.int64)
     cols = np.empty(cap, np.int64)
     vals = np.empty(cap)
     q = 0
+    # top-left block, sig * H: the diagonal starts at 1 / Av and each edge adds 1 / length^2 to the diagonal of both of
+    # its ends and subtracts it from the entry that couples them (for x and for y)
     diag = np.zeros(nf)
     for i in range(nf):
         diag[i] = 1.0 / Av[free[i]]
@@ -310,6 +316,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
             cols[q] = 2 * i + c
             vals[q] = sig * diag[i]
             q += 1
+    # off-diagonal blocks: the scaled Jacobian J (rows after the 2 * nf unknowns) and its transpose
     o = 2 * nf
     for k in range(ne):
         v = ei[k]
@@ -327,6 +334,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
             cols[q] = o + r
             vals[q] = val
             q += 1
+    # bottom-right block: a tiny negative diagonal keeps the system solvable if two constraints are dependent
     for r in range(na):
         rows[q] = o + r
         cols[q] = o + r

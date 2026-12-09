@@ -119,6 +119,7 @@ def _reach_areas(problem: Problem, safety: _Safety, X: np.ndarray, ramp: int = 2
     fraction = 1.0 / ramp  # share of the remaining area change that one step asks for
     errors = [np.max(np.abs(problem.part_area(X) / problem.Tp - 1))]
     while errors[-1] > 1e-6 and len(errors) < 50 * ramp:
+        # aim at a fraction of the remaining change of every part area, using the linearized area conditions
         prepared = problem.prepare(X, safety.clearance(X))
         areas = problem.part_area(X)
         step = problem.project(X, areas + fraction * (problem.Tp - areas), prepared) - X
@@ -140,6 +141,7 @@ def _reach_areas(problem: Problem, safety: _Safety, X: np.ndarray, ramp: int = 2
         else:
             fraction *= 0.5
         errors.append(np.max(np.abs(problem.part_area(X) / problem.Tp - 1)))
+        # give up if the steps have become tiny or the error has stopped falling
         if fraction < 1e-4 or (len(errors) > 40 and errors[-1] > 0.98 * errors[-40]):
             break
     areas = problem.part_area(X)
@@ -172,6 +174,7 @@ def solve(
     """
     h = problem.h
     safety = _Safety(problem)
+    # phase 1: move the part areas to their targets; phase 2 (the loop below) lowers the energy with areas held
     X = _reach_areas(problem, safety, problem.mesh.X.copy())
     step_size = 0.1  # in mesh spacings; adapted by the line search
     energy, gradient = problem.energy(X)
@@ -181,7 +184,8 @@ def solve(
     it = 0
     while it < max_iterations and step_size > 1e-4:
         it += 1
-        clearance = safety.clearance(X)
+        clearance = safety.clearance(X)  # distance of each vertex to the nearest other boundary
+        # the factorization of the constraint system is expensive and changes slowly: refresh it every few steps
         if prepared is None or it % refresh == 1:
             prepared = problem.prepare(X, clearance)
         # steepest descent direction in the smoothing metric with the areas held to first order
@@ -190,6 +194,7 @@ def solve(
         alpha = step_size * h / max(percentile95(np.linalg.norm(direction, axis=1)), 1e-300)
         step = _limit(alpha * direction, 0.4 * h)
         new = None  # accepted new positions
+        # find a step that keeps the boundaries apart: damp the vertices of unsafe pairs and test again
         for _ in range(6):
             result = safety.check(step)  # cheap test first: project only a step that passes it
             if result is not None and result[0] == 0:
@@ -200,6 +205,7 @@ def solve(
             if new is not None or result is None:
                 break
             step = safety.damp(step, result)
+        # accept only if the energy fell, the polygons and arcs are valid, and no area got further from its target
         if new is not None:
             new_energy, new_gradient = problem.energy(new)
             if not (
@@ -209,17 +215,19 @@ def solve(
                 and _areas_held(problem, new, X)
             ):
                 new = None
-        if new is None:
+        if new is None:  # no acceptable step: try a smaller one
             step_size *= 0.5
             continue
         X, energy, gradient = new, new_energy, new_gradient
-        step_size = min(step_size * 1.2, 0.45)
+        step_size = min(step_size * 1.2, 0.45)  # a successful step: try a larger one next time
         history.append(energy)
         k = len(history)
+        # stop test 1: almost no vertex has moved since the last checkpoint
         if (k - 1) % window == 0:
             if checkpoint is not None and percentile95(np.linalg.norm(X - checkpoint, axis=1)) < move_tol * h:
                 break
             checkpoint = X.copy()
+        # stop test 2: the energy has stopped falling
         if k > window and history[-window] - energy < energy_tol * (history[0] - energy):
             break
     return Solution(X, it)

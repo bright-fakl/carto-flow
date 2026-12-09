@@ -69,25 +69,28 @@ def compact_coverage(
     *,
     target_areas: str | ArrayLike | None = None,
 ) -> gpd.GeoDataFrame:
-    """Make the regions of a polygon coverage more compact while holding their areas.
+    """Make the regions of a polygon coverage rounder while every region keeps its area.
 
-    The shared borders and the coast move as if under surface tension: boundaries shorten and regions become
-    rounder, while every region keeps its area. Borders that tension shortens to the release length are released,
-    so some neighbors part and others meet, and arms whose walls tension has pulled together are cut.
+    Borders and coasts are treated like soap films: they pull themselves shorter, and regions become rounder.
+    Two counter-forces keep the result recognizable: every point is pulled toward its original position, and the
+    coast is pulled toward the original outline. Neighbors keep sharing their borders, so no gaps or overlaps open.
 
-    The function minimizes one number, the energy
+    When tension shortens a border until it is very short, the border is released: its two regions part, and the
+    two regions at its ends become neighbors. When tension pulls the two walls of a thin arm together, the arm is
+    cut. Compaction changes shapes only; sizing regions by data is the task of a cartogram.
 
-    ``(1 - strength) * E_position + strength * E_tension + coast_weight * E_coast``,
+    The function minimizes the energy
 
-    where ``E_position`` is the mean squared distance of the mesh vertices from their original positions, ``E_tension``
-    is the boundary length (a shared border counts ``1 - 0.8 * adhesion`` times, a stretch of coast once), divided by
-    the total circumference of disks that have the target areas, and ``E_coast`` is the mean squared distance of the
-    coast from the original outline. Every region keeps its target area throughout. A common measure of
-    compactness is ``4 * pi * area / perimeter ** 2``, which is 1 for a disk; the function does not compute it.
+    ``(1 - strength) * E_position + strength * E_tension + coast_weight * E_coast``
 
-    The requested ``strength`` and ``adhesion`` are reached in five steps from the input: at step t (0.2, 0.4, ...,
-    1) the strength is ``t * strength`` and a shared border costs ``1 - 0.8 * t * adhesion``. Each step minimizes the energy and
-    changes the neighbors until no change is pending, and the next step starts from its result.
+    while every region keeps its target area. ``E_tension`` is the total boundary length relative to the total
+    circumference of disks with the target areas (a stretch of coast counts once, a shared border counts
+    ``1 - 0.8 * adhesion`` times). ``E_position`` is the mean squared distance of the boundary vertices from their
+    original positions. ``E_coast`` is the mean squared distance of the coast vertices from the original outline.
+
+    The requested ``strength`` and ``adhesion`` are applied in five steps from the input: at step ``t`` (0.2, 0.4,
+    ..., 1) the strength is ``t * strength`` and a shared border costs ``1 - 0.8 * t * adhesion``. Each step
+    minimizes the energy and changes neighbors until no change is pending, and the next step starts from its result.
 
     Parameters
     ----------
@@ -95,37 +98,33 @@ def compact_coverage(
         Polygons or multipolygons that form a coverage: no overlaps, and neighbors share their borders exactly. Use a
         projected coordinate system.
     strength : float, default=0.3
-        Greater than 0 and at most 1: the weight of boundary tension against the pull of every point toward its
-        original position, which has the weight ``1 - strength``. With 0.05 the map changes little; with 1 only
-        tension and the coast pull act and the regions approach soap bubbles.
+        Greater than 0 and at most 1. Weight of boundary tension against the pull of every point toward its original
+        position, which has the weight ``1 - strength``. Small values change the map little. With 1 only tension and
+        the coast pull act, and the regions approach soap bubbles.
     coast_weight : float, default=30.0
-        Additional pull of the coast toward the original outline, 0 or more. Large values keep coastline detail and
-        limit compaction; 0 lets the coast move as freely as borders do. A vertex of the coast is pulled to the nearest
-        point of the original outline, so it may slide along the outline.
+        0 or more. Additional pull of the coast toward the original outline. Large values keep coastline detail and
+        limit compaction; 0 lets the coast move as freely as borders. A coast vertex is pulled to the nearest point
+        of the original outline, so it can slide along the outline.
     adhesion : float, default=0.0
-        Between -1 and 1: how strongly neighbors hold together. A shared border costs ``1 - 0.8 * adhesion``
-        stretches of coast: as much as one with 0, 1.8 times as much with -1, 0.2 times as much with 1. Negative
-        values shorten the shared borders and lengthen the coast, so regions part along the coast, touch along
-        shorter borders and more borders are released. Positive values lengthen the shared borders and shorten the
-        coast, so the map rounds into one lump. Only the tension term weighs the cost, so the effect grows with
-        ``strength``. At the default strength the total border length of a map is about 2 to 5 % shorter at -1 and
-        4 to 13 % longer at 1 than at 0, and the coast changes by less than 3 %. At ``strength=1`` with
-        ``coast_weight=0`` the border length is 7 to 18 % shorter at -1 and 7 to 22 % longer at 1, and the coast 13
-        to 25 % longer at -1 and 6 to 14 % shorter at 1.
+        Between -1 and 1. How much a shared border costs compared with a coast: ``1 - 0.8 * adhesion`` stretches of
+        coast, which is 1.8 at -1, 1 at 0 and 0.2 at 1. Negative values shorten shared borders and lengthen the
+        coast, so regions part along the coast and more borders are released. Positive values lengthen shared
+        borders and shorten the coast, so the map rounds into one lump. Only the tension term weighs this cost, so
+        the effect grows with ``strength``.
     release : float, default=0.05
-        Between 0.01 and 0.2: when a link between regions is cut, relative to the square root of the target area. A
-        border that may be released is released when tension has shortened it to ``release`` times the square root
-        of the target area of the smaller of its two regions; until then the energy holds it at that length. A thin
-        arm is cut where tension has pulled its two walls closer than ``release / 2`` times the square root of the
-        target area of its region. Larger values cut links sooner.
+        Between 0.01 and 0.2. Sets when links between regions are cut, relative to the square root of a target area
+        ``A``. A border that may be released is released when tension has shortened it to ``release * sqrt(A)``,
+        with ``A`` the target area of the smaller of its two regions; until then the energy holds it at that
+        length. A thin arm is cut where tension has pulled its two walls closer than ``release / 2 * sqrt(A)``,
+        with ``A`` the target area of its region. Larger values cut links sooner.
     allow_split : bool, default=False
-        Whether the last land connection between two regions may be broken. A land connection is a border that
+        Whether the last land connection between two regions may be released. A land connection is a border that
         has open water (coast) at both of its ends; by default such a border is never released.
     target_areas : str or array-like, optional
-        Advanced. Column name, or one positive value per row, to which the areas are made proportional; the total
-        area stays that of the input. For adjustments of areas that are already close, such as the remaining errors
-        of a flow cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
-        neighbors. By default every region keeps its area.
+        Column name, or one positive value per row, to which the areas are made proportional; the total area stays
+        that of the input. For adjusting areas that are already close, such as the remaining errors of a flow
+        cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
+        neighbors. By default every region keeps its input area.
 
     Returns
     -------
@@ -140,24 +139,21 @@ def compact_coverage(
     Warns
     -----
     UserWarning
-        If the input is not a clean coverage or in geographic coordinates, if ``target_areas`` changes the area of a
-        region by more than a factor of 1.5, or if a region misses its area by more than 1 %.
+        If the input is not a clean coverage or is in geographic coordinates, if ``target_areas`` changes the area of
+        a region by more than a factor of 1.5, or if a region misses its target area by more than 1 %.
 
     Notes
     -----
-    Coastlines and borders are resampled at about 1/20 of the square root of the mean region area (for a mean area of
-    10,000 km2 that is 5 km), so finer detail is lost. Small rings get a finer spacing, so that they keep about 24
-    vertices. Small detached parts keep their shape: a part that shares no border with another region, is not the
-    largest part of its region and is smaller than 1 % of its region is not meshed; it moves with the nearest mesh
-    vertex and is placed at the nearest position in open water that keeps a gap from other land. The method is meant
-    for maps of the size of countries or states; run time grows faster than linearly with the number of regions.
+    Borders and coasts are resampled at 1/20 of the square root of the mean region area, so finer detail is lost.
 
-    With the default ``release`` a border is released when tension has shortened it to 1/20 of the square root of
-    the target area of the smaller of its two regions (2.5 km for a region of 2,500 km2), and the new border between
-    the regions at its ends is 1.5 times as long. The decision is made on the shape at the end of a descent. Borders
-    that may not be released keep at least half of the smaller of their length at the start of the round and a tenth
-    of the square root of the target area at their vertices. Thin parts that the input already has stay as long as
-    tension leaves their walls apart.
+    Small detached parts keep their shape: a part that shares no border with another region, is not the largest
+    part of its region and is smaller than 1 % of its region is not meshed. It moves with the nearest mesh vertex
+    and is placed in open water at the nearest position that keeps a gap from other land.
+
+    Thin parts that the input already has stay as long as tension leaves their walls apart.
+
+    The method is meant for maps of the size of countries or states. Run time grows faster than linearly with the
+    number of regions.
 
     Examples
     --------

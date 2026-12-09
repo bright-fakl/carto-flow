@@ -750,9 +750,11 @@ class TileLayout(Layout):
         that the area of each is in proportion to its tile count. Regions then sit
         nearer to the places where their tiles will be, which helps when the sizes
         differ a lot. The land parts and the usable tiles still come from the
-        undeformed input.
+        undeformed input. A flow cartogram needs a density (count per area) for
+        every region, so with a piece of zero area (a region that ``pre_scale``
+        collapsed) the pieces are used unmorphed.
         """
-        if not self._options.pre_morph or len(pieces) < 2:
+        if not self._options.pre_morph or len(pieces) < 2 or any(g.area == 0 for g in pieces):
             return list(pieces), False
         import geopandas as gpd
 

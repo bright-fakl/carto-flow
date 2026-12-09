@@ -3,6 +3,8 @@ components, a collapsed component, and symbols that fill their tiles without ove
 
 from __future__ import annotations
 
+import warnings
+
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -83,6 +85,15 @@ class TestCollapsedComponent:
     @pytest.mark.parametrize("name", ["centroid", "flow_density", "packing"])
     def test_layout_handles_collapsed_component(self, name):
         result = get_layout(name).compute(self._data(), show_progress=False)
+        assert len(result.positions) == 4
+        assert np.all(np.isfinite(result.positions))
+
+    @pytest.mark.parametrize("pre_morph", [False, True])
+    def test_tiles_handles_collapsed_component(self, pre_morph):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            warnings.simplefilter("error", UserWarning)  # a failed pre-morph is reported as a UserWarning
+            result = TileLayout(pre_morph=pre_morph).compute(self._data(), show_progress=False)
         assert len(result.positions) == 4
         assert np.all(np.isfinite(result.positions))
 

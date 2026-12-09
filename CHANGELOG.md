@@ -584,6 +584,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **`TileLayout(pre_morph=True)` no longer emits a divide-by-zero `RuntimeWarning` for a region collapsed by `pre_scale`.** A
+  region of zero area has no density, so the pieces are used unmorphed; before, the flow cartogram failed and the layout
+  reported a `pre_morph failed` warning.
 - **`TileLayout` no longer raises `IndexError` for a region collapsed to a point.** With `pre_scale=True`, a
   zero-size island has no outline; it now gets no coast share and no coast direction instead of failing in the coast computation.
 - **`TileLayout` prints progress, and empty or NaN `tile_count` columns give clear errors.** `show_progress=True` prints

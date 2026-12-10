@@ -278,8 +278,8 @@ def test_compaction_result():
 @pytest.mark.parametrize("make", [squares, enclaves, island_map])
 def test_compaction_landmarks_go_through_the_disk_maps(make, monkeypatch):
     moved = []
-    real = points._through_disk
-    monkeypatch.setattr(points, "_through_disk", lambda *args: moved.append(real(*args)) or moved[-1])
+    real = points.through_disk
+    monkeypatch.setattr(points, "through_disk", lambda *args: moved.append(real(*args)) or moved[-1])
     gdf = make()
     compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks=points_in(gdf)[0])
     assert moved and all(m is not None for m in moved)

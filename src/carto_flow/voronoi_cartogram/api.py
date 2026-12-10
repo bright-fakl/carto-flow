@@ -11,7 +11,7 @@ from shapely.geometry import Point
 from shapely.ops import unary_union
 
 from carto_flow._history import History
-from carto_flow.geo_utils.validity import check_input, collapsed_indices, point_polygon
+from carto_flow.geo_utils.validity import check_input, check_landmarks, collapsed_indices, point_polygon
 
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
 from .history import VoronoiSnapshot
@@ -118,6 +118,7 @@ def create_voronoi_cartogram(
     group_by: str | None = None,
     boundary: str | Any = "union",
     premorph: bool | Any = None,
+    landmarks: gpd.GeoDataFrame | None = None,
     validate: bool = True,
 ) -> VoronoiCartogram:
     """Run Lloyd relaxation (or FFT flow) on GeoDataFrame centroids.
@@ -196,6 +197,12 @@ def create_voronoi_cartogram(
         ``RasterBackend.generator_anchor``).  The flow-cartogram result is
         stored in ``result.premorph``; its ``to_geodataframe()`` has the
         columns of *gdf*.  ``None`` or ``False`` (default): no morph.
+    landmarks : GeoDataFrame, optional
+        Points, for example cities, to place in the cells; in the CRS of *gdf*. The result is in
+        ``result.landmarks``. A point of a region ends in the cell of that region, at an approximately similar
+        position: toward the north of the region stays toward the north of the cell. The shapes of region and cell
+        differ, so distances and directions change, the more the less alike the two are. A point outside all
+        regions stays where it is.
     validate : bool, default True
         Check the input first (:func:`carto_flow.geo_utils.validate_geometries`): invalid, empty or null geometries and weights that are not finite or are
         negative raise a ValueError that names the rows; overlapping polygons and geographic coordinates give a warning.
@@ -259,6 +266,8 @@ def create_voronoi_cartogram(
 
     if validate:
         check_input(gdf, weights, coverage=True, zero="ok")
+    if landmarks is not None:
+        check_landmarks(landmarks, gdf)
 
     if backend is None:
         backend = RasterBackend()
@@ -608,6 +617,9 @@ def create_voronoi_cartogram(
         _weighted=weights is not None,
         premorph=morph_result,
     )
+    if landmarks is not None:
+        result._source_landmarks = landmarks
+        result._place_landmarks()
 
     degenerate = result.degenerate_cells
     if degenerate:

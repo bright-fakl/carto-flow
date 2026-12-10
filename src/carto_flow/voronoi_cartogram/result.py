@@ -416,6 +416,9 @@ class VoronoiCartogram:
         The flow-cartogram result the run started from when
         ``create_voronoi_cartogram(..., premorph=...)`` was used, else
         ``None``.
+    landmarks : GeoDataFrame or None
+        A copy of the ``landmarks`` argument with each point placed in the cell of its region. The positions are
+        approximate.
     """
 
     positions: np.ndarray
@@ -429,6 +432,25 @@ class VoronoiCartogram:
     area_errors: np.ndarray | None = field(default=None, repr=False)
     _weighted: bool = field(default=False, repr=False)
     premorph: Any = field(default=None, repr=False)
+    landmarks: gpd.GeoDataFrame | None = field(default=None, repr=False)
+    _source_landmarks: gpd.GeoDataFrame | None = field(default=None, repr=False)
+
+    def _place_landmarks(self) -> None:
+        """Set :attr:`landmarks` from the source landmarks and the present cells."""
+        import shapely
+
+        from .landmarks import place_landmarks
+
+        source, regions = self._source_landmarks, self._source_gdf
+        if source is None or regions is None:
+            return
+        xy = place_landmarks(
+            shapely.get_coordinates(source.geometry.values), list(regions.geometry.values), list(self.cells)
+        )
+        self.landmarks = source.copy()
+        self.landmarks[source.geometry.name] = type(source.geometry)(
+            shapely.points(xy), index=source.index, crs=source.crs
+        )
 
     @property
     def degenerate_cells(self) -> list[Any]:
@@ -857,6 +879,7 @@ class VoronoiCartogram:
             _source_gdf=new_source_gdf,
             _field=None,
         )
+        new_cartogram._place_landmarks()
 
         after = new_cartogram.analyze_topology(
             group_by,

@@ -24,7 +24,7 @@ def invalid_indices(geometries: Sequence[Any]) -> np.ndarray:
     return np.flatnonzero(~shapely.is_valid(arr))
 
 
-def collapsed_indices(geometries: Sequence[Any]) -> np.ndarray:
+def collapsed_indices(geometries: Sequence[Any] | np.ndarray) -> np.ndarray:
     """Indices of the geometries collapsed to a single point (non-empty, with a zero-size bounding box)."""
     arr = np.empty(len(geometries), dtype=object)
     arr[:] = list(geometries)

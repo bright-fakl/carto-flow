@@ -584,6 +584,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **A zero fraction gives an empty innermost part in `shrink` and `partition_geometries(method="shrink")`.** With a
+  sequence of fractions whose first (core) fraction is zero, the core kept 0.1 % of the area. It is now empty, as for a
+  single fraction of zero and for `split`.
 - **Flow cartograms reach tight tolerances instead of settling at an error plateau.** The adaptive step could shrink to
   `dt / 8` at most; once there, the area errors kept alternating around a fixed level. The smallest step is now
   `dt * 1e-5`. Runs that never reach `dt / 8` give identical results. A run that does may take more iterations and end

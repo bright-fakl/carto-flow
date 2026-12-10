@@ -357,6 +357,13 @@ def shrink(
         # Compute the target fraction to shrink TO (what remains after removing this shell)
         target_remaining = remaining_fraction - target_frac
 
+        # Nothing remains for the core (its fraction is zero): the shell takes the whole remaining geometry
+        if target_remaining < 1e-9:
+            parts.append(current_geom)
+            current_geom = _make_empty()
+            remaining_fraction = 0.0
+            continue
+
         # Shrink to that fraction relative to current geometry
         # e.g., if we have 1.0 and want to remove 0.25, we shrink to 0.75/1.0 = 0.75
         shrink_to_frac = target_remaining / remaining_fraction

@@ -603,6 +603,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `SymbolCartogram.save()` and `load()` work with datetime, date and timedelta columns and with datetime, period and
+  tuple (`MultiIndex`) index labels, which raised an error. The index level names are kept.
 - `from carto_flow.symbol_cartogram import *` works: `FlowDensityHistory`, `FlowDensityMetrics`, `PackingHistory` and
   `PackingMetrics` were listed in `__all__` but not imported.
 - **Flow cartograms reach tight tolerances instead of settling at an error plateau.** The adaptive step could shrink to

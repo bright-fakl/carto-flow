@@ -717,6 +717,8 @@ class SymbolCartogram:
         import json
         from pathlib import Path
 
+        from ._table_values import _encode, _encode_index
+
         path = Path(path)
 
         data: dict = {
@@ -741,13 +743,11 @@ class SymbolCartogram:
             src = self._source_gdf
             if src.crs is not None:
                 data["source_crs"] = src.crs.to_string()
-            data["source_index"] = list(src.index)
+            data.update(_encode_index(src.index))
             non_geom_cols = [c for c in src.columns if c != src.geometry.name]
             data["source_columns"] = non_geom_cols
             records = src[non_geom_cols].to_dict(orient="records")
-            data["source_records"] = [
-                {k: (v.item() if hasattr(v, "item") else v) for k, v in row.items()} for row in records
-            ]
+            data["source_records"] = [{k: _encode(v) for k, v in row.items()} for row in records]
             data["source_geometries"] = [geom.__geo_interface__ for geom in src.geometry]
 
         # Valid mask
@@ -809,6 +809,7 @@ class SymbolCartogram:
         import numpy as np
         from shapely.geometry import shape
 
+        from ._table_values import _decode, _decode_index
         from .layouts import LayoutResult
         from .status import SymbolCartogramStatus
 
@@ -830,8 +831,9 @@ class SymbolCartogram:
         source_gdf = None
         if "source_geometries" in data:
             src_geoms = [shape(g) for g in data["source_geometries"]]
-            records = data.get("source_records", [{} for _ in src_geoms])
-            index = data.get("source_index", list(range(len(src_geoms))))
+            records = [{k: _decode(v) for k, v in row.items()} for row in data.get("source_records", [])]
+            records = records or [{} for _ in src_geoms]
+            index = _decode_index(data, len(src_geoms))
             source_gdf = gpd.GeoDataFrame(records, geometry=src_geoms, index=index)
             if "source_crs" in data:
                 source_gdf = source_gdf.set_crs(data["source_crs"])

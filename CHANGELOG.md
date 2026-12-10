@@ -117,6 +117,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
+  shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
+  collapsed to a point stays a point and moves with the outline around it.
 - **`create_voronoi_cartogram` accepts a weight of zero.** The region ends as a polygon collapsed to a point where its
   generator ends, and the other cells share the area by their weights; before, a `ValueError` was raised. A point
   polygon is accepted as input. At least one weight must be positive. The `geodesic` mode and `ExactBackend` ignore

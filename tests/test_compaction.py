@@ -374,7 +374,8 @@ def test_overlapping_input_warns():
         ({"coast_floor": -0.1}, "coast_floor"),
         ({"coast_floor": 1.5}, "coast_floor"),
         ({"target_areas": [1.0]}, "one value per row"),
-        ({"target_areas": [1.0, 0.0]}, "zero"),
+        ({"target_areas": [1.0, -1.0]}, "negative"),
+        ({"target_areas": [0.0, 0.0]}, "at least one positive"),
         ({"target_areas": "missing"}, "not found"),
     ],
 )

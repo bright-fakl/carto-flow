@@ -208,6 +208,16 @@ are proportional to the given values and the total area is unchanged: for areas 
 `target_areas=[1, 1]` the targets are 200 and 200. A region with islands gives the islands their
 own area, and its meshed parts share the rest in proportion to their areas.
 
+A target value of zero is allowed. The region then gets a target of a millionth of the mean target
+and loses its islands. It shrinks as far as its borders allow and keeps a small remainder, usually a
+few percent of the mean region area or less. A region much larger than its neighbors may stay much
+larger and make other regions miss their areas, which the area warning reports.
+
+A row that is a polygon collapsed to a point is not part of the mesh. After the descent it moves with
+the outline of the region it lies in: the movement of the outline is averaged with the point's mean
+value coordinates (Floater 2003) as weights. A point outside all regions moves with the nearest mesh
+vertex.
+
 The solver works in two phases.
 
 1. **Reach the areas.** Resampling changes the areas a little, and with `target_areas` the targets

@@ -7,10 +7,12 @@ raise. An empty geometry has no position and raises.
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
 import shapely
 from shapely.geometry import Point, Polygon, box
 
+from carto_flow import compact_coverage
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries, shrink, split
@@ -154,3 +156,57 @@ def test_voronoi_all_weights_zero_raises():
     gdf["v"] = 0.0
     with pytest.raises(ValueError, match="at least one"):
         voronoi(gdf)
+
+
+def squares(n=3):
+    cells = [shapely.segmentize(box(i, j, i + 1, j + 1), 0.1) for j in range(n) for i in range(n)]
+    return gpd.GeoDataFrame({"v": np.ones(n * n)}, geometry=cells)
+
+
+@pytest.mark.parametrize("target_areas", [None, "v"])
+def test_compaction_point_follows_the_deformation(target_areas):
+    gdf = squares()
+    # a point row on the corner of the map and one inside a square
+    gdf = pd.concat(
+        [gdf, gpd.GeoDataFrame({"v": [0.0, 0.0]}, geometry=[Polygon([(0, 0)] * 4), Polygon([(1.5, 1.5)] * 4)])],
+        ignore_index=True,
+    )
+    out = compact_coverage(gdf, strength=0.8, coast_weight=0, target_areas=target_areas)
+    assert all(is_point(g) for g in out.geometry.iloc[9:])
+    corner = np.array(out.geometry.iloc[9].exterior.coords[0])
+    assert 0.05 < np.linalg.norm(corner) < 0.7  # the corner rounds inward
+    assert shapely.distance(out.geometry.iloc[9].exterior.interpolate(0), out.geometry.iloc[0]) < 0.05
+    assert out.geometry.iloc[4].contains(shapely.Point(out.geometry.iloc[10].exterior.coords[0]))
+
+
+@pytest.mark.parametrize("z", [0, 4])
+def test_compaction_zero_target_leaves_a_small_remainder(z):
+    gdf = squares()
+    gdf.loc[z, "v"] = 0.0
+    out = compact_coverage(gdf, target_areas="v")  # no warning: neither for the factor nor for the miss
+    area = out.geometry.area.to_numpy()
+    assert 0 < area[z] < 0.05
+    np.testing.assert_allclose(np.delete(area, z), np.delete(area, z).mean(), rtol=0.01)
+    assert out.geometry.is_valid.all()
+
+
+def test_compaction_zero_target_drops_islands():
+    gdf = squares(2)
+    gdf.loc[0, "geometry"] = shapely.MultiPolygon([gdf.geometry[0], box(-1, 0, -0.95, 0.05)])
+    gdf.loc[0, "v"] = 0.0
+    out = compact_coverage(gdf, target_areas="v")
+    assert out.geometry[0].geom_type == "Polygon" and out.geometry[0].area < 0.05
+
+
+def test_compaction_point_with_a_value_raises():
+    gdf = squares()
+    gdf.loc[0, "geometry"] = Polygon([(0, 0)] * 4)
+    with pytest.raises(ValueError, match="cannot grow"):
+        compact_coverage(gdf, target_areas="v")
+
+
+def test_compaction_all_targets_zero_raises():
+    gdf = squares()
+    gdf["v"] = 0.0
+    with pytest.raises(ValueError, match="at least one positive"):
+        compact_coverage(gdf, target_areas="v")

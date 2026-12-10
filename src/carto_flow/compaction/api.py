@@ -31,7 +31,8 @@ Modules
 -------
 ``mesh`` (shared-border mesh), ``problem`` (energy, constraints, which borders may be released), ``solver``
 (minimization), ``surgery`` (neighbor exchanges, zips of collapsed arms), ``engine`` (continuation and rounds),
-``islands`` (output polygons), ``_kernels`` (compiled inner loops).
+``islands`` (output polygons), ``points`` (positions of regions collapsed to a point), ``_kernels`` (compiled inner
+loops).
 """
 
 from __future__ import annotations
@@ -42,8 +43,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import shapely
 
-from ..geo_utils.validity import check_input
+from ..geo_utils.validity import check_input, collapsed_indices, reject_points_with_value
 from .engine import compact
+from .points import follow
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -132,15 +134,18 @@ def compact_coverage(
         Whether the last land connection between two regions may be released. A land connection is a border that
         has open water (coast) at both of its ends; by default such a border is never released.
     target_areas : str or array-like, optional
-        Column name, or one positive value per row, to which the areas are made proportional; the total area stays
-        that of the input. For adjusting areas that are already close, such as the remaining errors of a flow
+        Column name, or one value per row, to which the areas are made proportional; the total area stays that of the
+        input. Values are zero or positive, with at least one positive. A region with the value zero shrinks as far as
+        its borders allow, which leaves a small remainder, and loses its detached parts. For adjusting areas that are already close, such as the remaining errors of a flow
         cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
         neighbors. By default every region keeps its input area.
 
     Returns
     -------
     GeoDataFrame
-        A copy of ``gdf`` with the compacted geometries.
+        A copy of ``gdf`` with the compacted geometries. A row that is a polygon collapsed to a point (a region
+        without area, with the value zero if ``target_areas`` is given) stays a point: it is moved with the outline of
+        the region around it.
 
     Raises
     ------
@@ -151,7 +156,8 @@ def compact_coverage(
     -----
     UserWarning
         If the input is not a clean coverage or is in geographic coordinates, if ``target_areas`` changes the area of
-        a region by more than a factor of 1.5, or if a region misses its target area by more than 1 %.
+        a region by more than a factor of 1.5, or if a region misses its target area by more than 1 %. Regions with the
+        value zero are left out of the last two checks.
 
     Notes
     -----
@@ -191,19 +197,28 @@ def compact_coverage(
         values = np.asarray(target_areas)
         if values.shape != (len(gdf),):
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
-    check_input(gdf, values, coverage=True)
+    check_input(gdf, values, coverage=True, zero="ok")
     geometries = shapely.force_2d(np.asarray(gdf.geometry.values, dtype=object))
     if not np.isin(shapely.get_type_id(geometries), (3, 6)).all():
         raise ValueError("compact_coverage needs Polygon or MultiPolygon geometries")
+    # Rows collapsed to a point are not part of the mesh; they follow its deformation afterwards.
+    point = np.zeros(len(gdf), dtype=bool)
+    point[collapsed_indices(geometries)] = True
+    if point.all():
+        raise ValueError("compact_coverage needs at least one region with an area")
     areas = shapely.area(geometries)
     if target_areas is None:
         targets = areas
     else:
         values = np.asarray(gdf[values] if isinstance(values, str) else values, dtype=float)
+        reject_points_with_value(gdf, values)
+        if not values.sum() > 0:
+            raise ValueError("target_areas needs at least one positive value")
         targets = values / values.sum() * areas.sum()
-        change = np.maximum(targets / areas, areas / targets)
+        sized = np.flatnonzero(targets > 0)
+        change = np.maximum(targets[sized] / areas[sized], areas[sized] / targets[sized])
         if change.max() > _MAX_AREA_CHANGE:
-            worst = int(np.argmax(change))
+            worst = int(sized[np.argmax(change)])
             warnings.warn(
                 f"target_areas changes the area of {int((change > _MAX_AREA_CHANGE).sum())} of {len(gdf)} regions by "
                 f"more than a factor of {_MAX_AREA_CHANGE} (most: row {gdf.index[worst]!r}, "
@@ -214,8 +229,8 @@ def compact_coverage(
             )
 
     result = compact(
-        list(geometries),
-        targets,
+        list(geometries[~point]),
+        targets[~point],
         strength,
         coast_weight,
         1 - _ADHESION_COST * adhesion,
@@ -223,16 +238,25 @@ def compact_coverage(
         allow_split,
         coast_floor,
     )
+    output = geometries.copy()
+    output[~point] = np.asarray(result.geometries, dtype=object)
+    if point.any():
+        starts = shapely.get_point(shapely.get_exterior_ring(geometries[point]), 0)
+        spacing = 0.05 * np.sqrt(areas[~point].mean())  # about the vertex spacing of the mesh
+        moved = follow(starts, geometries[~point], result.anchor, result.vertices, spacing)
+        output[point] = [shapely.Polygon([xy] * 4) for xy in moved]
 
-    errors = np.abs(shapely.area(np.asarray(result.geometries, dtype=object)) / targets - 1)
+    # a target of zero has no relative error
+    sized = np.flatnonzero(targets > 0)
+    errors = np.abs(shapely.area(output[sized]) / targets[sized] - 1)
     if errors.max() > _AREA_TOLERANCE:
-        worst = int(np.argmax(errors))
+        worst = int(sized[np.argmax(errors)])
         warnings.warn(
             f"{int((errors > _AREA_TOLERANCE).sum())} of {len(gdf)} regions miss their area by more than "
-            f"{_AREA_TOLERANCE:.0%} (worst: row {gdf.index[worst]!r}, {errors[worst]:.1%}).",
+            f"{_AREA_TOLERANCE:.0%} (worst: row {gdf.index[worst]!r}, {errors.max():.1%}).",
             UserWarning,
             stacklevel=2,
         )
     out = gdf.copy()
-    out[out.geometry.name] = type(gdf.geometry)(result.geometries, index=gdf.index, crs=gdf.crs)
+    out[out.geometry.name] = type(gdf.geometry)(output, index=gdf.index, crs=gdf.crs)
     return out

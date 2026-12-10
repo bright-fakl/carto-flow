@@ -59,6 +59,16 @@ compute_connected_components
     Detect connected components among geometries (Union-Find over adjacency).
 prescale_connected_components
     Uniformly scale each connected component to its target total area.
+equal_area_crs
+    An equal-area coordinate system in meters.
+to_lonlat
+    Convert projected geometries to longitude and latitude, keeping their areas.
+geodesic_area
+    Areas on the ellipsoid.
+check_geodesic_areas
+    Compare areas on the ellipsoid with target areas.
+area_distortion
+    How much the ratio of true area to planar area varies across a projection.
 
 Notes
 -----
@@ -129,23 +139,36 @@ from .prescale import (
     prescale_connected_components,
 )
 from .simplification import densify_coverage, simplify_coverage
+from .sphere import (
+    AreaCheck,
+    area_distortion,
+    check_geodesic_areas,
+    equal_area_crs,
+    geodesic_area,
+    to_lonlat,
+)
 from .validity import GeometryIssue, GeometryReport, repair_polygons, validate_geometries
 
 # Define public API for explicit control over what is exported
 __all__ = [
+    "AreaCheck",
     "GeometryCoordinateInfo",
     "GeometryIssue",
     "GeometryReport",
+    "area_distortion",
+    "check_geodesic_areas",
     "components_from_adjacency",
     "compute_complex_polygon_areas_numba",
     "compute_connected_components",
     "compute_polygon_area_numba",
     "contact_tolerance",
     "densify_coverage",
+    "equal_area_crs",
     "explode_geodataframe",
     "find_bordering_pairs",
     "find_crossing_pairs",
     "find_crossing_segments",
+    "geodesic_area",
     "mean_region_diameter",
     "prescale_connected_components",
     "reconstruct_geometries",
@@ -156,6 +179,7 @@ __all__ = [
     "repair_group_assignment",
     "repair_polygons",
     "simplify_coverage",
+    "to_lonlat",
     "unpack_geometries",
     "unpack_geometry",
     "validate_geometries",

@@ -117,7 +117,7 @@ def create_noncontiguous_cartogram(
         raise ValueError(f"column {column!r} must hold finite, non-negative values")
 
     crs = gdf.crs
-    if crs is not None and crs.is_geographic:
+    if not validate and crs is not None and crs.is_geographic:
         warnings.warn(
             "the coordinate system is geographic, so areas are in square degrees; project the GeoDataFrame first",
             UserWarning,

@@ -122,6 +122,12 @@ The breaking changes below make the next release 3.0.0. The
   outside the layout window or used twice, or a region lacks its number of tiles. It works with all tilings, one tile per
   region, `tile_count` and `group_by`. A cartogram read back with `load()` has no tile set and cannot be exported.
   `carto_flow.symbol_cartogram.tilegram_schema()` returns the JSON Schema of the document, the contract with an editor.
+- **Areas on the earth.** `carto_flow.geo_utils` has `equal_area_crs` (cylindrical and azimuthal equal-area
+  coordinate systems), `to_lonlat` (projected geometries to longitude and latitude with unchanged areas, split at the
+  antimeridian), `geodesic_area`, `check_geodesic_areas` and `area_distortion`. See the how-to page
+  [Cartograms for global data](https://bright-fakl.github.io/carto-flow/how-to/global-data/).
+- **Warning for a projection that is not equal-area.** `validate_geometries`, and the cartogram functions that call it,
+  warn when the ratio of true area to planar area differs by more than 2 % between the regions.
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
   move as if under surface tension; `strength` and `coast_weight` set how far, and `adhesion` (between -1 and 1,
   default 0) the cost of a shared border: `1 - 0.8 * adhesion` stretches of coast, so neighbors part along the coast

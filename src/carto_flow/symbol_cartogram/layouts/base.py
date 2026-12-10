@@ -280,6 +280,10 @@ class Layout(ABC):
         """
         return None
 
+    def input_frame(self, gdf: Any) -> Any:
+        """The frame that the layout data is prepared from: *gdf*, or *gdf* in the coordinates the layout needs."""
+        return gdf
+
     @abstractmethod
     def _compute(self, data: LayoutData, show_progress: bool = True, save_history: bool = False) -> LayoutResult:
         """Run layout algorithm and return immutable result.

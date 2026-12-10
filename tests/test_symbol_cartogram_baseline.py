@@ -509,6 +509,7 @@ EXPECTED_LAYOUT_TYPES = {
     "centroid": "centroid",
     "flow_density": "flow_density",
     "packing": "packing",
+    "sphere": "sphere",
     "tiles": "tiles",
 }
 
@@ -530,7 +531,7 @@ class TestLayoutTypeProvenance:
     def test_layout_type_is_the_registry_key(self, name):
         from carto_flow.symbol_cartogram import create_layout
 
-        gdf = make_grid_gdf(rows=3, cols=3)
+        gdf = make_grid_gdf(rows=3, cols=3).set_crs("EPSG:4326")  # the sphere layout needs one
         result = create_layout(gdf, "population", layout=name, show_progress=False)
 
         assert result.layout_type == EXPECTED_LAYOUT_TYPES[name]
@@ -543,7 +544,7 @@ class TestLayoutTypeProvenance:
             TileLayoutResult,
         )
 
-        gdf = make_grid_gdf(rows=3, cols=3)
+        gdf = make_grid_gdf(rows=3, cols=3).set_crs("EPSG:4326")  # the sphere layout needs one
         result = create_layout(gdf, "population", layout=name, show_progress=False)
 
         restored = LayoutResult.from_serialized(result.serialize())

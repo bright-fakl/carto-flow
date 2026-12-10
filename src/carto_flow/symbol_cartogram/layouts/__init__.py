@@ -19,6 +19,7 @@ from .packing import (
     PackingLayoutOptions,
     PackingMetrics,
 )
+from .sphere import SphereLayout, SphereLayoutOptions
 from .tiles import TileLayout, TileLayoutOptions, TileMetrics
 
 __all__ = [
@@ -39,6 +40,8 @@ __all__ = [
     "PackingLayoutOptions",
     "PackingMetrics",
     "SimulationHistory",
+    "SphereLayout",
+    "SphereLayoutOptions",
     "TileLayout",
     "TileLayoutOptions",
     "TileLayoutResult",

@@ -31,7 +31,7 @@ from carto_flow.symbol_cartogram.presets import (
 )
 
 SUPPORTING = ["centroid", "flow_density", "packing", "tiles"]
-NOT_SUPPORTING = ["ignores_group_by"]
+NOT_SUPPORTING = ["ignores_group_by", "sphere"]
 
 
 class _IgnoresGroupBy(CentroidLayout):
@@ -54,6 +54,7 @@ def grouped_gdf() -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(
         {"value": np.arange(1.0, len(geoms) + 1.0), "grp": groups, "tiles": [1] * len(geoms)},
         geometry=geoms,
+        crs="EPSG:6933",  # equal-area; the sphere layout needs a coordinate system
     )
 
 

@@ -58,10 +58,20 @@ for result in (flow, noncontiguous, voronoi, symbols, tiles, parts.set_geometry(
 plot_globe(dots, "crimson", ax=plot_globe(africa, "#d9d9d9").ax, markersize=1)
 ```
 
+**The whole earth with symbols.** `layout="sphere"` places one symbol per region on the sphere. Overlaps are removed with
+great-circle distances, and each symbol keeps its shape and area at every latitude. The result is in longitude and
+latitude.
+
+```python
+world_symbols = create_symbol_cartogram(load_world(), "pop_est", layout="sphere")
+
+plot_globe(world_symbols, "pop_est", view=(90, 25))
+```
+
 **The whole earth.** The flow cartogram uses `MorphOptions(domain="sphere")`; the noncontiguous cartogram, partitions
 and dot density maps use `local_equal_area=True` (see [Cartograms for Global Data](global-data.md)). A Voronoi
-cartogram can be computed in a cylindrical equal-area projection; its cells do not reach across longitude 180. Symbol
-cartograms and compaction of the whole earth can move shapes off the map, and then `plot_globe` raises a `ValueError`.
+cartogram can be computed in a cylindrical equal-area projection; its cells do not reach across longitude 180. The other
+symbol layouts and compaction of the whole earth can move shapes off the map, and then `plot_globe` raises a `ValueError`.
 
 ## Layers
 

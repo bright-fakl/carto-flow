@@ -578,6 +578,13 @@ class Styling:
             )
         gdf["_displacement"] = displacements
 
+        if layout_result.layout_type == "sphere":
+            from .layouts.sphere import to_globe
+
+            regions = layout_result.positions[src_idx] if src_idx is not None else layout_result.positions
+            gdf = to_globe(gdf, regions)
+            displacements = gdf["_displacement"].to_numpy()
+
         # Compute placement quality metrics
         placement_metrics = {
             "displacement_mean": float(np.mean(displacements)),

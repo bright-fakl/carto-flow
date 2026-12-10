@@ -162,6 +162,7 @@ Four concrete implementations are registered under string keys and can be select
 | `"packing"` | `PackingLayout` | Two-stage force-based simulation with contact constraints; good topology preservation. The default. `shape="square"` packs axis-aligned squares that touch along flat edges. |
 | `"flow_density"` | `FlowDensityLayout` | Gaussian density-field flow advection; covers full domain without background sink |
 | `"tiles"` | `TileLayout` | Assignment of regions to the tiles of a regular lattice: one tile per region, exactly `tile_count` tiles per region, or one block of tiles for each group of regions (`group_by`); optional flow-morphing pre-step (`pre_morph`) |
+| `"sphere"` | `SphereLayout` | Symbols of the whole earth, placed on the sphere with great-circle distances; input with a coordinate system, output in longitude and latitude; not for `group_by` |
 | `"centroid"` | `CentroidLayout` | Symbol at centroid; optional local overlap removal; `shape="square"` separates axis-aligned squares so that their edges can touch |
 
 Algorithm details are in the [Circle Packing Layout Algorithm](symbol-cartogram-circle-packing.md), [Flow Density Layout Algorithm](symbol-cartogram-flow-density-layout.md), and [Tile Layout Algorithm](symbol-cartogram-tile-layout.md) explanations.

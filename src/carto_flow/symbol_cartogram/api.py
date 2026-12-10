@@ -354,7 +354,7 @@ def create_layout(
 
     # Preprocess
     data = prepare_layout_data(
-        gdf,
+        layout.input_frame(gdf),
         size,
         tile_count=tile_count,
         group_by=group_by,

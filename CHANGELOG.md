@@ -584,6 +584,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Flow cartograms reach tight tolerances instead of settling at an error plateau.** The adaptive step could shrink to
+  `dt / 8` at most; once there, the area errors kept alternating around a fixed level. The smallest step is now
+  `dt * 1e-5`. Runs that never reach `dt / 8` give identical results. A run that does may take more iterations and end
+  more accurate (congressional districts, multiresolution, tolerances 0.2 % / 0.4 %: 334 iterations instead of 280,
+  maximum error 0.20 % instead of 0.38 %).
 - **The flow cartogram accepts a region collapsed to a point if its value is zero.** Such a polygon (zero area, for
   example after `pre_scale` of a zero-valued region) was reported as invalid and gave divide-by-zero warnings in the
   density of the result. It now stays a point with density 0; with a nonzero value `create_flow_cartogram` raises a

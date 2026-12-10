@@ -101,7 +101,9 @@ class TestStepController:
         assert fractions[0] == 1.0  # nothing to compare with yet
         assert fractions[1] == pytest.approx(1 - STRENGTH)  # all regions inverted
         assert all(b <= a for a, b in pairwise(fractions))
-        assert fractions[-1] == FLOOR
+        for k in range(12, 200):  # keeps shrinking while the errors alternate, down to the floor
+            controller.update(_alternating(20, 20, 1 if k % 2 == 0 else -1), 100.0)
+        assert controller.current(5) == FLOOR
         # Errors that stop alternating do not bring the step back.
         for _ in range(10):
             controller.update(np.full(20, 0.05), 1.0)
@@ -189,15 +191,13 @@ class TestRunsWithoutOvershoot:
 
 class TestLatePhase:
     def test_amplitude_of_the_oscillation_drops(self, states):
-        """Tolerances that cannot be met: the true maximum error keeps cycling around the target."""
+        """Tolerances of 1e-6: a constant step keeps cycling around the target, the shrinking step converges."""
         values = states["Population"].to_numpy(float)
-        kwargs = {"n_iter": 150, "mean_tol": 1e-6, "max_tol": 1e-6, "stall_patience": None, "snapshot_every": 1}
-        highest = {}
-        for adaptive in (False, True):
-            result = create_flow_cartogram(states, "Population", options=_options(adaptive, **kwargs))
-            highest[adaptive] = _true_max_errors(result, values)[-40:].max()
-        assert highest[False] > 1.0
-        assert highest[True] < 0.5 * highest[False]
+        kwargs = {"n_iter": 300, "mean_tol": 1e-6, "max_tol": 1e-6, "stall_patience": None, "snapshot_every": 1}
+        off = create_flow_cartogram(states, "Population", options=_options(False, **kwargs))
+        on = create_flow_cartogram(states, "Population", options=_options(True, **kwargs))
+        assert _true_max_errors(off, values)[-40:].max() > 1.0
+        assert on.status == MorphStatus.CONVERGED
 
     @pytest.mark.parametrize("recompute_on_rise", [0.01, None])
     def test_tight_tolerances_converge_where_constant_dt_stalls(self, states, recompute_on_rise):

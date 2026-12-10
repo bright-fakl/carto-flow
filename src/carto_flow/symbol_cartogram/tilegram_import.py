@@ -48,13 +48,12 @@ def _used_part(document: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"format": "tilegram", "version": _TILEGRAM_VERSION}
     crs = document.get("crs")
     if crs is not None:
-        from pyproj import CRS
-        from pyproj.exceptions import CRSError
+        import geopandas as gpd
 
         try:
-            CRS.from_user_input(crs)
+            gpd.GeoSeries([], crs=crs)
             out["crs"] = crs
-        except CRSError:
+        except Exception:  # the CRSError of pyproj, which geopandas passes on
             warnings.warn(f"The crs of the tilegram document cannot be read and is ignored: {crs[:80]!r}", stacklevel=4)
 
     source = document["lattice"]

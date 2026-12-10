@@ -83,7 +83,7 @@ def _sphere_voronoi(
     n = len(lonlat)
 
     if weights is None:
-        values = np.ones(n)
+        values: NDArray = np.ones(n)
     else:
         values = np.asarray(gdf[weights] if isinstance(weights, str) else weights, dtype=float)
         if len(values) != n or not np.isfinite(values).all() or (values < 0).any() or not values.sum() > 0:
@@ -106,7 +106,7 @@ def _sphere_voronoi(
     generators = _unit_vectors(start[present, 0], start[present, 1])
     # regions with the same middle get different generators
     generators = _normalize(generators + 1e-6 * np.random.default_rng(0).standard_normal(generators.shape))
-    offsets = np.zeros(len(present))
+    offsets: NDArray = np.zeros(len(present))
     land_area = _area(land)
 
     errors: list[float] = []
@@ -185,7 +185,7 @@ class _Offsets:
     def __init__(self, n: int, step: float) -> None:
         self.steps = np.full(n, step)
         self.largest = 20.0 * step
-        self.previous = np.zeros(n)
+        self.previous: NDArray = np.zeros(n)
 
     def update(self, offsets: NDArray, error: NDArray) -> NDArray:
         flipped = error * self.previous < 0
@@ -276,7 +276,7 @@ def _solve_exact(
         generators[adrift] = home[adrift]
         offsets = np.zeros_like(offsets)
         cells, share, jacobian = evaluate(offsets)
-    push = np.full(len(target), 1e-4)
+    push: NDArray = np.full(len(target), 1e-4)
     for _ in range(_EXACT_ITERATIONS):
         if np.abs(share / target - 1.0).max() <= tolerance:
             break

@@ -195,6 +195,10 @@ class LayoutResult:
     source_indices: NDArray[np.intp] | None = None
     group_ids: NDArray[np.intp] | None = None
 
+    def symbol_of(self, i: int) -> Symbol:
+        """Shape of the tile or place of symbol *i*: ``canonical_symbol`` unless the shapes differ per symbol."""
+        return self.canonical_symbol
+
     @property
     def converged(self) -> bool | None:
         """Whether the layout algorithm converged."""
@@ -341,6 +345,11 @@ class LayoutResult:
             SquareSymbol,
             TileSymbol,
         )
+
+        if "tilegram" in data:
+            from ..tilegram_import import layout_from_document
+
+            return layout_from_document(data["tilegram"])[0]
 
         # Reconstruct canonical symbol
         symbol_data = data["canonical_symbol"]
@@ -574,6 +583,11 @@ class TileLayoutResult(TiledLayoutResult):
         Target tile count per geometry, shape ``(n_geometries,)``.
     allowed_tile_indices : NDArray[np.intp] | None
         Indices of the lattice tiles the layout was allowed to use.
+    tile_symbols : list[Symbol] | None
+        Shape of the tile under each symbol, for a result built from a tilegram document, whose tiles may differ in
+        shape. ``None`` when all tiles have the shape of ``canonical_symbol``.
+    document : dict | None
+        The tilegram document the result was built from, with the current assignment; ``None`` for a computed layout.
     """
 
     layout_type: str = "tiles"
@@ -581,6 +595,17 @@ class TileLayoutResult(TiledLayoutResult):
     regions_gdf: Any = None
     counts: NDArray[np.intp] | None = None
     allowed_tile_indices: NDArray[np.intp] | None = None
+    tile_symbols: list[Symbol] | None = None
+    document: dict[str, Any] | None = None
+
+    def symbol_of(self, i: int) -> Symbol:
+        return self.canonical_symbol if self.tile_symbols is None else self.tile_symbols[i]
+
+    def serialize(self) -> dict[str, Any]:
+        # A result built from a document is rebuilt from it.
+        if self.document is not None:
+            return {"layout_type": self.layout_type, "tilegram": self.document}
+        return super().serialize()
 
     @deprecated_params(assigned_facecolor="assigned_color", unassigned_facecolor="unassigned_color")
     @styled

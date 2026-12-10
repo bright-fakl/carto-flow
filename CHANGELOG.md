@@ -110,6 +110,7 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- `SymbolCartogram.from_tilegram(document)` builds a cartogram from a tilegram document of any producer, with a periodic or explicit lattice. The result plots, restyles and saves, and supports `to_tilegram` and `apply_tilegram`.
 - `SymbolCartogram.save()` keeps the tile data of a tile layout (tile set, tile adjacency, tile counts, metrics, region table), so a cartogram read back with `load()` has the same layout result as the computed one and supports `to_tilegram` and `apply_tilegram`.
 - `SymbolCartogram.load()` reads saved triangle, quadrilateral and isohedral tile layouts, which raised an error before.
 - **`SymbolCartogram.to_tilegram()` and `apply_tilegram(document)` take hand-edited tiles back into a tile map.** `to_tilegram`

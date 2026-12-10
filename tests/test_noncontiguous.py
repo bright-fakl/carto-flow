@@ -4,6 +4,7 @@ import geopandas as gpd
 import matplotlib
 import numpy as np
 import pytest
+import shapely
 from shapely.geometry import MultiPolygon, Polygon, box
 
 matplotlib.use("Agg")
@@ -153,11 +154,13 @@ class TestMultipart:
 
 
 class TestValues:
-    def test_zero_value_gives_an_empty_geometry(self, squares):
+    def test_zero_value_gives_a_point(self, squares):
         squares = squares.copy()
         squares.loc[1, "value"] = 0.0
         result = noncontiguous_cartogram(squares, "value")
-        assert result.geometry.iloc[1].is_empty
+        point = result.geometry.iloc[1]
+        assert not point.is_empty and point.area == 0
+        assert squares.geometry.iloc[1].contains(shapely.Point(point.exterior.coords[0]))
         assert result["_ncont_scale"].iloc[1] == 0.0
         assert not result.geometry.iloc[0].is_empty
 

@@ -70,7 +70,7 @@ An explicit lattice lists `tiles` (polygon and center), the pairs of tiles that 
 
 Only the assignment is used. `edits`, `groups`, `relations`, `references` and `ext` are ignored, so an editor can add to them freely.
 
-A cartogram that was read back with `SymbolCartogram.load()` has no tile set and cannot be exported or applied; export the document before saving.
+A cartogram that was saved with `save()` and read back with `SymbolCartogram.load()` can be exported and applied like the computed one. A file written by carto-flow 2 holds no tile set, so a cartogram read from it cannot.
 
 ## Metrics
 

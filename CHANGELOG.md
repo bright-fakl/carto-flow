@@ -110,6 +110,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- `SymbolCartogram.save()` keeps the tile data of a tile layout (tile set, tile adjacency, tile counts, metrics, region table), so a cartogram read back with `load()` has the same layout result as the computed one and supports `to_tilegram` and `apply_tilegram`.
+- `SymbolCartogram.load()` reads saved triangle, quadrilateral and isohedral tile layouts, which raised an error before.
 - **`SymbolCartogram.to_tilegram()` and `apply_tilegram(document)` take hand-edited tiles back into a tile map.** `to_tilegram`
   writes the tiles of a `TileLayout` result as a versioned JSON document (version 1.0) that an editor can display and
   change: the periodic lattice (prototile polygons, which tiles touch, the tiles of the layout window), the regions
@@ -120,7 +122,7 @@ The breaking changes below make the next release 3.0.0. The
   styling, and plots, restyles and saves like a computed cartogram. It raises `ValueError` that lists every problem when
   the format or major version is unknown, the lattice is not the cartogram's, the regions do not match the data, a tile is
   outside the layout window or used twice, or a region lacks its number of tiles. It works with all tilings, one tile per
-  region, `tile_count` and `group_by`. A cartogram read back with `load()` has no tile set and cannot be exported.
+  region, `tile_count` and `group_by`.
   `carto_flow.symbol_cartogram.tilegram_schema()` returns the JSON Schema of the document, the contract with an editor.
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
   move as if under surface tension; `strength` and `coast_weight` set how far, and `adhesion` (between -1 and 1,

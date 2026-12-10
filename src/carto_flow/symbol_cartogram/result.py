@@ -646,8 +646,8 @@ class SymbolCartogram:
         Raises
         ------
         ValueError
-            If the cartogram was not made with ``layout="tiles"``, was read back with :meth:`load` (the result then
-            has no tile set), has no input GeoDataFrame, or its index labels are not unique.
+            If the cartogram was not made with ``layout="tiles"``, has no tile set (read by :meth:`load` from a file
+            that holds none), has no input GeoDataFrame, or its index labels are not unique.
 
         Examples
         --------
@@ -699,8 +699,10 @@ class SymbolCartogram:
     def save(self, path: str | Path) -> None:
         """Save the symbol cartogram to a JSON file.
 
-        Saves the symbol geometries, layout result, source GeoDataFrame, and
-        metrics so the cartogram can be fully restored with SymbolCartogram.load().
+        Saves the symbol geometries, layout result, source GeoDataFrame and
+        metrics, so that SymbolCartogram.load() restores them. For a tile layout this
+        includes the tile set, the tile adjacency, the tile counts, the metrics and the
+        region table. The styling is not saved.
 
         Parameters
         ----------
@@ -754,10 +756,9 @@ class SymbolCartogram:
         if self._valid_mask is not None:
             data["valid_mask"] = self._valid_mask.tolist()
 
-        # Tile layout data: tiling polygons/transforms and symbol assignments.
-        # adjacency is NOT saved — it's only used during assignment (already done)
-        # and is not needed by plot_tiling().
-        from .layouts.layout_result import TiledLayoutResult
+        # Tile layout data: tiling polygons/transforms and symbol assignments, and for a
+        # tile result everything else that LayoutResult.serialize does not hold.
+        from .layouts.layout_result import TiledLayoutResult, TileLayoutResult
 
         if isinstance(self.layout_result, TiledLayoutResult) and self.layout_result.tiling_result is not None:
             tr = self.layout_result.tiling_result
@@ -773,6 +774,11 @@ class SymbolCartogram:
             }
             if self.layout_result.assignments is not None:
                 data["assignments"] = self.layout_result.assignments.tolist()
+
+        if isinstance(self.layout_result, TileLayoutResult):
+            from .layouts.tiles._persist import tile_data_to_dict
+
+            data["tile_data"] = tile_data_to_dict(self.layout_result)
 
         with open(path, "w") as f:
             json.dump(data, f, indent=2)
@@ -793,7 +799,9 @@ class SymbolCartogram:
         -------
         SymbolCartogram
             Restored cartogram. Supports plot(), to_geodataframe(), and restyle()
-            (if layout_result was present at save time).
+            (if layout_result was present at save time). A tile layout also supports
+            to_tilegram() and apply_tilegram(). A file written by carto-flow 2
+            holds no tile data; those fields are then None.
 
         Examples
         --------
@@ -824,6 +832,10 @@ class SymbolCartogram:
         # Reconstruct layout_result
         layout_result = None
         if "layout_result" in data:
+            symbol = data["layout_result"]["canonical_symbol"]
+            if symbol["class"] == "TileSymbol" and "polygon" not in symbol.get("params", {}):
+                # Files written before the polygon of a TileSymbol was saved: the canonical tile has its shape.
+                symbol["params"] = {"polygon": data["tiling_result"]["canonical_tile"]["coordinates"][0]}
             layout_result = LayoutResult.from_serialized(data["layout_result"])
 
         # Reconstruct source GeoDataFrame
@@ -879,11 +891,16 @@ class SymbolCartogram:
             status = SymbolCartogramStatus.COMPLETED
 
         # Restore tiling data onto the layout_result subclass
-        from .layouts.layout_result import TiledLayoutResult
+        from .layouts.layout_result import TiledLayoutResult, TileLayoutResult
 
         if tiling_result is not None and isinstance(layout_result, TiledLayoutResult):
             layout_result.tiling_result = tiling_result
             layout_result.assignments = assignments
+            if "tile_data" in data and isinstance(layout_result, TileLayoutResult):
+                from .layouts.tiles._persist import restore_tile_data
+
+                restore_tile_data(layout_result, tiling_result, data["tile_data"])
+                layout_result.valid_mask = valid_mask
 
         return cls(
             symbols=symbols,

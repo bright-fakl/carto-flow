@@ -596,6 +596,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `from carto_flow.symbol_cartogram import *` works: `FlowDensityHistory`, `FlowDensityMetrics`, `PackingHistory` and
+  `PackingMetrics` were listed in `__all__` but not imported.
 - **Flow cartograms reach tight tolerances instead of settling at an error plateau.** The adaptive step could shrink to
   `dt / 8` at most; once there, the area errors kept alternating around a fixed level. The smallest step is now
   `dt * 1e-5`. Runs that never reach `dt / 8` give identical results. A run that does may take more iterations and end

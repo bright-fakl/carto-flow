@@ -13,6 +13,7 @@ from ..style import styled
 from .status import SymbolCartogramStatus
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     import geopandas as gpd
@@ -611,6 +612,89 @@ class SymbolCartogram:
         from carto_flow._geojson import geodataframe_to_geojson
 
         return geodataframe_to_geojson(self.to_geodataframe(source_gdf=source_gdf, level=level), path, to_wgs84)
+
+    def to_tilegram(
+        self,
+        *,
+        properties: Sequence[str] | None = None,
+        name: str | None = None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Export the tiles as a tilegram document that an editor can display and change.
+
+        The document is a JSON-compatible dictionary (see :func:`~carto_flow.symbol_cartogram.tilegram_schema`
+        for its schema). It holds the periodic lattice of the tiles (polygons of the prototiles, which tiles touch,
+        and the tiles of the layout window), the regions, the tiles of each region, the groups of ``group_by``,
+        the bordering pairs of regions, and the outlines of the input simplified to 3 % of a tile width. Regions are
+        identified by the index label of their row, as text. A region with a null value in the sizing column is not
+        part of the layout and not of the document.
+
+        Parameters
+        ----------
+        properties : sequence of str, optional
+            Columns of the input to write as ``properties`` of each region.
+        name : str, optional
+            Column of the input that holds the display name of each region.
+        title : str, optional
+            Title of the document.
+
+        Returns
+        -------
+        dict
+            The document. ``json.dump`` writes it.
+
+        Raises
+        ------
+        ValueError
+            If the cartogram was not made with ``layout="tiles"``, was read back with :meth:`load` (the result then
+            has no tile set), has no input GeoDataFrame, or its index labels are not unique.
+
+        Examples
+        --------
+        >>> document = cartogram.to_tilegram(properties=["population"])
+        >>> with open("states.tilegram.json", "w") as f:
+        ...     json.dump(document, f)
+        """
+        from .tilegram import build_tilegram
+
+        return build_tilegram(self, properties=properties, name=name, title=title)
+
+    def apply_tilegram(self, document: dict[str, Any]) -> SymbolCartogram:
+        """Apply the edited tiles of a tilegram document and return a new cartogram.
+
+        Only the assignment of the document is used: the tiles of every region. The result has the same data and
+        styling as this cartogram, tiles and region tables of the edited tiles, symbol transforms for the new
+        tiles, and metrics recomputed for them (``regions_correct``, ``n_split_groups``, ``n_stray_tiles``,
+        ``n_pockets``, ``n_holes`` and ``n_land_holes``). A group may occupy as many connected pieces as it
+        has land parts; further pieces count as split. Nothing is solved again.
+
+        Parameters
+        ----------
+        document : dict
+            A document of major version 1, as :meth:`to_tilegram` writes it, with the assignment changed.
+
+        Returns
+        -------
+        SymbolCartogram
+            The cartogram of the edited tiles. It plots, restyles and saves like a computed one.
+
+        Raises
+        ------
+        ValueError
+            If the document breaks a rule; the message lists every problem found. The rules: the format and major
+            version are known; the lattice is the periodic lattice of this cartogram; the regions are exactly the
+            regions of the data (compared by index label); every tile of the assignment is in the layout window and
+            is used once; every region has its number of tiles. Also raised for the cases of :meth:`to_tilegram`.
+
+        Examples
+        --------
+        >>> with open("states.tilegram.json") as f:
+        ...     edited = cartogram.apply_tilegram(json.load(f))
+        >>> edited.plot("population")
+        """
+        from .tilegram import apply_tilegram
+
+        return apply_tilegram(self, document)
 
     def save(self, path: str | Path) -> None:
         """Save the symbol cartogram to a JSON file.

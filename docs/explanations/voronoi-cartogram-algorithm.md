@@ -153,6 +153,10 @@ interplay between offset and generator updates, which otherwise oscillates when
 many generators start clustered. The target areas are ramped from equal to
 weight-proportional over `weight_ramp_iters` iterations.
 
+**A weight of zero** gives a target area of zero. The generator takes part in the relaxation, where its offset falls
+until it holds no pixels, and is left out of the final cells. Its cell is a polygon collapsed to a point at the
+generator.
+
 **Final cells** are computed exactly. For fixed generators, offsets that give
 every cell its target area exist and are unique up to a common constant; they
 maximize a concave function whose gradient is the area deficit and whose

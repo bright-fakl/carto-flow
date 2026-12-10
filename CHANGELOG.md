@@ -117,6 +117,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`create_voronoi_cartogram` accepts a weight of zero.** The region ends as a polygon collapsed to a point where its
+  generator ends, and the other cells share the area by their weights; before, a `ValueError` was raised. A point
+  polygon is accepted as input. At least one weight must be positive. The `geodesic` mode and `ExactBackend` ignore
+  weights, as for any other value.
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
   move as if under surface tension; `strength` and `coast_weight` set how far, and `adhesion` (between -1 and 1,
   default 0) the cost of a shared border: `1 - 0.8 * adhesion` stretches of coast, so neighbors part along the coast

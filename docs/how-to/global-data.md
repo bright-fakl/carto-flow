@@ -51,7 +51,7 @@ that crosses the antimeridian would go the long way around the earth.
 
 ## Polygons at the antimeridian
 
-With `split=True` (the default), a polygon that crosses longitude 180 is cut there and becomes a `MultiPolygon` with
+With `split=True` (the default), a polygon that crosses longitude 180 on the earth is cut there and becomes a `MultiPolygon` with
 longitudes in [-180, 180]. This form plots correctly on a flat map and is the form that GeoJSON requires. With
 `split=False` each polygon stays in one piece and its longitudes continue beyond 180, which suits a globe view.
 
@@ -63,7 +63,9 @@ longitudes in [-180, 180]. This form plots correctly on a flat map and is the fo
   it, and a cartogram that only shrinks regions stays inside.
 - **The planar algorithms do not know that the antimeridian is one line.** The west and east edges of a world map are
   unrelated map edges: regions on opposite edges are not neighbors, and a contiguous cartogram moves the two sides of
-  longitude 180 independently, so that they no longer meet after the conversion. Choose `lon_0` so that the seam
-  crosses as little of the data as possible.
-- **A region split at longitude 180 is two parts.** A projection cuts along the meridian `lon_0 + 180`. Methods that
-  work on a whole region, such as `create_noncontiguous_cartogram`, then see parts on opposite sides of the map.
+  longitude 180 independently, so that they no longer meet after the conversion.
+- **A projection cuts the earth along the meridian `lon_0 + 180`, and `to_crs` does not cut polygons there.** A polygon
+  that crosses this meridian becomes a band across the whole map, with a wrong area. Use a `lon_0` for which no polygon
+  crosses it. Data whose polygons are split at longitude 180, such as `load_world()`, works with `lon_0=0`.
+- **A region split at longitude 180 is two parts.** Methods that work on a whole region, such as
+  `create_noncontiguous_cartogram`, see parts on opposite sides of the map.

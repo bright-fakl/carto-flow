@@ -114,6 +114,11 @@ from .geo_utils import (
 )
 
 # ============================================================================
+# Globe views
+# ============================================================================
+from .globe import plot_globe
+
+# ============================================================================
 # Proportional Cartogram Partitioning
 # ============================================================================
 from .proportional_cartogram import (
@@ -176,6 +181,7 @@ __all__ = [
     "morph_geometries",
     # Shape splitting
     "partition_geometries",
+    "plot_globe",
     "reconstruct_geometries",
     "reconstruct_geometry",
     "register_style",

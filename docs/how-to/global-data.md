@@ -63,7 +63,8 @@ cartogram = create_flow_cartogram(load_world(), "pop_est", options=MorphOptions(
 result = cartogram.to_geodataframe()
 ```
 
-See [Flow Cartogram on the Sphere](../explanations/flow-cartogram-sphere.md).
+See [Flow Cartogram on the Sphere](../explanations/flow-cartogram-sphere.md), and [Draw Cartograms on a Globe](globe-views.md) to show
+the result.
 
 ## Methods that work on each region alone
 

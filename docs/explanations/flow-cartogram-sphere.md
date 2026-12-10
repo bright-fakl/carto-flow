@@ -20,7 +20,7 @@ The input, in longitude and latitude or in any projection, is converted to a Lam
 ellipsoid. The plane is a rectangle of width `2 pi R` and height `2 R`, and an area in it is the area on the earth. The
 errors that the cartogram reports are therefore errors of areas on the earth.
 
-`to_geodataframe` and `to_geojson` return longitude and latitude. `get_geometry`, `plot` and the animations use the plane.
+[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe` and `to_geojson` return longitude and latitude. `get_geometry`, `plot` and the animations use the plane.
 
 ## The flow
 

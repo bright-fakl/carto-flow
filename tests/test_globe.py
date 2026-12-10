@@ -1,0 +1,165 @@
+"""Tests for the globe views (``plot_globe``)."""
+
+import geopandas as gpd
+import matplotlib
+
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import pytest
+import shapely
+from shapely.geometry import MultiPolygon, Point, box
+
+from carto_flow import (
+    MorphOptions,
+    compact_coverage,
+    create_flow_cartogram,
+    create_symbol_cartogram,
+    partition_geometries,
+    plot_globe,
+)
+from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
+from carto_flow.voronoi_cartogram import create_voronoi_cartogram
+
+
+@pytest.fixture(autouse=True)
+def _close_figures():
+    yield
+    plt.close("all")
+
+
+def _blocks() -> gpd.GeoDataFrame:
+    """Four blocks around the equator."""
+    geometries = shapely.segmentize([box(x, y, x + 20, y + 20) for x in (-20, 0) for y in (-20, 0)], 2)
+    return gpd.GeoDataFrame({"value": [1.0, 2.0, 3.0, 4.0], "name": list("abcd")}, geometry=geometries, crs=4326)
+
+
+def _vertices(result) -> np.ndarray:
+    return np.vstack([path.vertices for c in result.collections for path in c.get_paths()])
+
+
+def _outline(result) -> np.ndarray:
+    return np.vstack([s for c in result.outlines for s in c.get_segments()])
+
+
+def _drawn_area(result) -> float:
+    total = 0.0
+    for collection in result.collections:
+        for path in collection.get_paths():
+            # to_polygons simplifies in data units, which are as large as the globe
+            path.should_simplify = False
+            total += sum(shapely.Polygon(ring).area for ring in path.to_polygons() if len(ring) > 3)
+    return total
+
+
+def test_area_in_the_view_matches_the_area_on_the_sphere():
+    cap = gpd.GeoDataFrame(geometry=[shapely.segmentize(box(-5, -5, 5, 5), 1)], crs=4326)
+    result = plot_globe(cap, view=(0, 0))
+    expected = np.radians(10) * 2 * np.sin(np.radians(5))
+    assert _drawn_area(result) == pytest.approx(expected, rel=0.01)
+
+
+def test_the_far_side_is_not_drawn():
+    result = plot_globe(_blocks(), view=(180, 0))
+    assert result.collections == []
+    assert result.outlines[0].get_segments() == []
+
+
+def test_a_region_over_the_horizon_is_cut():
+    result = plot_globe(_blocks(), view=(90, 0))
+    assert result.collections
+    assert np.hypot(*_vertices(result).T).max() <= 1.0 + 1e-9
+    assert _drawn_area(result) > 0
+
+
+def test_the_cut_at_longitude_180_is_not_a_border():
+    halves = MultiPolygon([box(170, -10, 180, 10), box(-180, -10, -170, 10)])
+    gdf = gpd.GeoDataFrame(geometry=[shapely.segmentize(halves, 1)], crs=4326)
+    result = plot_globe(gdf, view=(180, 0))
+    outline = _outline(result)
+    on_the_cut = (np.abs(outline[:, 0]) < 1e-9) & (np.abs(outline[:, 1]) < np.sin(np.radians(9)))
+    assert not on_the_cut.any()
+    assert _drawn_area(result) == pytest.approx(np.radians(20) * 2 * np.sin(np.radians(10)), rel=0.02)
+
+
+def test_projected_input_gives_the_same_view():
+    lonlat = plot_globe(_blocks(), view=(0, 0))
+    projected = plot_globe(_blocks().to_crs("+proj=eqearth"), view=(0, 0))
+    assert _drawn_area(projected) == pytest.approx(_drawn_area(lonlat), rel=0.01)
+
+
+def test_default_view_is_the_middle_of_the_data():
+    view = plot_globe(_blocks()).view
+    np.testing.assert_allclose(view, (0, 0), atol=2)
+
+
+def test_layers_share_the_view():
+    first = plot_globe(_blocks(), view=(10, 10))
+    points = gpd.GeoDataFrame(geometry=[Point(0, 0), Point(180, 0)], crs=4326)
+    second = plot_globe(points, facecolor="red", ax=first.ax)
+    assert second.view == (10, 10)
+    assert len(second.collections[0].get_offsets()) == 1
+    with pytest.raises(ValueError, match="already holds a globe"):
+        plot_globe(_blocks(), view=(0, 0), ax=first.ax)
+
+
+def test_colors_do_not_depend_on_the_view():
+    gdf = _blocks()
+    far = gpd.GeoDataFrame({"value": [100.0], "name": ["e"]}, geometry=[box(170, 0, 180, 10)], crs=4326)
+    gdf = pd.concat([gdf, far], ignore_index=True)
+    for column in ("value", "name"):
+        near = plot_globe(gdf, column, view=(0, 0), legend=False)
+        wide = plot_globe(gdf, column, view=(80, 0), legend=False)
+        a, b = near.collections[0], wide.collections[0]
+        np.testing.assert_allclose(a.get_facecolor()[-1], b.get_facecolor()[len(b.get_facecolor()) - 1])
+    near = plot_globe(gdf, "value", view=(0, 0), legend=False)
+    assert near.collections[0].get_clim() == (1.0, 100.0)
+
+
+def test_one_color_per_row():
+    colors = ["red", "green", "blue", "black"]
+    result = plot_globe(_blocks(), colors, view=(0, 0))
+    assert len(np.unique(result.collections[0].get_facecolor(), axis=0)) == 4
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda g: create_flow_cartogram(g, "value", options=MorphOptions(grid=64, show_progress=False)),
+        lambda g: create_flow_cartogram(
+            g, "value", options=MorphOptions(domain="sphere", grid=64, show_progress=False)
+        ),
+        lambda g: create_noncontiguous_cartogram(g, "value", local_equal_area=True),
+        lambda g: partition_geometries(g.assign(share=0.5), "share", local_equal_area=True).set_geometry(
+            "geometry_share"
+        ),
+        lambda g: create_voronoi_cartogram(g.to_crs("+proj=cea"), weights="value"),
+        lambda g: create_symbol_cartogram(g.to_crs("+proj=laea"), "value"),
+        lambda g: compact_coverage(g.to_crs("+proj=laea")),
+    ],
+    ids=["flow", "flow-sphere", "noncontiguous", "partitions", "voronoi", "symbol", "compaction"],
+)
+@pytest.mark.filterwarnings("ignore::UserWarning", "ignore::RuntimeWarning")
+def test_every_cartogram_type_is_drawn(build):
+    result = plot_globe(build(_blocks()), view=(0, 0))
+    assert _drawn_area(result) > 0
+
+
+def test_invalid_input():
+    gdf = _blocks()
+    with pytest.raises(ValueError, match="coordinate system"):
+        plot_globe(gdf.set_crs(None, allow_override=True))
+    with pytest.raises(TypeError, match="to_geodataframe"):
+        plot_globe([1, 2])
+    with pytest.raises(ValueError, match="latitude of view"):
+        plot_globe(gdf, view=(0, 100))
+    mixed = gpd.GeoDataFrame(geometry=[Point(0, 0), box(0, 0, 1, 1)], crs=4326)
+    with pytest.raises(ValueError, match="separate calls"):
+        plot_globe(mixed)
+
+
+def test_style_argument():
+    result = plot_globe(_blocks(), view=(0, 0), style="dark")
+    assert result.ax.patches[0].get_facecolor() != plot_globe(_blocks(), view=(0, 0)).ax.patches[0].get_facecolor()

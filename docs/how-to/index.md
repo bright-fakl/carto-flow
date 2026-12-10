@@ -7,6 +7,9 @@ Practical notebooks showing how to accomplish specific tasks with carto-flow. Ea
 ### [Cartograms for Global Data](global-data.md)
 Compute a cartogram on an equal-area projection, put the result back in longitude and latitude, and check the areas on the earth.
 
+### [Draw Cartograms on a Globe](globe-views.md)
+Show any result as a globe seen from far away, for one continent or the whole earth.
+
 ## Flow Cartogram
 
 ### [Diagnose and Improve Convergence](diagnose-convergence.ipynb)

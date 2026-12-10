@@ -687,7 +687,7 @@ class SymbolCartogram:
         ValueError
             If the document breaks a rule of the format, or changes something other than the assignment: the
             regions, their tile counts or group membership, the tile outlines of the lattice (compared to a
-            thousandth of a tile), or, for a computed cartogram, a tile outside the layout window.
+            thousandth of a tile). Any tile of the lattice may be used: the tile set of the cartogram grows to cover it.
             :meth:`from_tilegram` loads such a document as a new cartogram. Also raised for the cases of
             :meth:`to_tilegram`.
         TypeError
@@ -718,8 +718,8 @@ class SymbolCartogram:
 
         A region may hold more or fewer tiles than its ``tiles``; ``regions_correct`` counts those that hold
         exactly that many. ``n_split_groups`` counts the regions, and the groups with ``contiguous`` true, whose
-        tiles are in more pieces than their outline has (one piece without an outline), and ``n_stray_tiles``
-        the tiles outside the allowed pieces.
+        tiles are in more pieces than their outline has parts large enough to receive a tile (one piece without an
+        outline), and ``n_stray_tiles`` the tiles outside the allowed pieces.
 
         Parameters
         ----------

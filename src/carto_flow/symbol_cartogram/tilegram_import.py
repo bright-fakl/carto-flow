@@ -13,8 +13,17 @@ import numpy as np
 import shapely
 from scipy.sparse import csr_array
 
-from ._tilegram_read import _TILEGRAM_VERSION, _invalid, _load, _reference, _validate
-from .tilegram import _APPLY_ADVICE, _columns, _json_value, _region_problems, _rings, _same_tiles
+from ._tilegram_read import _TILEGRAM_VERSION, _load, _reference, _validate
+from .tilegram import (
+    _MAX_TILES,
+    _cannot_apply,
+    _columns,
+    _json_value,
+    _land_pieces,
+    _region_problems,
+    _rings,
+    _same_tiles,
+)
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -22,9 +31,6 @@ if TYPE_CHECKING:
 
     from .layouts.layout_result import TileLayoutResult
     from .result import SymbolCartogram
-
-_MAX_TILES = 200_000  # lattice tiles, the limit of the tile layout
-_TOUCH_TOLERANCE = 0.05  # of a tile width: outlines of a group this close form one piece
 
 
 # ---------------------------------------------------------------------------
@@ -228,11 +234,15 @@ def _source_table(document: dict[str, Any]) -> gpd.GeoDataFrame:
     )
 
 
-def _n_parts(geometry: Any) -> int:
-    """Separate pieces of an outline; 1 without an outline."""
-    if geometry is None:
-        return 1
-    return max(1, sum(not p.is_empty for p in getattr(geometry, "geoms", [geometry])))
+def _n_pieces(outlines: list[Any], caps: list[int], step: float) -> list[int]:
+    """Pieces each unit may occupy: the parts of its outline large enough for a tile; 1 without an outline."""
+    located = [u for u, g in enumerate(outlines) if g is not None]
+    pieces = [1] * len(outlines)
+    if located:
+        shapes = [shapely.make_valid(outlines[u]) for u in located]
+        for u, n in zip(located, _land_pieces(shapes, np.array([caps[u] for u in located]), step), strict=True):
+            pieces[u] = max(1, int(n))
+    return pieces
 
 
 def _split(units: list[tuple[list[int], int]], nbrs: list) -> tuple[int, int]:
@@ -258,7 +268,7 @@ def _layout_from_document(document: dict[str, Any]) -> tuple[TileLayoutResult, g
     """The tile layout result of a valid *document*, and its data."""
     from .layouts.layout_result import AlgorithmMetrics, TileLayoutResult
     from .layouts.tiles import TileMetrics
-    from .layouts.tiles._assignment import neighbor_lists
+    from .layouts.tiles._assignment import neighbor_lists, tile_step
     from .layouts.tiles._metrics import occupancy_metrics
     from .layouts.tiles._output import _build_geodataframes, _build_transforms
     from .symbols import _CenteredTileSymbol
@@ -328,23 +338,24 @@ def _layout_from_document(document: dict[str, Any]) -> tuple[TileLayoutResult, g
         for t, k in zip(symbol_transforms, shape_of.tolist(), strict=True)
     ]
 
-    # Every region, and every group that has to be contiguous, may be in as many pieces as its outline has.
+    # Every region, and every group that has to be contiguous, may be in as many pieces as its land receives tiles.
     geometries = list(source.geometry)
     located = [g for g in geometries if g is not None]
-    tiles_of = [np.flatnonzero(assignment == g).tolist() for g in range(n_regions)]
-    units = [(tiles_of[g], _n_parts(geometries[g])) for g in range(n_regions)]
-    group_outlines = _outlines(document, "group", ids)
-    for group, outline in zip(groups, group_outlines, strict=True):
+    members_of = [[g] for g in range(n_regions)]
+    outlines = list(geometries)
+    for group, outline in zip(groups, _outlines(document, "group", ids), strict=True):
         members = [g for g, r in enumerate(regions) if r.get("group") == group["id"]]
         if not group.get("contiguous", True) or len(members) < 2:
             continue
         if outline is None:
             shapes = [geometries[g] for g in members if geometries[g] is not None]
-            if shapes:
-                outline = shapely.union_all(
-                    shapely.buffer(np.asarray(shapes, dtype=object), _TOUCH_TOLERANCE * tile_size)
-                )
-        units.append(([t for g in members for t in tiles_of[g]], _n_parts(outline)))
+            outline = shapely.union_all(shapes) if shapes else None
+        members_of.append(members)
+        outlines.append(outline)
+    step = tile_step(centers) if n_lattice > 1 else np.inf
+    allowed = _n_pieces(outlines, [int(counts[m].sum()) for m in members_of], step)
+    tiles_of = [np.flatnonzero(assignment == g).tolist() for g in range(n_regions)]
+    units = [([t for g in m for t in tiles_of[g]], n) for m, n in zip(members_of, allowed, strict=True)]
 
     nbrs = neighbor_lists(lattice.adjacency)
     n_split, n_stray = _split(units, nbrs)
@@ -443,7 +454,7 @@ def _apply_to_document_cartogram(cartogram: SymbolCartogram, document: dict[str,
     group_of = [r.get("group") for r in old["regions"]]
     problems += _region_problems(document, labels, group_of, result.counts)  # type: ignore[union-attr]
     if problems:
-        raise _invalid(problems, _APPLY_ADVICE)
+        raise _cannot_apply(problems)
 
     # Only the assignment is taken over.
     new_result, _ = _layout_from_document({**old, "assignment": document["assignment"]})

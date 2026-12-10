@@ -17,6 +17,7 @@ import shapely
 
 _TILEGRAM_VERSION = "1.0"  # version that carto-flow writes ("major.minor")
 _MAX_PROBLEMS = 10  # problems listed in the error message of an invalid document
+_ZERO = 1e-9  # relative size below which an area or a determinant counts as zero
 
 
 def _listed(items: Sequence[str]) -> str:
@@ -77,7 +78,8 @@ def _is_tile(value: Any) -> bool:
 
 def _has_area(ring: Any) -> bool:
     polygon = shapely.Polygon(ring)
-    return bool(polygon.is_valid and polygon.area > 0)
+    x0, y0, x1, y1 = polygon.bounds
+    return bool(polygon.is_valid and polygon.area > _ZERO * max(x1 - x0, y1 - y0) ** 2)
 
 
 def _fields(
@@ -134,7 +136,8 @@ def _check_periodic(lattice: dict[str, Any], problems: list[str]) -> None:
         {},
     ):
         return
-    if np.linalg.det(np.asarray(lattice["basis"], dtype=float)) == 0:
+    basis = np.asarray(lattice["basis"], dtype=float)
+    if abs(np.linalg.det(basis)) <= _ZERO * np.prod(np.linalg.norm(basis, axis=1)):
         problems.append("the two vectors of 'basis' must be independent")
     prototiles = lattice["prototiles"]
     ok = [
@@ -215,13 +218,14 @@ def _unique(items: list[dict[str, Any]], kind: str, problems: list[str]) -> set[
     return set(ids)
 
 
-def _check_references(references: list[Any], regions: set[str], problems: list[str]) -> None:
+def _check_references(references: list[Any], regions: set[str], groups: set[str], problems: list[str]) -> None:
     def is_polygons(value: Any) -> bool:
         return isinstance(value, list) and all(
             isinstance(p, list) and len(p) > 0 and all(_is_ring(r) for r in p) for p in value
         )
 
     unknown: set[str] = set()
+    unknown_groups: set[str] = set()
     for n, reference in enumerate(references):
         optional = {"name": _is_text, "href": _is_text, "shapes": lambda v: isinstance(v, list)}
         if not _fields(reference, f"reference {n}", problems, {"id": _is_text}, optional):
@@ -237,6 +241,10 @@ def _check_references(references: list[Any], regions: set[str], problems: list[s
                 break
             if "region" in shape and shape["region"] not in regions:
                 unknown.add(shape["region"])
+            if "group" in shape and shape["group"] not in groups:
+                unknown_groups.add(shape["group"])
+    if unknown_groups:
+        problems.append(f"reference shapes name groups that are not in 'groups': {_listed(sorted(unknown_groups))}")
     if unknown:
         problems.append(f"reference shapes name regions that are not in 'regions': {_listed(sorted(unknown))}")
 
@@ -261,7 +269,7 @@ def _validate(document: Any) -> None:
         problems,
         {"lattice": _is_object, "regions": lambda v: isinstance(v, list), "assignment": lambda v: isinstance(v, list)},
         {
-            "producer": _is_object,
+            "producer": lambda v: _is_object(v) and all(_is_text(v[k]) for k in ("name", "version") if k in v),
             "title": _is_text,
             "crs": lambda v: v is None or _is_text(v),
             "ext": lambda v: _is_object(v) and all(_is_object(x) for x in v.values()),
@@ -322,7 +330,7 @@ def _validate(document: Any) -> None:
             unknown.update({relation["a"], relation["b"]} - region_ids)
     if unknown:
         problems.append(f"relations name regions that are not in 'regions': {_listed(sorted(unknown))}")
-    _check_references(_items(document, "references", problems), region_ids, problems)
+    _check_references(_items(document, "references", problems), region_ids, group_ids, problems)
     _check_assignment(document, region_ids, problems)
     if problems:
         raise _invalid(problems)

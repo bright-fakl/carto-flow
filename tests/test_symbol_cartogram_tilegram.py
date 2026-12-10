@@ -342,12 +342,43 @@ def test_labels_must_match_the_data():
     assert "from_tilegram" in text
 
 
-def test_tile_outside_the_window():
+@pytest.mark.parametrize("tiling", ["hexagon", "square", "triangle"])
+def test_any_tile_of_the_lattice_may_be_used(tmp_path, tiling):
+    cartogram = _make("single", tiling)
+    document = cartogram.to_tilegram()
+    far = [max(t[0] for t in _window(cartogram)) + 5, 0, 0]
+    document["assignment"][0][0] = far
+    edited = cartogram.apply_tilegram(document)
+    result = edited.layout_result
+    tile_set = result.tiling_result.tile_set
+    n = len(tile_set.cell)
+    assert n > len(_window(cartogram)) and result.metrics.algorithm.n_tiles == n
+    assert len(result.tiling_result.polygons) == n and result.tiling_result.adjacency.shape == (n, n)
+    # the added tiles are those of the lattice
+    expected = tile_set.polygons()
+    for t in result.assignments.tolist():
+        assert result.tiling_result.polygons[t].symmetric_difference(expected[t]).area < 1e-6 * expected[t].area
+    assert far in [pair[0] for pair in edited.to_tilegram()["assignment"]]
+    path = tmp_path / "edited.json"
+    edited.save(path)
+    _same_tiles(edited, SymbolCartogram.load(path).apply_tilegram(edited.to_tilegram()))
+
+
+def test_very_distant_tiles_are_refused_for_size():
     cartogram = _make("single")
     document = cartogram.to_tilegram()
-    document["assignment"][0][0] = [500, 500, 0]
+    document["assignment"][0][0] = [1000, -1000, 0]
+    with pytest.raises(ValueError, match="span more than") as error:
+        cartogram.apply_tilegram(document)
+    assert "Invalid" not in str(error.value)
+
+
+def test_a_document_that_cannot_be_applied_is_not_called_invalid():
+    cartogram = _make("single")
+    document = cartogram.to_tilegram()
+    document["assignment"] = document["assignment"][1:]
     text = _problems(cartogram, document)
-    assert "outside the layout window of the cartogram: [500, 500, 0]" in text and "from_tilegram" in text
+    assert "cannot apply" in text and "Invalid" not in text
 
 
 def test_other_lattice_is_rejected():

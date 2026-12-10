@@ -28,12 +28,13 @@ Colors, symbol sizes and shapes are not written.
 
 ## What apply accepts
 
-`apply_tilegram` takes a changed assignment and nothing else. It raises `ValueError` when the document is invalid, or when it changes:
+`apply_tilegram` takes a changed assignment and nothing else. Any tile of the lattice may be used: the tile set of the cartogram grows to cover tiles outside it, up to 200,000 lattice tiles.
+
+It raises `ValueError` when the document is invalid. It also raises it for a valid document that changes:
 
 - the tile outlines of the lattice, compared to a thousandth of a tile;
 - the regions, compared by `id`, or the group of a region;
-- the number of tiles of a region, in `tiles` or in the assignment;
-- or, for a computed cartogram, uses a tile outside the layout window.
+- the number of tiles of a region, in `tiles` or in the assignment.
 
 Other fields are ignored, and the data of the cartogram never changes. To change more than the assignment, load the document with `from_tilegram`.
 
@@ -58,10 +59,10 @@ The result has `layout_type` `"tilegram"`. It plots, restyles and saves like a c
 
 An applied or loaded cartogram has metrics of its tiles: `regions_correct`, `n_split_groups`, `n_stray_tiles`, `n_pockets`, `n_holes` and `n_land_holes` (see `TileMetrics`).
 
-- After `apply_tilegram`, a unit (a group, else a region) may be in as many pieces as the layout counts for its input geometry. The other settings of the layout run are those of the computed layout.
-- After `from_tilegram`, every region and every contiguous group is counted by the rule of the [format](tilegram-format.md#pieces), from the outlines in the document.
+A unit (a group, else a region) may be in as many separate pieces as the parts of its land that are large enough to receive a tile, as in the tile layout. A unit without an outline may be in one piece.
 
-The two rules can differ for a region with many small islands: the layout counts only the parts that are large enough for a tile, the outlines count all of them.
+- After `apply_tilegram`, units and settings are those of the computed layout, and the land is the input geometry.
+- After `from_tilegram`, every region and every contiguous group of two or more regions is counted, and the land is the outlines in the document. A document with more than 200,000 lattice tiles around its assigned tiles is not loaded.
 
 Source: [tilegram.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/tilegram.py),
 [tilegram_import.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/tilegram_import.py).

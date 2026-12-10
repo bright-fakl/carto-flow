@@ -138,19 +138,13 @@
       "description": "Writers close the ring (first point repeated at the end) and orient outer rings counterclockwise and holes clockwise (RFC 7946). Readers accept any start, either direction, open or closed."
     },
     "tileRef": {
-      "description": "A tile of a periodic lattice is [i, j, k]: cell (i, j), prototile k. A tile of an explicit lattice is its index in 'tiles'.",
-      "oneOf": [
+      "description": "A tile of a periodic lattice is [i, j, k]: cell (i, j), prototile k. A tile of an explicit lattice is its index in 'tiles'. Whole numbers may be written as 7 or 7.0.",
+      "anyOf": [
         {
-          "type": "array",
-          "items": {
-            "type": "integer"
-          },
-          "minItems": 3,
-          "maxItems": 3
+          "$ref": "#/$defs/periodicRef"
         },
         {
-          "type": "integer",
-          "minimum": 0
+          "$ref": "#/$defs/explicitRef"
         }
       ]
     },
@@ -341,7 +335,7 @@
         "contiguous": {
           "type": "boolean",
           "default": true,
-          "description": "Whether the tiles of the group should form as many pieces as its outline. false: the group only names and describes its regions."
+          "description": "true: the tiles of the group should form one block. false: the group only names and describes its regions."
         }
       }
     },
@@ -350,7 +344,7 @@
       "required": [
         "id"
       ],
-      "description": "A background layer in the coordinates of the lattice, to compare the tiles with. It holds either 'shapes' or 'href'.",
+      "description": "A background layer in the coordinates of the lattice, to compare the tiles with. It holds 'shapes', 'href' or both.",
       "properties": {
         "id": {
           "type": "string"
@@ -391,6 +385,67 @@
           "description": "Path relative to the document file, or URL, of a GeoJSON file in the same coordinates; a feature names its region in 'id' or 'properties.region'."
         }
       }
+    },
+    "periodicRef": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "[i, j, k]: cell (i, j), prototile k."
+    },
+    "explicitRef": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Index in 'tiles'."
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "lattice"
+        ],
+        "properties": {
+          "lattice": {
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "periodic"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "assignment": {
+            "items": {
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/periodicRef"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "assignment": {
+            "items": {
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/explicitRef"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
 }

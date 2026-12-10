@@ -215,14 +215,32 @@ def test_each_region_of_a_group_is_checked():
     assert (metrics.n_split_groups, metrics.n_stray_tiles) == (1, 1)
 
 
-def test_outlines_allow_as_many_pieces_as_they_have():
-    two = [[[[0, 0], [1, 0], [1, 1]]], [[[5, 0], [6, 0], [6, 1]]]]
+@pytest.mark.parametrize(("size", "split"), [(1.0, 0), (0.01, 1)], ids=["large part", "small island"])
+def test_only_land_large_enough_for_a_tile_is_a_piece(size, split):
+    outline = [[[[0, 0], [2, 0], [2, 1], [0, 1]]], [[[6, 0], [6 + size, 0], [6 + size, size], [6, size]]]]
     doc = _squares(
         [((0, 0), "x"), ((3, 0), "x")],
         [{"id": "x"}],
-        references=[{"id": "in", "shapes": [{"region": "x", "polygons": two}]}],
+        references=[{"id": "in", "shapes": [{"region": "x", "polygons": outline}]}],
     )
-    assert SymbolCartogram.from_tilegram(doc).layout_result.metrics.algorithm.n_split_groups == 0
+    assert SymbolCartogram.from_tilegram(doc).layout_result.metrics.algorithm.n_split_groups == split
+
+
+@pytest.mark.parametrize(
+    ("kind", "reference"),
+    [("periodic", 0), ("explicit", [0, 0, 0])],
+)
+def test_schema_ties_the_tile_reference_to_the_lattice(kind, reference):
+    doc = _squares([((0, 0), "x")], [{"id": "x"}]) if kind == "periodic" else _explicit()
+    jsonschema.validate(doc, tilegram_schema())
+    doc["assignment"][0][0] = reference
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(doc, tilegram_schema())
+
+
+def test_published_schema_is_the_packaged_one():
+    published = Path(__file__).parent.parent / "docs" / "schema" / "tilegram.schema.json"
+    assert json.loads(published.read_text(encoding="utf-8")) == tilegram_schema()
 
 
 @pytest.mark.parametrize(
@@ -251,6 +269,13 @@ def test_outlines_allow_as_many_pieces_as_they_have():
         (lambda d: d.update(relations=[{"a": "x", "b": "x", "weight": 7}]), "'weight' has a wrong value"),
         (lambda d: d.update(references=[{"id": "r", "shapes": [{"region": "q", "polygons": []}]}]), "shapes name"),
         (lambda d: d.update(crs=5), "'crs' has a wrong value"),
+        (lambda d: d.update(producer={"name": 1}), "'producer' has a wrong value"),
+        (lambda d: d["lattice"].update(basis=[[1, 0], [1, 1e-12]]), "independent"),
+        (lambda d: d["lattice"]["prototiles"][0].update(polygon=[[0, 0], [1, 0], [2, 1e-12]]), "'polygon' has a wrong"),
+        (
+            lambda d: d.update(references=[{"id": "r", "shapes": [{"group": "q", "polygons": []}]}]),
+            "not in 'groups': q",
+        ),
     ],
 )
 def test_invalid_documents(change, message):

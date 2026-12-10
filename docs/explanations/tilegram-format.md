@@ -27,7 +27,7 @@ A **ring** is a list of points `[x, y]` that bounds a polygon. A writer follows 
 | `references` | no | list of [background layers](#references) |
 | `crs` | no | coordinate system of the plane, as WKT or an authority code such as `"EPSG:5070"`; `null` is the same as absent |
 | `title` | no | text |
-| `producer` | no | object with the `name` and `version` of the program that wrote the document |
+| `producer` | no | object that describes the program that wrote the document, with the optional texts `name` and `version` |
 | `ext` | no | [data of programs](#extensions) |
 
 ## Lattice
@@ -103,14 +103,23 @@ Pairs of regions that should touch: `a` and `b` are region ids, and `weight` is 
 
 ## References
 
-Layers in the coordinates of the lattice, drawn behind the tiles to compare the map with. A reference has an `id`, optionally a `name`, and either:
+Layers in the coordinates of the lattice, drawn behind the tiles to compare the map with. A reference has an `id`, optionally a `name`, and the layer as `shapes`, `href` or both:
 
 - `shapes`: a list of items with `polygons` and the `region` or `group` they outline. `polygons` is a list of polygons, each a list of rings: the outer ring, then the holes.
 - `href`: a GeoJSON file in the same coordinates, as a URL or a path relative to the document file. A feature names its region in `id` or `properties.region`. A relative path cannot be followed for a document that is not a file.
 
-## Pieces
+## Adjacency and shape of the map
 
-Tiles that are connected through shared edges form one piece. Each region, and each group with `contiguous` true, is judged separately: it may be in as many pieces as its outline in the references has separate parts, or in one piece without an outline. The outline of a group is its own shapes, else the shapes of its regions; outlines that touch form one part.
+- The neighbor lists (`neighbors`, `edges`) define which tiles are adjacent. Readers do not derive adjacency from the polygons.
+- Two regions touch when they hold tiles that share an edge.
+- A hole is a group of unassigned tiles, connected through shared edges, with no way out through other unassigned tiles.
+- The format does not say how many separate pieces a region or group may have. Each program decides what to report. The outlines in `references` are only a background.
+
+## Editing
+
+- Removing a region removes its assignment entries, the relations that name it and the reference shapes that name it.
+- Region and group ids do not change.
+- The order of the lists has no meaning, except `tiles` of an explicit lattice, whose indexes identify the tiles, and `prototiles`, whose indexes are the `k` of a tile.
 
 ## Validity
 
@@ -119,20 +128,26 @@ A reader rejects an **invalid** document. A **valid** document may still be unfi
 | invalid: a reader rejects it | valid: an editor reports it |
 |---|---|
 | wrong `format`, unknown major version, or `version` not written as `"major.minor"` | a region with more or fewer tiles than `tiles` |
-| a required field missing, or a field of the wrong type | a region or group in too many pieces |
+| a required field missing, or a field of the wrong type | a region or group in separate pieces |
 | two regions or two groups with the same `id` | related regions that do not touch |
-| `assignment`, `relations` or a reference shape naming an unknown region, or a region naming an unknown group | holes or gaps in the map |
-| a tile holding two regions | a region with no tiles placed |
-| a tile reference that is not a whole number, or does not exist in an explicit lattice | |
-| neighbor lists that disagree (A lists B, B does not list A) | |
+| `assignment`, `relations` or a reference shape naming an unknown region; a region or reference shape naming an unknown group | holes in the map |
+| a tile listed twice in `assignment` | a region with no tiles placed |
+| a tile reference or edge pair that does not exist in the lattice, or a tile paired with itself in `edges` or `corner_edges` | |
+| `neighbors` or `corner_neighbors` that disagree (A lists B, B does not list A) | |
 
-A prototile index `k` that does not exist, a `basis` of dependent vectors and a polygon without an area are values of the wrong type.
+Values of the wrong type include:
+
+- a tile reference that does not have the form of the lattice type, or is not made of whole numbers (`7.0` is a whole number);
+- a polygon without an area: its area is at most 1e-9 times the square of the longer side of its bounding box, or its ring crosses itself;
+- a `basis` of dependent vectors: the absolute value of its determinant is at most 1e-9 times the product of the two vector lengths.
+
+A program may refuse a valid document for its own reasons, such as its size or something it cannot represent. It does not call such a document invalid.
 
 A reader that cannot parse the `crs` warns and ignores it.
 
 ## Versions and unknown fields
 
-A reader rejects an unknown major version. It accepts a newer minor version and ignores fields it does not know.
+A reader rejects an unknown major version. It accepts a newer minor version and ignores fields it does not know. A minor version only adds optional fields; a new lattice type needs a new major version.
 
 An editor changes the document it read: it writes back the version it read, and keeps the `crs` and every field and `ext` entry that it does not know. A program that loads a document into its own model may drop what it does not use.
 

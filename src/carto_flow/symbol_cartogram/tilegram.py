@@ -22,7 +22,7 @@ import numpy as np
 import shapely
 from shapely.geometry.polygon import orient
 
-from ._tilegram_read import _TILEGRAM_VERSION, _invalid, _listed, _load, _reference, _tile_polygons, _validate
+from ._tilegram_read import _TILEGRAM_VERSION, _listed, _load, _reference, _tile_polygons, _validate
 
 if TYPE_CHECKING:
     from isotile import TileSet
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from .tiling import TilingResult
 
 _OUTLINE_TOLERANCE = 1e-3  # of a tile width: tile outlines that apply_tilegram takes to be the same
+_MAX_TILES = 200_000  # lattice tiles, the limit of the tile layout
 _APPLY_ADVICE = (
     "apply_tilegram takes a changed assignment only; SymbolCartogram.from_tilegram loads a document as a new cartogram."
 )
@@ -49,6 +50,12 @@ def tilegram_schema() -> dict[str, Any]:
     text = resources.files(__package__).joinpath("tilegram.schema.json").read_text(encoding="utf-8")
     schema: dict[str, Any] = json.loads(text)
     return schema
+
+
+def _cannot_apply(problems: list[str]) -> ValueError:
+    """The error for a valid document that changes more than ``apply_tilegram`` takes over."""
+    lines = "\n".join(f"- {p}" for p in problems)
+    return ValueError(f"apply_tilegram cannot apply this tilegram document:\n{lines}\n{_APPLY_ADVICE}")
 
 
 # ---------------------------------------------------------------------------
@@ -375,6 +382,65 @@ def _same_tiles(
     return bool(np.all(shapely.hausdorff_distance(ours, theirs) <= _OUTLINE_TOLERANCE * tile_size))
 
 
+def _land_pieces(unit_geom: list, unit_cap: NDArray[np.intp], step: float) -> NDArray[np.intp]:
+    """Pieces each unit may occupy: the parts of its land that receive tiles, as the tile layout counts them."""
+    from .layouts.tiles import _split_into_pieces
+
+    _, _, piece_unit = _split_into_pieces(unit_geom, unit_cap, np.arange(len(unit_geom)), step)
+    return np.bincount(np.asarray(piece_unit, dtype=np.intp), minlength=len(unit_geom))
+
+
+def _extend_tiling(tiling: TilingResult, references: list[tuple[int, ...]]) -> TilingResult:
+    """*tiling* with the lattice tiles around *references* ``(i, j, k)`` added after its own tiles.
+
+    The added tiles fill the box of cells that holds the references and two cells beyond them.
+    """
+    tile_set = tiling.tile_set
+    assert tile_set is not None  # noqa: S101 (checked by _context)
+    iso = tile_set.tiling
+    cells, aspects = tile_set.cell, tile_set.aspect
+    known = {(int(u), int(v), int(a)) for (u, v), a in zip(cells.tolist(), aspects.tolist(), strict=True)}
+    wanted = np.array([r[:2] for r in references], dtype=np.int64)
+    low, high = wanted.min(axis=0) - 2, wanted.max(axis=0) + 2
+    n_aspects = iso.type.n_aspects
+    size = (int(high[0]) - int(low[0]) + 1) * (int(high[1]) - int(low[1]) + 1) * n_aspects
+    if size + len(known) > _MAX_TILES:
+        raise ValueError(f"The assigned tiles span more than {_MAX_TILES} lattice tiles.")
+    added = [
+        (i, j, k)
+        for j in range(int(low[1]), int(high[1]) + 1)
+        for i in range(int(low[0]), int(high[0]) + 1)
+        for k in range(n_aspects)
+        if (i, j, k) not in known
+    ]
+    # Each added tile is a tile of the same aspect, shifted by whole translation vectors.
+    first = {int(a): t for t, a in reversed(list(enumerate(aspects.tolist())))}
+    basis = np.array([iso.translation_u, iso.translation_v], dtype=float)
+    polygons, transforms = list(tiling.polygons), list(tiling.transforms)
+    for i, j, k in added:
+        t = first[k]
+        shift = (np.array([i, j]) - cells[t]) @ basis
+        polygons.append(shapely.transform(tiling.polygons[t], lambda c, d=shift: c + d))
+        x, y = tiling.transforms[t].center
+        transforms.append(dataclasses.replace(tiling.transforms[t], center=(float(x + shift[0]), float(y + shift[1]))))
+    extended = iso.tiles(
+        np.concatenate([cells, np.array([r[:2] for r in added], dtype=np.int64).reshape(-1, 2)]),
+        np.concatenate([aspects, np.array([r[2] for r in added], dtype=np.int64)]),
+    )
+    adjacency = extended.adjacency("edge")
+    vertex_adjacency = extended.adjacency("vertex-only")
+    adjacency.sort_indices()
+    vertex_adjacency.sort_indices()
+    return dataclasses.replace(
+        tiling,
+        polygons=polygons,
+        transforms=transforms,
+        adjacency=adjacency,
+        vertex_adjacency=vertex_adjacency,
+        tile_set=extended,
+    )
+
+
 def _measure(
     assignment: NDArray[np.intp],
     group_ids_G: NDArray[np.intp] | None,
@@ -388,7 +454,6 @@ def _measure(
 
     A unit (a group, else a region) may occupy as many connected pieces as it has land parts.
     """
-    from .layouts.tiles import _split_into_pieces
     from .layouts.tiles._metrics import occupancy_metrics, split_units
 
     n_regions = len(counts)
@@ -401,8 +466,7 @@ def _measure(
     n_units = int(unit_of_geom.max()) + 1
     unit_cap = np.bincount(unit_of_geom, weights=counts, minlength=n_units).astype(np.intp)
     unit_geom = [shapely.union_all([shapes[i] for i in np.flatnonzero(unit_of_geom == u)]) for u in range(n_units)]
-    _, _, piece_unit = _split_into_pieces(unit_geom, unit_cap, np.arange(n_units), step)
-    n_pieces = np.bincount(np.asarray(piece_unit, dtype=np.intp), minlength=n_units)
+    n_pieces = _land_pieces(unit_geom, unit_cap, step)
     taken = np.flatnonzero(assignment >= 0)
     unit_of_tile = np.full(len(assignment), -1, dtype=np.intp)
     unit_of_tile[taken] = unit_of_geom[assignment[taken]]
@@ -433,22 +497,23 @@ def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | P
     if not _same_tiles(lattice, _lattice(ctx.tile_set), window, float(tiling.tile_size)):
         problems.append("the lattice differs from the lattice of the cartogram (tiling, tile size or position)")
     problems += _region_problems(document, ctx.labels, ctx.group_of, ctx.counts)
+    if problems:
+        raise _cannot_apply(problems)
+    entries = [(_reference(lattice, value), label) for value, label in document["assignment"]]
     index = {ref: t for t, ref in enumerate(window)}
+    if any(ref not in index for ref, _ in entries):
+        tiling = _extend_tiling(tiling, [ref for ref, _ in entries])  # type: ignore[misc]
+        extended = tiling.tile_set
+        assert extended is not None  # noqa: S101
+        index = {
+            (int(u), int(v), int(a)): t
+            for t, ((u, v), a) in enumerate(zip(extended.cell.tolist(), extended.aspect.tolist(), strict=True))
+        }
     region_of = {label: g for g, label in enumerate(ctx.labels)}
     n_lattice = len(tiling.polygons)
     assignment = np.full(n_lattice, -1, dtype=np.intp)
-    if not problems:
-        outside = []
-        for value, label in document["assignment"]:
-            t = index.get(_reference(lattice, value))  # type: ignore[arg-type]
-            if t is None:
-                outside.append(str(value))
-            else:
-                assignment[t] = region_of[label]
-        if outside:
-            problems.append(f"tiles outside the layout window of the cartogram: {_listed(outside)}")
-    if problems:
-        raise _invalid(problems, _APPLY_ADVICE)
+    for ref, label in entries:
+        assignment[index[ref]] = region_of[label]  # type: ignore[index]
 
     n_regions = len(ctx.labels)
     counts = ctx.counts
@@ -482,6 +547,7 @@ def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | P
     old = result.metrics
     algorithm = dataclasses.replace(
         old.algorithm,
+        n_tiles=n_lattice,
         regions_correct=int(np.sum(np.bincount(assignment[taken], minlength=n_regions) == counts)),
         n_split_groups=n_split,
         n_stray_tiles=n_stray,
@@ -499,6 +565,7 @@ def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | P
         group_ids = new_source.copy()
     layout = dataclasses.replace(
         result,
+        tiling_result=tiling,
         transforms=transforms,
         assignments=np.asarray(output_tiles, dtype=np.intp),
         tiles_gdf=tiles_gdf,

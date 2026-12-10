@@ -46,6 +46,7 @@ graph TD
 |------------|-------------|
 | **[Symbols](symbols.md)** | Symbol classes: `CircleSymbol`, `HexagonSymbol`, etc. |
 | **[Tiling](tiling.md)** | Tiling classes: `HexagonTiling`, `IsohedralTiling`, etc. |
+| **[Tilegram](tilegram.md)** | Document of hand-editable tiles: `tilegram_schema`, `SymbolCartogram.to_tilegram` and `apply_tilegram` |
 
 ## Output
 

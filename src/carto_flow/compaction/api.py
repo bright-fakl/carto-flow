@@ -42,8 +42,11 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import shapely
 
+from ..flow_cartogram.sphere import to_plane
+from ..geo_utils.sphere import to_lonlat
 from ..geo_utils.validity import check_input
 from .engine import compact
+from .sphere import compact_landmasses
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -59,6 +62,17 @@ _MAX_AREA_CHANGE = 1.5  # larger requested changes of a region's area distort th
 _ADHESION_COST = 0.8
 
 
+def _warn_missed_areas(errors: np.ndarray, index: Any) -> None:
+    if errors.max() > _AREA_TOLERANCE:
+        worst = int(np.argmax(errors))
+        warnings.warn(
+            f"{int((errors > _AREA_TOLERANCE).sum())} of {len(errors)} regions miss their area by more than "
+            f"{_AREA_TOLERANCE:.0%} (worst: row {index[worst]!r}, {errors[worst]:.1%}).",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def compact_coverage(
     gdf: gpd.GeoDataFrame,
     strength: float = 0.3,
@@ -69,6 +83,7 @@ def compact_coverage(
     allow_split: bool = False,
     *,
     target_areas: str | ArrayLike | None = None,
+    local_equal_area: bool = False,
 ) -> gpd.GeoDataFrame:
     """Make the regions of a polygon coverage rounder while every region keeps its area.
 
@@ -137,6 +152,16 @@ def compact_coverage(
         cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
         neighbors. By default every region keeps its input area.
 
+    local_equal_area : bool, default=False
+        For data that covers the earth or several continents, in longitude and latitude or any projection. Each
+        landmass (the polygons that touch one another, also across longitude 180) is compacted in its own equal-area
+        projection centered on it, so every region keeps its area on the earth, and the result is in longitude and
+        latitude. A region with parts on several landmasses has each part compacted with its landmass; with
+        ``target_areas`` all its parts change by the same factor. A polygon that touches no other and is smaller than
+        1 % of its region is left as it is. Landmasses are compacted independently, so two that are separated by a
+        narrow strait can come to overlap; parts of one region that overlap are joined, and the warning on missed
+        areas covers the area lost.
+
     Returns
     -------
     GeoDataFrame
@@ -191,6 +216,19 @@ def compact_coverage(
         values = np.asarray(target_areas)
         if values.shape != (len(gdf),):
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
+    if local_equal_area:
+        if gdf.crs is None:
+            raise ValueError("local_equal_area needs input with a coordinate system")
+        check_input(to_plane(gdf), values, coverage=True)
+        lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf
+        if values is not None:
+            values = np.asarray(gdf[values] if isinstance(values, str) else values, dtype=float)
+        parameters = (strength, coast_weight, 1 - _ADHESION_COST * adhesion, release, allow_split, coast_floor)
+        compacted, errors = compact_landmasses(lonlat, values, parameters)
+        _warn_missed_areas(errors, gdf.index)
+        out = lonlat.copy()
+        out[out.geometry.name] = type(lonlat.geometry)(compacted, index=gdf.index, crs=lonlat.crs)
+        return out
     check_input(gdf, values, coverage=True)
     geometries = shapely.force_2d(np.asarray(gdf.geometry.values, dtype=object))
     if not np.isin(shapely.get_type_id(geometries), (3, 6)).all():
@@ -224,15 +262,7 @@ def compact_coverage(
         coast_floor,
     )
 
-    errors = np.abs(shapely.area(np.asarray(result.geometries, dtype=object)) / targets - 1)
-    if errors.max() > _AREA_TOLERANCE:
-        worst = int(np.argmax(errors))
-        warnings.warn(
-            f"{int((errors > _AREA_TOLERANCE).sum())} of {len(gdf)} regions miss their area by more than "
-            f"{_AREA_TOLERANCE:.0%} (worst: row {gdf.index[worst]!r}, {errors[worst]:.1%}).",
-            UserWarning,
-            stacklevel=2,
-        )
+    _warn_missed_areas(np.abs(shapely.area(np.asarray(result.geometries, dtype=object)) / targets - 1), gdf.index)
     out = gdf.copy()
     out[out.geometry.name] = type(gdf.geometry)(result.geometries, index=gdf.index, crs=gdf.crs)
     return out

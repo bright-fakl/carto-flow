@@ -58,10 +58,19 @@ for result in (flow, noncontiguous, voronoi, symbols, tiles, parts.set_geometry(
 plot_globe(dots, "crimson", ax=plot_globe(africa, "#d9d9d9").ax, markersize=1)
 ```
 
+**The whole earth, compacted.** `local_equal_area=True` compacts each landmass in its own equal-area projection, so
+every region keeps its area on the earth, and the result is in longitude and latitude.
+
+```python
+compacted_world = compact_coverage(load_world(), local_equal_area=True)
+
+plot_globe(compacted_world, "#9ecae1", view=(20, 10))
+```
+
 **The whole earth.** The flow cartogram uses `MorphOptions(domain="sphere")`; the noncontiguous cartogram, partitions
 and dot density maps use `local_equal_area=True` (see [Cartograms for Global Data](global-data.md)). A Voronoi
 cartogram can be computed in a cylindrical equal-area projection; its cells do not reach across longitude 180. Symbol
-cartograms and compaction of the whole earth can move shapes off the map, and then `plot_globe` raises a `ValueError`.
+cartograms of the whole earth can move shapes off the map, and then `plot_globe` raises a `ValueError`.
 
 ## Layers
 

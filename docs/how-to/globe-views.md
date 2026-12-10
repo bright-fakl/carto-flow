@@ -24,17 +24,38 @@ plot_globe(cartogram, "pop_est", view=(20, 10))
 The data needs a coordinate system. A projected result is converted with
 [`to_lonlat`][carto_flow.geo_utils.to_lonlat], which keeps areas, so compute it in an equal-area projection.
 
-**One continent.** Every cartogram type works: compute it in a Lambert azimuthal equal-area projection centered on the
-continent, and draw the result.
+**One continent or country.** Every cartogram type works: project the data to a Lambert azimuthal equal-area
+projection centered on it, compute, and draw the result. `equal_area_crs("laea", data=...)` finds the center.
 
 ```python
-from carto_flow import create_symbol_cartogram
 from carto_flow.geo_utils import equal_area_crs
 
 africa = load_world().query("continent == 'Africa'")
-symbols = create_symbol_cartogram(africa.to_crs(equal_area_crs("laea", lon_0=20, lat_0=0)), "pop_est")
+africa = africa.to_crs(equal_area_crs("laea", data=africa))
+```
 
-plot_globe(symbols, "pop_est")
+Each of these results can be drawn:
+
+```python
+from carto_flow import compact_coverage, create_symbol_cartogram, partition_geometries
+from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
+from carto_flow.proportional_cartogram import generate_dot_density
+from carto_flow.voronoi_cartogram import create_voronoi_cartogram
+
+flow = create_flow_cartogram(africa, "pop_est")
+noncontiguous = create_noncontiguous_cartogram(africa, "pop_est")
+voronoi = create_voronoi_cartogram(africa, weights="pop_est")
+symbols = create_symbol_cartogram(africa, "pop_est")
+tiles = create_symbol_cartogram(africa, "pop_est", layout="tiles")
+parts = partition_geometries(africa.assign(share=0.4), "share")
+dots = generate_dot_density(africa, "pop_est", n_dots=1000)
+compacted = compact_coverage(africa)
+
+for result in (flow, noncontiguous, voronoi, symbols, tiles, parts.set_geometry("geometry_share"), compacted):
+    plot_globe(result)
+
+# dots are points: draw them over the regions
+plot_globe(dots, "crimson", ax=plot_globe(africa, "#d9d9d9").ax, markersize=1)
 ```
 
 **The whole earth.** The flow cartogram uses `MorphOptions(domain="sphere")`; the noncontiguous cartogram, partitions

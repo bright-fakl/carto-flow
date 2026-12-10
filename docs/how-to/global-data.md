@@ -16,6 +16,8 @@ things are needed:
 | `"cylindrical"` | Lambert cylindrical equal-area | the whole earth |
 | `"laea"` | Lambert azimuthal equal-area, centered on `lon_0`, `lat_0` | a continent or a country |
 
+Instead of `lon_0` and `lat_0`, `equal_area_crs("laea", data=gdf)` takes the data and centers the projection on it.
+
 Other equal-area projections work too, for example Albers, Equal Earth (`EPSG:8857`) and sinusoidal. PROJ computes
 Mollweide, Eckert IV and Hammer on a sphere even for data on an ellipsoid; with WGS 84 data their areas are off by up
 to about 0.7 %.

@@ -117,6 +117,7 @@ from .geo_utils import (
 # Globe views
 # ============================================================================
 from .globe import plot_globe
+from .globe_html import to_globe_html
 
 # ============================================================================
 # Proportional Cartogram Partitioning
@@ -190,6 +191,7 @@ __all__ = [
     "simplify_coverage",
     "split",
     "style_context",
+    "to_globe_html",
     "unpack_geometries",
     "unpack_geometry",
     "unregister_style",

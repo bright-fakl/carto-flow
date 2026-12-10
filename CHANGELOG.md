@@ -126,6 +126,8 @@ The breaking changes below make the next release 3.0.0. The
   coordinate systems), `to_lonlat` (projected geometries to longitude and latitude with unchanged areas, split at the
   antimeridian), `geodesic_area`, `check_geodesic_areas` and `area_distortion`. See the how-to page
   [Cartograms for global data](https://bright-fakl.github.io/carto-flow/how-to/global-data/).
+- **Rotatable globes.** `to_globe_html` writes an HTML page with a globe of any result that turns, zooms and shows values
+  on pointing; the page loads d3 from a public CDN.
 - **Globe views.** `plot_globe` draws any cartogram result or GeoDataFrame, polygons or points, as an orthographic globe:
   the far side is cut off, cuts at longitude 180 are not drawn as borders, and a second call on the same axes adds a layer.
 - **Flow cartogram on the sphere.** `MorphOptions(domain="sphere")` computes the contiguous cartogram of the whole earth:

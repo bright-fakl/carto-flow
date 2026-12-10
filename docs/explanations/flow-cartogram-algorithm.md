@@ -252,7 +252,7 @@ The methods, their diagrams, the memory budget, the vertex lineage and the anima
 | `n_iter` | 500 | Maximum iterations |
 | `recompute_every` | 10 | Recompute density/velocity every N iterations (maximum interval with `recompute_on_rise`) |
 | `recompute_on_rise` | 0.01 | Relative score rise that triggers an early recompute; `None` = fixed schedule only |
-| `adaptive_dt` | `True` | Shrink the step when the area errors alternate in sign (down to `dt / 8`, never growing back) and limit the first steps of a run that starts near the target; `False` = constant `dt` |
+| `adaptive_dt` | `True` | Shrink the step when the area errors alternate in sign (down to `dt * 1e-5`, never growing back) and limit the first steps of a run that starts near the target; `False` = constant `dt` |
 | `density_rasterization` | `"exact"` | `"exact"`: area-weighted over the cell; `"center"`: each cell takes the density at its center |
 | `snapshot_every` | `None` | Save full snapshot every N iterations; `None` = final only |
 | `mean_tol` | 0.05 | Convergence threshold for mean area error (fraction) |

@@ -18,8 +18,8 @@ THRESHOLD = 0.3
 STRENGTH = 0.6
 """The step is multiplied by ``1 - STRENGTH * share`` (share of regions with a recent sign change)."""
 
-FLOOR = 0.125
-"""Smallest fraction of ``dt``."""
+FLOOR = 1e-5
+"""Smallest fraction of ``dt``. It only bounds a shrinking that the dead band does not stop."""
 
 RESTART_SCORE = 10.0
 """Score below which the first steps of a run are scaled in proportion to the score."""

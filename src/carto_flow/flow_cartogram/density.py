@@ -160,6 +160,7 @@ def compute_density_field_from_geometries(
     use_parallel=False,
     n_jobs=None,
     rasterization="exact",
+    periodic=False,
 ):
     """Compute density field directly from geometries (no dataframe dependency).
 
@@ -198,6 +199,10 @@ def compute_density_field_from_geometries(
         ``"center"``: each cell takes the density of the geometry that contains its center, and the
         mean density outside all geometries.
 
+    periodic : bool, default=False
+        Whether the west and east edges of the grid are the same line: a part of a geometry beyond one edge counts at
+        the other. Needs ``rasterization="exact"``.
+
     Returns
     -------
     rho : np.ndarray
@@ -211,8 +216,10 @@ def compute_density_field_from_geometries(
         raise ValueError(f"rasterization must be 'center' or 'exact', got {rasterization!r}")
     if rasterization == "exact":
         return _exact_density(
-            geometries, column_values, grid, mean_density, smooth, return_geometry_mask, return_outside_mask
+            geometries, column_values, grid, mean_density, smooth, return_geometry_mask, return_outside_mask, periodic
         )
+    if periodic:
+        raise ValueError("periodic needs rasterization='exact'")
 
     rho = np.zeros_like(grid.X)
     # Initialize geometry mask with -1 (outside all geometries)
@@ -380,7 +387,7 @@ def _coverage_kernel(u, v, starts, nr, nc, cu, cv, sign):
 
 
 @njit(cache=True)
-def _exact_fields(u, v, ring_starts, ring_exterior, geom_rings, density, nx, ny, rho, cover, best, mask):
+def _exact_fields(u, v, ring_starts, ring_exterior, geom_rings, density, nx, ny, rho, cover, best, mask, periodic):
     """Accumulate exact coverage of every geometry into ``rho``, ``cover``, ``best`` and ``mask``."""
     for g in range(len(geom_rings) - 1):
         ra, rb = geom_rings[g], geom_rings[g + 1]
@@ -393,7 +400,11 @@ def _exact_fields(u, v, ring_starts, ring_exterior, geom_rings, density, nx, ny,
             c1 = max(c1, int(np.ceil(u[i])))
             r0 = min(r0, int(np.floor(v[i])))
             r1 = max(r1, int(np.ceil(v[i])))
-        c0, r0, c1, r1 = max(c0, 0), max(r0, 0), min(max(c1, c0 + 1), nx), min(max(r1, r0 + 1), ny)
+        # periodic: columns outside the grid belong to the other side, so only the rows are clipped
+        if periodic:
+            r0, c1, r1 = max(r0, 0), max(c1, c0 + 1), min(max(r1, r0 + 1), ny)
+        else:
+            c0, r0, c1, r1 = max(c0, 0), max(r0, 0), min(max(c1, c0 + 1), nx), min(max(r1, r0 + 1), ny)
         if c1 <= c0 or r1 <= r0:
             continue
         # Orient every ring by the sign of its shoelace area (exterior positive, holes negative). GEOS orientation
@@ -413,14 +424,15 @@ def _exact_fields(u, v, ring_starts, ring_exterior, geom_rings, density, nx, ny,
             for j in range(c1 - c0):
                 f = frac[i, j]
                 if f > 0.0:
-                    rho[r0 + i, c0 + j] += f * density[g]
-                    cover[r0 + i, c0 + j] += f
-                    if f > best[r0 + i, c0 + j]:
-                        best[r0 + i, c0 + j] = f
-                        mask[r0 + i, c0 + j] = g
+                    k = (c0 + j) % nx
+                    rho[r0 + i, k] += f * density[g]
+                    cover[r0 + i, k] += f
+                    if f > best[r0 + i, k]:
+                        best[r0 + i, k] = f
+                        mask[r0 + i, k] = g
 
 
-def _exact_coverage_fields(geometries, density, grid, rho, cover, best, geom_mask):
+def _exact_coverage_fields(geometries, density, grid, rho, cover, best, geom_mask, periodic=False):
     """Exact coverage of all geometries on the grid (polygon edges integrated per cell, in numba)."""
     arr = np.empty(len(geometries), dtype=object)
     arr[:] = list(geometries)
@@ -434,10 +446,12 @@ def _exact_coverage_fields(geometries, density, grid, rho, cover, best, geom_mas
     u = (pts[:, 0] - (grid.x_coords[0] - 0.5 * grid.dx)) / grid.dx
     v = (pts[:, 1] - (grid.y_coords[0] - 0.5 * grid.dy)) / grid.dy
     ny, nx = rho.shape
-    _exact_fields(u, v, ring_starts, ring_exterior, geom_rings, density, nx, ny, rho, cover, best, geom_mask)
+    _exact_fields(u, v, ring_starts, ring_exterior, geom_rings, density, nx, ny, rho, cover, best, geom_mask, periodic)
 
 
-def _exact_density(geometries, column_values, grid, mean_density, smooth, return_geometry_mask, return_outside_mask):
+def _exact_density(
+    geometries, column_values, grid, mean_density, smooth, return_geometry_mask, return_outside_mask, periodic=False
+):
     """Area-weighted density field (``rasterization="exact"`` of ``compute_density_field_from_geometries``)."""
     rho = np.zeros_like(grid.X)
     cover = np.zeros_like(grid.X)
@@ -457,6 +471,7 @@ def _exact_density(geometries, column_values, grid, mean_density, smooth, return
         cover,
         best,
         geom_mask,
+        periodic,
     )
 
     if mean_density is None:

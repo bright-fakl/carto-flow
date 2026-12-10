@@ -30,6 +30,7 @@ import shapely
 
 from .._plot_params import deprecated_params
 from ..geo_utils.validity import invalid_indices, repair_polygons
+from .sphere import from_plane
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -134,6 +135,7 @@ class Cartogram:
     invalid_regions: tuple[int, ...] = ()
     n_unresolved: int = 0
     vertex_lineage: Optional["VertexLineage"] = None
+    domain: str = "plane"
 
     # Source references for GeoDataFrame reconstruction (not shown in repr)
     _source_gdf: Any | None = field(default=None, repr=False)
@@ -510,7 +512,8 @@ class Cartogram:
         Returns
         -------
         GeoDataFrame
-            Copy of source GeoDataFrame with morphed geometry and metrics.
+            Copy of source GeoDataFrame with morphed geometry and metrics. With ``domain="sphere"``, in longitude
+            and latitude (WGS 84), split at the antimeridian.
 
         Raises
         ------
@@ -523,6 +526,22 @@ class Cartogram:
         >>> result_gdf = cartogram.to_geodataframe()
         >>> result_gdf.plot(column='_morph_error_pct', cmap='RdYlGn_r')
         """
+        output = self._computed_geodataframe(iteration, include_errors, include_density, repair)
+        if self.domain == "sphere":
+            output[output.geometry.name] = type(output.geometry)(
+                from_plane(output.geometry.values), index=output.index, crs=output.crs
+            )
+            output = output.set_crs("EPSG:4326", allow_override=True)
+        return output
+
+    def _computed_geodataframe(
+        self,
+        iteration: int | None = None,
+        include_errors: bool = True,
+        include_density: bool = True,
+        repair: bool = False,
+    ) -> "gpd.GeoDataFrame":
+        """:meth:`to_geodataframe` in the coordinates the morph ran in, which plots draw."""
         if self._source_gdf is None:
             raise ValueError(
                 "No source GeoDataFrame available. Use CartogramWorkflow.to_geodataframe() or set _source_gdf."

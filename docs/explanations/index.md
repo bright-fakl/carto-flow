@@ -9,6 +9,10 @@ Conceptual explanations specific to flow-based contiguous cartograms.
 ### [Algorithm](flow-cartogram-algorithm.md)
 The iterative density-equalizing algorithm: mathematical foundation, FFT-based velocity computation, displacement, convergence, multi-resolution morphing, and limitations.
 
+### [On the Sphere](flow-cartogram-sphere.md)
+
+The contiguous cartogram of the whole earth: a periodic equal-area plane and a velocity solved on the sphere.
+
 ### [History and Snapshot System](flow-cartogram-history.md)
 Dual-mode iteration tracking: lightweight `ConvergenceHistory` for scalar metrics at every iteration, and `History` snapshots for full geometry state at selected iterations. Covers `CartogramSnapshot`, `CartogramInternalsSnapshot`, and the `BaseSnapshot` interface.
 

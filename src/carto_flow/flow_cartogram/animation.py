@@ -1422,8 +1422,8 @@ def morph_timeline(
     ...     keyframes, keyframe_times=times, position_mapper=linear_over("time"), duration=times[-1]
     ... )
     """
-    if hasattr(snapshots, "snapshots") and hasattr(snapshots, "to_geodataframe"):
-        frames = [snapshots.to_geodataframe(iteration=snap.iteration) for snap in snapshots.snapshots]
+    if hasattr(snapshots, "snapshots") and hasattr(snapshots, "_computed_geodataframe"):
+        frames = [snapshots._computed_geodataframe(iteration=snap.iteration) for snap in snapshots.snapshots]
     else:
         frames = list(snapshots)
     n = len(frames)

@@ -204,6 +204,19 @@ class MorphOptions:
     density_mod: Optional["DensityModulator"] = None
 
     # Unit scaling options
+    domain: str = "plane"
+    """Surface the cartogram is computed on.
+
+    - ``"plane"``: the coordinates of the data, as they are.
+    - ``"sphere"``: the whole earth. The input (longitude and latitude, or any projection) is converted to the
+      cylindrical equal-area plane of the sphere, where the west and east edges are the same meridian, and the velocity
+      is solved on the sphere. Areas are those on the earth. ``to_geodataframe`` returns longitude and latitude, split
+      at the antimeridian; plots and ``get_geometry`` use the equal-area plane. ``grid`` is the number of cells around
+      the equator, or ``(nx, ny)``; its margin and squareness do not apply. Vertices do not cross the poles. Not
+      supported: ladders of grids, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``, ``prescale_components``,
+      ``validity`` repairs, ``density_rasterization="center"``, landmarks and displacement coordinates.
+    """
+
     area_scale: float = 1.0  # Multiplier for area values (e.g., 1e6 to convert m² to km²)
 
     prescale_components: bool | None = None
@@ -470,6 +483,10 @@ class MorphOptions:
         """
         from .grid import Grid
 
+        if self.domain == "sphere":
+            from .sphere import sphere_grid
+
+            return sphere_grid(self.grid)  # type: ignore[arg-type]
         if isinstance(self.grid, Grid):
             # Grid object provided - use it, ignore other grid params
             return self.grid
@@ -613,6 +630,7 @@ class MorphOptions:
 
         # Validate each field using the single validation method
         field_names = [
+            "domain",
             "grid",
             "grid_margin",
             "grid_square",
@@ -658,8 +676,11 @@ class MorphOptions:
 
     def _validate_field_value(self, field_name: str, value) -> str | None:
         """Single source of truth for field validation logic."""
+        if field_name == "domain":
+            if value not in ("plane", "sphere"):
+                return 'domain must be "plane" or "sphere"'
         # Grid parameters
-        if field_name == "grid":
+        elif field_name == "grid":
             if value is not None:
                 return self._validate_grid(value)
         elif field_name == "grid_margin":
@@ -793,6 +814,22 @@ class MorphOptions:
         # Anisotropy consistency
         if self.anisotropy is not None and (self.Dx != 1.0 or self.Dy != 1.0):
             errors.append("cannot combine anisotropy modulator with Dx/Dy != 1.0")
+
+        if self.domain == "sphere":
+            from .grid import Grid, LadderSpec
+
+            unsupported = {
+                "grid (a ladder or a Grid object)": isinstance(self.grid, (str, LadderSpec, Grid)),
+                "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
+                "anisotropy": self.anisotropy is not None,
+                "density_mod": self.density_mod is not None,
+                "prescale_components": bool(self.prescale_components),
+                "validity repairs": self.validity != VALIDITY_CHECK,
+                "density_rasterization='center'": self.density_rasterization != "exact",
+            }
+            named = [name for name, present in unsupported.items() if present]
+            if named:
+                errors.append(f"domain='sphere' does not support: {', '.join(named)}")
 
         return errors
 

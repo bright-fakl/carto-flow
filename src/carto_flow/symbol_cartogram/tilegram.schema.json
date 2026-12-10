@@ -1,0 +1,466 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:tilegram:schema:1",
+  "title": "Tilegram document, version 1",
+  "description": "A tile map: a lattice of tiles, the regions placed on it and the tiles each region holds. A producer writes the document, an editor changes the assignment, the producer applies it. Coordinates are planar with y up. Readers must ignore unknown fields and return them unchanged.",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "lattice",
+    "regions",
+    "assignment"
+  ],
+  "properties": {
+    "format": {
+      "const": "tilegram"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "description": "major.minor. A reader rejects an unknown major version and accepts unknown fields of a newer minor version."
+    },
+    "producer": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "title": {
+      "type": "string"
+    },
+    "crs": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Coordinate system of the plane, if it has one, as text (for example WKT)."
+    },
+    "lattice": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/periodicLattice"
+        },
+        {
+          "$ref": "#/$defs/explicitLattice"
+        }
+      ]
+    },
+    "regions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/region"
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/group"
+      }
+    },
+    "relations": {
+      "type": "array",
+      "description": "Pairs of regions that should touch.",
+      "items": {
+        "type": "object",
+        "required": [
+          "a",
+          "b"
+        ],
+        "properties": {
+          "a": {
+            "type": "string"
+          },
+          "b": {
+            "type": "string"
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 1
+          }
+        }
+      }
+    },
+    "references": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "constraints": {
+      "type": "object",
+      "properties": {
+        "tile_counts": {
+          "enum": [
+            "fixed",
+            "free"
+          ],
+          "default": "fixed",
+          "description": "With fixed, a returned document gives every region exactly the number of tiles in its 'tiles' field."
+        }
+      }
+    },
+    "assignment": {
+      "type": "array",
+      "description": "The source of truth: which region holds which tile. A tile appears at most once.",
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "$ref": "#/$defs/tileRef"
+          },
+          {
+            "type": "string",
+            "description": "Region id."
+          }
+        ],
+        "items": false,
+        "minItems": 2
+      }
+    },
+    "edits": {
+      "type": "array",
+      "description": "Record of the changes made, oldest first. Convenience only: when it disagrees with the assignment, the assignment counts.",
+      "items": {
+        "type": "object",
+        "required": [
+          "op",
+          "changes"
+        ],
+        "properties": {
+          "op": {
+            "type": "string",
+            "description": "Label of the edit, for example move, swap, add, remove."
+          },
+          "note": {
+            "type": "string"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "tile",
+                "from",
+                "to"
+              ],
+              "properties": {
+                "tile": {
+                  "$ref": "#/$defs/tileRef"
+                },
+                "from": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "to": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ext": {
+      "type": "object",
+      "description": "Producer data, one key per namespace. Also allowed on regions and groups. Readers return it unchanged.",
+      "additionalProperties": {
+        "type": "object"
+      }
+    }
+  },
+  "$defs": {
+    "point": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "ring": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/point"
+      },
+      "minItems": 3
+    },
+    "tileRef": {
+      "description": "A tile of a periodic lattice is [i, j, k]: cell (i, j), prototile k. A tile of an explicit lattice is its index in 'tiles'.",
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        {
+          "type": "integer",
+          "minimum": 0
+        }
+      ]
+    },
+    "cellOffset": {
+      "description": "[di, dj, k]: the tile of prototile k in the cell shifted by (di, dj).",
+      "type": "array",
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "periodicLattice": {
+      "type": "object",
+      "required": [
+        "type",
+        "basis",
+        "prototiles"
+      ],
+      "properties": {
+        "type": {
+          "const": "periodic"
+        },
+        "basis": {
+          "description": "Translation vectors u and v. Tile [i, j, k] is prototile k shifted by i*u + j*v.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/point"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "prototiles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "polygon",
+              "center",
+              "neighbors"
+            ],
+            "properties": {
+              "polygon": {
+                "$ref": "#/$defs/ring",
+                "description": "The tile of cell (0, 0)."
+              },
+              "center": {
+                "$ref": "#/$defs/point"
+              },
+              "neighbors": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/cellOffset"
+                },
+                "description": "Tiles that share an edge."
+              },
+              "corner_neighbors": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/cellOffset"
+                },
+                "description": "Tiles that share only a corner."
+              }
+            }
+          }
+        },
+        "window": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tileRef"
+          },
+          "description": "The tiles the producer accepts. When absent, every tile is accepted."
+        }
+      }
+    },
+    "explicitLattice": {
+      "type": "object",
+      "required": [
+        "type",
+        "tiles",
+        "edges"
+      ],
+      "properties": {
+        "type": {
+          "const": "explicit"
+        },
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "polygon",
+              "center"
+            ],
+            "properties": {
+              "polygon": {
+                "$ref": "#/$defs/ring"
+              },
+              "center": {
+                "$ref": "#/$defs/point"
+              },
+              "id": {
+                "type": "string",
+                "description": "For display only."
+              }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "description": "Pairs of tile indexes that share an edge, each pair once.",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "corner_edges": {
+          "type": "array",
+          "description": "Pairs of tile indexes that share only a corner.",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      }
+    },
+    "region": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique among regions."
+        },
+        "name": {
+          "type": "string"
+        },
+        "tiles": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of tiles the region should have."
+        },
+        "group": {
+          "type": "string",
+          "description": "Id of a group."
+        },
+        "color": {
+          "type": "string"
+        },
+        "scale": {
+          "type": "number",
+          "description": "Size of the symbol relative to its tile, for display."
+        },
+        "properties": {
+          "type": "object"
+        },
+        "ext": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique among groups."
+        },
+        "name": {
+          "type": "string"
+        },
+        "color": {
+          "type": "string"
+        },
+        "properties": {
+          "type": "object"
+        },
+        "ext": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "description": "A background layer in the coordinates of the lattice, to compare the tiles with. It holds either 'shapes' or 'href'.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "shapes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "polygons"
+            ],
+            "properties": {
+              "region": {
+                "type": "string"
+              },
+              "group": {
+                "type": "string"
+              },
+              "polygons": {
+                "type": "array",
+                "description": "Polygons, each a list of rings: the exterior ring, then holes.",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ring"
+                  },
+                  "minItems": 1
+                }
+              }
+            }
+          }
+        },
+        "href": {
+          "type": "string",
+          "description": "Relative path or URL of a GeoJSON file in the same coordinates; a feature names its region in 'id' or 'properties.region'."
+        }
+      }
+    }
+  }
+}

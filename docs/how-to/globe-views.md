@@ -58,10 +58,21 @@ for result in (flow, noncontiguous, voronoi, symbols, tiles, parts.set_geometry(
 plot_globe(dots, "crimson", ax=plot_globe(africa, "#d9d9d9").ax, markersize=1)
 ```
 
+**The whole earth with Voronoi cells.** `backend=SphereBackend()` computes the cells on the sphere: they reach across
+longitude 180 and the poles, and their boundaries are great-circle arcs. With the default `boundary="union"` they are
+clipped to the land, with `boundary="bbox"` they cover the whole earth.
+
+```python
+from carto_flow.voronoi_cartogram import SphereBackend, create_voronoi_cartogram
+
+cells = create_voronoi_cartogram(load_world(), weights="pop_est", backend=SphereBackend())
+
+plot_globe(cells, "pop_est", view=(90, 25))
+```
+
 **The whole earth.** The flow cartogram uses `MorphOptions(domain="sphere")`; the noncontiguous cartogram, partitions
-and dot density maps use `local_equal_area=True` (see [Cartograms for Global Data](global-data.md)). A Voronoi
-cartogram can be computed in a cylindrical equal-area projection; its cells do not reach across longitude 180. Symbol
-cartograms and compaction of the whole earth can move shapes off the map, and then `plot_globe` raises a `ValueError`.
+and dot density maps use `local_equal_area=True` (see [Cartograms for Global Data](global-data.md)). Symbol cartograms
+and compaction of the whole earth can move shapes off the map, and then `plot_globe` raises a `ValueError`.
 
 ## Layers
 

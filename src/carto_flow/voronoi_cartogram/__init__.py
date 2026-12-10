@@ -45,6 +45,7 @@ from .fields import BaseField, ExactField, RasterField
 from .history import VoronoiSnapshot
 from .options import TopologyRepair, VoronoiOptions
 from .result import TopologyAnalysis, TopologyRepairReport, VoronoiCartogram
+from .sphere import SphereBackend
 from .visualization import (
     plot_cartogram,
     plot_comparison,
@@ -63,6 +64,7 @@ __all__ = [
     "RasterBackend",
     "RasterField",
     "RelaxationSchedule",
+    "SphereBackend",
     "TopologyAnalysis",
     "TopologyRepair",
     "TopologyRepairReport",

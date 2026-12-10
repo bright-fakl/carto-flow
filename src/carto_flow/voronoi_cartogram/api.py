@@ -16,6 +16,7 @@ from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBac
 from .history import VoronoiSnapshot
 from .options import VoronoiOptions
 from .result import VoronoiCartogram
+from .sphere import SphereBackend, _sphere_voronoi
 
 # Generator anchor used with ``premorph`` when the backend leaves
 # ``generator_anchor`` unset.
@@ -104,7 +105,7 @@ def create_voronoi_cartogram(
     gdf: gpd.GeoDataFrame,
     *,
     weights: str | np.ndarray | None = None,
-    backend: ExactBackend | RasterBackend | None = None,
+    backend: ExactBackend | RasterBackend | SphereBackend | None = None,
     options: VoronoiOptions | None = None,
     group_by: str | None = None,
     boundary: str | Any = "union",
@@ -138,6 +139,10 @@ def create_voronoi_cartogram(
           ``boundary=ElasticBoundary(...)`` to let the outline adapt.
         * :class:`~carto_flow.voronoi_cartogram.backends.ExactBackend`
           — exact scipy Voronoi + shapely clipping.
+
+        * :class:`~carto_flow.voronoi_cartogram.sphere.SphereBackend`
+          — cells on the sphere, in longitude and latitude, for data that
+          covers the whole earth.
 
         ``None`` → ``RasterBackend()`` (resolution=300).
     options : VoronoiOptions or None
@@ -244,6 +249,11 @@ def create_voronoi_cartogram(
     ... )
     """
     from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
+
+    if isinstance(backend, SphereBackend):
+        if group_by is not None or premorph not in (None, False):
+            raise ValueError("SphereBackend does not support group_by or premorph")
+        return _sphere_voronoi(gdf, weights, backend, options or VoronoiOptions(), boundary, validate)
 
     if validate:
         check_input(gdf, weights, coverage=True, zero="ok")

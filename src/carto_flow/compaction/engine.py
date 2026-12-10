@@ -64,6 +64,8 @@ class EngineResult:
     geometries: list
     anchor: np.ndarray  # original position of each vertex of the final mesh
     vertices: np.ndarray  # final position of each vertex
+    rings: list  # (region, part, vertex ids) of the final mesh
+    islands: list  # (region, island before, island after)
     rounds: int
     iterations: int
     finished: bool  # no topology change was pending when the run ended
@@ -276,4 +278,6 @@ def compact(
             iterations += solution.iterations
             mesh.X = solution.X
         rounds += step_rounds
-    return EngineResult(assemble(mesh, mesh.X, anchor, original), anchor, mesh.X, rounds, iterations, finished)
+    islands: list = []
+    output = assemble(mesh, mesh.X, anchor, original, moved=islands)
+    return EngineResult(output, anchor, mesh.X, mesh.rings, islands, rounds, iterations, finished)

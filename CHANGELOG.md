@@ -119,7 +119,9 @@ The breaking changes below make the next release 3.0.0. The
 
 - **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
   shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
-  collapsed to a point stays a point and moves with the outline around it.
+  collapsed to a point stays a point and moves with the region around it.
+- **`compact_coverage` moves landmarks along with the map** (`landmarks=`, points). A point of a region stays inside
+  that region; positions are approximate.
 - **`create_voronoi_cartogram` accepts a weight of zero.** The region ends as a polygon collapsed to a point where its
   generator ends, and the other cells share the area by their weights; before, a `ValueError` was raised. A point
   polygon is accepted as input. At least one weight must be positive. The `geodesic` mode and `ExactBackend` ignore
@@ -135,6 +137,7 @@ The breaking changes below make the next release 3.0.0. The
   released, and an arm whose walls tension pulls closer than half that is cut, so some neighbors change; the last land
   connection between two regions is kept unless `allow_split=True`. The keyword `target_areas` adjusts areas that are
   already close, for example after a flow cartogram. The module is `carto_flow.compaction`.
+  It returns a `CompactedCoverage` with the regions (`to_geodataframe()`), the landmarks and the area errors.
 - **`to_geojson(path=None, ...)` on every cartogram result** (`Cartogram`, `CartogramWorkflow`, `SymbolCartogram`,
   `VoronoiCartogram`, `NoncontiguousCartogram`) returns the rows of `to_geodataframe` as GeoJSON text, or writes them to
   `path`. It takes the arguments of `to_geodataframe`. The coordinates stay in the CRS of the cartogram, which is written as the

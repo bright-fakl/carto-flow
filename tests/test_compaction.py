@@ -112,7 +112,7 @@ def inner_junction_angles(geometries, reach=0.04 * S):
 
 def test_square_becomes_round():
     gdf = frame([box(0, 0, S, S)])
-    result = compact_coverage(gdf, strength=1.0, coast_weight=0.0)
+    result = compact_coverage(gdf, strength=1.0, coast_weight=0.0).geometries
     check_coverage(result, [S * S])
     assert compactness(result.geometry)[0] > 0.99
 
@@ -121,7 +121,7 @@ def test_areas_held_and_regions_more_compact():
     geoms = irregular_coverage()
     assert len(geoms) == 4
     gdf = frame(geoms)
-    result = compact_coverage(gdf)
+    result = compact_coverage(gdf).geometries
     check_coverage(result, gdf.area.values)
     assert compactness(result.geometry).mean() > compactness(gdf.geometry).mean() + 0.05
 
@@ -130,7 +130,7 @@ def test_output_keeps_index_columns_and_crs():
     gdf = frame([box(0, 0, S, S), box(S, 0, 2 * S, S)], value=[1, 2])
     gdf.index = ["west", "east"]
     original = gdf.geometry.copy()
-    result = compact_coverage(gdf)
+    result = compact_coverage(gdf).geometries
     assert list(result.index) == ["west", "east"]
     assert list(result.columns) == list(gdf.columns)
     assert result.crs == gdf.crs
@@ -139,20 +139,23 @@ def test_output_keeps_index_columns_and_crs():
 
 def test_neighbors_still_share_their_border():
     gdf = frame([box(0, 0, S, S), box(S, 0, 2 * S, S)])
-    result = compact_coverage(gdf)
+    result = compact_coverage(gdf).geometries
     a, b = result.geometry
     assert a.intersection(b).length > 0.5 * S
 
 
 def test_is_deterministic():
     gdf = frame(irregular_coverage())
-    first, second = compact_coverage(gdf), compact_coverage(gdf)
+    first, second = compact_coverage(gdf).geometries, compact_coverage(gdf).geometries
     assert shapely.equals_exact(first.geometry.values, second.geometry.values).all()
 
 
 def test_strength_controls_compaction():
     gdf = frame([box(0, 0, 3 * S, S)])
-    values = [compactness(compact_coverage(gdf, strength=s, coast_weight=0.0).geometry)[0] for s in (0.05, 0.3, 0.95)]
+    values = [
+        compactness(compact_coverage(gdf, strength=s, coast_weight=0.0).geometries.geometry)[0]
+        for s in (0.05, 0.3, 0.95)
+    ]
     assert values[0] < values[1] < values[2]
 
 
@@ -160,7 +163,7 @@ def test_coast_weight_keeps_outline():
     gdf = frame([box(0, 0, 3 * S, S)])
 
     def moved(weight):
-        result = compact_coverage(gdf, coast_weight=weight)
+        result = compact_coverage(gdf, coast_weight=weight).geometries
         return result.geometry[0].symmetric_difference(gdf.geometry[0]).area
 
     assert moved(300.0) < moved(30.0) < moved(0.0)
@@ -169,7 +172,7 @@ def test_coast_weight_keeps_outline():
 def test_soap_bubbles_meet_at_120_degrees():
     # without the pulls toward the input, three walls meet at 120 degrees as in a cluster of soap bubbles
     gdf = frame(brick_wall())
-    result = compact_coverage(gdf, strength=1.0, coast_weight=0.0)
+    result = compact_coverage(gdf, strength=1.0, coast_weight=0.0).geometries
     check_coverage(result, gdf.area.values)
     angles = inner_junction_angles(result.geometry)
     assert len(angles) == 6
@@ -179,7 +182,8 @@ def test_soap_bubbles_meet_at_120_degrees():
 def test_adhesion_lengthens_shared_borders():
     gdf = frame(brick_wall())
     lengths = [
-        border_length(compact_coverage(gdf, strength=1.0, coast_weight=0.0, adhesion=a)) for a in (-1, -0.5, 0, 0.5, 1)
+        border_length(compact_coverage(gdf, strength=1.0, coast_weight=0.0, adhesion=a).geometries)
+        for a in (-1, -0.5, 0, 0.5, 1)
     ]
     assert all(a < b for a, b in pairwise(lengths))
 
@@ -214,7 +218,10 @@ def test_coast_floor_keeps_coast():
     areas = gdf.area.values
     disk = 2 * np.sqrt(np.pi * areas)
     share = coast_share(list(gdf.geometry))
-    results = {q: compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=q) for q in (0.0, 0.25, 0.5, 1.0)}
+    results = {
+        q: compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=q).geometries
+        for q in (0.0, 0.25, 0.5, 1.0)
+    }
     coast = {q: coast_length(r.geometry) for q, r in results.items()}
     assert coast[0.0][-1] < 0.5 * share[-1] * disk[-1]  # without the floor, the coast ends below the floor of q = 0.5
     for q in (0.25, 0.5):
@@ -228,15 +235,17 @@ def test_coast_floor_keeps_coast():
 def test_inactive_coast_floor_changes_nothing():
     # at q = 0.25 every region keeps more coast than its floor, so the floor never acts
     gdf = frame(sawtooth_coast())
-    off = compact_coverage(gdf, strength=1.0, coast_weight=0.0)
+    off = compact_coverage(gdf, strength=1.0, coast_weight=0.0).geometries
     for q in (0.0, 0.25):
-        result = compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=q)
+        result = compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=q).geometries
         assert shapely.equals_exact(off.geometry.values, result.geometry.values, tolerance=0).all()
 
 
 def test_coast_floor_is_deterministic():
     gdf = frame(sawtooth_coast())
-    first, second = (compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=0.75) for _ in range(2))
+    first, second = (
+        compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=0.75).geometries for _ in range(2)
+    )
     assert shapely.equals_exact(first.geometry.values, second.geometry.values, tolerance=0).all()
 
 
@@ -274,8 +283,8 @@ def test_coast_floor_gradient():
 def test_release_cuts_short_borders():
     # the border between regions 1 and 2 is 0.1 times the square root of their areas long
     gdf = frame(shifted_squares(0.1 * S))
-    kept = compact_coverage(gdf, release=0.05)
-    cut = compact_coverage(gdf, release=0.15)
+    kept = compact_coverage(gdf, release=0.05).geometries
+    cut = compact_coverage(gdf, release=0.15).geometries
     check_coverage(cut, gdf.area.values)
     assert (1, 2) in neighbor_pairs(kept)
     assert neighbor_pairs(cut) == neighbor_pairs(kept) - {(1, 2)} | {(0, 3)}
@@ -295,7 +304,7 @@ def test_collapsed_arm_is_zipped():
         (0, S),
     ])
     gdf = frame([spike, box(-S, 0, 0, S)])
-    result = compact_coverage(gdf)
+    result = compact_coverage(gdf).geometries
     check_coverage(result, gdf.area.values)
     assert result.geometry[0].bounds[2] < 1.1 * S
 
@@ -303,7 +312,7 @@ def test_collapsed_arm_is_zipped():
 def test_enclave():
     inner = box(S, S, 2 * S, 2 * S)
     gdf = frame([box(0, 0, 3 * S, 3 * S).difference(inner), inner])
-    result = compact_coverage(gdf)
+    result = compact_coverage(gdf).geometries
     check_coverage(result, gdf.area.values)
     assert len(result.geometry[0].interiors) == 1
 
@@ -311,7 +320,7 @@ def test_enclave():
 def test_islands_keep_their_shape():
     island = box(1.2 * S, 0, 1.25 * S, 0.05 * S)
     gdf = frame([MultiPolygon([box(0, 0, S, S), island]), box(0, S, S, 2 * S)])
-    result = compact_coverage(gdf)
+    result = compact_coverage(gdf).geometries
     check_coverage(result, gdf.area.values)
     small = min(result.geometry[0].geoms, key=lambda p: p.area)
     assert small.area == pytest.approx(island.area)
@@ -321,7 +330,7 @@ def test_crowded_islands_do_not_overlap_or_enclose_water():
     # two columns of small islands just off the coast, closer to it and to each other than the usual water gap
     islands = [box(S + 0.5 + 12 * i, 45 * j + 5, S + 10.5 + 12 * i, 45 * j + 45) for j in range(20) for i in range(2)]
     gdf = frame([MultiPolygon([box(0, 0, S, S), *islands])])
-    result = compact_coverage(gdf).geometry[0]
+    result = compact_coverage(gdf).geometries.geometry[0]
     assert result.is_valid
     parts = list(result.geoms)
     assert len(parts) == len(islands) + 1
@@ -334,7 +343,7 @@ def test_crowded_islands_do_not_overlap_or_enclose_water():
 
 def test_region_of_many_small_parts():
     gdf = frame([MultiPolygon([box(3 * i * S, 0, 3 * i * S + S, S) for i in range(150)])])
-    result = compact_coverage(gdf)
+    result = compact_coverage(gdf).geometries
     check_coverage(result, gdf.area.values)
 
 
@@ -343,8 +352,8 @@ def test_target_areas():
     wanted = gdf.value / gdf.value.sum() * gdf.area.sum()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        by_column = compact_coverage(gdf, target_areas="value")
-        by_values = compact_coverage(gdf, target_areas=[10.0, 12.0])
+        by_column = compact_coverage(gdf, target_areas="value").geometries
+        by_values = compact_coverage(gdf, target_areas=[10.0, 12.0]).geometries
     check_coverage(by_column, wanted)
     check_coverage(by_values, wanted)
 
@@ -407,7 +416,7 @@ def test_island_placement_matches_one_offset_at_a_time(monkeypatch):
     # the crowded islands of test_crowded_islands_do_not_overlap_or_enclose_water, placed in batches and one by one
     parts = [box(S + 0.5 + 12 * i, 45 * j + 5, S + 10.5 + 12 * i, 45 * j + 45) for j in range(20) for i in range(2)]
     gdf = frame([MultiPolygon([box(0, 0, S, S), *parts])])
-    batched = compact_coverage(gdf)
+    batched = compact_coverage(gdf).geometries
     monkeypatch.setattr(islands, "_BATCH_ENDS", tuple(range(1, len(islands._search_offsets(1.0)))))
-    single = compact_coverage(gdf)
+    single = compact_coverage(gdf).geometries
     assert shapely.equals_exact(batched.geometry.values, single.geometry.values, tolerance=0).all()

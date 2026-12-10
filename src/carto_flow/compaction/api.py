@@ -45,7 +45,8 @@ import shapely
 
 from ..geo_utils.validity import check_input, collapsed_indices, reject_points_with_value
 from .engine import compact
-from .points import follow
+from .points import carry, mesh_parts
+from .result import CompactedCoverage
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -71,7 +72,8 @@ def compact_coverage(
     allow_split: bool = False,
     *,
     target_areas: str | ArrayLike | None = None,
-) -> gpd.GeoDataFrame:
+    landmarks: gpd.GeoDataFrame | None = None,
+) -> CompactedCoverage:
     """Make the regions of a polygon coverage rounder while every region keeps its area.
 
     Borders and coasts are treated like soap films: they pull themselves shorter, and regions become rounder.
@@ -140,12 +142,17 @@ def compact_coverage(
         cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
         neighbors. By default every region keeps its input area.
 
+    landmarks : GeoDataFrame, optional
+        Points, for example cities, to move along with the map; in the CRS of ``gdf``. The positions in the result
+        are approximate: the compaction moves borders only, and a position inside a region is interpolated from them.
+        A point of a region ends inside that region. A point outside all regions moves like the nearest border.
+
     Returns
     -------
-    GeoDataFrame
-        A copy of ``gdf`` with the compacted geometries. A row that is a polygon collapsed to a point (a region
-        without area, with the value zero if ``target_areas`` is given) stays a point: it is moved with the outline of
-        the region around it.
+    CompactedCoverage
+        The compacted regions (``to_geodataframe()``), the landmarks (``landmarks``) and the area errors. A row that
+        is a polygon collapsed to a point (a region without area, with the value zero if ``target_areas`` is given)
+        stays a point and moves like a landmark.
 
     Raises
     ------
@@ -178,7 +185,7 @@ def compact_coverage(
     Examples
     --------
     >>> from carto_flow import compact_coverage
-    >>> compacted = compact_coverage(states, strength=0.3)  # doctest: +SKIP
+    >>> compacted = compact_coverage(states, strength=0.3).to_geodataframe()  # doctest: +SKIP
     """
     if not 0 < strength <= 1:
         raise ValueError(f"strength must be greater than 0 and at most 1, got {strength}")
@@ -198,6 +205,11 @@ def compact_coverage(
         if values.shape != (len(gdf),):
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
     check_input(gdf, values, coverage=True, zero="ok")
+    if landmarks is not None:
+        if not (landmarks.geom_type == "Point").all() or landmarks.geometry.is_empty.any():
+            raise ValueError("landmarks must be points")
+        if landmarks.crs is not None and gdf.crs is not None and landmarks.crs != gdf.crs:
+            raise ValueError("landmarks and gdf must have the same CRS")
     geometries = shapely.force_2d(np.asarray(gdf.geometry.values, dtype=object))
     if not np.isin(shapely.get_type_id(geometries), (3, 6)).all():
         raise ValueError("compact_coverage needs Polygon or MultiPolygon geometries")
@@ -240,11 +252,29 @@ def compact_coverage(
     )
     output = geometries.copy()
     output[~point] = np.asarray(result.geometries, dtype=object)
-    if point.any():
-        starts = shapely.get_point(shapely.get_exterior_ring(geometries[point]), 0)
-        spacing = 0.05 * np.sqrt(areas[~point].mean())  # about the vertex spacing of the mesh
-        moved = follow(starts, geometries[~point], result.anchor, result.vertices, spacing)
-        output[point] = [shapely.Polygon([xy] * 4) for xy in moved]
+
+    # Point rows and landmarks are carried from the input to the output through the regions that hold them.
+    rows = shapely.get_coordinates(shapely.get_point(shapely.get_exterior_ring(geometries[point]), 0))
+    marks = np.empty((0, 2)) if landmarks is None else shapely.get_coordinates(landmarks.geometry.values)
+    if len(rows) + len(marks):
+        moved = carry(
+            np.concatenate([rows, marks]),
+            geometries[~point],
+            output[~point],
+            mesh_parts(result.rings, result.vertices, result.anchor),
+            result.islands,
+            result.anchor,
+            result.vertices,
+            0.03 * np.sqrt(areas[~point].mean()),  # size of the triangles, below the vertex spacing of the mesh
+        )
+        output[point] = [shapely.Polygon([xy] * 4) for xy in moved[: len(rows)]]
+    carried = None
+    if landmarks is not None:
+        carried = landmarks.copy()
+        xy = moved[len(rows) :] if len(marks) else marks
+        carried[carried.geometry.name] = type(landmarks.geometry)(
+            shapely.points(xy), index=landmarks.index, crs=landmarks.crs
+        )
 
     # a target of zero has no relative error
     sized = np.flatnonzero(targets > 0)
@@ -259,4 +289,4 @@ def compact_coverage(
         )
     out = gdf.copy()
     out[out.geometry.name] = type(gdf.geometry)(output, index=gdf.index, crs=gdf.crs)
-    return out
+    return CompactedCoverage(out, gdf, targets, carried)

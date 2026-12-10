@@ -49,6 +49,28 @@ The errors are those of the cartogram itself plus the error of the conversion, w
 straight edge in a projection is a curve on the earth. Do not add vertices in longitude and latitude instead: an edge
 that crosses the antimeridian would go the long way around the earth.
 
+## Methods that work on each region alone
+
+The noncontiguous cartogram, partitions and dot density maps change each region by itself. With
+`local_equal_area=True` they project each region to its own Lambert azimuthal equal-area projection, centered on the
+region, and convert the result back:
+
+```python
+from carto_flow.data import load_world
+from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
+from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries
+
+world = load_world()  # longitude and latitude
+
+cartogram = create_noncontiguous_cartogram(world, "pop_est", local_equal_area=True)
+parts = partition_geometries(world.assign(share=0.3), "share", local_equal_area=True)
+dots = generate_dot_density(world, "pop_est", n_dots=500, local_equal_area=True)
+```
+
+The input can be in longitude and latitude or in any projection, and the output is in longitude and latitude. Areas
+are those on the earth, shapes are close to true shapes, and a region split at longitude 180 is scaled, partitioned or
+sampled as one piece. Each region must be smaller than a hemisphere.
+
 ## Polygons at the antimeridian
 
 With `split=True` (the default), a polygon that crosses longitude 180 on the earth is cut there and becomes a `MultiPolygon` with
@@ -68,4 +90,4 @@ longitudes in [-180, 180]. This form plots correctly on a flat map and is the fo
   that crosses this meridian becomes a band across the whole map, with a wrong area. Use a `lon_0` for which no polygon
   crosses it. Data whose polygons are split at longitude 180, such as `load_world()`, works with `lon_0=0`.
 - **A region split at longitude 180 is two parts.** Methods that work on a whole region, such as
-  `create_noncontiguous_cartogram`, see parts on opposite sides of the map.
+  `create_noncontiguous_cartogram`, see parts on opposite sides of the map, unless `local_equal_area=True`.

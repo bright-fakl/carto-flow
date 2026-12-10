@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from .._plot_params import deprecated_palette, deprecated_params
+from ..geo_utils.local import LocalProjections
 from ..style import resolve_style, styled
 
 if TYPE_CHECKING:
@@ -97,6 +98,7 @@ def generate_dot_density(
     normalization: Literal["sum", "maximum", "row", None] = None,
     invert: bool = False,
     seed: int | None = None,
+    local_equal_area: bool = False,
 ) -> gpd.GeoDataFrame:
     """
     Generate randomly positioned dots inside geometries to represent variable magnitudes.
@@ -140,6 +142,11 @@ def generate_dot_density(
         Whether to invert computed fractions (1 - fraction).
     seed : int, optional
         Random seed for reproducibility.
+    local_equal_area : bool, default=False
+        Sample each geometry in its own equal-area projection, centered on the geometry, so that the dots are uniform
+        per area on the earth. *gdf* may be in longitude and latitude or in any projection; the dots are in longitude
+        and latitude. Without it, dots are uniform in the plane of the coordinates of *gdf*. Each geometry must be
+        smaller than a hemisphere.
 
     Returns
     -------
@@ -252,7 +259,12 @@ def generate_dot_density(
     # --- Sample dots ---
     rng = np.random.default_rng(seed)
 
+    local = LocalProjections(gdf) if local_equal_area else None
+    if local is not None:
+        gdf = local.frame
+
     all_records: list[dict] = []
+    positions: list[int] = []
     geometries_list = list(gdf.geometry)
     indices = list(gdf.index)
 
@@ -294,14 +306,21 @@ def generate_dot_density(
                     "original_index": orig_idx,
                     "value": float(row_vals[j]),
                 })
+                positions.append(i)
 
+    crs = gdf.crs if local is None else local.source.crs
     if not all_records:
         return gpd.GeoDataFrame(
             columns=["geometry", "category", "original_index", "value"],
-            crs=gdf.crs,
+            crs=crs,
         )
 
-    return gpd.GeoDataFrame(all_records, crs=gdf.crs)
+    if local is not None:
+        points = local.restore_points([record["geometry"] for record in all_records], np.array(positions))
+        for record, point in zip(all_records, points, strict=True):
+            record["geometry"] = point
+
+    return gpd.GeoDataFrame(all_records, crs=crs)
 
 
 @deprecated_palette()

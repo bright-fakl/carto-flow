@@ -1,7 +1,7 @@
 """Tilegram document: export of a tile layout for hand editing and import of the edited tiles.
 
 A tilegram document is a JSON-compatible dictionary that describes a lattice of tiles, the regions placed on it and
-the tiles each region holds. :func:`tilegram_schema` returns its JSON Schema. The document is produced by
+the tiles each region holds. :func:`tilegram_schema` returns its JSON Schema. The document is written by
 :meth:`SymbolCartogram.to_tilegram` and read by :meth:`SymbolCartogram.apply_tilegram` and
 :meth:`SymbolCartogram.from_tilegram`.
 """
@@ -9,14 +9,20 @@ the tiles each region holds. :func:`tilegram_schema` returns its JSON Schema. Th
 from __future__ import annotations
 
 import dataclasses
+import datetime
+import decimal
 import json
 import math
 from collections.abc import Sequence
 from importlib import resources
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import shapely
+from shapely.geometry.polygon import orient
+
+from ._tilegram_read import _TILEGRAM_VERSION, _invalid, _listed, _load, _reference, _tile_polygons, _validate
 
 if TYPE_CHECKING:
     from isotile import TileSet
@@ -26,11 +32,10 @@ if TYPE_CHECKING:
     from .result import SymbolCartogram
     from .tiling import TilingResult
 
-#: Version of the document written by :func:`build_tilegram` ("major.minor").
-TILEGRAM_VERSION = "1.0"
-
-_MAX_PROBLEMS = 10  # problems listed in the error message of an invalid document
-_LATTICE_TOLERANCE = 1e-6  # relative to the tile size
+_OUTLINE_TOLERANCE = 1e-3  # of a tile width: tile outlines that apply_tilegram takes to be the same
+_APPLY_ADVICE = (
+    "apply_tilegram takes a changed assignment only; SymbolCartogram.from_tilegram loads a document as a new cartogram."
+)
 
 
 def tilegram_schema() -> dict[str, Any]:
@@ -63,7 +68,8 @@ class _Context:
     source: Any  # GeoDataFrame of the regions (valid rows)
     source_indices: NDArray[np.intp]  # region of each used tile
     labels: list[str]  # id of each region: the index label of its row, as text
-    has_groups: bool  # whether the layout used group_by
+    group_of: list[str | None]  # group id of each region (group_by only)
+    groups: list[dict[str, Any]]  # id and name of each group
 
 
 def _context(cartogram: SymbolCartogram) -> _Context:
@@ -97,6 +103,7 @@ def _context(cartogram: SymbolCartogram) -> _Context:
     labels = [str(label) for label in source.index]
     if len(set(labels)) != len(labels):
         raise ValueError("The index labels of the input GeoDataFrame must be unique: they identify the regions.")
+    group_of, groups = _groups(result, len(labels))
     return _Context(
         result,
         tiling,
@@ -106,8 +113,31 @@ def _context(cartogram: SymbolCartogram) -> _Context:
         source,
         result.source_indices,
         labels,
-        "group_id" in result.regions_gdf.columns,
+        group_of,
+        groups,
     )
+
+
+def _groups(result: TileLayoutResult, n_regions: int) -> tuple[list[str | None], list[dict[str, Any]]]:
+    """Group id of each region, and the groups. The id and name of a group are its ``group_by`` value."""
+    group_of: list[str | None] = [None] * n_regions
+    regions = result.regions_gdf
+    if "group_id" not in regions.columns or result.group_ids is None or result.source_indices is None:
+        return group_of, []
+    codes = {int(g): code for g, code in zip(result.source_indices, result.group_ids, strict=True)}
+    values = result._group_values
+    ids = {code: str(code if values is None else _json_value(values[code])) for code in sorted(set(codes.values()))}
+    if len(set(ids.values())) != len(ids):
+        raise ValueError("The values of the group_by column must differ as text: they are the group ids.")
+    for g, code in codes.items():
+        group_of[g] = ids[code]
+    groups = []
+    for code, group_id in ids.items():
+        group = {"id": group_id}
+        if values is None or _json_value(values[code]) is not None:
+            group["name"] = group_id
+        groups.append(group)
+    return group_of, groups
 
 
 # ---------------------------------------------------------------------------
@@ -122,8 +152,14 @@ def _ring(coords: Any, digits: int | None = None) -> list[list[float]]:
     return [[float(x), float(y)] for x, y in points]
 
 
+def _rings(polygon: shapely.Polygon, digits: int | None = None) -> list[list[list[float]]]:
+    """The rings of a polygon as in GeoJSON: closed, the outer one counterclockwise, the holes clockwise."""
+    polygon = orient(polygon, 1.0)
+    return [_ring(ring.coords, digits) for ring in (polygon.exterior, *polygon.interiors)]
+
+
 def _lattice(tile_set: TileSet) -> dict[str, Any]:
-    """Periodic lattice of the tile set: basis, prototiles with their neighbor offsets, and the tiles of the window."""
+    """Periodic lattice of the tile set: basis and prototiles with their neighbor offsets."""
     from isotile.types import KIND_EDGE, KIND_VERTEX
 
     iso = tile_set.tiling
@@ -137,7 +173,7 @@ def _lattice(tile_set: TileSet) -> dict[str, Any]:
     entries = []
     for k, polygon in enumerate(prototiles):
         entries.append({
-            "polygon": _ring(polygon.exterior.coords)[:-1],
+            "polygon": _rings(polygon)[0],
             "center": [float(c) for c in polygon.centroid.coords[0]],
             "neighbors": offsets(k, KIND_EDGE),
             "corner_neighbors": offsets(k, KIND_VERTEX),
@@ -146,26 +182,34 @@ def _lattice(tile_set: TileSet) -> dict[str, Any]:
         "type": "periodic",
         "basis": [[float(x) for x in iso.translation_u], [float(x) for x in iso.translation_v]],
         "prototiles": entries,
-        "window": [
-            [int(u), int(v), int(a)]
-            for (u, v), a in zip(tile_set.cell.tolist(), tile_set.aspect.tolist(), strict=False)
-        ],
     }
 
 
 def _json_value(value: Any) -> Any:
-    """A table value as a JSON value: numpy numbers become Python numbers, missing values None."""
-    if hasattr(value, "item"):
+    """A table value as a JSON value: missing values are None, dates are ISO 8601 text."""
+    if isinstance(value, np.datetime64):
+        import pandas as pd
+
+        value = pd.Timestamp(value)
+    elif hasattr(value, "item"):
         value = value.item()
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if value is None or isinstance(value, bool | int | float | str):
+    if value is None or isinstance(value, bool | str):
+        return value
+    if isinstance(value, decimal.Decimal):
+        if not value.is_finite():
+            return None
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, int):
         return value
     try:
-        if value != value:  # NaN-like values (pandas NA, NaT)
+        if value != value:  # NaT
             return None
-    except (TypeError, ValueError):
-        pass
+    except (TypeError, ValueError):  # pandas NA
+        return None
+    if isinstance(value, datetime.date | datetime.time):
+        return value.isoformat()
     return str(value)
 
 
@@ -202,7 +246,7 @@ def _outlines(ctx: _Context) -> dict[str, Any]:
             continue
         simple = shapely.simplify(shapely.make_valid(geometry), 0.03 * tile_size)
         polygons = [
-            [_ring(polygon.exterior.coords, digits)] + [_ring(hole.coords, digits) for hole in polygon.interiors]
+            _rings(polygon, digits)
             for polygon in getattr(simple, "geoms", [simple])
             if polygon.geom_type == "Polygon" and not polygon.is_empty
         ]
@@ -211,72 +255,72 @@ def _outlines(ctx: _Context) -> dict[str, Any]:
     return {"id": "input", "name": "Input outlines", "shapes": shapes}
 
 
-def build_tilegram(
+def _columns(properties: Sequence[str] | str | None, name: str | None, source: Any) -> list[str]:
+    """The property columns as a list; ``ValueError`` for a column that is not in the data."""
+    columns = [properties] if isinstance(properties, str) else list(properties or ())
+    for column in [*columns, *([name] if name else [])]:
+        if column not in source.columns:
+            raise ValueError(f"Column {column!r} is not in the input GeoDataFrame.")
+    return columns
+
+
+def _build_tilegram(
     cartogram: SymbolCartogram,
+    path: str | Path | None,
     *,
-    properties: Sequence[str] | None = None,
-    name: str | None = None,
-    title: str | None = None,
+    properties: Sequence[str] | str | None,
+    name: str | None,
+    title: str | None,
 ) -> dict[str, Any]:
     """The tilegram document of the tiles of *cartogram*; see :meth:`SymbolCartogram.to_tilegram`."""
     from carto_flow import __version__
 
     if getattr(cartogram.layout_result, "document", None) is not None:
-        from .tilegram_import import export_document
+        from .tilegram_import import _export_document
 
-        return export_document(cartogram, properties=properties, name=name, title=title)
-    ctx = _context(cartogram)
-    result = ctx.result
-    n_regions = len(ctx.labels)
-    for column in [*(properties or ()), *([name] if name else [])]:
-        if column not in ctx.source.columns:
-            raise ValueError(f"Column {column!r} is not in the input GeoDataFrame.")
+        document = _export_document(cartogram, properties=properties, name=name, title=title)
+    else:
+        ctx = _context(cartogram)
+        columns = _columns(properties, name, ctx.source)
+        size_column = ctx.result._size_column
+        if size_column is not None and size_column in ctx.source.columns:
+            columns = list(dict.fromkeys([size_column, *columns]))
+        regions = []
+        for g, label in enumerate(ctx.labels):
+            region: dict[str, Any] = {"id": label, "tiles": int(ctx.counts[g])}
+            row = ctx.source.iloc[g]
+            if name and _json_value(row[name]) is not None:
+                region["name"] = str(_json_value(row[name]))
+            if ctx.group_of[g] is not None:
+                region["group"] = ctx.group_of[g]
+            if columns:
+                region["properties"] = {column: _json_value(row[column]) for column in columns}
+            regions.append(region)
 
-    # Group and symbol scale of each region; a region without tiles has neither.
-    source = ctx.source_indices
-    first = np.full(n_regions, -1, dtype=np.intp)
-    first[source[::-1]] = np.arange(len(source))[::-1]
-    group_of: list[str | None] = [None] * n_regions
-    if ctx.has_groups and result.group_ids is not None:
-        group_of = [None if first[g] < 0 else str(int(result.group_ids[first[g]])) for g in range(n_regions)]
-
-    regions = []
-    for g in range(n_regions):
-        region: dict[str, Any] = {"id": ctx.labels[g], "tiles": int(ctx.counts[g])}
-        row = ctx.source.iloc[g]
-        if name:
-            region["name"] = str(row[name])
-        if group_of[g] is not None:
-            region["group"] = group_of[g]
-        if first[g] >= 0:
-            region["scale"] = float(result.transforms[first[g]].scale)
-        if properties:
-            region["properties"] = {column: _json_value(row[column]) for column in properties}
-        regions.append(region)
-
-    cell, aspect = ctx.tile_set.cell, ctx.tile_set.aspect
-    assignment = [
-        [[int(cell[t, 0]), int(cell[t, 1]), int(aspect[t])], ctx.labels[g]]
-        for t, g in zip(ctx.assignments.tolist(), source.tolist(), strict=False)
-    ]
-
-    document: dict[str, Any] = {
-        "format": "tilegram",
-        "version": TILEGRAM_VERSION,
-        "producer": {"name": "carto-flow", "version": __version__},
-    }
-    if title:
-        document["title"] = title
-    if result.crs:
-        document["crs"] = result.crs
-    document["lattice"] = _lattice(ctx.tile_set)
-    document["regions"] = regions
-    if ctx.has_groups:
-        document["groups"] = [{"id": g} for g in sorted({g for g in group_of if g is not None}, key=int)]
-    document["relations"] = _relations(ctx)
-    document["references"] = [_outlines(ctx)]
-    document["constraints"] = {"tile_counts": "fixed"}
-    document["assignment"] = assignment
+        cell, aspect = ctx.tile_set.cell, ctx.tile_set.aspect
+        assignment = [
+            [[int(cell[t, 0]), int(cell[t, 1]), int(aspect[t])], ctx.labels[g]]
+            for t, g in zip(ctx.assignments.tolist(), ctx.source_indices.tolist(), strict=False)
+        ]
+        document = {
+            "format": "tilegram",
+            "version": _TILEGRAM_VERSION,
+            "producer": {"name": "carto-flow", "version": __version__},
+        }
+        if title:
+            document["title"] = title
+        if ctx.result.crs:
+            document["crs"] = ctx.result.crs
+        document["lattice"] = _lattice(ctx.tile_set)
+        document["regions"] = regions
+        if ctx.groups:
+            document["groups"] = ctx.groups
+        document["relations"] = _relations(ctx)
+        document["references"] = [_outlines(ctx)]
+        document["assignment"] = assignment
+    if path is not None:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(document, f, allow_nan=False)
     return document
 
 
@@ -285,152 +329,50 @@ def build_tilegram(
 # ---------------------------------------------------------------------------
 
 
-def _check_lattice(lattice: Any, tile_set: TileSet, tile_size: float, problems: list[str]) -> None:
-    """Add a problem unless *lattice* is the periodic lattice of *tiling*."""
-    if not isinstance(lattice, dict) or lattice.get("type") != "periodic":
-        problems.append("the lattice must be of type 'periodic': only the lattice of the cartogram can be applied")
-        return
-    expected = _lattice(tile_set)
-    tolerance = _LATTICE_TOLERANCE * tile_size
-    try:
-        same = (
-            np.allclose(np.asarray(lattice["basis"], dtype=float), expected["basis"], rtol=0.0, atol=tolerance)
-            and len(lattice["prototiles"]) == len(expected["prototiles"])
-            and all(
-                np.shape(a["polygon"]) == np.shape(b["polygon"])
-                and np.allclose(np.asarray(a["polygon"], dtype=float), b["polygon"], rtol=0.0, atol=tolerance)
-                for a, b in zip(lattice["prototiles"], expected["prototiles"], strict=False)
-            )
-        )
-    except (KeyError, TypeError, ValueError):
-        same = False
-    if not same:
-        problems.append("the lattice differs from the lattice of the cartogram (tiling, tile size or position)")
-
-
-def _read_assignment(
-    document: dict[str, Any],
-    labels: Sequence[str],
-    index: dict[tuple[int, ...], int],
-    problems: list[str],
-    *,
-    explicit: bool = False,
-    outside_message: str = "tiles outside the window of the layout",
-) -> tuple[np.ndarray, np.ndarray]:
-    """Lattice tile and region index of every entry of the assignment; problems are added to *problems*.
-
-    *index* maps a tile reference, ``(i, j, k)`` or with *explicit* ``(tile,)``, to the lattice tile.
-    """
-    region_of = {label: g for g, label in enumerate(labels)}
-    expected = "[tile, region id]" if explicit else "[[i, j, k], region id]"
-    entries = document.get("assignment")
-    if not isinstance(entries, list):
-        problems.append("'assignment' must be a list")
-        return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp)
-    tiles: list[int] = []
-    regions: list[int] = []
-    seen: dict[int, str] = {}
-    outside: list[str] = []
-    unknown: set[str] = set()
-    twice: list[str] = []
-    for entry in entries:
-        try:
-            ref, region_id = entry
-            key = (int(ref),) if explicit else tuple(int(x) for x in ref)
-            if len(key) != (1 if explicit else 3) or not isinstance(region_id, str):
-                raise ValueError
-        except (TypeError, ValueError):
-            problems.append(f"malformed assignment entry {entry!r}: expected {expected}")
-            continue
-        if region_id not in region_of:
-            unknown.add(region_id)
-            continue
-        t = index.get(key)
-        if t is None:
-            outside.append(str(list(key)))
-            continue
-        if t in seen:
-            twice.append(f"{list(key)} ({seen[t]!r} and {region_id!r})")
-            continue
-        seen[t] = region_id
-        tiles.append(t)
-        regions.append(region_of[region_id])
-    if unknown:
-        problems.append(f"the assignment names regions that are not in the data: {_listed(sorted(unknown))}")
-    if outside:
-        problems.append(f"{outside_message}: {_listed(outside)}")
-    if twice:
-        problems.append(f"tiles used more than once: {_listed(twice)}")
-    return np.asarray(tiles, dtype=np.intp), np.asarray(regions, dtype=np.intp)
-
-
-def _listed(items: Sequence[str]) -> str:
-    shown = ", ".join(items[:_MAX_PROBLEMS])
-    return shown + (f", and {len(items) - _MAX_PROBLEMS} more" if len(items) > _MAX_PROBLEMS else "")
-
-
-def _check_header(document: Any) -> None:
-    """Raise unless *document* is a tilegram document of a supported major version."""
-    if not isinstance(document, dict):
-        raise TypeError("A tilegram document must be a dictionary.")
-    if document.get("format") != "tilegram":
-        raise ValueError("Not a tilegram document: 'format' must be 'tilegram'.")
-    version = document.get("version")
-    try:
-        major = int(str(version).split(".")[0])
-    except ValueError:
-        major = -1
-    if major != int(TILEGRAM_VERSION.split(".")[0]):
-        raise ValueError(
-            f"Unsupported tilegram version {version!r}: this reader supports {TILEGRAM_VERSION.split('.')[0]}.x."
-        )
-
-
-def _invalid(problems: list[str]) -> ValueError:
-    return ValueError("Invalid tilegram document:\n" + "\n".join(f"- {p}" for p in problems))
-
-
-def _check_document(document: Any, ctx: _Context) -> tuple[np.ndarray, np.ndarray]:
-    """Validate *document* against the cartogram; return lattice tiles and region indexes, or raise ValueError."""
-    _check_header(document)
-    problems: list[str] = []
-    _check_lattice(document.get("lattice"), ctx.tile_set, float(ctx.tiling.tile_size), problems)
-
-    counts = ctx.counts
-    regions = document.get("regions")
-    if not isinstance(regions, list) or not all(isinstance(r, dict) and isinstance(r.get("id"), str) for r in regions):
-        problems.append("'regions' must be a list of regions with a text 'id'")
-    else:
-        ids = [r["id"] for r in regions]
-        duplicated = sorted({i for i in ids if ids.count(i) > 1})
-        missing = [label for label in ctx.labels if label not in set(ids)]
-        extra = sorted(set(ids) - set(ctx.labels))
-        if duplicated:
-            problems.append(f"duplicate region ids: {_listed(duplicated)}")
-        if missing:
-            problems.append(f"regions of the data missing from the document: {_listed(missing)}")
-        if extra:
-            problems.append(f"regions that are not in the data: {_listed(extra)}")
-        wrong = [
-            f"{r['id']!r} ({r['tiles']} instead of {counts[ctx.labels.index(r['id'])]})"
-            for r in regions
-            if r["id"] in set(ctx.labels) and "tiles" in r and r["tiles"] != counts[ctx.labels.index(r["id"])]
-        ]
-        if wrong:
-            problems.append(f"regions whose 'tiles' differs from the data: {_listed(wrong)}")
-
-    cells, aspects = ctx.tile_set.cell.tolist(), ctx.tile_set.aspect.tolist()
-    index: dict[tuple[int, ...], int] = {
-        (int(u), int(v), int(a)): t for t, ((u, v), a) in enumerate(zip(cells, aspects, strict=False))
-    }
-    tiles, region = _read_assignment(document, ctx.labels, index, problems)
-    held = np.bincount(region, minlength=len(counts))
-    wrong_count = [f"{ctx.labels[g]!r} has {held[g]} of {counts[g]}" for g in np.flatnonzero(held != counts).tolist()]
-    if wrong_count and not any("malformed" in p for p in problems):
-        problems.append(f"regions without their number of tiles: {_listed(wrong_count)}")
+def _region_problems(
+    document: dict[str, Any], labels: list[str], group_of: list[str | None], counts: NDArray[np.intp]
+) -> list[str]:
+    """What *document* changes in the regions, groups or tile counts of a cartogram."""
+    regions = {r["id"]: r for r in document["regions"]}
+    problems = []
+    missing = [label for label in labels if label not in regions]
+    extra = sorted(set(regions) - set(labels))
+    if missing:
+        problems.append(f"regions of the cartogram missing from the document: {_listed(missing)}")
+    if extra:
+        problems.append(f"regions that are not in the cartogram: {_listed(extra)}")
     if problems:
-        raise _invalid(problems)
-    return tiles, region
+        return problems
+    moved = [label for label, group in zip(labels, group_of, strict=True) if regions[label].get("group") != group]
+    if moved:
+        problems.append(f"regions whose group differs from the cartogram: {_listed(moved)}")
+    held = dict.fromkeys(labels, 0)
+    for _, label in document["assignment"]:
+        held[label] += 1
+    changed, wrong = [], []
+    for label, count in zip(labels, counts.tolist(), strict=True):
+        if regions[label].get("tiles", count) != count:
+            changed.append(f"{label!r} ({regions[label]['tiles']} instead of {count})")
+        elif held[label] != count:
+            wrong.append(f"{label!r} has {held[label]} of {count}")
+    if changed:
+        problems.append(f"regions whose 'tiles' differs from the cartogram: {_listed(changed)}")
+    if wrong:
+        problems.append(f"regions without their number of tiles: {_listed(wrong)}")
+    return problems
+
+
+def _same_tiles(
+    lattice: dict[str, Any], expected: dict[str, Any], references: list[tuple[int, ...]], tile_size: float
+) -> bool:
+    """Whether the two lattices have the same tile outlines at *references*, to a thousandth of a tile."""
+    if lattice["type"] != expected["type"]:
+        return False
+    key = "tiles" if lattice["type"] == "explicit" else "prototiles"
+    if len(lattice[key]) != len(expected[key]):
+        return False
+    ours, theirs = _tile_polygons(expected, references), _tile_polygons(lattice, references)
+    return bool(np.all(shapely.hausdorff_distance(ours, theirs) <= _OUTLINE_TOLERANCE * tile_size))
 
 
 def _measure(
@@ -441,18 +383,16 @@ def _measure(
     nbrs: list,
     polygons: list,
     step: float,
-    edge: NDArray[np.bool_] | None = None,
 ) -> tuple[int, int, tuple[int, int, int]]:
-    """Split units, stray tiles and the occupancy metrics of an assignment.
+    """Split units, stray tiles and the occupancy metrics of an assignment, as the tile layout counts them.
 
-    A unit (a group, else a region) may occupy as many connected pieces as it has land parts; one without input
-    geometry may occupy one.
+    A unit (a group, else a region) may occupy as many connected pieces as it has land parts.
     """
     from .layouts.tiles import _split_into_pieces
     from .layouts.tiles._metrics import occupancy_metrics, split_units
 
     n_regions = len(counts)
-    shapes = [shapely.Polygon() if g is None else shapely.make_valid(g) for g in geometries]
+    shapes = [shapely.make_valid(g) for g in geometries]
     unit_of_geom = (
         np.unique(group_ids_G, return_inverse=True)[1].astype(np.intp)
         if group_ids_G is not None
@@ -461,47 +401,68 @@ def _measure(
     n_units = int(unit_of_geom.max()) + 1
     unit_cap = np.bincount(unit_of_geom, weights=counts, minlength=n_units).astype(np.intp)
     unit_geom = [shapely.union_all([shapes[i] for i in np.flatnonzero(unit_of_geom == u)]) for u in range(n_units)]
-    located = np.array([u for u in range(n_units) if not unit_geom[u].is_empty], dtype=np.intp)
-    _, _, piece_unit = _split_into_pieces(unit_geom, unit_cap, located, step)
+    _, _, piece_unit = _split_into_pieces(unit_geom, unit_cap, np.arange(n_units), step)
     n_pieces = np.bincount(np.asarray(piece_unit, dtype=np.intp), minlength=n_units)
-    n_pieces[[u for u in range(n_units) if unit_geom[u].is_empty]] = 1
     taken = np.flatnonzero(assignment >= 0)
     unit_of_tile = np.full(len(assignment), -1, dtype=np.intp)
     unit_of_tile[taken] = unit_of_geom[assignment[taken]]
     n_split, n_stray = split_units(unit_of_tile, n_pieces, nbrs)
-    occupancy = occupancy_metrics(assignment >= 0, nbrs, polygons, shapely.union_all(shapes), edge)
+    occupancy = occupancy_metrics(assignment >= 0, nbrs, polygons, shapely.union_all(shapes))
     return n_split, n_stray, occupancy
 
 
-def apply_tilegram(cartogram: SymbolCartogram, document: dict[str, Any]) -> SymbolCartogram:
-    """A new cartogram with the tiles of *document*; see :meth:`SymbolCartogram.apply_tilegram`."""
+def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | Path) -> SymbolCartogram:
+    """A new cartogram with the tiles of the document; see :meth:`SymbolCartogram.apply_tilegram`."""
     from .layouts.tiles._assignment import neighbor_lists, tile_step
     from .layouts.tiles._output import _build_geodataframes, _build_transforms
     from .styling import Styling
-    from .tilegram_import import apply_to_document_cartogram
 
+    document = _load(source)
+    _validate(document)
     if getattr(cartogram.layout_result, "document", None) is not None:
-        return apply_to_document_cartogram(cartogram, document)
+        from .tilegram_import import _apply_to_document_cartogram
+
+        return _apply_to_document_cartogram(cartogram, document)
     ctx = _context(cartogram)
     result, tiling = ctx.result, ctx.tiling
-    tiles, region = _check_document(document, ctx)
+
+    cells, aspects = ctx.tile_set.cell.tolist(), ctx.tile_set.aspect.tolist()
+    window: list[tuple[int, ...]] = [(int(u), int(v), int(a)) for (u, v), a in zip(cells, aspects, strict=True)]
+    lattice = document["lattice"]
+    problems = []
+    if not _same_tiles(lattice, _lattice(ctx.tile_set), window, float(tiling.tile_size)):
+        problems.append("the lattice differs from the lattice of the cartogram (tiling, tile size or position)")
+    problems += _region_problems(document, ctx.labels, ctx.group_of, ctx.counts)
+    index = {ref: t for t, ref in enumerate(window)}
+    region_of = {label: g for g, label in enumerate(ctx.labels)}
+    n_lattice = len(tiling.polygons)
+    assignment = np.full(n_lattice, -1, dtype=np.intp)
+    if not problems:
+        outside = []
+        for value, label in document["assignment"]:
+            t = index.get(_reference(lattice, value))  # type: ignore[arg-type]
+            if t is None:
+                outside.append(str(value))
+            else:
+                assignment[t] = region_of[label]
+        if outside:
+            problems.append(f"tiles outside the layout window of the cartogram: {_listed(outside)}")
+    if problems:
+        raise _invalid(problems, _APPLY_ADVICE)
 
     n_regions = len(ctx.labels)
     counts = ctx.counts
-    n_lattice = len(tiling.polygons)
-    assignment = np.full(n_lattice, -1, dtype=np.intp)
-    assignment[tiles] = region
     taken = np.flatnonzero(assignment >= 0)
     output_tiles = taken[np.argsort(assignment[taken], kind="stable")].tolist()
 
     # Group of each region (group_by only), and the symbol scale each region had.
-    source = ctx.source_indices
+    source_indices = ctx.source_indices
     group_ids_G = None
-    if ctx.has_groups and result.group_ids is not None:
+    if ctx.groups and result.group_ids is not None:
         group_ids_G = np.full(n_regions, -1, dtype=np.intp)
-        group_ids_G[source] = result.group_ids
+        group_ids_G[source_indices] = result.group_ids
     scale = np.zeros(n_regions)
-    scale[source] = [t.scale for t in result.transforms]
+    scale[source_indices] = [t.scale for t in result.transforms]
 
     tiles_gdf, regions_gdf = _build_geodataframes(
         assignment, output_tiles, tiling, float(tiling.tile_size), counts, ctx.source, group_ids_G

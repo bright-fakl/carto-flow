@@ -347,9 +347,9 @@ class LayoutResult:
         )
 
         if "tilegram" in data:
-            from ..tilegram_import import layout_from_document
+            from ..tilegram_import import _layout_from_document
 
-            return layout_from_document(data["tilegram"])[0]
+            return _layout_from_document(data["tilegram"])[0]
 
         # Reconstruct canonical symbol
         symbol_data = data["canonical_symbol"]
@@ -597,6 +597,9 @@ class TileLayoutResult(TiledLayoutResult):
     allowed_tile_indices: NDArray[np.intp] | None = None
     tile_symbols: list[Symbol] | None = None
     document: dict[str, Any] | None = None
+    # The sizing column and the group_by value of each group id, for the export of a tilegram document.
+    _size_column: str | None = None
+    _group_values: list | None = None
 
     def symbol_of(self, i: int) -> Symbol:
         return self.canonical_symbol if self.tile_symbols is None else self.tile_symbols[i]

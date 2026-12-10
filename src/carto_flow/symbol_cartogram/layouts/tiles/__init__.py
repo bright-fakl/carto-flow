@@ -274,6 +274,35 @@ def _split_capacity(areas: NDArray[np.floating], k: int) -> NDArray[np.intp]:
     return caps
 
 
+def _split_into_pieces(
+    unit_geom: list, unit_cap: NDArray[np.intp], order: NDArray[np.intp], step: float
+) -> tuple[list, list[int], list[int]]:
+    """Pieces of the units, in the order of *order*: shape, tile capacity and unit of each piece.
+
+    The parts of a unit that receive tiles form its pieces. A part within one tile step of the main part joins it;
+    remote parts receive a share of the unit's tiles that rounds to at least one.
+    """
+    piece_geom: list = []
+    piece_cap: list[int] = []
+    piece_unit: list[int] = []
+    for u in order.tolist():
+        if unit_cap[u] == 0:
+            continue
+        parts = sorted(getattr(unit_geom[u], "geoms", [unit_geom[u]]), key=_part_key)
+        parts = [p for p in parts if not p.is_empty]
+        main = parts[0]
+        core = [p for p in parts if p.distance(main) < step]
+        remote = [p for p in parts if all(p is not q for q in core)]
+        shapes = [shapely.union_all(core), *remote]
+        caps = _split_capacity(np.array([s.area for s in shapes]), int(unit_cap[u]))
+        for shape, cap in zip(shapes, caps.tolist(), strict=True):
+            if cap > 0:
+                piece_geom.append(shape)
+                piece_cap.append(cap)
+                piece_unit.append(u)
+    return piece_geom, piece_cap, piece_unit
+
+
 class TileLayout(Layout):
     """Layout that gives every region tiles of a lattice.
 
@@ -400,7 +429,6 @@ class TileLayout(Layout):
             FORBIDDEN,
             RESERVE,
             chain_search,
-            enclosed_tiles,
             group_cost,
             neighbor_lists,
             split_groups,
@@ -409,7 +437,8 @@ class TileLayout(Layout):
             transport_labels,
         )
         from ._links import arrange_members, link_strengths
-        from ._single import assign_single, covered_share
+        from ._metrics import occupancy_metrics
+        from ._single import assign_single
 
         # --- 1. Input -------------------------------------------------------------------------
         opts = self._options
@@ -496,24 +525,7 @@ class TileLayout(Layout):
 
         # Pieces: the parts of a unit that receive tiles. A part within one tile of the main part joins it;
         # remote parts receive a share of the unit's tiles that rounds to at least one.
-        piece_geom: list = []
-        piece_cap: list[int] = []
-        piece_unit: list[int] = []
-        for u in unit_order.tolist():
-            if unit_cap[u] == 0:
-                continue
-            parts = sorted(getattr(unit_geom[u], "geoms", [unit_geom[u]]), key=_part_key)
-            parts = [p for p in parts if not p.is_empty]
-            main = parts[0]
-            core = [p for p in parts if p.distance(main) < step]
-            remote = [p for p in parts if all(p is not q for q in core)]
-            shapes = [shapely.union_all(core), *remote]
-            caps = _split_capacity(np.array([s.area for s in shapes]), int(unit_cap[u]))
-            for shape, cap in zip(shapes, caps.tolist(), strict=True):
-                if cap > 0:
-                    piece_geom.append(shape)
-                    piece_cap.append(cap)
-                    piece_unit.append(u)
+        piece_geom, piece_cap, piece_unit = _split_into_pieces(unit_geom, unit_cap, unit_order, step)
         n_pieces = len(piece_geom)
         capacity = np.array(piece_cap, dtype=np.intp)
         piece_unit_arr = np.array(piece_unit, dtype=np.intp)
@@ -688,12 +700,8 @@ class TileLayout(Layout):
         per_region = np.bincount(assignment[assignment >= 0], minlength=n_geoms)
         regions_correct = int(np.sum(per_region == counts))
         n_split, n_stray = split_groups(label, n_pieces, nbrs)
-        unused = np.flatnonzero(label < 0)
-        k_pocket = max(len(x) for x in nbrs) // 2 + 1
-        n_pockets = int(sum(1 for t in unused if sum(1 for u in nbrs[t] if label[u] >= 0) >= k_pocket))
-        holes = enclosed_tiles(label >= 0, nbrs)
-        over_land = covered_share(
-            np.asarray(tiling_result.polygons, dtype=object)[holes], shapely.union_all(geometries)
+        n_pockets, n_holes, n_land_holes = occupancy_metrics(
+            label >= 0, nbrs, tiling_result.polygons, shapely.union_all(geometries)
         )
         metrics = AlgorithmMetrics(
             converged=regions_correct == n_geoms and n_split == 0,
@@ -710,8 +718,8 @@ class TileLayout(Layout):
                 n_split_groups=n_split,
                 n_stray_tiles=n_stray,
                 n_pockets=n_pockets,
-                n_holes=len(holes),
-                n_land_holes=int(np.sum(over_land > 0.5)),
+                n_holes=n_holes,
+                n_land_holes=n_land_holes,
                 pre_morphed=morphed,
             ),
         )

@@ -36,7 +36,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from ..geo_utils.validity import check_input, collapsed_indices
+from ..geo_utils.validity import check_input, reject_points_with_value
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
 from .errors import compute_error_metrics
@@ -162,18 +162,9 @@ class CartogramWorkflow:
         validate: bool = True,
     ):
         if validate:
-            # A region collapsed to a point (zero area) is valid input if its value is zero: it has nothing to check
-            # and stays a point that the flow moves. With a value it cannot grow.
-            collapsed = collapsed_indices(gdf.geometry.values)
-            if (np.asarray(gdf[column], dtype=float)[collapsed] != 0).any():
-                rows = gdf.index[collapsed][np.asarray(gdf[column], dtype=float)[collapsed] != 0].tolist()
-                raise ValueError(
-                    f"invalid input: region collapsed to a point has a value other than zero in rows {rows}. "
-                    "A region without area cannot grow; give it the value 0 or restore its geometry."
-                )
-            keep = np.ones(len(gdf), dtype=bool)
-            keep[collapsed] = False
-            check_input(gdf[keep], column, coverage=True, zero="ok", stacklevel=3)
+            # A region collapsed to a point is valid input if its value is zero: it stays a point that the flow moves.
+            check_input(gdf, column, coverage=True, zero="ok", stacklevel=3)
+            reject_points_with_value(gdf, gdf[column])
 
         # Handle density_per by computing area_scale
         if density_per is not None:

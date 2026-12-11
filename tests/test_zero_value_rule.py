@@ -7,14 +7,18 @@ raise. An empty geometry has no position and raises.
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
 import shapely
 from shapely.geometry import Point, Polygon, box
 
+from carto_flow import compact_coverage
+from carto_flow.compaction import points
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries, shrink, split
 from carto_flow.symbol_cartogram import create_symbol_cartogram
+from carto_flow.voronoi_cartogram import ExactBackend, VoronoiOptions, create_voronoi_cartogram
 
 POINT = Polygon([(1.5, 1.5)] * 4)
 
@@ -112,3 +116,170 @@ def test_split_and_shrink_functions(function):
     assert all(is_point(part) for part in function(POINT, [0.5, 0.5]))
     with pytest.raises(ValueError, match="empty"):
         function(Polygon(), 0.5)
+
+
+def voronoi(gdf, **kwargs):
+    return create_voronoi_cartogram(gdf, weights="v", **kwargs)
+
+
+@pytest.mark.filterwarnings("error:divide by zero", "error:invalid value")
+@pytest.mark.parametrize("premorph", [False, True])
+@pytest.mark.parametrize("geometry", [None, POINT])
+def test_voronoi_zero_weight_gives_a_point(geometry, premorph):
+    result = voronoi(grid(geometry, zero=True), premorph=premorph)
+    assert is_point(result.cells[4])
+    assert result.area_errors[4] == 0 and np.abs(result.area_errors).max() < 2
+    assert result.degenerate_cells == [] and result.metrics["mean_area_error_pct"] < 1
+    assert is_point(result.to_geodataframe().geometry.iloc[4])
+
+
+def test_voronoi_zero_weight_keeps_its_place_in_topology_repair():
+    options = VoronoiOptions(n_iter=30, record_history=True, record_cells=True)
+    result = voronoi(grid(zero=True), options=options)
+    report = result.repair_topology()
+    assert is_point(report.cartogram.cells[4])
+    assert all(4 not in pair for pair in report.before.violated_adjacency)
+    result.plot()
+
+
+def test_voronoi_point_with_a_weight_gets_a_cell():
+    assert voronoi(grid(POINT)).cells[4].area > 0
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_voronoi_backend_without_weights_takes_a_point():
+    result = voronoi(grid(POINT, zero=True), backend=ExactBackend())
+    assert len(result.cells) == 9
+
+
+def test_voronoi_all_weights_zero_raises():
+    gdf = grid()
+    gdf["v"] = 0.0
+    with pytest.raises(ValueError, match="at least one"):
+        voronoi(gdf)
+
+
+def squares(n=3):
+    cells = [shapely.segmentize(box(i, j, i + 1, j + 1), 0.1) for j in range(n) for i in range(n)]
+    return gpd.GeoDataFrame({"v": np.ones(n * n)}, geometry=cells)
+
+
+@pytest.mark.parametrize("target_areas", [None, "v"])
+def test_compaction_point_follows_the_deformation(target_areas):
+    gdf = squares()
+    # a point row on the corner of the map and one inside a square
+    gdf = pd.concat(
+        [gdf, gpd.GeoDataFrame({"v": [0.0, 0.0]}, geometry=[Polygon([(0, 0)] * 4), Polygon([(1.5, 1.5)] * 4)])],
+        ignore_index=True,
+    )
+    out = compact_coverage(gdf, strength=0.8, coast_weight=0, target_areas=target_areas).geometries
+    assert all(is_point(g) for g in out.geometry.iloc[9:])
+    corner = np.array(out.geometry.iloc[9].exterior.coords[0])
+    assert 0.05 < np.linalg.norm(corner) < 0.7  # the corner rounds inward
+    assert shapely.distance(out.geometry.iloc[9].exterior.interpolate(0), out.geometry.iloc[0]) < 0.05
+    assert out.geometry.iloc[4].contains(shapely.Point(out.geometry.iloc[10].exterior.coords[0]))
+
+
+@pytest.mark.parametrize("z", [0, 4])
+def test_compaction_zero_target_leaves_a_small_remainder(z):
+    gdf = squares()
+    gdf.loc[z, "v"] = 0.0
+    out = compact_coverage(gdf, target_areas="v").geometries  # no warning: neither for the factor nor for the miss
+    area = out.geometry.area.to_numpy()
+    assert 0 < area[z] < 0.05
+    np.testing.assert_allclose(np.delete(area, z), np.delete(area, z).mean(), rtol=0.01)
+    assert out.geometry.is_valid.all()
+
+
+def test_compaction_zero_target_drops_islands():
+    gdf = squares(2)
+    gdf.loc[0, "geometry"] = shapely.MultiPolygon([gdf.geometry[0], box(-1, 0, -0.95, 0.05)])
+    gdf.loc[0, "v"] = 0.0
+    out = compact_coverage(gdf, target_areas="v").geometries
+    assert out.geometry[0].geom_type == "Polygon" and out.geometry[0].area < 0.05
+
+
+def test_compaction_point_with_a_value_raises():
+    gdf = squares()
+    gdf.loc[0, "geometry"] = Polygon([(0, 0)] * 4)
+    with pytest.raises(ValueError, match="cannot grow"):
+        compact_coverage(gdf, target_areas="v")
+
+
+def test_compaction_all_targets_zero_raises():
+    gdf = squares()
+    gdf["v"] = 0.0
+    with pytest.raises(ValueError, match="at least one positive"):
+        compact_coverage(gdf, target_areas="v")
+
+
+def points_in(gdf, n=400, seed=0):
+    x0, y0, x1, y1 = gdf.total_bounds
+    xy = np.random.default_rng(seed).uniform((x0, y0), (x1, y1), (n, 2))
+    pts = shapely.points(xy)
+    i, region = shapely.STRtree(gdf.geometry.values).query(pts, predicate="within")
+    return gpd.GeoDataFrame({"region": region}, geometry=pts[i]), region
+
+
+def enclaves():
+    """Two squares; the first surrounds two others (holes), as South Africa surrounds Lesotho."""
+    inner = [box(2, 2, 4, 4), box(6, 5, 8, 8)]
+    outer = box(0, 0, 10, 10).difference(shapely.union_all(inner))
+    cells = [outer, *inner, box(10, 0, 20, 10)]
+    return gpd.GeoDataFrame({"v": [4.0, 1.0, 1.0, 4.0]}, geometry=[shapely.segmentize(g, 0.5) for g in cells])
+
+
+def island_map():
+    gdf = squares()
+    gdf.loc[0, "geometry"] = shapely.MultiPolygon([gdf.geometry[0], box(-1, 0, -0.9, 0.1)])
+    return gdf
+
+
+@pytest.mark.parametrize("options", [{}, {"strength": 0.8, "coast_weight": 0.0}])
+@pytest.mark.parametrize("make", [squares, enclaves, island_map])
+def test_compaction_landmarks_stay_in_their_region(make, options):
+    gdf = make()
+    marks, region = points_in(gdf, 600)
+    result = compact_coverage(gdf, landmarks=marks, **options)
+    new = result.landmarks.geometry.values
+    assert shapely.contains(result.geometries.geometry.values[region], new).all()
+    assert list(result.landmarks.region) == list(region) and result.landmarks.index.equals(marks.index)
+    assert marks.geometry.iloc[0] != new[0] or make is squares
+
+
+def test_compaction_landmarks_in_an_unchanged_map_do_not_move():
+    gdf = squares()
+    marks, _ = points_in(gdf)
+    result = compact_coverage(gdf, strength=0.001, landmarks=marks)
+    assert shapely.distance(result.landmarks.geometry.values, marks.geometry.values).max() < 0.05
+
+
+def test_compaction_island_landmark_moves_with_its_island():
+    gdf = island_map()
+    marks = gpd.GeoDataFrame(geometry=[shapely.Point(-0.975, 0.05)])
+    result = compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks=marks)
+    island = min(result.geometries.geometry[0].geoms, key=lambda g: g.area)
+    offset = np.array(result.landmarks.geometry[0].coords[0]) - np.array(island.bounds[:2])
+    np.testing.assert_allclose(offset, (0.025, 0.05), atol=1e-6)
+
+
+def test_compaction_landmarks_must_be_points():
+    with pytest.raises(ValueError, match="must be points"):
+        compact_coverage(squares(), landmarks=gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)]))
+
+
+def test_compaction_result():
+    result = compact_coverage(squares())
+    assert result.landmarks is None and np.abs(result.area_error_pct).max() < 1
+    assert result.to_geodataframe().equals(result.geometries) and "FeatureCollection" in result.to_geojson()
+    result.plot()
+
+
+@pytest.mark.parametrize("make", [squares, enclaves, island_map])
+def test_compaction_landmarks_go_through_the_disk_maps(make, monkeypatch):
+    moved = []
+    real = points.through_disk
+    monkeypatch.setattr(points, "through_disk", lambda *args: moved.append(real(*args)) or moved[-1])
+    gdf = make()
+    compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks=points_in(gdf)[0])
+    assert moved and all(m is not None for m in moved)

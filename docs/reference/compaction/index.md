@@ -10,16 +10,17 @@ The `compaction` module takes any polygon coverage, for example a country's stat
 
 | Sub-module | Description |
 |------------|-------------|
-| **[API](api.md)** | `compact_coverage`: compaction strength, coast weight, adhesion, release, splitting, target areas |
+| **[API](api.md)** | `compact_coverage`: compaction strength, coast weight, adhesion, release, splitting, target areas, landmarks; the result object `CompactedCoverage` |
 
 ## Quick Start
 
 ```python
 from carto_flow import compact_coverage
 
-compacted = compact_coverage(states, strength=0.3)
+result = compact_coverage(states, strength=0.3)
+compacted = result.to_geodataframe()
 ```
 
-The function returns a copy of the GeoDataFrame with new geometries.
+The function returns a `CompactedCoverage`: the regions with new geometries, the landmarks and the area errors.
 
 See [How compaction works](../../explanations/compaction.md) for the quantity that is minimized and the rules for neighbor changes, and [Compact the Regions of a Map](../../how-to/compact-regions.ipynb) for worked examples.

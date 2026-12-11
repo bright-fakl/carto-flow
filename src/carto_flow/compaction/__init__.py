@@ -8,9 +8,10 @@ compact_coverage
 Examples
 --------
 >>> from carto_flow.compaction import compact_coverage
->>> compacted = compact_coverage(gdf, strength=0.3)  # doctest: +SKIP
+>>> compacted = compact_coverage(gdf, strength=0.3).to_geodataframe()  # doctest: +SKIP
 """
 
 from .api import compact_coverage
+from .result import CompactedCoverage
 
-__all__ = ["compact_coverage"]
+__all__ = ["CompactedCoverage", "compact_coverage"]

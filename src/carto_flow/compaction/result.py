@@ -1,0 +1,86 @@
+"""Result of a compaction."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from ..geo_utils.sphere import geodesic_area
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import geopandas as gpd
+
+
+@dataclass
+class CompactedCoverage:
+    """Result of :func:`compact_coverage`.
+
+    Attributes
+    ----------
+    geometries : GeoDataFrame
+        A copy of the input with the compacted geometries.
+    source : GeoDataFrame
+        The input regions.
+    target_areas : np.ndarray, shape (n,)
+        The area that was asked of each region.
+    landmarks : GeoDataFrame or None
+        A copy of the ``landmarks`` argument with the points at their positions in the compacted map. The positions
+        are approximate: the compaction moves borders, and a position inside a region is interpolated from them.
+    geodesic : bool
+        Whether the geometries are in longitude and latitude and ``target_areas`` are areas on the earth in square
+        meters, as from ``compact_coverage(..., local_equal_area=True)``.
+    """
+
+    geometries: gpd.GeoDataFrame
+    source: gpd.GeoDataFrame
+    target_areas: np.ndarray
+    landmarks: gpd.GeoDataFrame | None = None
+    geodesic: bool = False
+
+    @property
+    def area_error_pct(self) -> np.ndarray:
+        """Percent difference of each area from its target area; NaN for a region with the target zero."""
+        areas = geodesic_area(self.geometries) if self.geodesic else self.geometries.geometry.area
+        actual = np.asarray(areas, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            error = (actual / self.target_areas - 1.0) * 100.0
+        return np.where(self.target_areas > 0, error, np.nan)
+
+    def to_geodataframe(self) -> gpd.GeoDataFrame:
+        """The compacted regions with the columns of the input."""
+        return self.geometries.copy()
+
+    def to_geojson(self, path: str | Path | None = None, to_wgs84: bool = False) -> str | None:
+        """Export the compacted regions as GeoJSON.
+
+        Parameters
+        ----------
+        path : str or Path, optional
+            File to write. If None, the GeoJSON text is returned.
+        to_wgs84 : bool, default False
+            Convert the coordinates to WGS 84 and write no CRS, as RFC 7946 requires.
+
+        Returns
+        -------
+        str or None
+            The GeoJSON text if ``path`` is None, otherwise None.
+        """
+        from carto_flow._geojson import geodataframe_to_geojson
+
+        return geodataframe_to_geojson(self.to_geodataframe(), path, to_wgs84)
+
+    def plot(self, ax: Any = None, **kwargs: Any) -> Any:
+        """Plot the compacted regions with ``GeoDataFrame.plot`` (which receives ``kwargs``) and the landmarks.
+
+        Returns the axes.
+        """
+        kwargs.setdefault("edgecolor", "white")
+        ax = self.geometries.plot(ax=ax, **kwargs)
+        if self.landmarks is not None:
+            self.landmarks.plot(ax=ax, color="black", markersize=8)
+        ax.set_axis_off()
+        return ax

@@ -43,7 +43,7 @@ def _landmasses(parts: NDArray) -> NDArray:
 
 def compact_landmasses(
     lonlat: Any, values: NDArray | None, parameters: tuple[float, float, float, float, bool, float]
-) -> tuple[list, NDArray]:
+) -> tuple[list, NDArray, NDArray]:
     """Compact a coverage in longitude and latitude, landmass by landmass.
 
     Parameters
@@ -59,6 +59,8 @@ def compact_landmasses(
     -------
     geometries : list
         One geometry per row, in longitude and latitude.
+    wanted : array
+        Target area of every row in square meters.
     errors : array
         Relative deviation of every row from its target area.
     """
@@ -126,4 +128,4 @@ def compact_landmasses(
         out.append(mine[0] if len(mine) == 1 else shapely.union_all(mine))
         if len(mine) > 1:  # pieces of two landmasses that came to overlap lose the area they share
             errors[row] = max(errors[row], 1.0 - out[-1].area / shapely.area(mine).sum())
-    return out, errors
+    return out, wanted, errors

@@ -293,6 +293,10 @@ class Layout(ABC):
                 warnings.warn(message, UserWarning, stacklevel=2)
         return self._compute(data, show_progress=show_progress, save_history=save_history)
 
+    def sphere_unsupported(self, tile_count: Any = None, group_by: Any = None) -> list[str]:
+        """Names of the options and arguments for which the layout has no sphere mode (the layout has one)."""
+        return []
+
     def _inert_group_by_warning(self) -> str | None:
         """Describe why this layout's grouping force is currently inert.
 

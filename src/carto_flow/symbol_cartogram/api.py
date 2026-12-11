@@ -381,6 +381,7 @@ def create_layout(
     unsupported = ["pre_scale"] if pre_scale else []
     if getattr(getattr(layout, "_options", None), "shape", None) == "square":
         unsupported.append("shape='square'")
+    unsupported += layout.sphere_unsupported(tile_count=tile_count, group_by=group_by)
     resolution = resolve_projection(
         gdf,
         projection,

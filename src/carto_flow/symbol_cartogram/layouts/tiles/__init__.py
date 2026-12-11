@@ -182,6 +182,10 @@ class TileLayoutOptions:
         translation vectors of the lattice (see
         :meth:`~carto_flow.symbol_cartogram.Tiling.with_offset`). Default
         ``(0.0, 0.0)``.
+    resolution : tuple of int or None
+        On the sphere (``projection="sphere"``): the indices ``(m, n)`` of the icosahedral hexagon grid, which has
+        ``10 * (m * m + m * n + n * n) + 2`` tiles. None chooses the smallest grid whose tiles have ``tile_scale``
+        times the mean area of a region. Default None.
     """
 
     tiling: object = "hexagon"  # Tiling | str, but avoid circular import
@@ -193,6 +197,7 @@ class TileLayoutOptions:
     spacing: float = 0.05
     rotation: float = 0.0
     offset: tuple[float, float] = (0.0, 0.0)
+    resolution: tuple[int, int] | None = None
 
     def validate(self) -> None:
         """Validate options."""
@@ -203,6 +208,10 @@ class TileLayoutOptions:
             raise ValueError(f"compactness must be between 0 and 1, got {self.compactness}")
         if self.components not in _COMPONENTS:
             raise ValueError(f"components must be one of {_COMPONENTS}, got {self.components!r}")
+        if self.resolution is not None and (
+            len(self.resolution) != 2 or self.resolution[0] < 1 or self.resolution[1] < 0
+        ):
+            raise ValueError(f"resolution must be (m, n) with m >= 1 and n >= 0, got {self.resolution}")
         if not 0 <= self.spacing <= 1:
             raise ValueError(f"spacing must be between 0 and 1, got {self.spacing}")
 
@@ -387,12 +396,18 @@ class TileLayout(Layout):
 
     supports_group_by = True
     default_size_normalization: ClassVar[Literal["max", "total"]] = "max"
+    supports_sphere: ClassVar[bool] = True
 
     def __init__(self, options: TileLayoutOptions | None = None, /, **kwargs) -> None:
         if options is None:
             options = TileLayoutOptions()
         self._options = _apply_kwargs_to_options(options, kwargs)
         self._options.validate()
+
+    def sphere_unsupported(self, tile_count: object = None, group_by: object = None) -> list[str]:
+        from ._sphere_grid import unsupported_options
+
+        return unsupported_options(self._options, tile_count is not None, group_by is not None)
 
     def _compute(self, data: LayoutData, show_progress: bool = True, save_history: bool = False) -> LayoutResult:
         """Allocate and assign tiles and return the result.
@@ -424,6 +439,11 @@ class TileLayout(Layout):
         LayoutResult
             A :class:`TileLayoutResult`.
         """
+        if data.projection == "sphere":
+            from ._sphere_grid import compute_sphere
+
+            return compute_sphere(self._options, data, show_progress)
+
         from ...tiling import resolve_tiling
         from ._allocation import allocate_tiles, allocation_size, land_parts
         from ._assignment import (

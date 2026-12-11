@@ -71,8 +71,8 @@ class Terms(NamedTuple):
 
     cost: NDArray[np.float64]  # (n, m) cost of a tile for a region
     nbr: NDArray[np.int64]  # (m, d) neighbors of a tile, padded with -1 at the end
-    centers: NDArray[np.float64]  # (m, 2)
-    position: NDArray[np.float64]  # (n, 2) position of each region in the input
+    centers: NDArray[np.float64]  # (m, 2), or (m, 3) unit vectors on the sphere
+    position: NDArray[np.float64]  # (n, 2) position of each region in the input, or (n, 3) unit vectors
     border: NDArray[np.float64]  # (n, n) weight of a lost border; 0 for regions that are not neighbors
     friends: NDArray[np.int64]  # (n, k) neighbors of a region, padded with -1 at the end
     contact: NDArray[np.float64]  # (n, n) weight of a contact
@@ -87,6 +87,7 @@ class Terms(NamedTuple):
     split: float  # weight of a piece of a land mass beyond the first
     right: float  # cosine of the angle up to which a direction is right
     wrong: float  # cosine of the angle from which a touching pair counts as lost
+    curved: bool = False  # tiles and regions are unit vectors on the sphere
 
 
 @njit(cache=True, inline="always")
@@ -107,6 +108,25 @@ def _lost(terms, a, b, tiles):
     dy = terms.centers[tb, 1] - terms.centers[ta, 1]
     px = terms.position[b, 0] - terms.position[a, 0]
     py = terms.position[b, 1] - terms.position[a, 1]
+    if terms.curved:
+        # On the sphere both directions are chords of unit vectors. The direction between the regions is
+        # projected on the plane tangent at the middle of the two tiles, so that the chords are comparable.
+        dz = terms.centers[tb, 2] - terms.centers[ta, 2]
+        pz = terms.position[b, 2] - terms.position[a, 2]
+        nx = terms.centers[ta, 0] + terms.centers[tb, 0]
+        ny = terms.centers[ta, 1] + terms.centers[tb, 1]
+        nz = terms.centers[ta, 2] + terms.centers[tb, 2]
+        length = np.sqrt(nx * nx + ny * ny + nz * nz)
+        if length > 0:
+            along = (px * nx + py * ny + pz * nz) / (length * length)
+            px -= along * nx
+            py -= along * ny
+            pz -= along * nz
+        norm = np.sqrt((dx * dx + dy * dy + dz * dz) * (px * px + py * py + pz * pz))
+        if norm == 0:
+            return 0.0
+        cos = (dx * px + dy * py + dz * pz) / norm
+        return min(max((terms.right - cos) / (terms.right - terms.wrong), 0.0), 1.0)
     norm = np.sqrt((dx * dx + dy * dy) * (px * px + py * py))
     if norm == 0:  # neighbors with one centroid have no direction
         return 0.0

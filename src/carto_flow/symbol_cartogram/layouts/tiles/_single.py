@@ -270,7 +270,7 @@ def _best_of_runs(terms: Terms, start: NDArray[np.int64], reach: NDArray[np.bool
         return min(runs, key=lambda x: x[1])[0]  # the first of equals
 
 
-def _lattice_terms(centers: NDArray[np.floating], nbrs: list[list[int]]) -> dict:
+def _lattice_terms(centers: NDArray[np.floating], nbrs: list[list[int]], curved: bool = False) -> dict:
     """Arrays and constants of the energy that follow from the lattice.
 
     ``nbr`` lists the neighbor tiles of each tile (padded with -1), ``touching``
@@ -289,7 +289,8 @@ def _lattice_terms(centers: NDArray[np.floating], nbrs: list[list[int]]) -> dict
     return {
         "nbr": nbr,
         "touching": touching,
-        "ahead": _straight(centers, nbrs),
+        # no direction is shared by all tiles of a sphere, so there is no straight line to push along
+        "ahead": np.full((m, 1), -1, dtype=np.int64) if curved else _straight(centers, nbrs),
         "centers": np.ascontiguousarray(centers, dtype=np.float64),
         # no lattice does better than half the angle between its directions
         "right": math.cos(math.radians(180.0 / degree + 0.5)),
@@ -323,6 +324,9 @@ class _Problem:
     *links*, a symmetric matrix of strengths in [0, 1], replaces the neighbor
     pairs derived from the geometries; its nonzero entries are the pairs.
     """
+
+    #: Tile centers and region positions are unit vectors on the sphere (set by the sphere grid).
+    curved = False
 
     def __init__(
         self,
@@ -409,7 +413,7 @@ class _Problem:
         """Arrays of the energy."""
         n, m = self.n, len(self.centers)
         degree = max(len(x) for x in self.nbrs)
-        lattice = _lattice_terms(self.centers, self.nbrs)
+        lattice = _lattice_terms(self.centers, self.nbrs, self.curved)
         contact = self.contact_weights()
 
         # Coast: the tile next to a coastal region on the side of its coast stays unused.
@@ -444,6 +448,7 @@ class _Problem:
             members=np.argsort(self.part, kind="stable").astype(np.int64),
             first=np.r_[0, np.cumsum(np.bincount(self.part))].astype(np.int64),
             split=_SPLIT,
+            curved=self.curved,
         )
 
     def reach(self, start: NDArray[np.intp]) -> NDArray[np.bool_]:
@@ -514,7 +519,11 @@ def assign_single(
     NDArray[np.intp]
         Tile of each region.
     """
-    problem = _Problem(geometries, working, part, centers, nbrs, polygons, step, links)
+    return solve_problem(_Problem(geometries, working, part, centers, nbrs, polygons, step, links), usable)
+
+
+def solve_problem(problem: _Problem, usable: NDArray[np.bool_] | None = None) -> NDArray[np.intp]:
+    """Tile of each region of *problem*: the linear assignment, then the annealing (see :func:`assign_single`)."""
     if usable is not None:
         # Tiles a region may not use get a very high cost, so that stage 1 gives it a usable tile.
         problem.cost = problem.cost + np.where(usable, 0.0, _UNUSABLE)

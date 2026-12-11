@@ -219,7 +219,7 @@ def test_arguments(world):
         _sphere(world.set_crs(None, allow_override=True), "pop_est")
     with pytest.raises(ValueError, match="not equal-area"):
         create_symbol_cartogram(world, "pop_est", projection="EPSG:3857", show_progress=False)
-    for layout in ("tiles", "flow_density"):
+    for layout in ("flow_density",):
         with pytest.raises(ValueError, match="has no method for the sphere"):
             _sphere(world, "pop_est", layout=layout)
     for layout in (PackingLayout(shape="square"), CentroidLayout(shape="square")):

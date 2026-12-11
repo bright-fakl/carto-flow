@@ -153,6 +153,10 @@ interplay between offset and generator updates, which otherwise oscillates when
 many generators start clustered. The target areas are ramped from equal to
 weight-proportional over `weight_ramp_iters` iterations.
 
+**A weight of zero** gives a target area of zero. The generator takes part in the relaxation, where its offset falls
+until it holds no pixels, and is left out of the final cells. Its cell is a polygon collapsed to a point at the
+generator.
+
 **Final cells** are computed exactly. For fixed generators, offsets that give
 every cell its target area exist and are unique up to a common constant; they
 maximize a concave function whose gradient is the area deficit and whose
@@ -388,3 +392,18 @@ to available boundary-adjacent space. `ElasticBoundary` mitigates this.
 **Resolution trade-off (RasterBackend).** Higher `resolution` gives smoother
 cell boundaries and more accurate centroids but increases memory and compute
 time quadratically. Values of 300–512 are typical.
+
+## Landmarks
+
+With `landmarks=` points are placed in the cells after the run. A point of a region ends in the cell of that region.
+The position is approximate: region and cell have different shapes, and cells do not keep the borders between regions,
+so two points close to each other on both sides of a border can end far apart.
+
+A cell has no vertex that corresponds to a place on the outline of its region. Both outlines are walked
+counterclockwise at the same share of their length, from the start at which the two, centered and scaled to the same
+area, lie closest to each other; starts that turn the outline by more than 10 degrees are left out, so that north stays
+north. The region and the cell are then each mapped onto the unit disk, and a point goes through the first map and back
+through the second (the maps have mean value weights and a convex boundary and do not fold, Floater 2003).
+
+Only the largest part of a region takes part; a point on another part is placed like the nearest point of the largest
+part. A point outside all regions stays where it is.

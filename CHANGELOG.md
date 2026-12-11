@@ -14,6 +14,13 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **One rule for regions without area.** A region of value zero is a polygon collapsed to a point (zero area) in the
+  output of `create_noncontiguous_cartogram`, `split`, `shrink` and `partition_geometries`; before, it was an empty
+  geometry, or 0.1 % of the area for a zero core fraction of `shrink`. A point polygon is valid input with the value
+  zero. With another value, the symbol layouts use its position and the area-based methods raise `ValueError`
+  (`generate_dot_density` dropped the value silently). An empty input geometry raises `ValueError` in the symbol layouts,
+  `split`, `shrink`, `partition_geometries` and `generate_dot_density`; the symbol layouts failed with a GEOS error and
+  the others returned empty parts or no dots.
 - **The deprecated names are removed.** `morph_gdf` and `multiresolution_morph` are removed from `carto_flow` and
   `carto_flow.flow_cartogram`; use `create_flow_cartogram` (a ladder is `MorphOptions(grid=LadderSpec(...))`, per-level
   option lists are available through `CartogramWorkflow.morph_multiresolution`). `Cartogram.latest` is removed; use
@@ -110,6 +117,17 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
+  shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
+  collapsed to a point stays a point and moves with the region around it.
+- **`compact_coverage` moves landmarks along with the map** (`landmarks=`, points). A point of a region stays inside
+  that region; positions are approximate.
+- **`create_voronoi_cartogram` places landmarks in the cells** (`landmarks=`, points; `result.landmarks`). A point of a
+  region ends in its cell, with the orientation of the region kept; positions are approximate.
+- **`create_voronoi_cartogram` accepts a weight of zero.** The region ends as a polygon collapsed to a point where its
+  generator ends, and the other cells share the area by their weights; before, a `ValueError` was raised. A point
+  polygon is accepted as input. At least one weight must be positive. The `geodesic` mode and `ExactBackend` ignore
+  weights, as for any other value.
 - **Tilegram documents: hand-edited tiles go back into a tile map.** `SymbolCartogram.to_tilegram()` writes the tiles of
   `layout="tiles"` as a JSON document, `apply_tilegram(document)` returns a new cartogram with the edited assignment and
   recomputed metrics, and `SymbolCartogram.from_tilegram(document)` builds a cartogram from a document of any producer.
@@ -126,6 +144,7 @@ The breaking changes below make the next release 3.0.0. The
   released, and an arm whose walls tension pulls closer than half that is cut, so some neighbors change; the last land
   connection between two regions is kept unless `allow_split=True`. The keyword `target_areas` adjusts areas that are
   already close, for example after a flow cartogram. The module is `carto_flow.compaction`.
+  It returns a `CompactedCoverage` with the regions (`to_geodataframe()`), the landmarks and the area errors.
 - **`to_geojson(path=None, ...)` on every cartogram result** (`Cartogram`, `CartogramWorkflow`, `SymbolCartogram`,
   `VoronoiCartogram`, `NoncontiguousCartogram`) returns the rows of `to_geodataframe` as GeoJSON text, or writes them to
   `path`. It takes the arguments of `to_geodataframe`. The coordinates stay in the CRS of the cartogram, which is written as the
@@ -589,6 +608,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `from carto_flow.symbol_cartogram import *` works: `FlowDensityHistory`, `FlowDensityMetrics`, `PackingHistory` and
+  `PackingMetrics` were listed in `__all__` but not imported.
 - **Flow cartograms reach tight tolerances instead of settling at an error plateau.** The adaptive step could shrink to
   `dt / 8` at most; once there, the area errors kept alternating around a fixed level. The smallest step is now
   `dt * 1e-5`. Runs that never reach `dt / 8` give identical results. A run that does may take more iterations and end

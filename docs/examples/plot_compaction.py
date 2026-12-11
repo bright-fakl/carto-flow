@@ -19,7 +19,7 @@ from carto_flow import compact_coverage, get_style
 world = examples.load_world()
 south_america = world[world.continent == "South America"].to_crs("ESRI:102033")
 
-compacted = compact_coverage(south_america, strength=0.3)
+compacted = compact_coverage(south_america, strength=0.3).to_geodataframe()
 
 # %%
 # Plot the input and the compacted map.

@@ -17,6 +17,8 @@ from shapely.geometry import box
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
 
+from .shrinking import _points_for_zero_parts
+
 __all__ = ["split"]
 
 
@@ -218,7 +220,8 @@ def _split_treemap(
     geom : BaseGeometry
         Geometry to split.
     fractions : list[float]
-        Normalized fractions (must sum to 1.0). Zero fractions produce empty geometries.
+        Normalized fractions (must sum to 1.0). Zero fractions produce empty geometries, which
+        :func:`split` turns into points.
     direction : {'vertical', 'horizontal'}
         Current split direction.
     tol : float
@@ -433,6 +436,7 @@ def _split_with_fixed_structure(
     return left_parts + right_parts
 
 
+@_points_for_zero_parts
 def split(
     geom: BaseGeometry,
     fractions: float | Sequence[float],
@@ -465,7 +469,7 @@ def split(
         - **Sequence of floats**: Split into N parts where N = len(fractions).
           Each value represents the target area fraction for that part.
           Values should be non-negative and sum to approximately 1.0.
-          Zero fractions produce empty geometries in the corresponding position.
+          A zero fraction gives a polygon collapsed to a point (zero area) in the corresponding position.
           Example: [0.3, 0.2, 0.5] creates 3 parts with 30%, 20%, 50% of total area.
     direction : {'vertical', 'horizontal'}, default='vertical'
         Initial direction of the splitting line:

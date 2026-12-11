@@ -3,8 +3,9 @@
 import geopandas as gpd
 import numpy as np
 import pytest
+import shapely
 from scipy.stats import chisquare
-from shapely.geometry import MultiPolygon, Polygon, box
+from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from carto_flow.data import load_world
 from carto_flow.geo_utils import equal_area_crs, geodesic_area
@@ -116,3 +117,22 @@ def test_requires_coordinate_system():
     regions = gpd.GeoDataFrame({"value": [1.0]}, geometry=[Polygon([(0, 0), (1, 0), (0, 1)])])
     with pytest.raises(ValueError, match="coordinate system"):
         create_noncontiguous_cartogram(regions, "value", local_equal_area=True)
+
+
+@pytest.mark.parametrize("longitude", [30.0, 180.0])
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_point_polygons_are_regions_without_area(longitude):
+    """A polygon collapsed to a point stays one, at its position, also on longitude 180."""
+    from carto_flow.geo_utils.validity import point_polygon
+
+    regions = gpd.GeoDataFrame(
+        {"value": [0.0, 2.0, 3.0], "share": [0.0, 0.4, 0.5]},
+        geometry=[point_polygon(Point(longitude, -10)), box(0, 0, 10, 10), box(10, 0, 20, 10)],
+        crs="EPSG:4326",
+    )
+    scaled = create_noncontiguous_cartogram(regions, "value", local_equal_area=True).to_geodataframe()
+    parts = partition_geometries(regions, "share", local_equal_area=True)
+    for geometry in [scaled.geometry.iloc[0], parts.geometry.iloc[0]]:
+        assert geometry.area == 0 and not geometry.is_empty
+        np.testing.assert_allclose(shapely.get_coordinates(geometry)[0], [longitude, -10], atol=1e-9)
+    assert len(generate_dot_density(regions, "value", n_dots=50, seed=0, local_equal_area=True))

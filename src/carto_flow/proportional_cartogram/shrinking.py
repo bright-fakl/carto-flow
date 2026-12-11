@@ -8,6 +8,7 @@ precise area targets.
 
 from __future__ import annotations
 
+import functools
 import warnings
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal
@@ -16,6 +17,8 @@ import numpy as np
 import shapely
 from scipy.optimize import brentq
 from shapely.geometry.polygon import orient
+
+from ..geo_utils.validity import is_point_polygon, point_polygon
 
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
@@ -69,6 +72,31 @@ def _isotropic_frame(geom: BaseGeometry) -> tuple[np.ndarray, np.ndarray, np.nda
     forward = eigenvectors @ np.diag(eigenvalues**-0.5) @ eigenvectors.T
     inverse = eigenvectors @ np.diag(eigenvalues**0.5) @ eigenvectors.T
     return origin + mean, forward, inverse
+
+
+def _points_for_zero_parts(func):
+    """Return parts of fraction zero as polygons collapsed to a point, for :func:`shrink` and ``split``.
+
+    A geometry that is itself such a point has no area to divide: every part is a point. An empty geometry raises.
+    """
+
+    @functools.wraps(func)
+    def wrapper(geom, fractions, *args, **kwargs):
+        if geom is None or geom.is_empty:
+            raise ValueError("geom is empty; it has no position and no area to divide")
+        values = [float(fractions)] if isinstance(fractions, (int, float)) else [float(f) for f in fractions]
+        if len(values) == 1:
+            values = [values[0], 1.0 - values[0]]
+        if is_point_polygon(geom):
+            return [geom] * len(values)
+        parts = func(geom, fractions, *args, **kwargs)
+        total = sum(values)
+        return [
+            point_polygon(geom) if (total == 0 or value / total < 1e-9) and not part.area > 0 else part
+            for part, value in zip(parts, values, strict=True)
+        ]
+
+    return wrapper
 
 
 def _shrink_single(
@@ -189,6 +217,7 @@ def _shrink_single(
     return shrunken_geom, shell_geom
 
 
+@_points_for_zero_parts
 def shrink(
     geom: BaseGeometry,
     fractions: float | Sequence[float],
@@ -251,7 +280,7 @@ def shrink(
           f*original and shell has area (1-f)*original.
         - For sequence of N values: returns N geometries [part_0, ..., part_{N-1}]
           where part_0 is the innermost core and part_{N-1} is the outermost shell.
-        - Zero fractions produce empty geometries in the corresponding position.
+        - A zero fraction gives a polygon collapsed to a point (zero area) in the corresponding position.
 
     Raises
     ------
@@ -356,6 +385,13 @@ def shrink(
 
         # Compute the target fraction to shrink TO (what remains after removing this shell)
         target_remaining = remaining_fraction - target_frac
+
+        # Nothing remains for the core (its fraction is zero): the shell takes the whole remaining geometry
+        if target_remaining < 1e-9:
+            parts.append(current_geom)
+            current_geom = _make_empty()
+            remaining_fraction = 0.0
+            continue
 
         # Shrink to that fraction relative to current geometry
         # e.g., if we have 1.0 and want to remove 0.25, we shrink to 0.75/1.0 = 0.75

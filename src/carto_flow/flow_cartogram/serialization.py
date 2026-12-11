@@ -76,6 +76,7 @@ def save_cartogram(
         "best_iteration": cartogram.best_iteration,
         "duration": cartogram.duration,
         "target_density": cartogram.target_density,
+        "domain": cartogram.domain,
     }
 
     # Grid with full bounds for reconstruction
@@ -273,6 +274,7 @@ def load_cartogram(path: str | Path) -> "Cartogram":
         _source_gdf=source_gdf,
         _value_column=data.get("value_column"),
         vertex_lineage=vertex_lineage,
+        domain=data.get("domain", "plane"),
     )
 
 

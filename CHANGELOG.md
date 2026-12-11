@@ -137,6 +137,10 @@ The breaking changes below make the next release 3.0.0. The
   coordinate systems), `to_lonlat` (projected geometries to longitude and latitude with unchanged areas, split at the
   antimeridian), `geodesic_area`, `check_geodesic_areas` and `area_distortion`. See the how-to page
   [Cartograms for global data](https://bright-fakl.github.io/carto-flow/how-to/global-data/).
+- **Flow cartogram on the sphere.** `MorphOptions(domain="sphere")` computes the contiguous cartogram of the whole earth:
+  the input is converted to a cylindrical equal-area plane of the sphere, regions on both sides of longitude 180 are
+  neighbors, the velocity is solved with the Laplace-Beltrami operator of the sphere, and no vertex passes a pole.
+  `to_geodataframe` returns longitude and latitude, split at the antimeridian. `Cartogram.domain` records the domain.
 - **`local_equal_area` for methods that work on each region alone.** `create_noncontiguous_cartogram`,
   `partition_geometries` and `generate_dot_density` take `local_equal_area=True`: each region is processed in its own
   equal-area projection, so that areas are those on the earth, also from longitude and latitude input and across the

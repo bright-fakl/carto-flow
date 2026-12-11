@@ -49,6 +49,22 @@ The errors are those of the cartogram itself plus the error of the conversion, w
 straight edge in a projection is a curve on the earth. Do not add vertices in longitude and latitude instead: an edge
 that crosses the antimeridian would go the long way around the earth.
 
+## Contiguous cartogram of the whole earth
+
+`MorphOptions(domain="sphere")` computes the flow cartogram on the whole earth, where regions on both sides of longitude
+180 are neighbors and no vertex passes a pole. It takes longitude and latitude and returns them, so the projection and
+conversion steps above are not needed:
+
+```python
+from carto_flow.data import load_world
+from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
+
+cartogram = create_flow_cartogram(load_world(), "pop_est", options=MorphOptions(domain="sphere", grid=512))
+result = cartogram.to_geodataframe()
+```
+
+See [Flow Cartogram on the Sphere](../explanations/flow-cartogram-sphere.md).
+
 ## Methods that work on each region alone
 
 The noncontiguous cartogram, partitions and dot density maps change each region by itself. With
@@ -79,13 +95,14 @@ longitudes in [-180, 180]. This form plots correctly on a flat map and is the fo
 
 ## Limits
 
-- **The result must stay inside the projection.** A cartogram can move vertices beyond the outline of the map, for
+- **The result of a planar computation must stay inside the projection.** A cartogram can move vertices beyond the outline of the map, for
   example past a pole. Such a point has no longitude and latitude, and `to_lonlat` raises a `ValueError` that names the
   regions. This happens mainly with contiguous cartograms of the whole earth. A cartogram of a continent has room around
   it, and a cartogram that only shrinks regions stays inside.
-- **The planar algorithms do not know that the antimeridian is one line.** The west and east edges of a world map are
+- **Planar computations do not know that the antimeridian is one line.** The west and east edges of a world map are
   unrelated map edges: regions on opposite edges are not neighbors, and a contiguous cartogram moves the two sides of
-  longitude 180 independently, so that they no longer meet after the conversion.
+  longitude 180 independently, so that they no longer meet after the conversion. The flow cartogram with
+  `domain="sphere"` has none of these limits.
 - **A projection cuts the earth along the meridian `lon_0 + 180`, and `to_crs` does not cut polygons there.** A polygon
   that crosses this meridian becomes a band across the whole map, with a wrong area. Use a `lon_0` for which no polygon
   crosses it. Data whose polygons are split at longitude 180, such as `load_world()`, works with `lon_0=0`.

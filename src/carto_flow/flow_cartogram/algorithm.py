@@ -52,6 +52,7 @@ from .history import (
 )
 from .options import VALIDITY_REPAIR_CROSSINGS, VALIDITY_REPAIR_QUADTREE, MorphOptions, MorphStatus
 from .recompute import score_rose, should_recompute
+from .sphere import RADIUS, SphereVelocityComputer, displace_periodic
 from .stall import StallMonitor, cycle_length, region_size
 from .stepsize import DEAD_BAND_FRACTION, StepController
 from .validity import ValidatedWindows, ValidityMethod
@@ -63,7 +64,7 @@ __all__ = [
 ]
 
 
-def _longest_edge_segment_length(geometries) -> float:
+def _longest_edge_segment_length(geometries, pole_y: float = np.inf) -> float:
     """Return the longest straight-line segment length across all rings.
 
     Vectorised over each ring's coordinate array (cheap: only geometries are
@@ -81,6 +82,9 @@ def _longest_edge_segment_length(geometries) -> float:
                     continue
                 deltas = np.diff(coords, axis=0)
                 seg_lengths = np.hypot(deltas[:, 0], deltas[:, 1])
+                # sphere domain: an edge along a pole line is a single point on the earth
+                on_pole = np.abs(coords[:, 1]) >= pole_y * (1.0 - 1e-9)
+                seg_lengths[on_pole[1:] & on_pole[:-1]] = 0.0
                 ring_max = seg_lengths.max()
                 if ring_max > max_len:
                     max_len = float(ring_max)
@@ -363,6 +367,10 @@ def morph_geometries(
     if options is None:
         options = MorphOptions()
 
+    sphere = options.domain == "sphere"
+    if sphere and (landmarks is not None or coords is not None or probes is not None):
+        raise ValueError("domain='sphere' does not support landmarks, displacement coordinates or probes")
+
     # 1. Setup and validation
     if len(geometries) != len(values):
         raise ValueError("geometries and values must have same length")
@@ -416,7 +424,7 @@ def morph_geometries(
     # correspondence between snapshots, so densification must be an explicit
     # pre-processing step (see carto_flow.geo_utils.densify_coverage).
     _cell_size = max(grid.dx, grid.dy)
-    _longest_segment = _longest_edge_segment_length(geometries)
+    _longest_segment = _longest_edge_segment_length(geometries, RADIUS if sphere else np.inf)
     if _longest_segment > 4 * _cell_size:
         warnings.warn(
             f"Input geometries contain a straight segment of length "
@@ -455,7 +463,11 @@ def morph_geometries(
 
     _pt: Benchmark | None = Benchmark() if options.benchmark else None
 
-    velocity_computer = VelocityComputerFFTW(grid, Dx=options.Dx, Dy=options.Dy, threads=_nfft)
+    velocity_computer = (
+        SphereVelocityComputer(grid, threads=_nfft)
+        if sphere
+        else VelocityComputerFFTW(grid, Dx=options.Dx, Dy=options.Dy, threads=_nfft)
+    )
     if _pt is not None:
         import os as _os
 
@@ -610,6 +622,7 @@ def morph_geometries(
                 use_parallel=_parallel_density,
                 n_jobs=_ndensity,
                 rasterization=options.density_rasterization,
+                periodic=sphere,
             )
             if _pt is not None:
                 _pt.density_s += _time.perf_counter() - _t0
@@ -672,7 +685,10 @@ def morph_geometries(
         # 2. Displace geometries
         if _pt is not None:
             _t0 = _time.perf_counter()
-        max_v = max(max_abs_velocity(vx, vy), 1e-8)
+        speed = (
+            velocity_computer.max_speed if isinstance(velocity_computer, SphereVelocityComputer) else max_abs_velocity
+        )
+        max_v = max(speed(vx, vy), 1e-8)
         dt_prime = options.dt * step_controller.current(step) * min(grid.dx, grid.dy) / max_v
         step_moved = options.dt * step_controller.current(step) * min(grid.dx, grid.dy) / typical_size
         since_recompute += 1
@@ -680,7 +696,9 @@ def morph_geometries(
             windows.record_step(dt_prime)
 
         # 2a. Displace geometry coordinates using the velocity field (quadtree windows: the map of the advected mesh)
-        if windows is not None and windows.displaces_geometry:
+        if sphere:
+            flat_geoms.coords = displace_periodic(flat_geoms.coords, grid, vx, vy, dt_prime)
+        elif windows is not None and windows.displaces_geometry:
             flat_geoms.coords = windows.displace(grid, vx, vy, dt_prime)
         else:
             flat_geoms.coords = displace_coords_numba(
@@ -953,6 +971,7 @@ def morph_geometries(
         invalid_regions=invalid_regions,
         n_unresolved=n_unresolved,
         vertex_lineage=windows.lineage() if windows is not None else None,
+        domain=options.domain,
     )
     if _pt is not None:
         _pt.status = str(status)

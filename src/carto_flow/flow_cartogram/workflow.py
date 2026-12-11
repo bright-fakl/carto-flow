@@ -44,6 +44,7 @@ from .grid import Grid, LadderSpec, build_multilevel_grids
 from .history import CartogramSnapshot, History
 from .options import MorphOptions, MorphStatus
 from .resolution import auto_levels, auto_start, check_grid, check_resolution, check_segments
+from .sphere import to_plane
 
 __all__ = ["CartogramWorkflow"]
 
@@ -161,6 +162,13 @@ class CartogramWorkflow:
         density_per: Literal["m2", "km2", "ha", "acre", "sqft", "sqmi"] | None = None,
         validate: bool = True,
     ):
+        # Sphere domain: the whole workflow runs in the equal-area plane of the sphere
+        self._domain = options.domain if options is not None else "plane"
+        if self._domain == "sphere":
+            if landmarks is not None or coords is not None:
+                raise ValueError("domain='sphere' does not support landmarks or displacement coordinates")
+            gdf = to_plane(gdf)
+
         if validate:
             # A region collapsed to a point is valid input if its value is zero: it stays a point that the flow moves.
             check_input(gdf, column, coverage=True, zero="ok", stacklevel=3)
@@ -231,6 +239,7 @@ class CartogramWorkflow:
             duration=0.0,
             options=options,
             grid=options.grid if isinstance(options.grid, Grid) else None,
+            domain=self._domain,
             _source_gdf=self._original_gdf,
             _source_landmarks_gdf=self._original_landmarks_gdf,
             _value_column=self._column,
@@ -305,6 +314,11 @@ class CartogramWorkflow:
 
     def _morph(self, effective_options: MorphOptions, check: bool) -> Cartogram:
         """One morphing pass with resolved options; ``check`` warns about the grid resolution."""
+        if effective_options.domain != self._domain:
+            raise ValueError(
+                f"domain is set when the workflow is created ({self._domain!r}); create a new CartogramWorkflow "
+                "to change it"
+            )
         latest = self._results[-1].best
         values = np.array(self._original_gdf[self._column])
 
@@ -322,7 +336,7 @@ class CartogramWorkflow:
                 grid,
                 bounds,
                 np.sum(original_areas) * values / np.sum(values),
-                getattr(spec, "margin", 0.5),
+                0.0 if self._domain == "sphere" else getattr(spec, "margin", 0.5),
                 getattr(spec, "square", False),
             )
             check_segments(
@@ -411,6 +425,8 @@ class CartogramWorkflow:
         >>> for cartogram in workflow:
         ...     print(cartogram.status, cartogram.get_errors().mean_error_pct)
         """
+        if self._domain == "sphere":
+            raise ValueError("domain='sphere' does not support a ladder of grids; use morph()")
         spec = LadderSpec(min_resolution, levels, margin, square)
         return self._warn_if_stalled(self._run_ladder(spec, options))
 

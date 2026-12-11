@@ -136,6 +136,7 @@ nav:
     - Flow Cartogram:
         - Algorithm: explanations/flow-cartogram-algorithm.md
         - Output Validity: explanations/flow-cartogram-validity.md
+        - On the Sphere: explanations/flow-cartogram-sphere.md
         - History and Snapshot System: explanations/flow-cartogram-history.md
         - Workflow System: explanations/flow-cartogram-workflow.md
     - Proportional Cartogram:

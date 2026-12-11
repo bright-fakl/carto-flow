@@ -29,6 +29,22 @@ def _distance_in_radii(distance: NDArray[np.floating], radii: NDArray[np.floatin
     )
 
 
+def _unit(vector: NDArray[np.floating]) -> NDArray[np.float64]:
+    """*vector* at length 1; a zero vector stays zero."""
+    return np.asarray(vector / max(float(np.linalg.norm(vector)), 1e-12), dtype=np.float64)
+
+
+def _carried(u0: NDArray, before: NDArray, after: NDArray, pairs: NDArray) -> NDArray:
+    """Directions *u0* of *pairs*, rotated as the midpoint of each pair has moved on the sphere."""
+    a = before[pairs[:, 0]] + before[pairs[:, 1]]
+    b = after[pairs[:, 0]] + after[pairs[:, 1]]
+    a /= np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1e-12)
+    b /= np.maximum(np.linalg.norm(b, axis=1, keepdims=True), 1e-12)
+    axis = np.cross(a, b)
+    cos = np.sum(a * b, axis=1, keepdims=True)
+    return u0 * cos + np.cross(axis, u0) + axis * np.sum(axis * u0, axis=1, keepdims=True) / np.maximum(1 + cos, 1e-12)
+
+
 def _area_weighted_centroid(positions: NDArray[np.floating], radii: NDArray[np.floating]) -> NDArray[np.float64]:
     """Centroid of *positions* weighted by symbol area.
 
@@ -155,7 +171,8 @@ class TopologyPreservingSimulator:
     Parameters
     ----------
     positions : NDArray[np.floating]
-        Initial symbol positions, shape (n, 2).
+        Initial symbol positions, shape (n, 2), or unit vectors of shape (n, 3) on the sphere. On the sphere the
+        radii are angles in radians, distances are arcs, and ``expansion`` is not applied.
     radii : NDArray[np.floating]
         Symbol radii, shape (n,); the half-sides for ``shape="square"``.
     original_positions : NDArray[np.floating] | None
@@ -261,6 +278,9 @@ class TopologyPreservingSimulator:
         shape: str = "circle",
     ):
         self.n = len(positions)
+        # points in 3-D are unit vectors on the sphere and radii are angles
+        self.dim = positions.shape[1]
+        self.sphere = self.dim == 3
         self.square = shape == "square"
 
         # Handle None original_positions
@@ -276,6 +296,8 @@ class TopologyPreservingSimulator:
         self.center = (min_coords + max_coords) / 2
         extent = np.max(max_coords - min_coords)
         self.scale = extent if extent > 0 else 1.0
+        if self.sphere:
+            self.center, self.scale = np.zeros(3), 1.0
 
         # Store normalized positions
         self.positions = (positions.astype(float) - self.center) / self.scale
@@ -346,14 +368,16 @@ class TopologyPreservingSimulator:
             v0 = self.original_positions[self.adj_pairs[:, 1]] - self.original_positions[self.adj_pairs[:, 0]]  # (m, 2)
             d0 = np.linalg.norm(v0, axis=1)  # (m,)
             self.topo_valid = d0 > 1e-10  # (m,) boolean mask for non-incident circles
-            self.u0 = np.empty((len(self.adj_pairs), 2))  # (m, 2)
+            self.u0 = np.empty((len(self.adj_pairs), self.dim))
             self.u0[self.topo_valid] = v0[self.topo_valid] / d0[self.topo_valid, None]  # original unit vectors
         else:
             self.topo_valid = np.zeros(len(self.adj_pairs), dtype=bool)
-            self.u0 = np.empty((len(self.adj_pairs), 2))
+            self.u0 = np.empty((len(self.adj_pairs), self.dim))
 
         # Precompute original centroid for stable global compaction
         self.original_centroid = _area_weighted_centroid(self.original_positions, self.radii)
+        if self.sphere:
+            self.original_centroid = _unit(self.original_centroid)
 
         # Precompute upper triangular indices for vectorized overlap projection and contact reaction
         i_idx, j_idx = np.triu_indices(self.n, k=1)
@@ -361,11 +385,21 @@ class TopologyPreservingSimulator:
         self.all_pairs_j = j_idx  # (m,)
         self.all_radii_sum = self.radii[i_idx] + self.radii[j_idx]  # (m,)
 
+    def _retract(self) -> None:
+        """Put the points back on the sphere after they have moved."""
+        if self.sphere:
+            self.positions /= np.linalg.norm(self.positions, axis=1, keepdims=True)
+
+    def _tangent(self, vectors: NDArray[np.floating]) -> None:
+        """Remove the part of *vectors* that points out of the sphere."""
+        if self.sphere:
+            vectors -= np.sum(vectors * self.positions, axis=1)[:, None] * self.positions
+
     def _reset_ema_state(self) -> None:
         """Reset EMA accumulators for a fresh run."""
         self._step_smooth = ExponentialMovingStats(
             self.n,
-            2,
+            self.dim,
             n_eff=self.step_smoothing_window,
             adaptive=self.adaptive_ema,
         )
@@ -374,11 +408,15 @@ class TopologyPreservingSimulator:
     def _gap_distance(self, diff: NDArray[np.floating], euclidean: NDArray[np.floating]) -> NDArray[np.floating]:
         """Distance of pairs that is compared with the sum of the radii: the Euclidean distance *euclidean* of the
         offsets *diff* for circles, the larger axis offset for squares."""
+        if self.sphere:  # arc length from the chord
+            return 2.0 * np.arcsin(np.clip(euclidean / 2.0, 0.0, 1.0))
         return np.abs(diff).max(axis=1) if self.square else euclidean
 
     def _unit_directions(self, diff: NDArray[np.floating], euclidean: NDArray[np.floating]) -> NDArray[np.floating]:
         """Directions along which pairs separate and touch: the line between the centers for circles, the axis of the
         larger offset for squares. The offsets must not be zero."""
+        if self.sphere:  # *euclidean* holds arcs there
+            return diff / np.linalg.norm(diff, axis=1)[:, None]
         if not self.square:
             return diff / euclidean[:, None]
         rows = np.arange(len(diff))
@@ -389,7 +427,7 @@ class TopologyPreservingSimulator:
 
     def _random_directions(self, k: int) -> NDArray[np.floating]:
         """Directions for pairs with coincident centers."""
-        dirs = self._rng.standard_normal((k, 2))
+        dirs = self._rng.standard_normal((k, self.dim))
         dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
         return self._unit_directions(dirs, np.ones(k)) if self.square else dirs
 
@@ -439,7 +477,7 @@ class TopologyPreservingSimulator:
 
             # Compute directions for overlapping pairs
             valid_dist = dist_overlap > 1e-10
-            directions = np.zeros((len(idx), 2))
+            directions = np.zeros((len(idx), self.dim))
 
             # For pairs with valid distance, use computed direction
             if np.any(valid_dist):
@@ -455,6 +493,7 @@ class TopologyPreservingSimulator:
             # Apply shifts using np.add.at
             np.add.at(self.positions, self.all_pairs_i[idx], -shifts)
             np.add.at(self.positions, self.all_pairs_j[idx], shifts)
+            self._retract()
 
         return max_overlap
 
@@ -513,7 +552,7 @@ class TopologyPreservingSimulator:
         overlap_vals = overlap[idx]
 
         valid_dist = d_overlap > 1e-10
-        directions = np.zeros((len(idx), 2))
+        directions = np.zeros((len(idx), self.dim))
 
         if np.any(valid_dist):
             directions[valid_dist] = self._unit_directions(diff_overlap[valid_dist], d_overlap[valid_dist])
@@ -525,6 +564,7 @@ class TopologyPreservingSimulator:
 
         np.add.at(self.positions, self.all_pairs_i[idx], -shifts)
         np.add.at(self.positions, self.all_pairs_j[idx], shifts)
+        self._retract()
 
         return max_overlap
 
@@ -541,11 +581,12 @@ class TopologyPreservingSimulator:
         if not np.any(coincident):
             return
         idx = np.where(coincident)[0]
-        dirs = self._rng.standard_normal((len(idx), 2))
+        dirs = self._rng.standard_normal((len(idx), self.dim))
         dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
         epsilon = 1e-3 * self.avg_radius
         np.add.at(self.positions, self.all_pairs_i[idx], -epsilon * dirs)
         np.add.at(self.positions, self.all_pairs_j[idx], epsilon * dirs)
+        self._retract()
 
     def _separate_overlapping_pairs_sequential(self) -> float:
         """One Gauss-Seidel pass: resolve overlapping pairs sequentially.
@@ -578,7 +619,10 @@ class TopologyPreservingSimulator:
             i, j = int(self.all_pairs_i[k]), int(self.all_pairs_j[k])
             # Recompute live distance — positions may have changed earlier in this pass
             delta = self.positions[j] - self.positions[i]
-            dist = float(np.abs(delta).max()) if self.square else float(np.linalg.norm(delta))
+            chord = float(np.linalg.norm(delta))
+            dist = float(np.abs(delta).max()) if self.square else chord
+            if self.sphere:
+                dist = 2.0 * float(np.arcsin(min(chord / 2.0, 1.0)))
             d_min_k = float(self.radii[i] + self.radii[j] + self.spacing)
             ov = d_min_k - dist
             if ov <= 0:
@@ -589,12 +633,15 @@ class TopologyPreservingSimulator:
                     axis = int(np.abs(delta).argmax())
                     direction[axis] = np.sign(delta[axis])
                 else:
-                    direction = delta / dist
+                    direction = delta / chord
             else:
                 direction = self._random_directions(1)[0]
             shift = self.local_step_fraction * ov * direction
             self.positions[i] -= shift
             self.positions[j] += shift
+            if self.sphere:
+                for m in (i, j):
+                    self.positions[m] /= np.linalg.norm(self.positions[m])
 
         return max_overlap
 
@@ -621,7 +668,7 @@ class TopologyPreservingSimulator:
         self._jitter_coincident()
 
         # B: single topology-preserving global expansion
-        if self.expansion > 0:
+        if self.expansion > 0 and not self.sphere:  # a sphere cannot be scaled up about a point
             C = self._weighted_centroid()
             s = self._global_expansion_factor()
             if s > 1.0:
@@ -668,10 +715,11 @@ class TopologyPreservingSimulator:
                     # Current unit vectors for pairs with non-zero weight
                     u = v[idx] / d[idx, None]  # (p, 2)
 
+                    u0 = self.u0[idx]
+                    if self.sphere:  # carry the original direction along to where the pair is now
+                        u0 = _carried(u0, self.original_positions, self.positions, self.adj_pairs[idx])
                     # Topology force (u0 precomputed), weighted by adjacency
-                    Ft = (
-                        self.topology_weight * w[w > 0, None] * self.adj_weights[idx, None] * (self.u0[idx] - u)
-                    )  # (p, 2)
+                    Ft = self.topology_weight * w[w > 0, None] * self.adj_weights[idx, None] * (u0 - u)  # (p, 2)
 
                     # Accumulate forces using np.add.at for unbuffered accumulation
                     np.add.at(F, self.adj_pairs[idx, 0], -Ft)
@@ -782,6 +830,8 @@ class TopologyPreservingSimulator:
         if self.group_weight > 0 and self._group_masks:
             for mask in self._group_masks:
                 group_center = self.positions[mask].mean(axis=0)
+                if self.sphere:
+                    group_center = _unit(group_center)
                 displacement = group_center - self.positions[mask]
                 dist = np.linalg.norm(displacement, axis=1)
                 valid = dist > 1e-10
@@ -801,6 +851,7 @@ class TopologyPreservingSimulator:
                     idx = np.where(mask)[0][valid]
                     F[idx] += force_mag[:, None] * direction
 
+        self._tangent(F)
         return F
 
     def _resolve_contacts(self, F: NDArray[np.floating]) -> None:
@@ -893,6 +944,7 @@ class TopologyPreservingSimulator:
         # Compute forces and resolve contacts
         F = self._compute_forces()
         self._resolve_contacts(F)
+        self._tangent(F)
 
         # Integrate with fixed step clamping
         norms = np.linalg.norm(F, axis=1)
@@ -909,6 +961,7 @@ class TopologyPreservingSimulator:
 
         old_positions = self.positions.copy()
         self.positions += self._step_smooth.mean
+        self._retract()
 
         # Hard non-overlap projection
         self._separate_overlapping_pairs(max_iter=self.overlap_projection_iters)
@@ -920,7 +973,7 @@ class TopologyPreservingSimulator:
         if self._disp_stats is None:
             self._disp_stats = ExponentialMovingStats(
                 self.n,
-                2,
+                self.dim,
                 n_eff=self.convergence_window,
                 adaptive=self.adaptive_ema,
             )

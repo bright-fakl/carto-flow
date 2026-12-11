@@ -203,6 +203,29 @@ def check_group_by_support(layout: Layout, has_group_by: bool) -> None:
     )
 
 
+def check_sphere_support(layout: Layout) -> None:
+    """Raise if *layout*, or one of its options, cannot place symbols on the sphere.
+
+    Parameters
+    ----------
+    layout : Layout
+        Layout that will run.
+
+    Raises
+    ------
+    ValueError
+        If the layout has no sphere mode, or it separates the symbols as squares.
+
+    """
+    if not layout.supports_sphere:
+        raise ValueError(
+            f"Layout {type(layout).__name__} does not support projection='sphere'. "
+            "Use the packing or the centroid layout."
+        )
+    if getattr(getattr(layout, "_options", None), "shape", None) == "square":
+        raise ValueError("projection='sphere' does not support shape='square': squares have no common axes on a sphere")
+
+
 class Layout(ABC):
     """Abstract base for layout algorithms.
 
@@ -217,6 +240,8 @@ class Layout(ABC):
         Whether the layout lets the ``group_by`` grouping affect placement.
         Class-level flag; layouts that only pass the group labels through to
         the result for styling leave it False, and ``group_by`` then raises.
+    supports_sphere : bool
+        Whether the layout can place symbols on the sphere (``projection="sphere"``).
     default_size_normalization : {"max", "total"}
         Which ``size_normalization`` the pipeline applies when the caller
         does not pass one. Class-level flag; layouts that set their own
@@ -225,6 +250,7 @@ class Layout(ABC):
     """
 
     supports_group_by: ClassVar[bool] = False
+    supports_sphere: ClassVar[bool] = False
     default_size_normalization: ClassVar[Literal["max", "total"]] = "total"
 
     def compute(self, data: LayoutData, show_progress: bool = True, save_history: bool = False) -> LayoutResult:
@@ -257,6 +283,8 @@ class Layout(ABC):
             the grouping is still at its inert default.
 
         """
+        if data.projection == "sphere":
+            check_sphere_support(self)
         has_group_by = data.group_ids_G is not None
         check_group_by_support(self, has_group_by)
         if has_group_by:
@@ -384,4 +412,5 @@ def _build_force_layout_result(
         valid_mask=data.valid_mask,
         source_indices=data.source_indices,
         group_ids=data.group_ids,
+        projection=data.projection,
     )

@@ -41,6 +41,7 @@ def create_symbol_cartogram(
     adjacency: NDArray | None = None,
     distance_tolerance: float | None = None,
     pre_scale: bool = False,
+    projection: Literal["sphere"] | None = None,
     # Runtime options (passed to create_layout)
     show_progress: bool = True,
     save_history: bool = False,
@@ -125,6 +126,13 @@ def create_symbol_cartogram(
         Uniformly scale each geographically connected component of the input
         so its area matches its share of the data before layout. Useful for
         multi-component inputs (e.g. mainland plus islands). Default False.
+    projection : {"sphere"}, optional
+        Where the symbols are placed. None (default) computes on the coordinates as given. ``"sphere"`` places them
+        on the whole earth, for the packing and the centroid layout: overlaps are removed with great-circle
+        distances, each symbol is drawn in the equal-area projection centered on it, and the symbols are in
+        longitude and latitude. The input needs a coordinate system. ``compactness`` and ``expansion`` of
+        ``PackingLayout`` have no effect there; ``shape="square"`` and ``pre_scale`` raise, and so do the other
+        layouts. ``distance_tolerance`` is in meters.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -184,6 +192,7 @@ def create_symbol_cartogram(
         adjacency=adjacency,
         distance_tolerance=distance_tolerance,
         pre_scale=pre_scale,
+        projection=projection,
         show_progress=show_progress,
         save_history=save_history,
     )
@@ -239,6 +248,7 @@ def create_layout(
     adjacency: NDArray | None = None,
     distance_tolerance: float | None = None,
     pre_scale: bool = False,
+    projection: Literal["sphere"] | None = None,
     # Runtime options
     show_progress: bool = True,
     save_history: bool = False,
@@ -313,6 +323,13 @@ def create_layout(
         Uniformly scale each geographically connected component of the input
         so its area matches its share of the data before layout. Useful for
         multi-component inputs (e.g. mainland plus islands). Default False.
+    projection : {"sphere"}, optional
+        Where the symbols are placed. None (default) computes on the coordinates as given. ``"sphere"`` places them
+        on the whole earth, for the packing and the centroid layout: overlaps are removed with great-circle
+        distances, each symbol is drawn in the equal-area projection centered on it, and the symbols are in
+        longitude and latitude. The input needs a coordinate system. ``compactness`` and ``expansion`` of
+        ``PackingLayout`` have no effect there; ``shape="square"`` and ``pre_scale`` raise, and so do the other
+        layouts. ``distance_tolerance`` is in meters.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -349,11 +366,17 @@ def create_layout(
 
     # Fail before any preprocessing when the layout would ignore group_by
     check_group_by_support(layout, group_by is not None)
+    if projection is not None:
+        from .layouts._sphere import check_request, sphere_data, to_sphere_input
+
+        check_request(layout, projection, pre_scale)
 
     if size_normalization is None:
         size_normalization = layout.default_size_normalization
 
     reject_empty(gdf)
+    if projection is not None:
+        gdf = to_sphere_input(gdf)
 
     # Preprocess
     data = prepare_layout_data(
@@ -371,6 +394,9 @@ def create_layout(
         distance_tolerance=distance_tolerance,
         pre_scale=pre_scale,
     )
+
+    if projection is not None:
+        data = sphere_data(data, collapse_group, distance_tolerance)
 
     # Override adjacency if provided
     if adjacency is not None:

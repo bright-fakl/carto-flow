@@ -1,0 +1,237 @@
+"""Symbol layouts on the sphere (``projection="sphere"``)."""
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import geopandas as gpd
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+from shapely.geometry import Polygon, box
+
+from carto_flow import create_symbol_cartogram, plot_globe
+from carto_flow.data import load_world
+from carto_flow.geo_utils import geodesic_area
+from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout, SymbolCartogram, create_layout
+from carto_flow.symbol_cartogram.visualization import plot_adjacency, plot_displacement
+
+RADIUS = 6371007.18
+LAYOUTS = ["packing", "centroid"]
+
+
+def _sphere(gdf, size="value", **kwargs):
+    return create_symbol_cartogram(gdf, size, projection="sphere", show_progress=False, **kwargs)
+
+
+def _angles(result):
+    """Angle between every pair of symbol centers, and the angular radius of every symbol."""
+    lon, lat = np.radians(result.symbols[["_symbol_x", "_symbol_y"]].to_numpy().T)
+    unit = np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+    return np.arccos(np.clip(unit @ unit.T, -1, 1)), 2 * np.arcsin(result.layout_result.sizes / (2 * RADIUS))
+
+
+def _overlap(result):
+    """The largest overlap of two symbols, as a share of the smaller radius."""
+    distance, radius = _angles(result)
+    gap = distance - (radius[:, None] + radius[None, :])
+    np.fill_diagonal(gap, np.inf)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        share = gap / np.minimum(radius[:, None], radius[None, :])
+    return max(0.0, -float(share[np.isfinite(share)].min()))
+
+
+def _regions(boxes, values=None):
+    geometry = gpd.GeoSeries([box(*b) for b in boxes], crs="EPSG:4326").segmentize(1)
+    return gpd.GeoDataFrame({"value": values or [1.0] * len(boxes)}, geometry=geometry)
+
+
+@pytest.fixture(scope="module")
+def world():
+    return load_world()
+
+
+@pytest.fixture(scope="module")
+def results(world):
+    return {name: _sphere(world, "pop_est", layout=name) for name in LAYOUTS}
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_world(world, results, layout):
+    result = results[layout]
+    frame = result.to_geodataframe()
+    assert result.layout_result.projection == "sphere"
+    assert result.layout_result.layout_type == layout
+    assert frame.crs.to_epsg() == 4326
+    assert len(frame) == len(world)
+    assert frame.geometry.is_valid.all()
+    assert _overlap(result) < 0.01
+    area = np.asarray(geodesic_area(frame))
+    np.testing.assert_allclose(area / area.sum(), frame["pop_est"] / frame["pop_est"].sum(), rtol=2e-3)
+    np.testing.assert_allclose(area.sum(), np.asarray(geodesic_area(world)).sum(), rtol=1e-2)
+    assert result.placement_metrics["displacement_max"] < np.pi * RADIUS
+    assert np.abs(result.get_displacement_vectors()[:, 0]).max() <= 180
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_neighbors_across_longitude_180(layout):
+    regions = _regions([(170, -10, 180, 10), (-180, -10, -170, 10), (0, -10, 10, 10)])
+    result = _sphere(regions, layout=layout)
+    assert result.layout_result.adjacency[0, 1] > 0
+    assert result.layout_result.adjacency[0, 2] == 0
+    distance, radius = _angles(result)
+    assert distance[0, 1] < 1.2 * (radius[0] + radius[1])
+    assert np.abs(result.symbols["_symbol_x"].to_numpy()[:2]).min() > 150
+    # the link between them is drawn the short way
+    links = plot_adjacency(result).edges.get_segments()
+    assert max(abs(a[0] - b[0]) for a, b in links) < 180
+    plt.close("all")
+
+
+def test_plot_draws_every_part_of_a_split_symbol():
+    result = _sphere(_regions([(175, -5, 185, 5)]))
+    assert result.symbols.geometry.iloc[0].geom_type == "MultiPolygon"
+    (collection,) = result.plot().collections
+    x = collection.get_paths()[0].vertices[:, 0]
+    assert x.min() < -170
+    assert x.max() > 170
+    plt.close("all")
+
+
+def test_longitudes_beyond_180():
+    result = _sphere(_regions([(170, -10, 190, 10), (-170, -10, -150, 10)]))
+    assert result.layout_result.adjacency[0, 1] > 0
+    assert np.abs(result.symbols["_symbol_x"]).max() <= 180
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_regions_on_the_poles(layout):
+    regions = _regions([(-180, 70, 180, 90), (-180, -90, 180, -60), (0, -10, 10, 10)])
+    result = _sphere(regions, layout=layout)
+    assert result.symbols.geometry.is_valid.all()
+    area = np.asarray(geodesic_area(result.symbols))
+    np.testing.assert_allclose(area, area.mean(), rtol=1e-3)
+    np.testing.assert_allclose(area.sum(), np.asarray(geodesic_area(regions)).sum(), rtol=1e-2)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_tile_count(world, layout):
+    counts = world.assign(tiles=np.maximum((world["pop_est"] / 1e8).round().astype(int), 1))
+    result = _sphere(counts, None, tile_count="tiles", layout=layout)
+    assert len(result.symbols) == counts["tiles"].sum()
+    assert result.symbols.geometry.is_valid.all()
+    assert _overlap(result) < 0.01
+
+
+@pytest.mark.parametrize(
+    "layout", [PackingLayout(group_weight=0.5), CentroidLayout(group_attraction=0.15)], ids=LAYOUTS
+)
+def test_group_by(world, layout):
+    result = _sphere(world, "pop_est", group_by="continent", layout=layout)
+    assert result.to_geodataframe(level="group").shape[0] == world["continent"].nunique()
+    assert _overlap(result) < 0.01
+
+
+def test_collapse_group_is_the_mean_direction():
+    regions = _regions([(170, -5, 180, 5), (-180, -5, -170, 5)]).assign(group="a")
+    result = _sphere(regions, group_by="group", collapse_group=1.0, layout=CentroidLayout(remove_overlap=False))
+    assert (np.abs(result.symbols["_symbol_x"]) > 179.9).all()
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_zero_and_missing_values(world, layout):
+    values = world["pop_est"].astype(float).copy()
+    values.iloc[0], values.iloc[1] = 0.0, np.nan
+    with pytest.warns(UserWarning, match="null"):
+        result = _sphere(world.assign(v=values), "v", layout=layout)
+    assert len(result.symbols) == len(world) - 1
+    assert (result.symbols.geometry.area == 0).sum() == 1
+    assert not result.symbols.geometry.is_empty.any()
+    plot_globe(result, "v")
+    result.plot("v")
+    plt.close("all")
+
+
+def test_point_polygon():
+    regions = _regions([(0, 0, 10, 10), (20, 0, 30, 10)], [0.0, 1.0])
+    regions.geometry = [Polygon([(5, 5)] * 4), regions.geometry.iloc[1]]
+    result = _sphere(regions)
+    assert result.symbols.geometry.iloc[0].area == 0
+    np.testing.assert_allclose(result.symbols[["_symbol_x", "_symbol_y"]].iloc[0], [5, 5], atol=1)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_history(world, layout):
+    options = PackingLayout(max_iterations=5) if layout == "packing" else layout
+    result = create_layout(
+        world, "pop_est", projection="sphere", layout=options, save_history=True, show_progress=False
+    )
+    if layout == "packing":
+        first = result.history.positions[0]
+        assert first.shape == (len(world), 2)
+        assert np.abs(first[:, 0]).max() <= 180
+        assert np.abs(first[:, 1]).max() <= 90
+
+
+def test_restyle_save_export_and_plot(world, results, tmp_path):
+    result = results["packing"]
+    hexagons = result.restyle(symbol="hexagon", scale=0.9)
+    assert hexagons.symbols.geometry.is_valid.all()
+    assert hexagons.symbols.total_bounds[0] >= -180
+    result.save(tmp_path / "symbols.json")
+    loaded = SymbolCartogram.load(tmp_path / "symbols.json")
+    assert loaded.symbols.crs.to_epsg() == 4326
+    assert loaded.layout_result.projection == "sphere"
+    again = loaded.restyle(symbol="hexagon", scale=0.9).symbols
+    assert again.geom_equals_exact(hexagons.symbols, tolerance=1e-6).all()
+    assert '"crs"' not in result.to_geojson(to_wgs84=True)[:200]
+    assert plot_globe(result, "pop_est").collections
+    result.plot("pop_est", labels="name")
+    plot_displacement(result)
+    plot_adjacency(result, original_gdf=world, show_original=True, use_original_positions=True)
+    plt.close("all")
+
+
+def test_projected_input(world):
+    projected = world.to_crs("ESRI:54035")
+    result = _sphere(projected, "pop_est", layout="centroid")
+    frame = result.to_geodataframe()
+    assert frame.crs.to_epsg() == 4326
+    assert np.abs(frame.total_bounds).max() <= 180
+
+
+def test_symbol_larger_than_a_hemisphere(results):
+    with pytest.raises(ValueError, match="hemisphere"):
+        results["packing"].restyle(scale=30)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_symbols_that_cannot_be_separated_warn(layout):
+    # eight regions that cover the sphere: their symbols have its whole area
+    full = _regions([(a, b, a + 90, b + 90) for a in (-180, -90, 0, 90) for b in (-90, 0)])
+    with pytest.warns(UserWarning, match="overlap"):
+        result = _sphere(full, layout=layout)
+    assert result.status.name == "COMPLETED"
+
+
+def test_arguments(world):
+    with pytest.raises(ValueError, match="coordinate system"):
+        _sphere(world.set_crs(None, allow_override=True), "pop_est")
+    with pytest.raises(ValueError, match="None or 'sphere'"):
+        create_symbol_cartogram(world, "pop_est", projection="auto")
+    for layout in ("tiles", "flow_density"):
+        with pytest.raises(ValueError, match="does not support projection='sphere'"):
+            _sphere(world, "pop_est", layout=layout)
+    for layout in (PackingLayout(shape="square"), CentroidLayout(shape="square")):
+        with pytest.raises(ValueError, match="square"):
+            _sphere(world, "pop_est", layout=layout)
+    with pytest.raises(ValueError, match="pre_scale"):
+        _sphere(world, "pop_est", pre_scale=True)
+
+
+def test_compactness_and_expansion_have_no_effect(world):
+    first, second = (
+        _sphere(world, "pop_est", layout=PackingLayout(compactness=c, expansion=e, max_iterations=20))
+        for c, e in ((0.0, 0.0), (0.8, 1.0))
+    )
+    np.testing.assert_array_equal(first.symbols["_symbol_x"], second.symbols["_symbol_x"])

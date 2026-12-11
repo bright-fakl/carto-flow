@@ -117,6 +117,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Symbol cartograms on the sphere.** `create_symbol_cartogram(..., projection="sphere")` and
+  `create_layout(..., projection="sphere")` place the symbols of the packing or the centroid layout on the whole earth:
+  without overlap across longitude 180 and the poles, each drawn with its area on the earth, in longitude and latitude.
 - **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
   shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
   collapsed to a point stays a point and moves with the region around it.

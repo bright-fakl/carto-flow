@@ -163,6 +163,9 @@ class PackingLayoutOptions:
         Default: "circle"
     spacing : float
         Minimum gap between symbols as fraction of average radius. Default: 0.05
+
+        With ``projection="sphere"``, ``compactness`` and ``expansion`` have no effect (a sphere has no point to
+        compact toward and cannot be scaled up about a point), and ``shape="square"`` raises.
     compactness : float
         Global centroid attraction strength (0-1). Pulls all circles toward
         the weighted centroid of the layout. Default: 0.1
@@ -281,6 +284,8 @@ class PackingLayout(Layout):
 
     #: ``group_by`` drives the Stage 2 group attraction force (``group_weight``).
     supports_group_by = True
+    #: ``projection="sphere"`` places the symbols on the sphere.
+    supports_sphere = True
 
     # ------------------------------------------------------------------
     # Named presets
@@ -450,13 +455,18 @@ class PackingLayout(Layout):
         square = self._options.shape == "square"
         sizes = data.sizes * (np.sqrt(np.pi) / 2) if square else data.sizes
 
+        # On the sphere the radii are angles. There is no point to compact toward.
+        sphere = data.projection == "sphere"
+        if sphere:
+            from .._sphere import angular_radii, count_overlaps, to_result_coordinates
+
         sim = TopologyPreservingSimulator(
             positions=data.positions,
             original_positions=original_positions,
-            radii=sizes,
+            radii=angular_radii(sizes) if sphere else sizes,
             adjacency=data.adjacency,
             spacing=self._options.spacing,
-            compactness=self._options.compactness,
+            compactness=0.0 if sphere else self._options.compactness,
             topology_weight=self._options.topology_weight,
             overlap_tolerance=self._options.overlap_tolerance,
             expansion_max_iterations=adv.expansion_max_iterations,
@@ -486,6 +496,11 @@ class PackingLayout(Layout):
             show_progress=show_progress,
             save_history=save_history,
         )
+        if sphere:
+            # symbols that cover most of the sphere cannot be separated
+            if count_overlaps(positions, angular_radii(sizes)):
+                info["converged"] = False
+            positions, data, history = to_result_coordinates(positions, data, history)
 
         from ..layout_result import AlgorithmMetrics, SimulationHistory
 

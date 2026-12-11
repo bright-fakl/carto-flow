@@ -78,7 +78,8 @@ def resolve_overlaps(
     Parameters
     ----------
     positions : (n, 2) array
-        Symbol center positions.
+        Symbol center positions, or unit vectors of shape (n, 3) on the sphere. On the sphere the radii are angles in
+        radians, distances are arcs, and there is no global expansion.
     radii : (n,) array
         Circle radii, or square half-sides when ``shape="square"``.
     shape : {"circle", "square"}
@@ -130,6 +131,9 @@ def resolve_overlaps(
     positions = positions.astype(float).copy()
     radii = radii.astype(float).copy()
 
+    dim = positions.shape[1]
+    sphere = dim == 3
+
     # Compute scale factor to normalize to unit-ish coordinates
     all_mins = positions - radii[:, None]
     all_maxs = positions + radii[:, None]
@@ -138,6 +142,9 @@ def resolve_overlaps(
     center = (min_coords + max_coords) / 2
     extent = np.max(max_coords - min_coords)
     scale = extent if extent > 0 else 1.0
+    if sphere:
+        center, scale = np.zeros(3), 1.0
+        global_step_fraction = 0.0
 
     # Normalize positions and radii
     positions_norm = (positions - center) / scale
@@ -155,11 +162,16 @@ def resolve_overlaps(
     square = shape == "square"
 
     def pair_distance(diff: NDArray[np.floating]) -> NDArray[np.floating]:
-        """Center distance of pairs: Euclidean for circles, Chebyshev (the larger axis offset) for squares."""
+        """Center distance of pairs: Euclidean for circles, Chebyshev (the larger axis offset) for squares, the arc
+        on the sphere."""
+        if sphere:
+            return 2.0 * np.arcsin(np.clip(np.linalg.norm(diff, axis=1) / 2.0, 0.0, 1.0))
         return np.abs(diff).max(axis=1) if square else np.linalg.norm(diff, axis=1)
 
     def unit_directions(diff: NDArray[np.floating], d: NDArray[np.floating]) -> NDArray[np.floating]:
         """Directions along which pairs separate: the line between circle centers, the dominant axis of squares."""
+        if sphere:  # *d* holds arcs there
+            return diff / np.linalg.norm(diff, axis=1)[:, None]
         if not square:
             return diff / d[:, None]
         rows = np.arange(len(diff))
@@ -171,7 +183,7 @@ def resolve_overlaps(
     def random_directions(k: int) -> NDArray[np.floating]:
         """Directions for coincident pairs."""
         if not square:
-            dirs = rng.standard_normal((k, 2))
+            dirs = rng.standard_normal((k, dim))
             return dirs / np.linalg.norm(dirs, axis=1, keepdims=True)
         out = np.zeros((k, 2))
         out[np.arange(k), rng.integers(0, 2, k)] = rng.choice([-1.0, 1.0], k)
@@ -221,7 +233,7 @@ def resolve_overlaps(
         overlap_vals = overlap[idx]
 
         valid_dist = d_overlap > 1e-10
-        directions = np.zeros((len(idx), 2))
+        directions = np.zeros((len(idx), dim))
 
         if np.any(valid_dist):
             directions[valid_dist] = unit_directions(diff_overlap[valid_dist], d_overlap[valid_dist])
@@ -233,6 +245,8 @@ def resolve_overlaps(
 
         np.add.at(positions_norm, i_idx[idx], -shifts)
         np.add.at(positions_norm, j_idx[idx], shifts)
+        if sphere:  # back onto the sphere
+            positions_norm[:] /= np.linalg.norm(positions_norm, axis=1, keepdims=True)
 
         return max_overlap
 

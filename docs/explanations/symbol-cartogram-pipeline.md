@@ -46,7 +46,14 @@ class LayoutData:
     group_ids: NDArray | None  # integer group label per item, shape (N,)
     group_ids_G: NDArray | None  # user grouping per geometry, shape (G,); set only by group_by
     user_adjacency: bool  # adjacency was supplied through create_layout(adjacency=...)
+    projection: str | None  # "sphere" with create_layout(projection="sphere")
 ```
+
+With `projection="sphere"` (packing and centroid layouts) the data is prepared in a cylindrical equal-area projection
+of the whole earth, the positions are unit vectors of the middle of every region, and regions that touch across
+longitude 180 are neighbors. The layout measures distances along the sphere. Styled symbols are drawn in the
+equal-area projection centered on each of them and converted to longitude and latitude. See
+[Draw Cartograms on a Globe](../how-to/globe-views.md#symbols-on-the-sphere).
 
 ### Symbol Sizes
 

@@ -7,10 +7,11 @@ from typing import Any
 
 import geopandas as gpd
 import numpy as np
+from shapely.geometry import Point
 from shapely.ops import unary_union
 
 from carto_flow._history import History
-from carto_flow.geo_utils.validity import check_input, collapsed_indices
+from carto_flow.geo_utils.validity import check_input, check_landmarks, collapsed_indices, point_polygon
 
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
 from .history import VoronoiSnapshot
@@ -117,6 +118,7 @@ def create_voronoi_cartogram(
     group_by: str | None = None,
     boundary: str | Any = "union",
     premorph: bool | Any = None,
+    landmarks: gpd.GeoDataFrame | None = None,
     validate: bool = True,
 ) -> VoronoiCartogram:
     """Run Lloyd relaxation (or FFT flow) on GeoDataFrame centroids.
@@ -136,7 +138,10 @@ def create_voronoi_cartogram(
         (euclidean distance), cell areas are proportional to the weights
         within ``options.area_error_tol``, and the cells are power-diagram
         polygons with straight edges.  ``None`` = uniform weights (plain
-        Voronoi cells).
+        Voronoi cells).  A region with weight zero gets no area: its cell is a
+        polygon collapsed to a point, where its generator ends.  The ``geodesic``
+        mode and :class:`~carto_flow.voronoi_cartogram.backends.ExactBackend`
+        ignore weights, so there it gets a cell like any other region.
     backend : ExactBackend, RasterBackend, or None
         Algorithm backend.  Each backend class exposes only the parameters
         relevant to its algorithm:
@@ -192,6 +197,12 @@ def create_voronoi_cartogram(
         ``RasterBackend.generator_anchor``).  The flow-cartogram result is
         stored in ``result.premorph``; its ``to_geodataframe()`` has the
         columns of *gdf*.  ``None`` or ``False`` (default): no morph.
+    landmarks : GeoDataFrame, optional
+        Points, for example cities, to place in the cells; in the CRS of *gdf*. The result is in
+        ``result.landmarks``. A point of a region ends in the cell of that region, at an approximately similar
+        position: toward the north of the region stays toward the north of the cell. The shapes of region and cell
+        differ, so distances and directions change, the more the less alike the two are. A point outside all
+        regions stays where it is.
     validate : bool, default True
         Check the input first (:func:`carto_flow.geo_utils.validate_geometries`): invalid, empty or null geometries and weights that are not finite or are
         negative raise a ValueError that names the rows; overlapping polygons and geographic coordinates give a warning.
@@ -255,6 +266,8 @@ def create_voronoi_cartogram(
 
     if validate:
         check_input(gdf, weights, coverage=True, zero="ok")
+    if landmarks is not None:
+        check_landmarks(landmarks, gdf)
 
     if backend is None:
         backend = RasterBackend()
@@ -318,6 +331,11 @@ def create_voronoi_cartogram(
             UserWarning,
             stacklevel=2,
         )
+    # Districts of weight zero end without a cell; only the power diagram of the raster backend knows weights.
+    zero = np.zeros(len(geometries), dtype=bool)
+    if weights_arr is not None and isinstance(backend, RasterBackend) and backend.distance_mode != "geodesic":
+        zero = np.asarray(weights_arr, dtype=float) == 0
+
     adj_pairs: list[tuple[int, int]] | None = None
     intra_adj_pairs: list[tuple[int, int]] | None = None
     need_adj = backend.adjacency_spring > 0 or backend.intra_group_spring is not None or topo is not None
@@ -328,6 +346,7 @@ def create_voronoi_cartogram(
             for i, j, _ in find_bordering_pairs(
                 geometries, buffer=tolerance, min_length=max(tolerance, options.adj_min_shared_length or 0.0)
             )
+            if not (zero[i] or zero[j])
         ]
     # Split adj_pairs into cross-group and intra-group when intra_group_spring is active.
     # adjacency_spring then applies only to cross-group pairs; intra_group_spring to same-group.
@@ -390,10 +409,11 @@ def create_voronoi_cartogram(
         backend.relax_step(field, factor, i)  # type: ignore[arg-type]
 
         if topo is not None and (i + 1) % topo.every == 0:
-            from .contiguity import _compose_topology_permutation
+            from .contiguity import _compose_permutation_without
 
             _cells_list = list(field.get_cells_for_contiguity())
-            _slot_of, _ = _compose_topology_permutation(
+            _slot_of, _ = _compose_permutation_without(
+                zero,
                 _cells_list,
                 _groups_array,
                 adj_pairs,
@@ -534,6 +554,10 @@ def create_voronoi_cartogram(
 
     final_cv = errors[-1] if errors else None
     cells = field.get_cells()
+    # A cell without area is returned as a point at its generator.
+    for k in np.flatnonzero(zero):
+        if cells[k].area == 0:
+            cells[k] = point_polygon(Point(field.points[k]))
 
     # Per-geometry signed area errors (% deviation from target).  Weighted
     # targets are shares of the final boundary, which an elastic boundary
@@ -546,7 +570,10 @@ def create_voronoi_cartogram(
         _w / _total_w * boundary_area if _w is not None else np.full(_n, boundary_area / _n, dtype=np.float64)
     )
     actual_areas = np.array([c.area for c in cells], dtype=np.float64)
-    area_errors = (actual_areas / target_areas - 1.0) * 100.0  # signed %, shape (G,)
+    # Signed %, shape (G,). A target of zero is met by no area; a backend that ignores weights misses it entirely.
+    area_errors = np.where(actual_areas > 0, np.inf, 0.0)
+    sized = target_areas > 0
+    area_errors[sized] = (actual_areas[sized] / target_areas[sized] - 1.0) * 100.0
 
     mean_error = float(np.mean(np.abs(area_errors)))
     max_error = float(np.max(np.abs(area_errors)))
@@ -590,6 +617,9 @@ def create_voronoi_cartogram(
         _weighted=weights is not None,
         premorph=morph_result,
     )
+    if landmarks is not None:
+        result._source_landmarks = landmarks
+        result._place_landmarks()
 
     degenerate = result.degenerate_cells
     if degenerate:

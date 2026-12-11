@@ -94,6 +94,7 @@ class TileMetrics:
         from them to the edge of the lattice window.
     n_land_holes : int
         Enclosed unused tiles with more than half of their area over the input
+        geometries; None for a cartogram of a tilegram document without input
         geometries.
     pre_morphed : bool
         Whether the assignment used pre-morphed geometries.
@@ -110,7 +111,7 @@ class TileMetrics:
     n_stray_tiles: int = 0
     n_pockets: int = 0
     n_holes: int = 0
-    n_land_holes: int = 0
+    n_land_holes: int | None = 0
     pre_morphed: bool = False
 
 

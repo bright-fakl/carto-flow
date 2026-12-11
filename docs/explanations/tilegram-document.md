@@ -2,7 +2,7 @@
 
 ## Overview
 
-A tilegram document is a JSON description of a tile map: the lattice of tiles, the regions, and the tiles each region holds. A tile map computed by `TileLayout` can be written as a document, changed by hand in an editor, and read back without solving anything again.
+A tilegram document is a JSON description of a tile map: the lattice of tiles, the regions, and the tiles each region holds. A tile map computed by `TileLayout` can be written as a document, changed by hand in an editor, and read back without solving anything again. A document written elsewhere can be loaded as a cartogram.
 
 ```python
 import json
@@ -48,7 +48,7 @@ A reader returns unknown fields and every `ext` entry unchanged.
 
 A periodic lattice describes the tiles of the isohedral tilings (hexagon, square, triangle, quadrilateral and the others). A tile is `[i, j, k]`: cell `(i, j)` and prototile `k`. It is the polygon of prototile `k` shifted by `i*u + j*v`, where `u` and `v` are the two vectors of `basis`. Each prototile gives its `polygon` in cell `(0, 0)`, its `center`, its `neighbors` (tiles that share an edge) and its `corner_neighbors` (tiles that share only a corner), both as `[di, dj, k]` offsets from its cell. The optional `window` lists the tiles the producer accepts; without it every tile is accepted.
 
-An explicit lattice lists `tiles` (polygon and center), the pairs of tiles that share an edge (`edges`) and optionally the pairs that share only a corner (`corner_edges`); a tile is its index in `tiles`. carto-flow writes periodic lattices and reads only its own periodic lattice.
+An explicit lattice lists `tiles` (polygon and center), the pairs of tiles that share an edge (`edges`) and optionally the pairs that share only a corner (`corner_edges`); a tile is its index in `tiles`. carto-flow writes periodic lattices for computed layouts. `from_tilegram` reads both kinds; `apply_tilegram` takes only the lattice of its cartogram.
 
 ## What carto-flow writes
 
@@ -72,9 +72,30 @@ Only the assignment is used. `edits`, `groups`, `relations`, `references` and `e
 
 A cartogram that was saved with `save()` and read back with `SymbolCartogram.load()` can be exported and applied like the computed one. A file written by carto-flow 2 holds no tile set, so a cartogram read from it cannot.
 
+## Loading a document from another producer
+
+`SymbolCartogram.from_tilegram` builds a cartogram from a document alone; no data and no layout run are needed. Only the required fields have to be present.
+
+```python
+with open("map.tilegram.json") as f:
+    cartogram = SymbolCartogram.from_tilegram(json.load(f))
+cartogram.plot("population")
+```
+
+- The region ids are the index of the data. `properties`, `name` and `group` of the regions are its columns.
+- Each symbol is drawn as its tile, so a lattice may mix tile shapes. `scale` shrinks the symbols of a region.
+- The input geometry of a region is the union of its polygons in the first of `references` that holds shapes for regions. A region without such shapes has no geometry and no displacement, and without any shapes `n_land_holes` is `None`. A reference given by `href` is not read.
+- The tiles are the `window` of a periodic lattice, or the `tiles` of an explicit one. Without a window, they are the cells around the assigned tiles.
+- `converged`, `regions_correct` and the split, stray, pocket and hole counts are computed from the assignment.
+
+The result has `layout_type` `"tilegram"`. It plots, restyles and saves like a computed cartogram. `to_tilegram` returns the document it was built from, with the current assignment and every other field unchanged; `properties`, `name` and `title` replace the corresponding fields. `apply_tilegram` takes an edited assignment, with the same lattice and regions.
+
+`from_tilegram` raises `ValueError` when the format or major version is unknown, the lattice is incomplete, region ids are not unique text, a tile of the assignment is not in the lattice or its window or is used twice, no tile is assigned, or, with fixed tile counts, a region with a `tiles` field has another number of tiles.
+
 ## Metrics
 
 The metrics of the applied result describe the edited tiles: `regions_correct`, `n_split_groups`, `n_stray_tiles`, `n_pockets`, `n_holes` and `n_land_holes` (see `TileMetrics`). Settings of the layout run (`tiling`, `tile_size`, `n_tiles`, `n_allowed`, `n_parts`, `pre_morphed`) are those of the computed layout. A group may occupy as many connected pieces as it has land parts of the input; a group with more connected pieces counts as split, and the tiles outside its largest pieces as stray.
 
 Source: [tilegram.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/tilegram.py),
+[tilegram_import.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/tilegram_import.py),
 [tilegram.schema.json](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/tilegram.schema.json).

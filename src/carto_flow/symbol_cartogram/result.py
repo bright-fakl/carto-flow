@@ -696,6 +696,50 @@ class SymbolCartogram:
 
         return apply_tilegram(self, document)
 
+    @classmethod
+    def from_tilegram(cls, document: dict[str, Any]) -> SymbolCartogram:
+        """Build a cartogram from a tilegram document alone.
+
+        The document may come from any producer; only ``format``, ``version``, ``lattice``, ``regions`` and
+        ``assignment`` are required. The region ids are the index of the data, and ``properties``, ``name`` and
+        ``group`` of the regions are its columns. Each symbol is drawn as its tile. The input geometry of a region
+        is taken from the first of ``references`` that holds shapes for regions; without it the geometry is None,
+        the region has no displacement, and the metrics have no land holes. A reference by ``href`` is not read.
+
+        The result has ``layout_type`` ``"tilegram"``. It plots, restyles and saves like a computed one, and
+        supports :meth:`to_tilegram`, which keeps every field of the document, and :meth:`apply_tilegram`.
+
+        Parameters
+        ----------
+        document : dict
+            A document of major version 1, with a periodic or an explicit lattice.
+
+        Returns
+        -------
+        SymbolCartogram
+            The cartogram of the document.
+
+        Raises
+        ------
+        ValueError
+            If the document breaks a rule; the message lists the problems found. The rules: the format and major
+            version are known; the lattice is complete; region ids are unique text; every tile of the assignment is
+            in the lattice (and in its window, if it has one) and is used once; at least one tile is assigned; and,
+            unless ``constraints.tile_counts`` is ``"free"``, every region with a ``tiles`` field has that number of
+            tiles.
+        TypeError
+            If *document* is not a dictionary.
+
+        Examples
+        --------
+        >>> with open("states.tilegram.json") as f:
+        ...     cartogram = SymbolCartogram.from_tilegram(json.load(f))
+        >>> cartogram.plot("population")
+        """
+        from .tilegram_import import from_tilegram
+
+        return from_tilegram(document)
+
     def save(self, path: str | Path) -> None:
         """Save the symbol cartogram to a JSON file.
 
@@ -734,7 +778,7 @@ class SymbolCartogram:
         if self.symbols.crs is not None:
             data["symbols_crs"] = self.symbols.crs.to_string()
 
-        # Layout result
+        # Layout result; one built from a tilegram document holds the document, which rebuilds it
         if self.layout_result is not None:
             data["layout_result"] = self.layout_result.serialize()
 
@@ -750,7 +794,7 @@ class SymbolCartogram:
             data["source_records"] = [
                 {k: (v.item() if hasattr(v, "item") else v) for k, v in row.items()} for row in records
             ]
-            data["source_geometries"] = [geom.__geo_interface__ for geom in src.geometry]
+            data["source_geometries"] = [None if g is None else g.__geo_interface__ for g in src.geometry]
 
         # Valid mask
         if self._valid_mask is not None:
@@ -760,7 +804,12 @@ class SymbolCartogram:
         # tile result everything else that LayoutResult.serialize does not hold.
         from .layouts.layout_result import TiledLayoutResult, TileLayoutResult
 
-        if isinstance(self.layout_result, TiledLayoutResult) and self.layout_result.tiling_result is not None:
+        from_document = getattr(self.layout_result, "document", None) is not None
+        if (
+            isinstance(self.layout_result, TiledLayoutResult)
+            and self.layout_result.tiling_result is not None
+            and not from_document
+        ):
             tr = self.layout_result.tiling_result
             data["tiling_result"] = {
                 "polygons": [p.__geo_interface__ for p in tr.polygons],
@@ -775,7 +824,7 @@ class SymbolCartogram:
             if self.layout_result.assignments is not None:
                 data["assignments"] = self.layout_result.assignments.tolist()
 
-        if isinstance(self.layout_result, TileLayoutResult):
+        if isinstance(self.layout_result, TileLayoutResult) and not from_document:
             from .layouts.tiles._persist import tile_data_to_dict
 
             data["tile_data"] = tile_data_to_dict(self.layout_result)
@@ -832,8 +881,8 @@ class SymbolCartogram:
         # Reconstruct layout_result
         layout_result = None
         if "layout_result" in data:
-            symbol = data["layout_result"]["canonical_symbol"]
-            if symbol["class"] == "TileSymbol" and "polygon" not in symbol.get("params", {}):
+            symbol = data["layout_result"].get("canonical_symbol", {})
+            if symbol.get("class") == "TileSymbol" and "polygon" not in symbol.get("params", {}):
                 # Files written before the polygon of a TileSymbol was saved: the canonical tile has its shape.
                 symbol["params"] = {"polygon": data["tiling_result"]["canonical_tile"]["coordinates"][0]}
             layout_result = LayoutResult.from_serialized(data["layout_result"])
@@ -841,7 +890,7 @@ class SymbolCartogram:
         # Reconstruct source GeoDataFrame
         source_gdf = None
         if "source_geometries" in data:
-            src_geoms = [shape(g) for g in data["source_geometries"]]
+            src_geoms = [None if g is None else shape(g) for g in data["source_geometries"]]
             records = data.get("source_records", [{} for _ in src_geoms])
             index = data.get("source_index", list(range(len(src_geoms))))
             source_gdf = gpd.GeoDataFrame(records, geometry=src_geoms, index=index)

@@ -479,3 +479,15 @@ def test_load_triangle_file_without_symbol_polygon(tmp_path, tiling):
     path.write_text(json.dumps(data))
     restyled = SymbolCartogram.load(path).restyle()
     assert np.allclose(restyled.symbols.geometry.area, cartogram.symbols.geometry.area)
+
+
+@pytest.mark.parametrize(("kind", "tiling", "options"), CASES)
+def test_from_tilegram_gives_the_tiles_and_metrics_of_the_computed_one(kind, tiling, options):
+    cartogram = _make(kind, tiling, **options)
+    loaded = SymbolCartogram.from_tilegram(json.loads(json.dumps(cartogram.to_tilegram())))
+    computed, built = cartogram.layout_result.metrics.algorithm, loaded.layout_result.metrics.algorithm
+    for name in ("regions_correct", "n_split_groups", "n_stray_tiles", "n_pockets", "n_holes", "n_land_holes"):
+        assert getattr(built, name) == getattr(computed, name)
+    assert np.array_equal(loaded.layout_result.source_indices, cartogram.layout_result.source_indices)
+    for a, b in zip(cartogram.symbols.geometry, loaded.symbols.geometry, strict=True):
+        assert a.symmetric_difference(b).area < 1e-6 * a.area

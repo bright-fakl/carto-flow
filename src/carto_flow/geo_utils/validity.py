@@ -29,7 +29,7 @@ def invalid_indices(geometries: Sequence[Any]) -> np.ndarray:
     return np.flatnonzero(~shapely.is_valid(arr))
 
 
-def collapsed_indices(geometries: Sequence[Any]) -> np.ndarray:
+def collapsed_indices(geometries: Sequence[Any] | np.ndarray) -> np.ndarray:
     """Indices of the geometries collapsed to a single point (non-empty, with a zero-size bounding box)."""
     arr = np.empty(len(geometries), dtype=object)
     arr[:] = list(geometries)
@@ -37,6 +37,44 @@ def collapsed_indices(geometries: Sequence[Any]) -> np.ndarray:
     bounds = shapely.bounds(arr)
     point = (bounds[:, 0] == bounds[:, 2]) & (bounds[:, 1] == bounds[:, 3])
     return np.flatnonzero(present & point)
+
+
+def point_polygon(geometry: Any) -> Polygon:
+    """A polygon collapsed to a point inside ``geometry``: the output form of a region of value zero."""
+    point = geometry.representative_point()
+    return Polygon([(point.x, point.y)] * 4)
+
+
+def reject_empty(gdf: Any) -> None:
+    """Raise for rows without a geometry or with an empty one: they have no position."""
+    geoms = np.asarray(gdf.geometry.values, dtype=object)
+    missing = shapely.is_missing(geoms) | shapely.is_empty(geoms)
+    if missing.any():
+        raise ValueError(
+            f"invalid input: Null or empty geometry in rows {_rows_text(gdf.index[missing].tolist())}. "
+            "Drop these rows, e.g. gdf[~gdf.geometry.is_empty & gdf.geometry.notna()]."
+        )
+
+
+def is_point_polygon(geometry: Any) -> bool:
+    """Whether a geometry is collapsed to a single point."""
+    return len(collapsed_indices([geometry])) == 1
+
+
+def reject_points_with_value(gdf: Any, values: np.ndarray) -> None:
+    """Raise for regions collapsed to a point whose value (one per row, or one row of values per row) is not zero.
+
+    For methods that size areas: a region without area cannot grow.
+    """
+    collapsed = collapsed_indices(gdf.geometry.values)
+    values = np.asarray(values, dtype=float).reshape(len(gdf), -1)
+    bad = collapsed[(values[collapsed] != 0).any(axis=1)]
+    if len(bad):
+        raise ValueError(
+            "invalid input: region collapsed to a point has a value other than zero in rows "
+            f"{_rows_text(gdf.index[bad].tolist())}. A region without area cannot grow; give it the value 0 or restore "
+            "its geometry."
+        )
 
 
 def _polygon_parts(geometry: Any) -> list[Polygon]:
@@ -177,7 +215,7 @@ def validate_geometries(
     coverage : bool, default=False
         Whether to check that the polygons form a valid coverage; for methods that need neighbors to touch.
     zero : {"error", "ok"}, default="error"
-        Whether a value of zero is an error.
+        Whether a value of zero is an error. With ``"ok"``, a polygon collapsed to a point (zero area) is also accepted.
     Returns
     -------
     GeometryReport
@@ -199,7 +237,11 @@ def validate_geometries(
         )
     present = ~missing
 
-    invalid = present & ~shapely.is_valid(geoms)
+    # With zero="ok" a polygon collapsed to a point is a region without area, which is valid input.
+    point = np.zeros(len(geoms), dtype=bool)
+    if zero == "ok":
+        point[collapsed_indices(geoms)] = True
+    invalid = present & ~point & ~shapely.is_valid(geoms)
     if invalid.any():
         reasons = {labels[i]: shapely.is_valid_reason(geoms[i]) for i in np.flatnonzero(invalid)}
         first = next(iter(reasons))
@@ -255,7 +297,7 @@ def validate_geometries(
                 )
             )
 
-    ok = present & ~invalid
+    ok = present & ~invalid & ~point
     if ok.any():
         sub = geoms[ok]
         counts = shapely.get_num_coordinates(sub)

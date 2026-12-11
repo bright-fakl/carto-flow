@@ -15,7 +15,7 @@ import numpy as np
 from shapely import affinity
 
 from ..geo_utils.local import LocalProjections
-from ..geo_utils.validity import check_input
+from ..geo_utils.validity import check_input, point_polygon, reject_points_with_value
 from .result import NoncontiguousCartogram
 
 if TYPE_CHECKING:
@@ -50,7 +50,8 @@ def create_noncontiguous_cartogram(
     gdf : GeoDataFrame
         Regions (polygons or multipolygons) in a projected coordinate system, so that areas are meaningful.
     column : str
-        Column with the value of each region, non-negative. A region with the value 0 becomes an empty geometry.
+        Column with the value of each region, non-negative. A region with the value 0 becomes a polygon
+        collapsed to a point (zero area) at its position; such a polygon is also valid input with the value 0.
     reference : {"densest", "largest"} or float, default "densest"
         The reference density.
 
@@ -112,7 +113,7 @@ def create_noncontiguous_cartogram(
         local = LocalProjections(gdf)
         gdf = local.frame
     if validate:
-        check_input(gdf)
+        check_input(gdf, zero="ok")
     if multipart not in ("group", "parts"):
         raise ValueError(f"multipart must be 'group' or 'parts', got {multipart!r}")
     if max_scale is not None and not max_scale > 0:
@@ -126,6 +127,7 @@ def create_noncontiguous_cartogram(
         raise ValueError(f"column {column!r} must hold numbers") from error
     if not np.isfinite(values).all() or (values < 0).any():
         raise ValueError(f"column {column!r} must hold finite, non-negative values")
+    reject_points_with_value(gdf, values)
 
     crs = gdf.crs
     if not validate and crs is not None and crs.is_geographic:
@@ -208,7 +210,7 @@ def _scaled(geometry: BaseGeometry | None, factor: float, multipart: str) -> Bas
     if geometry is None or geometry.is_empty:
         return geometry
     if factor == 0:
-        return type(geometry)()
+        return point_polygon(geometry)
     if multipart == "parts" and geometry.geom_type.startswith("Multi"):
         return type(geometry)([affinity.scale(part, factor, factor, origin="centroid") for part in geometry.geoms])
     return affinity.scale(geometry, factor, factor, origin="centroid")

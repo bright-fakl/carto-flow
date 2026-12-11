@@ -117,6 +117,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`create_voronoi_cartogram` accepts a weight of zero.** The region ends as a polygon collapsed to a point where its
+  generator ends, and the other cells share the area by their weights; before, a `ValueError` was raised. A point
+  polygon is accepted as input. At least one weight must be positive. The `geodesic` mode and `ExactBackend` ignore
+  weights, as for any other value.
 - **`SymbolCartogram.to_tilegram()` and `apply_tilegram(document)` take hand-edited tiles back into a tile map.** `to_tilegram`
   writes the tiles of a `TileLayout` result as a versioned JSON document (version 1.0) that an editor can display and
   change: the periodic lattice (prototile polygons, which tiles touch, the tiles of the layout window), the regions

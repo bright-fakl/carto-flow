@@ -462,7 +462,13 @@ class VoronoiCartogram:
         areas = np.array([c.area for c in self.cells], dtype=float)
         mean_area = float(areas.mean()) if len(areas) else 0.0
         eps = 1e-9 * mean_area
-        bad = [i for i, c in enumerate(self.cells) if c.geom_type not in ("Polygon", "MultiPolygon") or c.area <= eps]
+        # A cell without area and without area error belongs to a region of weight zero: it is meant to be empty.
+        errors = self.area_errors if self.area_errors is not None else np.full(len(areas), np.nan)
+        bad = [
+            i
+            for i, c in enumerate(self.cells)
+            if (c.geom_type not in ("Polygon", "MultiPolygon") or c.area <= eps) and errors[i] != 0
+        ]
         if self._source_gdf is None:
             return bad
         return [self._source_gdf.index[i] for i in bad]
@@ -651,6 +657,8 @@ class VoronoiCartogram:
                     return (min(s1, s2), max(s1, s2)) in voronoi_adj
 
                 # Stage 2: adjacency violations
+                # A cell without area (weight zero) borders nothing; its pairs cannot be violated.
+                _adj = [(i, j) for i, j in _adj if cells[i].area > 0 and cells[j].area > 0]
                 if adjacency:
                     n_adjacency_pairs = len(_adj)
                     for di, dj in _adj:
@@ -749,7 +757,7 @@ class VoronoiCartogram:
 
         from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
-        from .contiguity import _compose_topology_permutation
+        from .contiguity import _compose_permutation_without
 
         if self._weighted:
             warnings.warn(
@@ -806,7 +814,14 @@ class VoronoiCartogram:
             )
 
         cells = list(self.cells)
-        slot_of, stages_run = _compose_topology_permutation(
+        # A district without an area error and without area has weight zero and keeps its (empty) place.
+        zero = np.array([c.area == 0 for c in cells])
+        if self.area_errors is not None:
+            zero &= self.area_errors == 0
+        else:
+            zero[:] = False
+        slot_of, stages_run = _compose_permutation_without(
+            zero,
             cells,
             groups,
             _adj,

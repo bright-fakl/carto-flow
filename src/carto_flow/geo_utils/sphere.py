@@ -163,7 +163,7 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
         )
 
     # Holes wind against their outer ring; matplotlib and GeoJSON need this.
-    result = np.asarray(shapely.orient_polygons(result), dtype=object)
+    result[:] = shapely.orient_polygons(result)
 
     geographic = crs.geodetic_crs
     if hasattr(source, "set_geometry"):  # GeoDataFrame

@@ -382,3 +382,6 @@ The positional order is
   of a region slightly.
 - A region that misses its target area by more than 1 % is reported in a warning.
 - Very large changes of target areas can open small holes.
+- Which links are cut can change between parameter values (`release`, `strength`), because the topology is the
+  result of a minimization. The set cut at a larger `release` is not always a superset of the set cut at a
+  smaller one.

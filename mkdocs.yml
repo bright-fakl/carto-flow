@@ -25,6 +25,7 @@ nav:
       - Diagnose and Improve Convergence: how-to/diagnose-convergence.ipynb
       - Save and Export Results: how-to/save-and-export-results.ipynb
       - Cartograms for Global Data: how-to/global-data.md
+      - Draw Cartograms on a Globe: how-to/globe-views.md
       - Reduce Boundary Distortion: how-to/reduce-boundary-distortion.ipynb
       - Steer the Flow with a Directional Tensor: how-to/steer-the-flow-with-a-directional-tensor.ipynb
       - Animate the Morphing Process: how-to/create-animation.ipynb
@@ -46,6 +47,7 @@ nav:
       - Customize the Boundary: how-to/voronoi_cartogram/boundaries.ipynb
   - Reference:
     - Overview: reference/index.md
+    - Globe Views: reference/globe/index.md
     - Flow Cartogram:
         - Overview: reference/flow_cartogram/index.md
         - Main Interface:

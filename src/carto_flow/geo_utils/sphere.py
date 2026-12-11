@@ -67,6 +67,25 @@ def equal_area_crs(
     return pyproj.CRS.from_proj4(f"{projection} +ellps=WGS84 +units=m +no_defs")
 
 
+def _unit_vectors(lon: NDArray, lat: NDArray) -> NDArray:
+    lon, lat = np.radians(lon), np.radians(lat)
+    return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+
+def _central_point(geometries: NDArray) -> tuple[float, float]:
+    """Longitude and latitude of the mean direction of geometries in longitude and latitude, weighted by their size."""
+    parts = shapely.get_parts(geometries[~(shapely.is_missing(geometries) | shapely.is_empty(geometries))])
+    parts = parts[~shapely.is_empty(parts)]
+    if not len(parts):
+        return 0.0, 0.0
+    points = shapely.get_coordinates(shapely.point_on_surface(parts))
+    weights = shapely.area(parts) * np.cos(np.radians(points[:, 1]))
+    if not weights.sum() > 0:
+        weights = np.ones(len(parts))
+    x, y, z = (_unit_vectors(points[:, 0], points[:, 1]) * weights[:, None]).sum(axis=0)
+    return float(np.degrees(np.arctan2(y, x))), float(np.degrees(np.arctan2(z, np.hypot(x, y))))
+
+
 def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DENSIFY, split: bool = True) -> Any:
     """Convert projected geometries to longitude and latitude, keeping their areas.
 

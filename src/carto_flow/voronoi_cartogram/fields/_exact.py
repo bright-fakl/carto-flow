@@ -132,7 +132,10 @@ class ExactField(BaseField):
         cell_polys = self._build_cell_polys()
         clipped = self._clip_to_boundary(cell_polys)
         centroids = sh.centroid(clipped)
-        target = np.stack([sh.get_x(centroids), sh.get_y(centroids)], axis=1)
+        # An empty cell (a generator outside the boundary) has no centroid: the generator stays where it is.
+        empty = sh.is_empty(centroids)
+        target = self.points.copy()
+        target[~empty] = np.stack([sh.get_x(centroids[~empty]), sh.get_y(centroids[~empty])], axis=1)
         current_areas = sh.area(clipped)
         self.points = (
             self.points

@@ -151,7 +151,8 @@ nav:
         - Flow Density Layout Algorithm: explanations/symbol-cartogram-flow-density-layout.md
         - Tile Layout Algorithm: explanations/symbol-cartogram-tile-layout.md
         - Tiling System: explanations/tiling-system.md
-        - Tilegram Document: explanations/tilegram-document.md
+        - Tilegram Documents: explanations/tilegram-document.md
+        - Tilegram Format: explanations/tilegram-format.md
     - Voronoi Cartogram:
         - Algorithm: explanations/voronoi-cartogram-algorithm.md
         - Geodesic Labeling: explanations/voronoi-cartogram-geodesic-labeling.md
@@ -173,6 +174,7 @@ hooks:
   - docs/hooks/quiet_third_party.py
   - docs/hooks/remove_hidden_toc.py
   - docs/hooks/generate_diagrams.py
+  - docs/hooks/publish_tilegram_schema.py
 
 plugins:
   - search

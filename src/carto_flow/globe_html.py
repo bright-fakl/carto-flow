@@ -20,7 +20,8 @@ from matplotlib import colormaps
 from matplotlib.colors import Colormap, ListedColormap, Normalize, to_hex
 
 from ._fill import fill_plan
-from .globe import _BUILTINS, _borders, _default_view, _lonlat
+from .geo_utils.sphere import _central_point
+from .globe import _BUILTINS, _borders, _lonlat
 from .style import _si, resolve_style
 
 __all__ = ["GlobeHTML", "to_globe_html"]
@@ -102,7 +103,7 @@ def to_globe_html(
     st = resolve_style(style)
     frame = _lonlat(data)
     geometries = np.asarray(frame.geometry.values, dtype=object)
-    view = _default_view(geometries) if view is None else (float(view[0]), float(view[1]))
+    view = _central_point(geometries) if view is None else (float(view[0]), float(view[1]))
     if not -90.0 <= view[1] <= 90.0:
         raise ValueError(f"the latitude of view must be in [-90, 90], got {view[1]}")
 

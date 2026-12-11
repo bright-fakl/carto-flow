@@ -125,7 +125,8 @@ def _borders(geometries: NDArray) -> NDArray:
     cut = np.zeros(len(start), dtype=bool)
     for axis, limit in ((0, 180.0), (1, 90.0)):
         cut |= (np.abs(np.abs(start[:, axis]) - limit) < _ON_CUT) & (np.abs(start[:, axis] - end[:, axis]) < _ON_CUT)
-    keep = (ring[1:] == ring[:-1]) & ~cut
+    point = (start == end).all(axis=1)  # a region without area is a ring of equal points
+    keep = (ring[1:] == ring[:-1]) & ~cut & ~point
     return shapely.linestrings(np.stack([start[keep], end[keep]], axis=1))
 
 

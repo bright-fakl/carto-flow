@@ -17,11 +17,11 @@ import numpy as np
 import shapely
 from numpy.typing import NDArray
 from scipy.spatial import ConvexHull, QhullError
-from shapely.geometry import Polygon, box
+from shapely.geometry import Point, Polygon, box
 
 from ..flow_cartogram.sphere import RADIUS, to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat
-from ..geo_utils.validity import check_input
+from ..geo_utils.validity import check_input, point_polygon
 from .options import VoronoiOptions
 from .result import VoronoiCartogram
 
@@ -44,7 +44,7 @@ class SphereBackend:
     The input needs a coordinate system (longitude and latitude, or any projection), and the cells come out in
     longitude and latitude. With ``boundary="union"`` the cells are clipped to the union of the regions, with
     ``boundary="bbox"`` they cover the whole earth; a polygon in longitude and latitude clips to that polygon.
-    ``group_by``, ``premorph`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology``,
+    ``group_by``, ``premorph``, ``landmarks`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology``,
     ``prescale_components`` and ``simplify_tol`` are not supported. ``options.tol`` is a distance in meters.
 
     Parameters
@@ -156,6 +156,10 @@ def _sphere_voronoi(
             stacklevel=3,
         )
     positions = start.copy()
+    # a region of weight 0 is a polygon collapsed to a point inside it
+    for i in np.flatnonzero(values == 0):
+        positions[i] = _point_of(regions[i])
+        out[i] = point_polygon(Point(positions[i]))
     positions[present, 0] = np.degrees(np.arctan2(generators[:, 1], generators[:, 0]))
     positions[present, 1] = np.degrees(np.arcsin(np.clip(generators[:, 2], -1, 1)))
     areas = np.array([_area(region) for region in regions])

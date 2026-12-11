@@ -270,8 +270,8 @@ def create_voronoi_cartogram(
     from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
     if isinstance(backend, SphereBackend):
-        if group_by is not None or premorph not in (None, False):
-            raise ValueError("SphereBackend does not support group_by or premorph")
+        if group_by is not None or premorph not in (None, False) or landmarks is not None:
+            raise ValueError("SphereBackend does not support group_by, premorph or landmarks")
         return _sphere_voronoi(gdf, weights, backend, options or VoronoiOptions(), boundary, validate)
 
     if validate:

@@ -11,7 +11,7 @@ import pytest
 import shapely
 from shapely.geometry import box
 
-from carto_flow import plot_globe
+from carto_flow import plot_globe, to_globe_html
 from carto_flow.data import load_world
 from carto_flow.geo_utils import equal_area_crs, geodesic_area
 from carto_flow.voronoi_cartogram import SphereBackend, VoronoiOptions, create_voronoi_cartogram
@@ -84,10 +84,13 @@ def test_projected_input_zero_weight_and_drawing(world):
     )
     frame = result.to_geodataframe()
     assert frame.crs.is_geographic
-    assert frame.geometry.iloc[0].is_empty
+    point = frame.geometry.iloc[0]
+    assert point.geom_type == "Polygon" and point.area == 0 and len(set(point.exterior.coords)) == 1
+    assert result.degenerate_cells == []
     assert result.metrics["mean_area_error_pct"] < 1.0
     assert plot_globe(result, "v").collections
     assert result.plot() is not None
+    assert str(to_globe_html(result, "v")).startswith("<!")
     plt.close("all")
 
 
@@ -99,9 +102,19 @@ def test_arguments(world):
         create_voronoi_cartogram(world, backend=backend, group_by="continent")
     with pytest.raises(ValueError, match="premorph"):
         create_voronoi_cartogram(world, backend=backend, premorph=True)
+    marks = gpd.GeoDataFrame(geometry=[shapely.Point(0, 0)], crs=world.crs)
+    with pytest.raises(ValueError, match="landmarks"):
+        create_voronoi_cartogram(world, backend=backend, landmarks=marks)
     with pytest.raises(ValueError, match="record_history"):
         create_voronoi_cartogram(world, backend=backend, options=VoronoiOptions(record_history=True))
     with pytest.raises(ValueError, match="boundary"):
         create_voronoi_cartogram(world, backend=backend, boundary="convex_hull")
     with pytest.raises(ValueError, match="resolution"):
         SphereBackend(resolution=1)
+
+
+def test_globe_views_of_a_region_without_area():
+    regions = gpd.GeoDataFrame(geometry=[box(0, 0, 10, 10), shapely.Polygon([(20, 5)] * 4)], crs="EPSG:4326")
+    assert plot_globe(regions).collections
+    assert str(to_globe_html(regions)).startswith("<!")
+    plt.close("all")

@@ -38,7 +38,7 @@ For a region with one polygon the two are the same.
 
 ## Scope
 
-Values must be finite and non-negative. A region with the value 0 becomes an empty geometry (the row is kept, its scale factor is 0). A geographic coordinate system gives areas in square degrees, so `create_noncontiguous_cartogram` warns; project the data first.
+Values must be finite and non-negative. A region with the value 0 becomes a polygon collapsed to a point (zero area) at its position (the row is kept, its scale factor is 0); such a polygon is also accepted as input with the value 0. A geographic coordinate system gives areas in square degrees, so `create_noncontiguous_cartogram` warns; project the data first.
 
 ## Areas on the earth
 

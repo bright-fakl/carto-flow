@@ -340,6 +340,7 @@ def create_layout(
     >>> cartogram = result.style(symbol="hexagon", scale=0.9)
 
     """
+    from ..geo_utils.validity import reject_empty
     from .layouts import check_group_by_support, get_layout, prepare_layout_data
 
     # Resolve layout
@@ -351,6 +352,8 @@ def create_layout(
 
     if size_normalization is None:
         size_normalization = layout.default_size_normalization
+
+    reject_empty(gdf)
 
     # Preprocess
     data = prepare_layout_data(

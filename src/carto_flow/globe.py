@@ -18,7 +18,7 @@ import shapely
 from numpy.typing import NDArray
 
 from ._fill import fill_plan, plot_fill
-from .geo_utils.sphere import to_lonlat
+from .geo_utils.sphere import _central_point, _unit_vectors, to_lonlat
 from .style import resolve_style, styled
 
 if TYPE_CHECKING:
@@ -75,24 +75,6 @@ def _lonlat(data: Any) -> gpd.GeoDataFrame:
             return data.to_crs("EPSG:4326")
         return to_lonlat(data)
     return data
-
-
-def _unit_vectors(lon: NDArray, lat: NDArray) -> NDArray:
-    lon, lat = np.radians(lon), np.radians(lat)
-    return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
-
-
-def _default_view(geometries: NDArray) -> tuple[float, float]:
-    """The mean direction of the regions, weighted by their size."""
-    present = geometries[~(shapely.is_missing(geometries) | shapely.is_empty(geometries))]
-    if not len(present):
-        return 0.0, 0.0
-    points = shapely.get_coordinates(shapely.point_on_surface(present))
-    weights = shapely.area(present) * np.cos(np.radians(points[:, 1]))
-    if not weights.sum() > 0:
-        weights = np.ones(len(present))
-    x, y, z = (_unit_vectors(points[:, 0], points[:, 1]) * weights[:, None]).sum(axis=0)
-    return float(np.degrees(np.arctan2(y, x))), float(np.degrees(np.arctan2(z, np.hypot(x, y))))
 
 
 def _orthographic(coordinates: NDArray, view: tuple[float, float]) -> NDArray:
@@ -249,7 +231,7 @@ def plot_globe(
     geometries = np.asarray(frame.geometry.values, dtype=object)
     drawn_on = getattr(ax, "_carto_globe_view", None)
     if view is None:
-        view = drawn_on or _default_view(geometries)
+        view = drawn_on or _central_point(geometries)
     elif drawn_on is not None and tuple(view) != drawn_on:
         raise ValueError(f"ax already holds a globe seen from {drawn_on}; use that view or other axes")
     view = (float(view[0]), float(view[1]))

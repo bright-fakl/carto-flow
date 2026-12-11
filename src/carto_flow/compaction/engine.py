@@ -45,6 +45,8 @@ from .problem import Problem
 from .solver import solve
 from .surgery import exchange, find_thin_arms, retract, retraction_parts, rings_valid
 
+# area target of a region whose target is zero, relative to the mean target
+ZERO_TARGET = 1e-6
 STEPS = 5  # continuation steps from the input to the requested parameters
 MAX_ROUNDS = 60  # per step
 MAX_ITERATIONS = 2000  # per descent
@@ -56,9 +58,14 @@ ZIP_WIDTH = 0.5  # an arm is zipped where its walls are closer than this times t
 @dataclass
 class EngineResult:
     """Output polygons (one per region), the number of rounds and iterations run, and whether the last step ended
-    because no change was pending (not because of the round limit)."""
+    because no change was pending (not because of the round limit). The final mesh vertices are given with their
+    original positions, so that positions outside the mesh can follow the deformation."""
 
     geometries: list
+    anchor: np.ndarray  # original position of each vertex of the final mesh
+    vertices: np.ndarray  # final position of each vertex
+    rings: list  # (region, part, vertex ids) of the final mesh
+    islands: list  # (region, island before, island after)
     rounds: int
     iterations: int
     finished: bool  # no topology change was pending when the run ended
@@ -173,10 +180,16 @@ def compact(
 
     Parameters are those of :func:`carto_flow.compaction.compact_coverage`, with ``border_cost`` the cost of a shared
     border in stretches of coast (from ``adhesion``); ``geometries`` are one shapely geometry per region and ``targets``
-    the target areas. Returns the output polygons with the statistics of the run.
+    the target areas, zero or positive. Returns the output polygons with the statistics of the run.
     """
     original = list(geometries)
     first = build_mesh(original)  # the mesh of the input; the original outline and the islands come from it
+    # A region with target zero shrinks as far as its borders allow: its area target is tiny but positive, which the
+    # solver needs, and its islands, which keep their size, are dropped.
+    targets = np.asarray(targets, float)
+    empty = targets <= 0
+    targets = np.where(empty, ZERO_TARGET * targets.mean(), targets)
+    first.islands = [(r, polygon) for r, polygon in first.islands if not empty[r]]
     # anchor: the position each vertex is pulled back to; coast: the vertices pulled to the original outline
     mesh, anchor, coast = first, first.X.copy(), first.outline.copy()
     outline = _outline_segments(first)
@@ -265,4 +278,6 @@ def compact(
             iterations += solution.iterations
             mesh.X = solution.X
         rounds += step_rounds
-    return EngineResult(assemble(mesh, mesh.X, anchor, original), rounds, iterations, finished)
+    islands: list = []
+    output = assemble(mesh, mesh.X, anchor, original, moved=islands)
+    return EngineResult(output, anchor, mesh.X, mesh.rings, islands, rounds, iterations, finished)

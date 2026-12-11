@@ -30,7 +30,9 @@ COLORS = list(STYLE.palettes.categorical)[:3]
 def _panels(name, geometries, variants, out):
     results = [("input", geometries)]
     gdf = gpd.GeoDataFrame(geometry=geometries, crs="EPSG:3857")
-    results += [(title, list(compact_coverage(gdf, **options).geometry)) for title, options in variants]
+    results += [
+        (title, list(compact_coverage(gdf, **options).to_geodataframe().geometry)) for title, options in variants
+    ]
     fig, axes = plt.subplots(1, len(results), figsize=(3 * len(results), 3), sharex=True, sharey=True)
     for ax, (title, shapes) in zip(axes, results, strict=False):
         gpd.GeoSeries(shapes).plot(ax=ax, color=COLORS[: len(shapes)], edgecolor=TEXT, linewidth=1.2)

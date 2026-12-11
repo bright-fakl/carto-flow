@@ -23,6 +23,7 @@ Examples
 
 import time
 import warnings
+from typing import Any, cast
 
 import numpy as np
 import shapely
@@ -52,7 +53,8 @@ from .history import (
 )
 from .options import VALIDITY_REPAIR_CROSSINGS, VALIDITY_REPAIR_QUADTREE, MorphOptions, MorphStatus
 from .recompute import score_rose, should_recompute
-from .sphere import RADIUS, SphereVelocityComputer, displace_periodic
+from .sphere import SphereVelocityComputer
+from .sphere_rings import SphereRings
 from .stall import StallMonitor, cycle_length, region_size
 from .stepsize import DEAD_BAND_FRACTION, StepController
 from .validity import ValidatedWindows, ValidityMethod
@@ -64,7 +66,7 @@ __all__ = [
 ]
 
 
-def _longest_edge_segment_length(geometries, pole_y: float = np.inf) -> float:
+def _longest_edge_segment_length(geometries) -> float:
     """Return the longest straight-line segment length across all rings.
 
     Vectorised over each ring's coordinate array (cheap: only geometries are
@@ -82,9 +84,6 @@ def _longest_edge_segment_length(geometries, pole_y: float = np.inf) -> float:
                     continue
                 deltas = np.diff(coords, axis=0)
                 seg_lengths = np.hypot(deltas[:, 0], deltas[:, 1])
-                # sphere domain: an edge along a pole line is a single point on the earth
-                on_pole = np.abs(coords[:, 1]) >= pole_y * (1.0 - 1e-9)
-                seg_lengths[on_pole[1:] & on_pole[:-1]] = 0.0
                 ring_max = seg_lengths.max()
                 if ring_max > max_len:
                     max_len = float(ring_max)
@@ -376,7 +375,9 @@ def morph_geometries(
         raise ValueError("geometries and values must have same length")
 
     # 2. Compute areas and targets
-    current_areas = np.array([g.area for g in geometries])
+    # Sphere: the regions as rings that move on the sphere (sphere_rings.py)
+    sphere_rings = SphereRings(geometries) if sphere else None
+    current_areas = sphere_rings.compute_areas() if sphere_rings is not None else np.array([g.area for g in geometries])
 
     # 3. Compute algorithm inputs
     values_array = np.asarray(values)
@@ -406,7 +407,7 @@ def morph_geometries(
         )
 
     # 4. Initialize algorithm state
-    flat_geoms = unpack_geometries(geometries)
+    flat_geoms: Any = sphere_rings if sphere_rings is not None else unpack_geometries(geometries)
     # Resolve grid using options
     grid = options.get_grid(options._calculate_bounds_from_geometries(geometries))
 
@@ -424,7 +425,9 @@ def morph_geometries(
     # correspondence between snapshots, so densification must be an explicit
     # pre-processing step (see carto_flow.geo_utils.densify_coverage).
     _cell_size = max(grid.dx, grid.dy)
-    _longest_segment = _longest_edge_segment_length(geometries, RADIUS if sphere else np.inf)
+    _longest_segment = (
+        sphere_rings.longest_edge() if sphere_rings is not None else _longest_edge_segment_length(geometries)
+    )
     if _longest_segment > 4 * _cell_size:
         warnings.warn(
             f"Input geometries contain a straight segment of length "
@@ -572,7 +575,7 @@ def morph_geometries(
         """Snapshot of the current state of geometries, landmarks and coords."""
         return CartogramSnapshot(
             iteration=iteration,
-            geometry=reconstruct_geometries(flat_geoms),
+            geometry=sphere_rings.geometries() if sphere_rings is not None else reconstruct_geometries(flat_geoms),
             landmarks=flat_landmarks_geoms.reconstruct() if flat_landmarks_geoms is not None else None,
             coords=_convert_coords_to_input_format(flat_coords.copy(), coords_format, coords_sz)
             if flat_coords is not None
@@ -605,25 +608,27 @@ def morph_geometries(
                 best_state = windows.begin_window(flat_geoms, grid, best_state, step)
             if _pt is not None:
                 _t0 = _time.perf_counter()
-            current_geoms = list(
-                shapely.from_ragged_array(
-                    flat_geoms.ragged_geometry_type,
-                    flat_geoms.coords,
-                    flat_geoms.ragged_offsets,
+            if sphere_rings is not None:
+                rho, geom_mask = sphere_rings.density(values, unscaled_target_density, grid)
+            else:
+                current_geoms = list(
+                    shapely.from_ragged_array(
+                        flat_geoms.ragged_geometry_type,
+                        flat_geoms.coords,
+                        flat_geoms.ragged_offsets,
+                    )
                 )
-            )
 
-            rho, geom_mask = compute_density_field_from_geometries(
-                current_geoms,
-                values,
-                grid,
-                unscaled_target_density,
-                return_geometry_mask=True,
-                use_parallel=_parallel_density,
-                n_jobs=_ndensity,
-                rasterization=options.density_rasterization,
-                periodic=sphere,
-            )
+                rho, geom_mask = compute_density_field_from_geometries(
+                    current_geoms,
+                    values,
+                    grid,
+                    unscaled_target_density,
+                    return_geometry_mask=True,
+                    use_parallel=_parallel_density,
+                    n_jobs=_ndensity,
+                    rasterization=options.density_rasterization,
+                )
             if _pt is not None:
                 _pt.density_s += _time.perf_counter() - _t0
                 _pt.density_calls += 1
@@ -696,8 +701,8 @@ def morph_geometries(
             windows.record_step(dt_prime)
 
         # 2a. Displace geometry coordinates using the velocity field (quadtree windows: the map of the advected mesh)
-        if sphere:
-            flat_geoms.coords = displace_periodic(flat_geoms.coords, grid, vx, vy, dt_prime)
+        if sphere_rings is not None:
+            sphere_rings.displace(vx, vy, cast(SphereVelocityComputer, velocity_computer).trig, dt_prime)
         elif windows is not None and windows.displaces_geometry:
             flat_geoms.coords = windows.displace(grid, vx, vy, dt_prime)
         else:

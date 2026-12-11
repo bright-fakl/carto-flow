@@ -6,6 +6,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
+from scipy.spatial import SphericalVoronoi, cKDTree
 from shapely.geometry import MultiPolygon, box
 
 from carto_flow.flow_cartogram import (
@@ -16,8 +17,9 @@ from carto_flow.flow_cartogram import (
     create_flow_cartogram,
 )
 from carto_flow.flow_cartogram.grid import LadderSpec
-from carto_flow.flow_cartogram.sphere import RADIUS, SphereVelocityComputer, sphere_grid, to_plane
-from carto_flow.geo_utils.sphere import geodesic_area
+from carto_flow.flow_cartogram.sphere import RADIUS, SphereVelocityComputer, from_plane, sphere_grid, to_plane
+from carto_flow.flow_cartogram.sphere_rings import SphereRings, _ring_areas
+from carto_flow.geo_utils.sphere import _ring, _wrap, geodesic_area
 
 OPTIONS = {"domain": "sphere", "grid": 128, "show_progress": False}
 
@@ -62,11 +64,225 @@ def test_output_is_lonlat_within_the_globe(result):
     assert out.geometry.is_valid.all()
 
 
-def test_vertices_stay_between_and_on_the_pole_lines(result):
-    before = shapely.get_coordinates(np.asarray(result._source_gdf.geometry.values))
+def test_vertices_stay_on_the_sphere(result):
     after = shapely.get_coordinates(np.asarray(result.get_geometry()))
     assert np.abs(after[:, 1]).max() <= RADIUS
-    np.testing.assert_allclose(after[np.abs(before[:, 1]) > RADIUS - 1e-3, 1], RADIUS)
+
+
+def _unit(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+    lon, lat = np.radians(lon), np.radians(lat)
+    return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+
+def _lonlat_polygon(ring: np.ndarray) -> shapely.Geometry:
+    """A region on the sphere, given by a counter-clockwise ring of unit vectors, in longitude and latitude."""
+    lonlat = np.column_stack([np.degrees(np.arctan2(ring[:, 1], ring[:, 0])), np.degrees(np.arcsin(ring[:, 2]))])
+    return _wrap(_ring(np.vstack([lonlat, lonlat[:1]])))
+
+
+def _cells(rotation: np.ndarray | None = None) -> gpd.GeoDataFrame:
+    """Voronoi cells that cover the sphere, one on each pole; the north cap must grow 8 times, the south cap shrink 8."""
+    rng = np.random.default_rng(1)
+    seeds = rng.normal(size=(20, 3))
+    seeds = np.vstack([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], seeds / np.linalg.norm(seeds, axis=1)[:, None]])
+    voronoi = SphericalVoronoi(seeds)
+    voronoi.sort_vertices_of_regions()
+    polygons = []
+    for i, region in enumerate(voronoi.regions):
+        ring = voronoi.vertices[region]
+        if np.cross(ring[1] - ring[0], ring[2] - ring[0]) @ seeds[i] < 0:
+            ring = ring[::-1]
+        dense = []
+        for a, b in zip(ring, np.roll(ring, -1, axis=0), strict=False):  # 2-degree steps along the great circle
+            angle = np.arccos(np.clip(a @ b, -1.0, 1.0))
+            t = np.linspace(0.0, 1.0, max(int(np.ceil(np.degrees(angle) / 2.0)), 1), endpoint=False)[:, None]
+            dense.append((np.sin((1 - t) * angle) * a + np.sin(t * angle) * b) / np.sin(angle))
+        ring = np.vstack(dense)
+        polygons.append(_lonlat_polygon(ring if rotation is None else ring @ rotation.T))
+    gdf = gpd.GeoDataFrame(geometry=polygons, crs="EPSG:4326")
+    area = geodesic_area(gdf.geometry)
+    gdf["value"] = area * 2 ** np.random.default_rng(3).uniform(-0.5, 0.5, len(area))
+    gdf.loc[0, "value"], gdf.loc[1, "value"] = 8 * area[0], area[1] / 8
+    return gdf
+
+
+@pytest.fixture(scope="module")
+def cells() -> Cartogram:
+    return _morph(_cells(), grid=64)
+
+
+def _vertices(geometry: shapely.Geometry) -> np.ndarray:
+    """The vertices of a region in the plane as unit vectors, without the closures along a pole."""
+    xy = SphereRings([geometry]).coords
+    return _unit(np.degrees(xy[:, 0] / RADIUS), np.degrees(np.arcsin(xy[:, 1] / RADIUS)))
+
+
+def _turns(geometry: shapely.Geometry) -> np.ndarray:
+    """Number of times each ring of a region in the plane goes around a pole."""
+    rings = SphereRings([geometry])
+    return _ring_areas(rings.coords[:, 0], rings.coords[:, 1], rings.ring_off, rings.exterior)[1]
+
+
+def test_a_region_on_a_pole_reaches_its_target_and_leaves_the_pole(cells):
+    assert cells.status.value == "converged"
+    out = cells.to_geodataframe()
+    areas = geodesic_area(out.geometry)
+    ratio = areas / (areas.sum() * out["value"] / out["value"].sum())
+    assert np.abs(ratio - 1).max() < 0.11
+    assert out.geometry.is_valid.all()
+    north, south = cells.get_geometry()[:2]
+    assert _turns(north)[0] == 1  # the growing cap still holds the north pole
+    assert _turns(south)[0] == 0  # the shrinking cap left the south pole, and another cell holds it
+    assert out.geometry.iloc[1].bounds[1] > -89.0
+    holder = [i for i, g in enumerate(cells.get_geometry()) if _turns(g)[0] == -1]
+    assert len(holder) == 1 and holder[0] > 1
+
+
+def test_result_does_not_depend_on_where_the_poles_are():
+    angle = np.radians(50.0)
+    rotation = np.array([[np.cos(angle), 0, np.sin(angle)], [0, 1, 0], [-np.sin(angle), 0, np.cos(angle)]])
+    result, rotated = _morph(_cells(), grid=128), _morph(_cells(rotation), grid=128)
+    cell = 2 * np.pi * RADIUS / 128
+    for a, b in zip(result.get_geometry(), rotated.get_geometry(), strict=False):
+        # The rotation turns geodetic coordinates, the morph runs on authalic ones: the inputs differ by up to 25 km.
+        distance = RADIUS * cKDTree(_vertices(b) @ rotation).query(_vertices(a))[0]
+        assert np.median(distance) < 0.1 * cell
+        assert distance.max() < 0.5 * cell
+
+
+def test_solver_matches_spherical_harmonics():
+    """Velocity for the right-hand side Re((a.p)^l): the surface gradient of -Re((a.p)^l) / (l (l + 1))."""
+    grid = sphere_grid(128)
+    computer = SphereVelocityComputer(grid)
+    lat_faces = np.linspace(-np.pi / 2, np.pi / 2, grid.sy + 1)
+    lon = np.radians(np.arange(grid.sx) * 360 / grid.sx - 180)
+
+    def points(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+        """Unit vectors on the grid of the longitudes and latitudes (radians), row by row."""
+        lat_grid, lon_grid = np.meshgrid(lat, lon, indexing="ij")
+        return _unit(np.degrees(lon_grid.ravel()), np.degrees(lat_grid.ravel()))
+
+    for degree, axis in ((1, [0.3, -0.5, 0.8]), (3, [0.9, 0.2, 0.4])):
+        axis = np.asarray(axis) / np.linalg.norm(axis)
+        u = np.cross(axis, [1.0, 0.0, 0.0])
+        u /= np.linalg.norm(u)
+        null = u + 1j * np.cross(axis, u)  # a.a = 0
+        # cell means over sub-cells of equal area
+        rho = np.zeros((grid.sy, grid.sx))
+        t = (np.arange(4) + 0.5) / 4
+        for a in t:
+            s = np.sin(lat_faces[:-1]) + a * np.diff(np.sin(lat_faces))
+            for b in t:
+                sub = points(lon + b * 2 * np.pi / grid.sx, np.arcsin(s))
+                rho += np.real((sub @ null) ** degree).reshape(rho.shape) / 16
+        east, north = computer.compute(rho)
+
+        def exact(p: np.ndarray, degree=degree, null=null) -> np.ndarray:
+            ap = p @ null
+            gradient = np.real(degree * ap[:, None] ** (degree - 1) * null) - degree * np.real(ap**degree)[:, None] * p
+            return -RADIUS * gradient / (degree * (degree + 1))
+
+        centers = points(lon + np.pi / grid.sx, 0.5 * (lat_faces[1:] + lat_faces[:-1]))
+        expected = exact(centers)
+        e_lon = np.column_stack([-centers[:, 1], centers[:, 0], 0 * centers[:, 0]])
+        e_lon /= np.linalg.norm(e_lon, axis=1)[:, None]
+        e_lat = np.cross(centers, e_lon)
+        computed = east.reshape(-1, 1) * e_lon + north.reshape(-1, 1) * e_lat
+        scale = np.linalg.norm(expected, axis=1).max()
+        assert np.linalg.norm(computed - expected, axis=1).max() < 0.005 * scale
+        # a vertex on a pole moves with the velocity of the pole, whatever its longitude
+        rings = SphereRings([shapely.Polygon([(0, RADIUS), (RADIUS, RADIUS - 1e6), (-RADIUS, RADIUS - 1e6)])])
+        rings.coords[0] = [1.234 * RADIUS, RADIUS]
+        dt = 1e-6 * RADIUS / scale
+        start = _unit(np.degrees(rings.coords[:, 0] / RADIUS), np.degrees(np.arcsin(rings.coords[:, 1] / RADIUS)))
+        rings.displace(east, north, computer.trig, dt)
+        moved = _unit(np.degrees(rings.coords[:, 0] / RADIUS), np.degrees(np.arcsin(rings.coords[:, 1] / RADIUS)))
+        velocity = RADIUS * (moved - start) / dt
+        np.testing.assert_allclose(velocity[0], exact(np.array([[0.0, 0.0, 1.0]]))[0], atol=0.005 * scale)
+
+
+def test_a_hole_around_a_pole():
+    """A cap above 50 degrees with a hole whose ring goes around the pole: area, polygon in the plane, conversion."""
+    cap = shapely.Polygon(
+        [(x * RADIUS, np.sin(np.radians(50)) * RADIUS) for x in np.linspace(-np.pi, np.pi, 91)]
+        + [(np.pi * RADIUS, RADIUS), (-np.pi * RADIUS, RADIUS)]
+    )
+    rings = SphereRings([cap])
+    # a hole, given as a ring that goes clockwise around the north pole at 80 degrees
+    lon = np.linspace(np.pi, -np.pi, 61)[:-1]
+    hole = np.column_stack([lon * RADIUS, np.full(60, np.sin(np.radians(80)) * RADIUS)])
+    hole[:, 0] = np.unwrap(lon) * RADIUS
+    rings.coords = np.vstack([rings.coords, hole])
+    rings.ring_off = np.append(rings.ring_off, len(rings.coords))
+    rings.exterior = np.append(rings.exterior, False)
+    rings.poly_off, rings.geom_rings, rings.ring_geom = np.array([0, 2]), np.array([0, 2]), np.array([0, 0])
+    assert list(_ring_areas(rings.coords[:, 0], rings.coords[:, 1], rings.ring_off, rings.exterior)[1]) == [1, -1]
+    band = 2 * np.pi * RADIUS**2 * (np.sin(np.radians(80)) - np.sin(np.radians(50)))
+    np.testing.assert_allclose(rings.compute_areas(), [band], rtol=1e-9)
+    geometry = rings.geometries()[0]
+    assert geometry.is_valid
+    np.testing.assert_allclose(geometry.area, band, rtol=1e-9)
+    lonlat = from_plane([geometry])[0]
+    np.testing.assert_allclose(geodesic_area(np.array([lonlat]))[0], band, rtol=2e-3)
+    _, miny, _, maxy = lonlat.bounds
+    assert miny > 49.9 and maxy < 80.1
+    np.testing.assert_allclose(SphereRings([geometry]).compute_areas(), [band], rtol=1e-9)
+
+
+def test_regions_that_meet_at_a_pole():
+    slices = [box(lon, -90, lon + 60, -60) for lon in range(-180, 180, 60)]
+    gdf = gpd.GeoDataFrame(
+        {"value": [1.0, 3.0, 1.0, 2.0, 1.0, 0.5, 20.0, 30.0]},
+        geometry=shapely.segmentize([*slices, box(-180, -60, 180, 0), box(-180, 0, 180, 90)], 2),
+        crs="EPSG:4326",
+    )
+    result = _morph(gdf, grid=64)
+    assert result.status.value == "converged"
+    out = result.to_geodataframe()
+    assert out.geometry.is_valid.all()
+    # the corner that the slices share at the pole moves as one point
+    vertices = [_vertices(g) for g in result.get_geometry()[:6]]
+    gap = np.max([cKDTree(other).query(vertices[0])[0] for other in vertices[1:]], axis=0)
+    corner = np.argmin(gap)
+    assert RADIUS * gap[corner] < 1.0
+    assert vertices[0][corner, 2] < -0.9
+
+
+def test_regions_from_pole_to_pole():
+    """Lunes between two meridians, from 60 to 180 degrees wide: no ring goes around a pole.
+
+    Once the poles move off the shared corners, one lune encloses both poles, which raises.
+    """
+    lunes = [box(-180, -90, 0, 90), box(0, -90, 60, 90), box(60, -90, 180, 90)]
+    gdf = gpd.GeoDataFrame({"value": [1.0, 2.0, 2.0]}, geometry=shapely.segmentize(lunes, 2), crs="EPSG:4326")
+    plane = to_plane(gdf)
+    np.testing.assert_allclose(plane.area, 4 * np.pi * RADIUS**2 * np.array([0.5, 1 / 6, 1 / 3]), rtol=1e-9)
+    assert [list(_turns(g)) for g in plane.geometry] == [[0], [0], [0]]
+    with pytest.raises(ValueError, match="both poles"):
+        _morph(gdf, grid=64)
+
+
+def test_outputs_with_rings_around_a_pole(cells, tmp_path):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from carto_flow.flow_cartogram.animation import animate_morph_history
+
+    assert cells.to_geodataframe(repair=True).geometry.is_valid.all()
+    cells.plot()
+    animate_morph_history(cells, duration=0.2, fps=5)
+    matplotlib.pyplot.close("all")
+    cells.save(tmp_path / "cells.json")
+    loaded = Cartogram.load(tmp_path / "cells.json")
+    for a, b in zip(loaded.to_geodataframe().geometry, cells.to_geodataframe().geometry, strict=False):
+        assert a.equals_exact(b, 1e-9)
+    # a second pass starts from the result
+    workflow = CartogramWorkflow(_cells(), "value", options=MorphOptions(**{**OPTIONS, "grid": 64}))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        workflow.morph()
+        second = workflow.morph(MorphOptions(**{**OPTIONS, "grid": 64, "max_tol": 0.05}))
+    assert second.to_geodataframe().geometry.is_valid.all()
 
 
 def test_sides_of_the_antimeridian_stay_together(result):

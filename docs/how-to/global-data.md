@@ -54,7 +54,7 @@ that crosses the antimeridian would go the long way around the earth.
 ## Contiguous cartogram of the whole earth
 
 `MorphOptions(domain="sphere")` computes the flow cartogram on the whole earth, where regions on both sides of longitude
-180 are neighbors and no vertex passes a pole. It takes longitude and latitude and returns them, so the projection and
+180 are neighbors and regions move across the poles. It takes longitude and latitude and returns them, so the projection and
 conversion steps above are not needed:
 
 ```python

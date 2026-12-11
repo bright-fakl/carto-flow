@@ -148,7 +148,9 @@ The breaking changes below make the next release 3.0.0. The
   the far side is cut off, cuts at longitude 180 are not drawn as borders, and a second call on the same axes adds a layer.
 - **Flow cartogram on the sphere.** `MorphOptions(domain="sphere")` computes the contiguous cartogram of the whole earth:
   the input is converted to a cylindrical equal-area plane of the sphere, regions on both sides of longitude 180 are
-  neighbors, the velocity is solved with the Laplace-Beltrami operator of the sphere, and no vertex passes a pole.
+  neighbors, the velocity is solved with the Laplace-Beltrami operator of the sphere on a longitude-latitude grid, and
+  vertices move on the sphere, across longitude 180 and the poles: a region on a pole, such as Antarctica, can leave it
+  and grow or shrink like any other region. `grid` is the number of cells around the equator and must be even.
   `to_geodataframe` returns longitude and latitude, split at the antimeridian. `Cartogram.domain` records the domain.
 - **`local_equal_area` for methods that work on each region alone.** `create_noncontiguous_cartogram`,
   `partition_geometries` and `generate_dot_density` take `local_equal_area=True`: each region is processed in its own

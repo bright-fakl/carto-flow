@@ -3,6 +3,7 @@
 import warnings
 
 import geopandas as gpd
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import shapely
@@ -16,6 +17,7 @@ from carto_flow.geo_utils.projection import resolve_projection
 from carto_flow.geo_utils.validity import check_input
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries
+from carto_flow.symbol_cartogram import SymbolCartogram, create_symbol_cartogram
 from carto_flow.voronoi_cartogram import SphereBackend, VoronoiOptions, create_voronoi_cartogram
 
 pytestmark = pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor")
@@ -165,3 +167,37 @@ def test_holes_of_converted_polygons_wind_against_the_outer_ring(densify):
     polygon = shapely.get_parts(converted)[0]
     assert polygon.exterior.is_ccw
     assert not polygon.interiors[0].is_ccw
+
+
+@pytest.mark.parametrize("layout", ["packing", "centroid", "tiles"])
+def test_symbols_are_returned_in_the_coordinate_system_of_the_input(layout, tmp_path):
+    gdf = _blocks()
+    result = create_symbol_cartogram(gdf, "v", layout=layout, show_progress=False)
+    assert "laea" in result.projection.to_proj4()
+    out = result.to_geodataframe()
+    assert out.crs == gdf.crs
+    assert np.abs(out.total_bounds).max() < 90
+    result.save(tmp_path / "s.json")
+    loaded = SymbolCartogram.load(tmp_path / "s.json")
+    assert loaded.to_geodataframe().crs == gdf.crs
+    assert np.abs(result.plot().ax.get_xlim()).max() > 10_000
+    assert np.abs(result.plot(projection=None).ax.get_xlim()).max() < 90
+    plt.close("all")
+
+
+def test_symbols_of_the_world_use_the_sphere_or_the_fallback():
+    world = load_world()
+    result = create_symbol_cartogram(world, "pop_est", show_progress=False)
+    assert result.projection == "sphere"
+    assert np.abs(result.plot().ax.get_xlim()).max() > 1.5e7
+    plt.close("all")
+    with pytest.warns(UserWarning, match="has no method for the sphere"):
+        tiles = create_symbol_cartogram(world, "pop_est", layout="tiles", show_progress=False)
+    assert tiles.projection.to_epsg() == 8857
+
+
+def test_parts_that_collapse_on_the_grid_are_dropped():
+    world = load_world()
+    converted = resolve_projection(world, "EPSG:8857").forward(world)
+    assert converted.geometry.notna().all()
+    assert (converted.area > 0).all()

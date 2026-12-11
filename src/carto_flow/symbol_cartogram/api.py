@@ -6,7 +6,7 @@ private helpers. The ``__init__`` module re-exports the public function.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import geopandas as gpd
 import numpy as np
@@ -41,7 +41,7 @@ def create_symbol_cartogram(
     adjacency: NDArray | None = None,
     distance_tolerance: float | None = None,
     pre_scale: bool = False,
-    projection: Literal["sphere"] | None = None,
+    projection: Any = "auto",
     # Runtime options (passed to create_layout)
     show_progress: bool = True,
     save_history: bool = False,
@@ -126,13 +126,16 @@ def create_symbol_cartogram(
         Uniformly scale each geographically connected component of the input
         so its area matches its share of the data before layout. Useful for
         multi-component inputs (e.g. mainland plus islands). Default False.
-    projection : {"sphere"}, optional
-        Where the symbols are placed. None (default) computes on the coordinates as given. ``"sphere"`` places them
-        on the whole earth, for the packing and the centroid layout: overlaps are removed with great-circle
-        distances, each symbol is drawn in the equal-area projection centered on it, and the symbols are in
-        longitude and latitude. The input needs a coordinate system. ``compactness`` and ``expansion`` of
-        ``PackingLayout`` have no effect there; ``shape="square"`` and ``pre_scale`` raise, and so do the other
-        layouts. ``distance_tolerance`` is in meters.
+    projection : "auto", None, "sphere" or an equal-area CRS, optional
+        Where the symbols are placed. ``"auto"`` (default) computes data without a coordinate system or in a
+        projection that is equal-area over it as given; projects other data that fits in a circle of radius 80
+        degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
+        coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing and the centroid
+        layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
+        projection centered on it. ``compactness`` and ``expansion`` of ``PackingLayout`` have no effect there;
+        ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``, and with ``"auto"`` use the
+        Equal Earth projection with a warning. ``to_geodataframe`` returns the coordinate system of the input;
+        ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -248,7 +251,7 @@ def create_layout(
     adjacency: NDArray | None = None,
     distance_tolerance: float | None = None,
     pre_scale: bool = False,
-    projection: Literal["sphere"] | None = None,
+    projection: Any = "auto",
     # Runtime options
     show_progress: bool = True,
     save_history: bool = False,
@@ -323,13 +326,16 @@ def create_layout(
         Uniformly scale each geographically connected component of the input
         so its area matches its share of the data before layout. Useful for
         multi-component inputs (e.g. mainland plus islands). Default False.
-    projection : {"sphere"}, optional
-        Where the symbols are placed. None (default) computes on the coordinates as given. ``"sphere"`` places them
-        on the whole earth, for the packing and the centroid layout: overlaps are removed with great-circle
-        distances, each symbol is drawn in the equal-area projection centered on it, and the symbols are in
-        longitude and latitude. The input needs a coordinate system. ``compactness`` and ``expansion`` of
-        ``PackingLayout`` have no effect there; ``shape="square"`` and ``pre_scale`` raise, and so do the other
-        layouts. ``distance_tolerance`` is in meters.
+    projection : "auto", None, "sphere" or an equal-area CRS, optional
+        Where the symbols are placed. ``"auto"`` (default) computes data without a coordinate system or in a
+        projection that is equal-area over it as given; projects other data that fits in a circle of radius 80
+        degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
+        coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing and the centroid
+        layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
+        projection centered on it. ``compactness`` and ``expansion`` of ``PackingLayout`` have no effect there;
+        ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``, and with ``"auto"`` use the
+        Equal Earth projection with a warning. ``to_geodataframe`` returns the coordinate system of the input;
+        ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -357,8 +363,10 @@ def create_layout(
     >>> cartogram = result.style(symbol="hexagon", scale=0.9)
 
     """
+    from ..geo_utils.projection import resolve_projection
     from ..geo_utils.validity import reject_empty
     from .layouts import check_group_by_support, get_layout, prepare_layout_data
+    from .layouts._sphere import sphere_data, to_sphere_input
 
     # Resolve layout
     if isinstance(layout, str):
@@ -366,17 +374,22 @@ def create_layout(
 
     # Fail before any preprocessing when the layout would ignore group_by
     check_group_by_support(layout, group_by is not None)
-    if projection is not None:
-        from .layouts._sphere import check_request, sphere_data, to_sphere_input
-
-        check_request(layout, projection, pre_scale)
-
     if size_normalization is None:
         size_normalization = layout.default_size_normalization
 
     reject_empty(gdf)
-    if projection is not None:
-        gdf = to_sphere_input(gdf)
+    unsupported = ["pre_scale"] if pre_scale else []
+    if getattr(getattr(layout, "_options", None), "shape", None) == "square":
+        unsupported.append("shape='square'")
+    resolution = resolve_projection(
+        gdf,
+        projection,
+        unsupported=unsupported,
+        method=type(layout).__name__,
+        has_sphere=layout.supports_sphere,
+        stacklevel=3,
+    )
+    gdf = to_sphere_input(gdf) if resolution.sphere else resolution.forward(gdf)
 
     # Preprocess
     data = prepare_layout_data(
@@ -395,7 +408,7 @@ def create_layout(
         pre_scale=pre_scale,
     )
 
-    if projection is not None:
+    if resolution.sphere:
         data = sphere_data(data, collapse_group, distance_tolerance)
 
     # Override adjacency if provided
@@ -409,4 +422,7 @@ def create_layout(
         data = dataclasses.replace(data, adjacency=adj_matrix, user_adjacency=True)
 
     # Compute
-    return layout.compute(data, show_progress=show_progress, save_history=save_history)
+    result = layout.compute(data, show_progress=show_progress, save_history=save_history)
+    if resolution.input_crs is not None and (resolution.sphere or resolution.reprojected):
+        result.input_crs = resolution.input_crs.to_wkt()
+    return result

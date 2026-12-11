@@ -6,7 +6,7 @@ that plane has to be equal-area. The argument `projection=` of the cartogram fun
 ## The `projection` argument
 
 `create_flow_cartogram`, `create_voronoi_cartogram`, `create_noncontiguous_cartogram`, `partition_geometries`,
-`generate_dot_density` and `compact_coverage` accept `projection=`:
+`generate_dot_density`, `compact_coverage`, `create_symbol_cartogram` and `create_layout` accept `projection=`:
 
 | `projection` | Where the cartogram is computed |
 |---|---|
@@ -49,8 +49,6 @@ for a result computed on the sphere. Their `projection=` argument takes any othe
 coordinate system of the input; areas in a view that is not equal-area are not proportional. The `projection` of a plot
 result is the coordinate system of its axes, for drawing other data on them. Plots of grids, density and velocity fields,
 displacements and topology draw the coordinates of the computation.
-
-Symbol cartograms (`create_symbol_cartogram`) compute on the coordinates as given: project the data first.
 
 ## Choose an equal-area projection
 

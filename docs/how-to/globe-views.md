@@ -95,8 +95,8 @@ plot_globe(cells, "pop_est", view=(90, 25))
 
 ## Symbols on the sphere
 
-`projection="sphere"` places the symbols on the whole earth, for the packing layout (the default) and the centroid
-layout. Overlaps are removed with great-circle distances, so regions on both sides of longitude 180 and across a pole
+`projection="sphere"`, which the default `"auto"` chooses for data of the whole earth, places the symbols on the sphere,
+for the packing layout (the default) and the centroid layout. Overlaps are removed with great-circle distances, so regions on both sides of longitude 180 and across a pole
 are neighbors. Each symbol is drawn in the equal-area projection centered on it, so it keeps its shape and area at
 every latitude.
 
@@ -108,11 +108,10 @@ symbols = create_symbol_cartogram(load_world(), "pop_est", projection="sphere")
 plot_globe(symbols, "pop_est", view=(90, 25))
 ```
 
-- The input needs a coordinate system. `symbols.symbols` and `to_geodataframe()` are in longitude and latitude, split
-  at longitude 180; `_symbol_x` and `_symbol_y` are longitude and latitude, `_symbol_size` and `_displacement` are
+- The input needs a coordinate system. `to_geodataframe()` returns the coordinate system of the input; `symbols.symbols` is in
+  longitude and latitude, split at longitude 180; `_symbol_x` and `_symbol_y` are longitude and latitude, `_symbol_size` and `_displacement` are
   meters.
-- `plot()` draws longitude and latitude as plane coordinates, so symbols look stretched toward the poles and areas on
-  the plot are not proportional. `plot_globe` shows the shapes of the symbols in the middle of the view.
+- `plot()` draws the symbols in Equal Earth, which keeps their areas but not their shapes; `plot_globe` shows the shapes of the symbols in the middle of the view.
 - `PackingLayout`: `compactness` and `expansion` have no effect, because a sphere has no point to compact toward and
   cannot be scaled up about a point. The `PackingLayout.dorling()` preset therefore only removes overlaps.
 - `shape="square"`, `pre_scale` and the tile and flow density layouts raise a `ValueError`, and so does a symbol that

@@ -122,6 +122,11 @@ def _join_at_180(source: Any, projected: Any) -> Any:
         np.asarray(projected.geometry.values, dtype=object),
         lambda coordinates: np.round(coordinates * unit / _SEAM_GRID) * _SEAM_GRID / unit,
     )
+    # a tiny part can collapse on the grid; it has no edges and is dropped
+    for i, geometry in enumerate(geometries):
+        parts = shapely.get_parts(geometry)
+        if len(parts) > 1 and (shapely.area(parts) == 0).any():
+            geometries[i] = shapely.multipolygons(parts[shapely.area(parts) > 0])
     for i in split:
         parts = shapely.get_parts(shapely.make_valid(geometries[i]))
         parts = shapely.set_precision(parts[shapely.area(parts) > 0], _SEAM_GRID / unit)

@@ -16,7 +16,8 @@ The breaking changes below make the next release 3.0.0. The
 
 - **Data that is not equal-area is projected before the computation.** With the new default `projection="auto"`,
   longitude and latitude or e.g. Web Mercator input to `create_flow_cartogram`, `create_voronoi_cartogram`,
-  `create_noncontiguous_cartogram`, `partition_geometries`, `generate_dot_density` and `compact_coverage` gives areas
+  `create_noncontiguous_cartogram`, `partition_geometries`, `generate_dot_density`, `compact_coverage` and the symbol
+  functions gives areas
   that are those on the earth. Results are in the coordinate system of the input; distances in options are in meters.
   Pass `projection=None` to compute on the coordinates as given.
 - **One rule for regions without area.** A region of value zero is a polygon collapsed to a point (zero area) in the
@@ -147,8 +148,8 @@ The breaking changes below make the next release 3.0.0. The
   [Cartograms for global data](https://bright-fakl.github.io/carto-flow/how-to/global-data/).
 - **`equal_area_crs("laea", data=gdf)`** centers the projection on the data.
 - **`projection=` on the cartogram functions.** `create_flow_cartogram`, `CartogramWorkflow`,
-  `create_voronoi_cartogram`, `create_noncontiguous_cartogram`, `partition_geometries`, `generate_dot_density` and
-  `compact_coverage` take `"auto"` (default), an equal-area coordinate system, `"sphere"` or `None`. Results record the
+  `create_voronoi_cartogram`, `create_noncontiguous_cartogram`, `partition_geometries`, `generate_dot_density`,
+  `compact_coverage`, `create_symbol_cartogram` and `create_layout` take `"auto"` (default), an equal-area coordinate system, `"sphere"` or `None`. Results record the
   projection that was used.
 - **`projection=` on plots and animations.** Results are drawn in an equal-area projection by default (the one of the
   computation, or Equal Earth for the sphere); another coordinate system or `None` (that of the input) can be given.

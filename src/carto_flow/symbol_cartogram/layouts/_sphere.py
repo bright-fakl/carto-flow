@@ -21,21 +21,11 @@ from numpy.typing import NDArray
 
 from ...flow_cartogram.sphere import RADIUS, plane_crs, to_plane
 from ...geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert, _unit_vectors
-from .base import Layout, check_sphere_support
 from .data_prep import LayoutData, _collapse
 
 _WGS84 = pyproj.CRS.from_epsg(4326)
 #: Distance from its center, in the plane of its own projection, beyond which a symbol covers more than a hemisphere.
 _LARGEST = RADIUS * np.sqrt(2.0)
-
-
-def check_request(layout: Layout, projection: str, pre_scale: bool) -> None:
-    """Raise unless the symbols of *layout* can be placed in *projection* with these arguments."""
-    if projection != "sphere":
-        raise ValueError(f"projection must be None or 'sphere', got {projection!r}")
-    check_sphere_support(layout)
-    if pre_scale:
-        raise ValueError("projection='sphere' does not support pre_scale")
 
 
 def to_sphere_input(gdf: Any) -> Any:

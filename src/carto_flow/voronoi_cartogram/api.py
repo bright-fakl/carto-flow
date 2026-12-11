@@ -10,7 +10,7 @@ import numpy as np
 from shapely.ops import unary_union
 
 from carto_flow._history import History
-from carto_flow.geo_utils.validity import check_input
+from carto_flow.geo_utils.validity import check_input, collapsed_indices
 
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
 from .history import VoronoiSnapshot
@@ -86,15 +86,23 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
             morph_options = premorph.copy_with(prescale_components=True)
     else:
         raise TypeError(f"premorph must be None, False, True or a MorphOptions; got {type(premorph).__name__!r}")
-    if isinstance(weights, str):
+    # A region collapsed to a point has no area to size: the morph only moves it, so it goes in with the value 0.
+    point = np.zeros(len(gdf), dtype=bool)
+    point[collapsed_indices(gdf.geometry.values)] = True
+    if isinstance(weights, str) and not point.any():
         source, column = gdf, weights
     else:
-        column = "_premorph_weight"
+        column = weights if isinstance(weights, str) else "_premorph_weight"
         source = gdf.copy()
-        source[column] = np.ones(len(gdf)) if weights is None else np.asarray(weights, dtype=float)
+        if not isinstance(weights, str):
+            values = np.ones(len(gdf)) if weights is None else np.asarray(weights, dtype=float)
+        else:
+            values = gdf[weights].to_numpy(dtype=float)
+        source[column] = np.where(point, 0.0, values)
     morph = create_flow_cartogram(source, column, options=morph_options, validate=False)
     geoms = np.asarray(morph.to_geodataframe(include_errors=False, include_density=False).geometry, dtype=object)
     invalid = ~shapely.is_valid(geoms)
+    invalid[collapsed_indices(geoms)] = False  # still points, not rings to repair
     if invalid.any():
         geoms[invalid] = [_keep_polygonal(g) for g in shapely.make_valid(geoms[invalid])]
     return morph, list(geoms)

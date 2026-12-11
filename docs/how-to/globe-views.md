@@ -116,10 +116,13 @@ plot_globe(symbols, "pop_est", view=(90, 25))
   meters.
 - `plot()` draws longitude and latitude as plane coordinates, so symbols look stretched toward the poles and areas on
   the plot are not proportional. `plot_globe` shows the shapes of the symbols in the middle of the view.
-- `PackingLayout`: `compactness` and `expansion` have no effect, because a sphere has no point to compact toward and
-  cannot be scaled up about a point. The `PackingLayout.dorling()` preset therefore only removes overlaps.
-- `shape="square"`, `pre_scale` and the tile and flow density layouts raise a `ValueError`, and so does a symbol that
-  would cover more than a hemisphere.
+- `PackingLayout`: `compactness` pulls each symbol along the great circle toward the area-weighted mean direction of
+  the symbols, as it pulls toward the weighted centroid in the plane. If the symbols surround the sphere, their mean
+  has no direction (its length is below 0.1); a `UserWarning` is issued and `compactness` has no effect. A sphere cannot
+  be scaled up about a point, so no `expansion` is applied; values other than 0 and 1 raise.
+- `shape="square"`, `pre_scale`, `save_history` with the centroid layout, and the tile and flow density layouts raise
+  a `ValueError`, and so does a symbol that would cover more than a hemisphere.
+- `adjacency_mode` applies to regions that touch across longitude 180 as it does elsewhere.
 - `distance_tolerance` is in meters.
 - The packing layout compares all pairs of symbols; its run time grows with the square of their number.
 

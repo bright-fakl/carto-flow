@@ -130,9 +130,10 @@ def create_symbol_cartogram(
         Where the symbols are placed. None (default) computes on the coordinates as given. ``"sphere"`` places them
         on the whole earth, for the packing and the centroid layout: overlaps are removed with great-circle
         distances, each symbol is drawn in the equal-area projection centered on it, and the symbols are in
-        longitude and latitude. The input needs a coordinate system. ``compactness`` and ``expansion`` of
-        ``PackingLayout`` have no effect there; ``shape="square"`` and ``pre_scale`` raise, and so do the other
-        layouts. ``distance_tolerance`` is in meters.
+        longitude and latitude. The input needs a coordinate system. ``compactness`` of
+        ``PackingLayout`` pulls along great circles toward the weighted mean direction of the symbols. ``expansion``
+        other than 0 or 1, ``save_history`` with the centroid layout, ``shape="square"`` and ``pre_scale`` raise, and
+        so do the other layouts. ``distance_tolerance`` is in meters.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -327,9 +328,10 @@ def create_layout(
         Where the symbols are placed. None (default) computes on the coordinates as given. ``"sphere"`` places them
         on the whole earth, for the packing and the centroid layout: overlaps are removed with great-circle
         distances, each symbol is drawn in the equal-area projection centered on it, and the symbols are in
-        longitude and latitude. The input needs a coordinate system. ``compactness`` and ``expansion`` of
-        ``PackingLayout`` have no effect there; ``shape="square"`` and ``pre_scale`` raise, and so do the other
-        layouts. ``distance_tolerance`` is in meters.
+        longitude and latitude. The input needs a coordinate system. ``compactness`` of
+        ``PackingLayout`` pulls along great circles toward the weighted mean direction of the symbols. ``expansion``
+        other than 0 or 1, ``save_history`` with the centroid layout, ``shape="square"`` and ``pre_scale`` raise, and
+        so do the other layouts. ``distance_tolerance`` is in meters.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -396,7 +398,7 @@ def create_layout(
     )
 
     if projection is not None:
-        data = sphere_data(data, collapse_group, distance_tolerance)
+        data = sphere_data(data, collapse_group, distance_tolerance, AdjacencyMode(adjacency_mode))
 
     # Override adjacency if provided
     if adjacency is not None:

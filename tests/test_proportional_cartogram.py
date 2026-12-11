@@ -114,9 +114,26 @@ class TestShrinkAreaTolerance:
     def test_fraction_bounds(self):
         square = box(0, 0, 10, 10)
         assert shrink(square, 1.0)[0].equals(square)
-        assert shrink(square, 0.0)[0].is_empty
+        point = shrink(square, 0.0)[0]
+        assert not point.is_empty and point.area == 0
         with pytest.raises(ValueError, match="fraction"):
             shrink(square, 1.5)
+
+    @pytest.mark.parametrize("fractions", [[0, 1], [0, 0.4, 0.6], [0, 0, 1]])
+    def test_zero_core_fraction_gives_a_point(self, fractions):
+        square = box(0, 0, 10, 10)
+        parts = shrink(square, fractions)
+        for part, fraction in zip(parts, fractions, strict=True):
+            assert not part.is_empty
+            assert (part.area == 0) == (fraction == 0)
+        assert sum(p.area for p in parts) == pytest.approx(square.area, rel=1e-6)
+
+    def test_zero_value_in_partition_gives_a_point(self):
+        gdf = gpd.GeoDataFrame({"share": [0.0, 1.0]}, geometry=[box(0, 0, 10, 10), box(20, 0, 30, 10)])
+        result = partition_geometries(gdf, "share", method="shrink", normalization="maximum")
+        point = result["geometry_share"].iloc[0]
+        assert not point.is_empty and point.area == 0
+        assert result["geometry_share"].iloc[1].area == pytest.approx(100)
 
     def test_tiny_fraction(self):
         square = box(0, 0, 10, 10)

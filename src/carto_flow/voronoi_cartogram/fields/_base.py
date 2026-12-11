@@ -85,7 +85,7 @@ class BaseField:
     adhesion_strength : float
         Snap strength in ``[0, 1]``.  ``1.0`` = full snap; ``0`` = off.
     weights : array-like of float or None
-        Positive per-point weights.  Normalized internally.
+        Per-point weights, zero or positive with at least one positive.  Normalized internally.
     """
 
     def __init__(
@@ -115,11 +115,8 @@ class BaseField:
             w = np.asarray(weights, dtype=np.float64).ravel()
             if w.shape != (n,):
                 raise ValueError(f"weights must have length {n}, got {w.shape}")
-            if (w <= 0).any():
-                raise ValueError(
-                    "all weights must be positive; zero or negative weights are not "
-                    "supported -- filter those rows out before calling"
-                )
+            if (w < 0).any() or not (w > 0).any():
+                raise ValueError("weights must not be negative, and at least one must be positive")
             self._weights = w / w.mean()
         else:
             self._weights = None

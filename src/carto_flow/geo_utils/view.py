@@ -70,11 +70,25 @@ def view_geometries(geometries: Any, source: Any, view: Any, densify: bool = Tru
         return array
     if densify and not series.geom_type.isin(["Point", "MultiPoint"]).all():
         # an edge that is straight here is a curve in the view: add vertices before the conversion
-        if series.crs.is_geographic:
-            series = gpd.GeoSeries(shapely.segmentize(array, _STEP), crs=series.crs)
-        else:
-            series = to_lonlat(series)
+        series = _densified(series)
     return np.asarray(series.to_crs(view).values, dtype=object)
+
+
+def _densified(series: Any) -> Any:
+    """Polygons with vertices added along their edges; projected ones are returned in longitude and latitude."""
+    import geopandas as gpd
+
+    array = np.asarray(series.values, dtype=object)
+    # a polygon collapsed to a point (a region of value zero) has no edges
+    edges = ~((shapely.area(array) == 0) & (shapely.length(array) == 0)) & ~shapely.is_missing(array)
+    if series.crs.is_geographic:
+        dense = array.copy()
+        dense[edges] = shapely.segmentize(array[edges], _STEP)
+        return gpd.GeoSeries(dense, crs=series.crs)
+    geographic = series.crs.geodetic_crs
+    dense = np.asarray(series.to_crs(geographic).values, dtype=object).copy()
+    dense[edges] = np.asarray(to_lonlat(series[edges]).values, dtype=object)
+    return gpd.GeoSeries(dense, crs=geographic)
 
 
 def view_frame(frame: Any, view: Any, columns: tuple[str, ...] | None = None) -> Any:

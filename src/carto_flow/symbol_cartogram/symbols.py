@@ -563,6 +563,18 @@ class TileSymbol(Symbol):
         return self
 
 
+class _CenteredTileSymbol(TileSymbol):
+    """A tile drawn around a given point of it instead of its centroid, with the largest distance from it 0.5."""
+
+    def __init__(self, polygon: Polygon, center: Sequence[float]) -> None:
+        centered = np.array(polygon.exterior.coords) - np.asarray(center, dtype=float)
+        #: Largest distance from the center to a vertex, in the units of *polygon*.
+        self.radius = float(np.max(np.linalg.norm(centered, axis=1)))
+        self._unit = Polygon(centered * (0.5 / self.radius))
+        self._bounding_r = 0.5
+        self._inscribed_r = float(self._unit.exterior.distance(Point(0, 0)))
+
+
 class IsohedralTileSymbol(Symbol):
     """Isohedral tiling tile as symbol with modifiable parameters/curves.
 

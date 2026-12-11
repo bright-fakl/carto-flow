@@ -90,6 +90,9 @@ class LayoutData:
     counts_G: NDArray[np.int32] | None = None
     sizes_G: NDArray[np.floating] | None = None
     user_adjacency: bool = False
+    # Kept for the export of a tile layout: the sizing column, and the group_by value of each group id.
+    _size_column: str | None = None
+    _group_values: list | None = None
 
 
 def compute_symbol_sizes(
@@ -492,12 +495,14 @@ def prepare_layout_data(
     # grouping is switched off. See the LayoutData docstring.
     group_ids = None
     group_ids_G = None
+    group_values = None
     if tile_count is not None:
         geometry_group_ids = np.arange(G, dtype=np.intp)  # geometry k is group k
         group_ids = geometry_group_ids[source_indices]  # expand to N-level
     elif group_by is not None:
         labels = gdf[group_by].to_numpy()
-        _, group_ids_arr = np.unique(labels, return_inverse=True)
+        values, group_ids_arr = np.unique(labels, return_inverse=True)
+        group_values = list(values)
         group_ids = group_ids_arr.astype(np.intp)  # already G-level = N-level (no tile_count)
         group_ids_G = group_ids
 
@@ -534,6 +539,8 @@ def prepare_layout_data(
         source_indices=source_indices,
         group_ids=group_ids,
         group_ids_G=group_ids_G,
+        _size_column=size if size is not None else tile_count,
+        _group_values=group_values,
         counts_G=counts_G_out,
         sizes_G=sizes_G_out,
     )

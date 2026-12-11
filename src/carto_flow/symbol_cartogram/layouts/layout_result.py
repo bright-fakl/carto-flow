@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import NDArray
+from shapely.geometry import Polygon
 
 from ..._plot_params import deprecated_params
 from ...style import _mix, resolve_style, styled
@@ -194,6 +195,10 @@ class LayoutResult:
     source_indices: NDArray[np.intp] | None = None
     group_ids: NDArray[np.intp] | None = None
 
+    def symbol_of(self, i: int) -> Symbol:
+        """Shape of the tile or place of symbol *i*: ``canonical_symbol`` unless the shapes differ per symbol."""
+        return self.canonical_symbol
+
     @property
     def converged(self) -> bool | None:
         """Whether the layout algorithm converged."""
@@ -277,6 +282,8 @@ class LayoutResult:
         symbol_params: dict[str, Any] = {}
 
         # Handle different symbol types
+        if symbol_class == "TileSymbol":
+            symbol_params["polygon"] = [list(c) for c in self.canonical_symbol.unit_polygon().exterior.coords]
         if hasattr(self.canonical_symbol, "pointy_top"):
             symbol_params["pointy_top"] = self.canonical_symbol.pointy_top
         if hasattr(self.canonical_symbol, "tiling_type"):
@@ -289,6 +296,8 @@ class LayoutResult:
                 symbol_params["prototile_params"] = self.canonical_symbol.prototile_params
             if hasattr(self.canonical_symbol, "edge_curves") and self.canonical_symbol.edge_curves:
                 symbol_params["edge_curves"] = self.canonical_symbol.edge_curves
+            if hasattr(self.canonical_symbol, "edge_curve_modes") and self.canonical_symbol.edge_curve_modes:
+                symbol_params["edge_curve_modes"] = self.canonical_symbol.edge_curve_modes
 
         return {
             "canonical_symbol": {
@@ -334,7 +343,13 @@ class LayoutResult:
             HexagonSymbol,
             IsohedralTileSymbol,
             SquareSymbol,
+            TileSymbol,
         )
+
+        if "tilegram" in data:
+            from ..tilegram_import import _layout_from_document
+
+            return _layout_from_document(data["tilegram"])[0]
 
         # Reconstruct canonical symbol
         symbol_data = data["canonical_symbol"]
@@ -346,21 +361,27 @@ class LayoutResult:
             "SquareSymbol": SquareSymbol,
             "HexagonSymbol": HexagonSymbol,
             "IsohedralTileSymbol": IsohedralTileSymbol,
+            "TileSymbol": TileSymbol,
         }
 
         symbol_cls = symbol_classes.get(symbol_class_name)
         if symbol_cls is None:
             raise ValueError(f"Unknown symbol class: {symbol_class_name}")
 
-        # Handle IsohedralTileSymbol specially
-        if symbol_class_name == "IsohedralTileSymbol":
+        # TileSymbol and IsohedralTileSymbol need their parameters converted
+        canonical_symbol: Symbol
+        if symbol_class_name == "TileSymbol":
+            canonical_symbol = TileSymbol(Polygon(symbol_params["polygon"]))
+        elif symbol_class_name == "IsohedralTileSymbol":
             tiling_type = symbol_params.get("tiling_type", 1)
             prototile_params = symbol_params.get("prototile_params")
             edge_curves = symbol_params.get("edge_curves")
+            edge_curve_modes = symbol_params.get("edge_curve_modes")
             canonical_symbol = IsohedralTileSymbol(
                 tiling_type=tiling_type,
                 prototile_params=prototile_params,
-                edge_curves=edge_curves,
+                edge_curves={int(k): v for k, v in edge_curves.items()} if edge_curves else None,
+                edge_curve_modes={int(k): v for k, v in edge_curve_modes.items()} if edge_curve_modes else None,
             )
         else:
             canonical_symbol = symbol_cls(**symbol_params)
@@ -562,6 +583,11 @@ class TileLayoutResult(TiledLayoutResult):
         Target tile count per geometry, shape ``(n_geometries,)``.
     allowed_tile_indices : NDArray[np.intp] | None
         Indices of the lattice tiles the layout was allowed to use.
+    tile_symbols : list[Symbol] | None
+        Shape of the tile under each symbol, for a result built from a tilegram document, whose tiles may differ in
+        shape. ``None`` when all tiles have the shape of ``canonical_symbol``.
+    document : dict | None
+        The tilegram document the result was built from, with the current assignment; ``None`` for a computed layout.
     """
 
     layout_type: str = "tiles"
@@ -569,6 +595,20 @@ class TileLayoutResult(TiledLayoutResult):
     regions_gdf: Any = None
     counts: NDArray[np.intp] | None = None
     allowed_tile_indices: NDArray[np.intp] | None = None
+    tile_symbols: list[Symbol] | None = None
+    document: dict[str, Any] | None = None
+    # The sizing column and the group_by value of each group id, for the export of a tilegram document.
+    _size_column: str | None = None
+    _group_values: list | None = None
+
+    def symbol_of(self, i: int) -> Symbol:
+        return self.canonical_symbol if self.tile_symbols is None else self.tile_symbols[i]
+
+    def serialize(self) -> dict[str, Any]:
+        # A result built from a document is rebuilt from it.
+        if self.document is not None:
+            return {"layout_type": self.layout_type, "tilegram": self.document}
+        return super().serialize()
 
     @deprecated_params(assigned_facecolor="assigned_color", unassigned_facecolor="unassigned_color")
     @styled

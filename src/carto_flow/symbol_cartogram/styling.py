@@ -484,7 +484,7 @@ class Styling:
         symbol_sizes: list[float] = []
 
         # Cache for symbol fit factors (to avoid recomputing)
-        symbol_fit_cache: dict[int, tuple[float, tuple[float, float]]] = {}
+        symbol_fit_cache: dict[tuple[int, int], tuple[float, tuple[float, float]]] = {}
 
         src_idx = layout_result.source_indices  # (N,) or None
         grp_ids = layout_result.group_ids  # (N,) or None
@@ -492,13 +492,14 @@ class Styling:
         for i, base_transform in enumerate(layout_result.transforms):
             geom_i = int(src_idx[i]) if src_idx is not None else i
             group_i = int(grp_ids[i]) if grp_ids is not None else None
+            tile_symbol = layout_result.symbol_of(i)
 
             # Symbol resolution: per-geometry > per-group > global > canonical
             symbol = (
                 self._per_geometry.get(geom_i, {}).get("symbol")
                 or (self._per_group.get(group_i, {}).get("symbol") if group_i is not None else None)
                 or self._global_symbol
-                or layout_result.canonical_symbol
+                or tile_symbol
             )
             if isinstance(symbol, str):
                 symbol = self._resolve_symbol(symbol)
@@ -534,11 +535,11 @@ class Styling:
                 )
 
             # Compute fit factor and offset based on fit_mode
-            symbol_id = id(fit_symbol)
-            if symbol_id not in symbol_fit_cache:
-                symbol_fit_cache[symbol_id] = self._compute_fit(layout_result.canonical_symbol, fit_symbol)
+            fit_key = (id(tile_symbol), id(fit_symbol))
+            if fit_key not in symbol_fit_cache:
+                symbol_fit_cache[fit_key] = self._compute_fit(tile_symbol, fit_symbol)
 
-            fit_factor, unit_offset = symbol_fit_cache[symbol_id]
+            fit_factor, unit_offset = symbol_fit_cache[fit_key]
             effective_size = layout_result.base_size * fit_factor
 
             # The offset is in unit coordinates and will be applied inside
@@ -579,10 +580,14 @@ class Styling:
         gdf["_displacement"] = displacements
 
         # Compute placement quality metrics
+        # A region of a loaded document may have no input geometry: its symbols have no displacement.
+        known = displacements[np.isfinite(displacements)]
+        if not len(known):
+            known = np.array([np.nan])
         placement_metrics = {
-            "displacement_mean": float(np.mean(displacements)),
-            "displacement_max": float(np.max(displacements)),
-            "displacement_std": float(np.std(displacements)),
+            "displacement_mean": float(np.mean(known)),
+            "displacement_max": float(np.max(known)),
+            "displacement_std": float(np.std(known)),
         }
         if layout_result.valid_mask is not None:
             placement_metrics["n_skipped"] = int(np.sum(~layout_result.valid_mask))

@@ -9,6 +9,7 @@ import numpy as np
 from scipy.sparse import csr_array
 from shapely.geometry import shape
 
+from ..._table_values import _decode_index, _encode_index
 from ..layout_result import AlgorithmMetrics
 
 if TYPE_CHECKING:
@@ -65,7 +66,7 @@ def tile_data_to_dict(result: TileLayoutResult) -> dict[str, Any]:
     if result.regions_gdf is not None:
         regions = result.regions_gdf
         data["regions"] = {
-            "index": [_plain(label) for label in regions.index],
+            **_encode_index(regions.index),
             "columns": {c: regions[c].tolist() for c in regions.columns if c != regions.geometry.name},
             "geometries": [None if g is None else g.__geo_interface__ for g in regions.geometry],
             "crs": regions.crs.to_string() if regions.crs is not None else None,
@@ -105,7 +106,7 @@ def restore_tile_data(result: TileLayoutResult, tiling: TilingResult, data: dict
         result.regions_gdf = gpd.GeoDataFrame(
             saved["columns"],
             geometry=[None if g is None else shape(g) for g in saved["geometries"]],
-            index=saved["index"],
+            index=_decode_index(saved, len(saved["geometries"])),
             crs=saved["crs"],
         )
         if result.assignments is not None and result.source_indices is not None:

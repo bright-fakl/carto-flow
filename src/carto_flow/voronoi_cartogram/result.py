@@ -1055,7 +1055,7 @@ class VoronoiCartogram:
         style : PlotStyle or str, optional
             Style of the plot (default: the style of the block or session, else ``"default"``).
         projection : "auto", None or CRS, optional
-        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+            Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
             in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
             are proportional on screen only in an equal-area system.
         **kwargs

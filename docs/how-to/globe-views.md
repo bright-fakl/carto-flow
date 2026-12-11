@@ -80,10 +80,21 @@ compacted_world = compact_coverage(load_world(), local_equal_area=True)
 plot_globe(compacted_world, "#9ecae1", view=(20, 10))
 ```
 
+**The whole earth with Voronoi cells.** `backend=SphereBackend()` computes the cells on the sphere: they reach across
+longitude 180 and the poles, and their boundaries are great-circle arcs. With the default `boundary="union"` they are
+clipped to the land, with `boundary="bbox"` they cover the whole earth.
+
+```python
+from carto_flow.voronoi_cartogram import SphereBackend, create_voronoi_cartogram
+
+cells = create_voronoi_cartogram(load_world(), weights="pop_est", backend=SphereBackend())
+
+plot_globe(cells, "pop_est", view=(90, 25))
+```
+
 **The whole earth.** The flow cartogram uses `MorphOptions(domain="sphere")`; the noncontiguous cartogram, partitions
-and dot density maps use `local_equal_area=True` (see [Cartograms for Global Data](global-data.md)). A Voronoi
-cartogram can be computed in a cylindrical equal-area projection; its cells do not reach across longitude 180. Symbol
-cartograms of the whole earth can move shapes off the map, and then `plot_globe` raises a `ValueError`.
+and dot density maps use `local_equal_area=True` (see [Cartograms for Global Data](global-data.md)). Symbol cartograms
+of the whole earth can move shapes off the map, and then `plot_globe` raises a `ValueError`.
 
 ## Layers
 

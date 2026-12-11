@@ -140,6 +140,8 @@ The breaking changes below make the next release 3.0.0. The
 - **`equal_area_crs("laea", data=gdf)`** centers the projection on the data.
 - **Compaction of the whole earth.** `compact_coverage(gdf, local_equal_area=True)` compacts each landmass in its own
   equal-area projection and returns longitude and latitude.
+- **Voronoi cartograms of the whole earth.** `create_voronoi_cartogram(..., backend=SphereBackend())` computes the
+  cells on the sphere, across longitude 180 and the poles.
 - **Rotatable globes.** `to_globe_html` writes an HTML page with a globe of any result that turns, zooms and shows values
   on pointing; the page loads d3 from a public CDN.
 - **Globe views.** `plot_globe` draws any cartogram result or GeoDataFrame, polygons or points, as an orthographic globe:

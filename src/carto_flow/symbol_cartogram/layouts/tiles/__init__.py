@@ -746,6 +746,8 @@ class TileLayout(Layout):
             regions_gdf=regions_gdf,
             counts=counts,
             allowed_tile_indices=allowed,
+            _size_column=data._size_column,
+            _group_values=data._group_values,
             valid_mask=data.valid_mask,
             source_indices=src_idx,
             group_ids=group_ids,

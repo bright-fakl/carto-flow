@@ -583,7 +583,7 @@ class Styling:
         # A region of a loaded document may have no input geometry: its symbols have no displacement.
         known = displacements[np.isfinite(displacements)]
         if not len(known):
-            known = displacements
+            known = np.array([np.nan])
         placement_metrics = {
             "displacement_mean": float(np.mean(known)),
             "displacement_max": float(np.max(known)),

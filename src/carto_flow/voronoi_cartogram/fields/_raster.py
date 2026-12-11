@@ -7,6 +7,7 @@ import warnings
 from typing import Any, cast
 
 import numpy as np
+import shapely
 from shapely.errors import ShapelyError
 from shapely.geometry import Point
 
@@ -1050,7 +1051,8 @@ class RasterField(BaseField):
         counts = self._last_counts.astype(float)
         # Weighted target: count[i] should be proportional to weight[i].
         # Normalize so that convergence -> CV -> 0 regardless of weight magnitude.
-        normalized = counts / self._weights if self._weights is not None else counts
+        # A weight of zero has no relative error: the spread is taken over the other cells.
+        normalized = counts if self._weights is None else counts[self._weights > 0] / self._weights[self._weights > 0]
         mean = float(np.mean(normalized))
         return 0.0 if mean == 0 else float(np.std(normalized) / mean)
 
@@ -1066,8 +1068,15 @@ class RasterField(BaseField):
             self._power_diagram = ClippedPowerDiagram(boundary)
         weights = cast(np.ndarray, self._weights)
         targets = weights / weights.sum() * float(boundary.area)
-        self.power_fit = self._power_diagram.fit(self.points, targets, self._power_offsets, rtol=self._area_tol)
-        return self.power_fit.cells
+        # A generator of weight zero has no cell, so the diagram is fitted to the others.
+        sized = targets > 0.0
+        offsets = None if self._power_offsets is None else self._power_offsets[sized]
+        self.power_fit = self._power_diagram.fit(self.points[sized], targets[sized], offsets, rtol=self._area_tol)
+        if sized.all():
+            return self.power_fit.cells
+        cells = np.full(len(targets), shapely.Polygon(), dtype=object)
+        cells[sized] = self.power_fit.cells
+        return cells
 
     def get_cells(self) -> np.ndarray:
         if self._power_weighted:

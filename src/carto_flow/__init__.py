@@ -75,7 +75,7 @@ Multi-resolution cartogram with refinement:
 # ============================================================================
 # Compaction
 # ============================================================================
-from .compaction import compact_coverage
+from .compaction import CompactedCoverage, compact_coverage
 
 # ============================================================================
 # Flow-Based Cartogram Generation
@@ -150,6 +150,7 @@ __all__ = [
     "Cartogram",
     "CartogramWorkflow",
     "Channel",
+    "CompactedCoverage",
     # Geometry optimization
     "GeometryCoordinateInfo",
     "GridSpec",

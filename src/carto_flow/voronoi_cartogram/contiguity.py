@@ -264,6 +264,35 @@ def make_groups_contiguous(
     return result, discontiguous
 
 
+def _compose_permutation_without(
+    zero: np.ndarray,
+    cells: list,
+    groups: list | None,
+    adj_pairs: list[tuple[int, int]] | None,
+    **kwargs,
+) -> tuple[np.ndarray, list[str]]:
+    """:func:`_compose_topology_permutation` over the districts that have a cell.
+
+    The districts in the boolean mask ``zero`` (weight zero) keep their slot: swapping one with another district would
+    give it a cell and take the cell of the other away.
+    """
+    if not zero.any():
+        return _compose_topology_permutation(cells, groups, adj_pairs, **kwargs)
+    keep = np.flatnonzero(~zero)
+    position = {int(old): new for new, old in enumerate(keep)}
+    if kwargs.get("geom_positions") is not None:
+        kwargs["geom_positions"] = kwargs["geom_positions"][keep]
+    pairs = None
+    if adj_pairs is not None:
+        pairs = [(position[i], position[j]) for i, j in adj_pairs if i in position and j in position]
+    sub_slot, stages = _compose_topology_permutation(
+        [cells[i] for i in keep], None if groups is None else [groups[i] for i in keep], pairs, **kwargs
+    )
+    slot_of = np.arange(len(cells), dtype=np.intp)
+    slot_of[keep] = keep[sub_slot]
+    return slot_of, stages
+
+
 def _compose_topology_permutation(
     cells: list,
     groups: list | None,

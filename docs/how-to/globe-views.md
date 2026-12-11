@@ -19,6 +19,19 @@ plot_globe(cartogram, "pop_est", view=(20, 10))
 - `view` is the longitude and latitude at the center. Without it, the view faces the middle of the data.
 - The color scale comes from all regions, so it stays the same when the view changes.
 
+## A globe that turns
+
+[`to_globe_html`][carto_flow.globe_html.to_globe_html] makes one HTML file with a globe that turns by dragging, zooms with
+the wheel and shows the values of a region on pointing at it. A notebook shows it inline.
+
+```python
+from carto_flow import to_globe_html
+
+to_globe_html(cartogram, "globe.html", "pop_est", norm="log", title="Population", tooltip=["name", "pop_est"])
+```
+
+The data is in the file. The d3 library is loaded from `cdn.jsdelivr.net`, so showing the page needs network access.
+
 ## Which results can be drawn
 
 The data needs a coordinate system. A projected result is converted with

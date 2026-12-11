@@ -8,7 +8,7 @@ Practical notebooks showing how to accomplish specific tasks with carto-flow. Ea
 Compute a cartogram on an equal-area projection, put the result back in longitude and latitude, and check the areas on the earth.
 
 ### [Draw Cartograms on a Globe](globe-views.md)
-Show any result as a globe seen from far away, for one continent or the whole earth.
+Show any result as a globe seen from far away, as a figure or as a page that turns, for one continent or the whole earth.
 
 ## Flow Cartogram
 

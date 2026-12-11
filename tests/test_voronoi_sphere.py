@@ -90,7 +90,7 @@ def test_projected_input_zero_weight_and_drawing(world):
     assert result.metrics["mean_area_error_pct"] < 1.0
     assert plot_globe(result, "v").collections
     assert result.plot() is not None
-    assert str(to_globe_html(result, "v")).startswith("<!")
+    assert str(to_globe_html(result)).startswith("<!")
     plt.close("all")
 
 

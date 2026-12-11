@@ -103,6 +103,7 @@ def percentile95(values: np.ndarray) -> float:
 
 def _limit(step: np.ndarray, longest: float) -> np.ndarray:
     """The step with every vertex displacement longer than ``longest`` shortened to that length."""
+    step = np.clip(step, -1e150, 1e150)  # the square of a larger component overflows in the length
     length = np.linalg.norm(step, axis=1)
     return step * np.minimum(1.0, longest / np.maximum(length, 1e-300))[:, None]
 

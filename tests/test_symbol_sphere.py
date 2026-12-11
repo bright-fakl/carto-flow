@@ -4,6 +4,8 @@ import matplotlib
 
 matplotlib.use("Agg")
 
+import warnings
+
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
@@ -157,20 +159,25 @@ def test_point_polygon():
     regions.geometry = [Polygon([(5, 5)] * 4), regions.geometry.iloc[1]]
     result = _sphere(regions)
     assert result.symbols.geometry.iloc[0].area == 0
-    np.testing.assert_allclose(result.symbols[["_symbol_x", "_symbol_y"]].iloc[0], [5, 5], atol=1)
+    np.testing.assert_allclose(result.symbols[["_symbol_x", "_symbol_y"]].iloc[0], [5, 5], atol=3)
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_history(world, layout):
-    options = PackingLayout(max_iterations=5) if layout == "packing" else layout
+    if layout != "packing":
+        return  # the centroid layout records no history: test_save_history_with_the_centroid_layout_raises
     result = create_layout(
-        world, "pop_est", projection="sphere", layout=options, save_history=True, show_progress=False
+        world,
+        "pop_est",
+        projection="sphere",
+        layout=PackingLayout(max_iterations=5),
+        save_history=True,
+        show_progress=False,
     )
-    if layout == "packing":
-        first = result.history.positions[0]
-        assert first.shape == (len(world), 2)
-        assert np.abs(first[:, 0]).max() <= 180
-        assert np.abs(first[:, 1]).max() <= 90
+    first = result.history.positions[0]
+    assert first.shape == (len(world), 2)
+    assert np.abs(first[:, 0]).max() <= 180
+    assert np.abs(first[:, 1]).max() <= 90
 
 
 def test_restyle_save_export_and_plot(world, results, tmp_path):
@@ -229,9 +236,67 @@ def test_arguments(world):
         _sphere(world, "pop_est", pre_scale=True)
 
 
-def test_compactness_and_expansion_have_no_effect(world):
-    first, second = (
-        _sphere(world, "pop_est", layout=PackingLayout(compactness=c, expansion=e, max_iterations=20))
-        for c, e in ((0.0, 0.0), (0.8, 1.0))
-    )
-    np.testing.assert_array_equal(first.symbols["_symbol_x"], second.symbols["_symbol_x"])
+def _cloud(result):
+    """Largest angle between a symbol and the area-weighted mean direction of the symbols."""
+    lon, lat = np.radians(result.symbols[["_symbol_x", "_symbol_y"]].to_numpy().T)
+    unit = np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+    mean = (unit * (result.layout_result.sizes**2)[:, None]).sum(axis=0)
+    return np.degrees(np.arccos(np.clip(unit @ (mean / np.linalg.norm(mean)), -1, 1))).max()
+
+
+def test_compactness_pulls_toward_the_mean_direction(world):
+    africa = world[world["continent"] == "Africa"]
+    clouds = [_cloud(_sphere(africa, "pop_est", layout=PackingLayout(compactness=c))) for c in (0.0, 0.1, 0.8)]
+    assert clouds[0] > clouds[1] > clouds[2]
+
+
+def test_compactness_without_a_mean_direction_warns():
+    # six regions of equal size around the sphere: their mean direction is zero
+    around = _regions([(-45, -5, 45, 5), (45, -5, 135, 5), (135, -5, 180, 5), (-180, -5, -135, 5), (-135, -5, -45, 5)])
+    with pytest.warns(UserWarning, match="compactness has no effect"):
+        _sphere(around.assign(value=[1.0, 1.0, 0.5, 0.5, 1.0]), layout=PackingLayout(compactness=0.5))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _sphere(around, layout=PackingLayout(compactness=0))
+
+
+def test_presets_run():
+    regions = _regions([(0, 0, 10, 10), (10, 0, 20, 10), (0, 10, 10, 20), (10, 10, 20, 20)], [1.0, 2.0, 3.0, 4.0])
+    for layout in (
+        PackingLayout.centroid(),
+        PackingLayout.dorling(),
+        PackingLayout.geographic(),
+        PackingLayout.dorling_grouped(),
+        PackingLayout.geographic_grouped(),
+    ):
+        assert len(_sphere(regions, layout=layout).symbols) == 4
+
+
+def test_expansion_other_than_default_and_zero_raises(world):
+    for expansion in (0.5, 0.99):
+        with pytest.raises(ValueError, match="expansion"):
+            _sphere(world, "pop_est", layout=PackingLayout(expansion=expansion))
+    for expansion in (0.0, 1.0):
+        _sphere(world.iloc[:20], "pop_est", layout=PackingLayout(expansion=expansion, max_iterations=5))
+
+
+def test_save_history_with_the_centroid_layout_raises(world):
+    with pytest.raises(ValueError, match="save_history"):
+        _sphere(world, "pop_est", layout="centroid", save_history=True)
+
+
+def test_adjacency_across_longitude_180_follows_adjacency_mode():
+    regions = _regions([(170, -10, 180, 10), (-180, -10, -170, 10), (0, -10, 10, 10)], [1.0, 1.0, 1.0])
+    binary = _sphere(regions).layout_result.adjacency
+    weighted = _sphere(regions, adjacency_mode="weighted").layout_result.adjacency
+    area = _sphere(regions, adjacency_mode="area_weighted").layout_result.adjacency
+    assert binary[0, 1] == binary[1, 0] == 1
+    assert 0 < weighted[0, 1] < 1
+    np.testing.assert_allclose(area[0], [0, 1, 0])
+    np.testing.assert_allclose(area[:2].sum(axis=1), 1)
+
+
+def test_distance_tolerance_applies_across_longitude_180():
+    regions = _regions([(170, -10, 179, 10), (-179, -10, -170, 10)])
+    assert _sphere(regions, distance_tolerance=1.0).layout_result.adjacency[0, 1] == 0
+    assert _sphere(regions, distance_tolerance=300_000.0).layout_result.adjacency[0, 1] == 1

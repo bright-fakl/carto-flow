@@ -14,6 +14,7 @@ import dataclasses
 import warnings
 from typing import Any
 
+import geopandas as gpd
 import numpy as np
 import pyproj
 import shapely
@@ -21,11 +22,27 @@ from numpy.typing import NDArray
 
 from ...flow_cartogram.sphere import RADIUS, plane_crs, to_plane
 from ...geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert, _unit_vectors
+from ..adjacency import compute_adjacency
+from ..options import AdjacencyMode
 from .data_prep import LayoutData, _collapse
 
 _WGS84 = pyproj.CRS.from_epsg(4326)
 #: Distance from its center, in the plane of its own projection, beyond which a symbol covers more than a hemisphere.
 _LARGEST = RADIUS * np.sqrt(2.0)
+
+
+def unsupported_options(layout: Any, pre_scale: bool, save_history: bool) -> list[str]:
+    """Names of the arguments and options of a layout that its sphere mode does not support."""
+    options = getattr(layout, "_options", None)
+    names = ["pre_scale"] if pre_scale else []
+    if getattr(options, "shape", None) == "square":
+        names.append("shape='square'")
+    expansion = getattr(options, "expansion", 0.0)
+    if expansion not in (0.0, 1.0):
+        names.append(f"expansion={expansion!r}")
+    if save_history and type(layout).__name__ == "CentroidLayout":
+        names.append("save_history")
+    return names
 
 
 def to_sphere_input(gdf: Any) -> Any:
@@ -59,7 +76,9 @@ def count_overlaps(positions: NDArray, radii: NDArray) -> int:
     return count
 
 
-def sphere_data(data: LayoutData, collapse_group: float, distance_tolerance: float | None) -> LayoutData:
+def sphere_data(
+    data: LayoutData, collapse_group: float, distance_tolerance: float | None, adjacency_mode: AdjacencyMode
+) -> LayoutData:
     """Layout data prepared in the plane, with positions on the sphere and the neighbors across longitude 180."""
     regions = np.asarray(data.source_gdf.geometry.values, dtype=object)
     centers = _region_centers(regions)
@@ -73,7 +92,7 @@ def sphere_data(data: LayoutData, collapse_group: float, distance_tolerance: flo
         data,
         positions=positions,
         geometry_positions=vectors,
-        adjacency=_with_seam_neighbors(data.adjacency, regions, source, distance_tolerance),
+        adjacency=_with_seam_neighbors(data.adjacency, regions, source, distance_tolerance, adjacency_mode),
         projection="sphere",
     )
 
@@ -116,32 +135,30 @@ def _region_centers(regions: NDArray) -> NDArray:
 
 
 def _with_seam_neighbors(
-    adjacency: NDArray, regions: NDArray, source: NDArray, distance_tolerance: float | None
+    adjacency: NDArray,
+    regions: NDArray,
+    source: NDArray,
+    distance_tolerance: float | None,
+    mode: AdjacencyMode,
 ) -> NDArray:
     """The adjacency matrix with the regions that touch across longitude 180 added."""
-    from ...geo_utils import find_bordering_pairs, mean_region_diameter
-
     width = 2.0 * np.pi * RADIUS
     parts, region = shapely.get_parts(regions, return_index=True)
     bounds = shapely.bounds(parts)
-    if not ((bounds[:, 0] < -width / 2 + 1.0) | (bounds[:, 2] > width / 2 - 1.0)).any():
-        return adjacency
     # with the western half moved east, longitude 180 is in the middle of the map
     west = bounds[:, 0] + bounds[:, 2] < 0
-    moved = [
-        shapely.transform(p, lambda c: c + np.array([width, 0.0])) if w else p for p, w in zip(parts, west, strict=True)
-    ]
-    tolerance = 0.01 * mean_region_diameter(list(regions)) if distance_tolerance is None else distance_tolerance
-    pairs = find_bordering_pairs(moved, buffer=tolerance, min_length=5 * tolerance)
-    weight = float(adjacency[adjacency > 0].mean()) if (adjacency > 0).any() else 1.0
-    out = np.array(adjacency, dtype=float)
-    for first, second, *_ in pairs:
-        i, j = region[first], region[second]
-        if i == j:
-            continue
-        for a, b in ((i, j), (j, i)):
-            block = np.ix_(source == a, source == b)
-            out[block] = np.maximum(out[block], weight)
+    moved = parts.copy()
+    moved[west] = [shapely.transform(p, lambda c: c + np.array([width, 0.0])) for p in parts[west]]
+    moved_regions = gpd.GeoDataFrame(geometry=[shapely.multipolygons(moved[region == i]) for i in range(len(regions))])
+    seam = compute_adjacency(moved_regions, mode=mode, distance_tolerance=distance_tolerance)
+    # one row per region, then one per symbol; a region is no neighbor of itself
+    region_matrix = seam[np.ix_(source, source)]
+    region_matrix[source[:, None] == source[None, :]] = 0.0
+    out = np.maximum(adjacency, region_matrix)
+    if mode == AdjacencyMode.AREA_WEIGHTED and len(source) == len(regions):
+        # the weights of a row are shares of the area of all its neighbors
+        areas = np.where(out > 0, shapely.area(regions)[None, :], 0.0)
+        out = np.divide(areas, areas.sum(axis=1)[:, None], out=np.zeros_like(areas), where=areas > 0)
     return out
 
 

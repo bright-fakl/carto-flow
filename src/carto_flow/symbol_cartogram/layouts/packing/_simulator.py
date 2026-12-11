@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import numpy as np
@@ -9,6 +10,9 @@ from numpy.typing import NDArray
 from tqdm import tqdm
 
 _MAX_EXPANSION_FACTOR = 2.0
+
+_MIN_MEAN_LENGTH = 0.1
+"""Shortest weighted mean of the unit vectors that gives a direction to compact toward on the sphere."""
 
 SQUARE_CLEANUP_FACTOR = 4
 """Multiple of the Gauss-Seidel passes of the final cleanup that squares get."""
@@ -376,7 +380,15 @@ class TopologyPreservingSimulator:
 
         # Precompute original centroid for stable global compaction
         self.original_centroid = _area_weighted_centroid(self.original_positions, self.radii)
-        if self.sphere:
+        if self.sphere:  # the direction of the mean, which symbols that surround the sphere do not have
+            if np.linalg.norm(self.original_centroid) < _MIN_MEAN_LENGTH and self.compactness > 0:
+                warnings.warn(
+                    "projection='sphere': compactness has no effect, because the symbols surround the sphere and "
+                    "their weighted mean has no direction",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                self.compactness = 0.0
             self.original_centroid = _unit(self.original_centroid)
 
         # Precompute upper triangular indices for vectorized overlap projection and contact reaction
@@ -394,6 +406,17 @@ class TopologyPreservingSimulator:
         """Remove the part of *vectors* that points out of the sphere."""
         if self.sphere:
             vectors -= np.sum(vectors * self.positions, axis=1)[:, None] * self.positions
+
+    def _toward(self, target: NDArray, positions: NDArray) -> NDArray[np.floating]:
+        """Offsets from *positions* to *target*: differences in the plane; on the sphere tangent vectors along the
+        great circle, as long as the arc."""
+        offsets = target - positions
+        if not self.sphere:
+            return offsets
+        arc = 2.0 * np.arcsin(np.clip(np.linalg.norm(offsets, axis=1) / 2.0, 0.0, 1.0))
+        offsets = offsets - np.sum(offsets * positions, axis=1)[:, None] * positions
+        length = np.linalg.norm(offsets, axis=1)
+        return offsets * np.divide(arc, length, out=np.zeros_like(arc), where=length > 1e-12)[:, None]
 
     def _reset_ema_state(self) -> None:
         """Reset EMA accumulators for a fresh run."""
@@ -757,7 +780,7 @@ class TopologyPreservingSimulator:
         # --- Global centroid attraction force ---
         if self.compactness > 0:
             # Use precomputed original centroid for stability
-            d_vec = self.original_centroid - self.positions  # (n, 2)
+            d_vec = self._toward(self.original_centroid, self.positions)  # (n, 2)
             dn = np.linalg.norm(d_vec, axis=1)  # (n,)
 
             # Valid distances mask (needed to avoid division by zero)
@@ -792,7 +815,7 @@ class TopologyPreservingSimulator:
         # --- Origin attraction force ---
         if self.origin_weight > 0:
             # Vector from current position to original position
-            displacement = self.original_positions - self.positions  # (n, 2)
+            displacement = self._toward(self.original_positions, self.positions)  # (n, 2)
 
             # Compute distance
             dist = np.linalg.norm(displacement, axis=1)  # (n,)
@@ -832,7 +855,7 @@ class TopologyPreservingSimulator:
                 group_center = self.positions[mask].mean(axis=0)
                 if self.sphere:
                     group_center = _unit(group_center)
-                displacement = group_center - self.positions[mask]
+                displacement = self._toward(group_center, self.positions[mask])
                 dist = np.linalg.norm(displacement, axis=1)
                 valid = dist > 1e-10
                 if np.any(valid):

@@ -201,3 +201,21 @@ def test_parts_that_collapse_on_the_grid_are_dropped():
     converted = resolve_projection(world, "EPSG:8857").forward(world)
     assert converted.geometry.notna().all()
     assert (converted.area > 0).all()
+
+
+def test_auto_falls_back_for_what_the_sphere_does_not_support():
+    from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout
+
+    world = load_world()
+    cases = [
+        ({"layout": PackingLayout(expansion=0.5)}, "expansion"),
+        ({"layout": CentroidLayout(), "save_history": True}, "save_history"),
+        ({"layout": PackingLayout(shape="square")}, "square"),
+        ({"pre_scale": True}, "pre_scale"),
+    ]
+    for kwargs, cause in cases:
+        with pytest.warns(UserWarning, match=cause):
+            result = create_symbol_cartogram(world, "pop_est", show_progress=False, **kwargs)
+        assert result.projection.to_epsg() == 8857
+        with pytest.raises(ValueError, match=cause):
+            create_symbol_cartogram(world, "pop_est", projection="sphere", show_progress=False, **kwargs)

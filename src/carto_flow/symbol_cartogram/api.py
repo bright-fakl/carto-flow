@@ -132,10 +132,11 @@ def create_symbol_cartogram(
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
         coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing and the centroid
         layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. ``compactness`` and ``expansion`` of ``PackingLayout`` have no effect there;
-        ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``, and with ``"auto"`` use the
-        Equal Earth projection with a warning. ``to_geodataframe`` returns the coordinate system of the input;
-        ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
+        projection centered on it. ``compactness`` of ``PackingLayout`` pulls along great circles toward the weighted
+        mean direction of the symbols. ``expansion`` other than 0 or 1, ``save_history`` with the centroid layout,
+        ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``; with ``"auto"`` they use the
+        Equal Earth projection and a warning that names them. ``to_geodataframe`` returns the coordinate system of
+        the input; ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -332,10 +333,11 @@ def create_layout(
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
         coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing and the centroid
         layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. ``compactness`` and ``expansion`` of ``PackingLayout`` have no effect there;
-        ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``, and with ``"auto"`` use the
-        Equal Earth projection with a warning. ``to_geodataframe`` returns the coordinate system of the input;
-        ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
+        projection centered on it. ``compactness`` of ``PackingLayout`` pulls along great circles toward the weighted
+        mean direction of the symbols. ``expansion`` other than 0 or 1, ``save_history`` with the centroid layout,
+        ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``; with ``"auto"`` they use the
+        Equal Earth projection and a warning that names them. ``to_geodataframe`` returns the coordinate system of
+        the input; ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -366,7 +368,7 @@ def create_layout(
     from ..geo_utils.projection import resolve_projection
     from ..geo_utils.validity import reject_empty
     from .layouts import check_group_by_support, get_layout, prepare_layout_data
-    from .layouts._sphere import sphere_data, to_sphere_input
+    from .layouts._sphere import sphere_data, to_sphere_input, unsupported_options
 
     # Resolve layout
     if isinstance(layout, str):
@@ -378,13 +380,10 @@ def create_layout(
         size_normalization = layout.default_size_normalization
 
     reject_empty(gdf)
-    unsupported = ["pre_scale"] if pre_scale else []
-    if getattr(getattr(layout, "_options", None), "shape", None) == "square":
-        unsupported.append("shape='square'")
     resolution = resolve_projection(
         gdf,
         projection,
-        unsupported=unsupported,
+        unsupported=unsupported_options(layout, pre_scale, save_history),
         method=type(layout).__name__,
         has_sphere=layout.supports_sphere,
         stacklevel=3,
@@ -409,7 +408,7 @@ def create_layout(
     )
 
     if resolution.sphere:
-        data = sphere_data(data, collapse_group, distance_tolerance)
+        data = sphere_data(data, collapse_group, distance_tolerance, AdjacencyMode(adjacency_mode))
 
     # Override adjacency if provided
     if adjacency is not None:

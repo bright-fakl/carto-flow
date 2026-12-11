@@ -159,6 +159,10 @@ class CentroidLayout(Layout):
 
         # On the sphere the positions are unit vectors and the radii are angles
         sphere = data.projection == "sphere"
+        if sphere and save_history:
+            raise ValueError(
+                "projection='sphere' does not support save_history with CentroidLayout, which records none"
+            )
         radii = sizes
         if sphere:
             from .._sphere import angular_radii, count_overlaps, normalize, to_result_coordinates

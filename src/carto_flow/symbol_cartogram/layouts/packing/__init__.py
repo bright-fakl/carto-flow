@@ -164,8 +164,10 @@ class PackingLayoutOptions:
     spacing : float
         Minimum gap between symbols as fraction of average radius. Default: 0.05
 
-        With ``projection="sphere"``, ``compactness`` and ``expansion`` have no effect (a sphere has no point to
-        compact toward and cannot be scaled up about a point), and ``shape="square"`` raises.
+        With ``projection="sphere"``, ``compactness`` pulls along great circles toward the direction of the
+        area-weighted mean of the symbol positions; symbols that surround the sphere have no such direction, and then
+        it warns and has no effect. A sphere cannot be scaled up about a point: ``expansion`` must be 0 or 1 (the
+        default), and neither scales anything. ``shape="square"`` raises.
     compactness : float
         Global centroid attraction strength (0-1). Pulls all circles toward
         the weighted centroid of the layout. Default: 0.1
@@ -455,7 +457,7 @@ class PackingLayout(Layout):
         square = self._options.shape == "square"
         sizes = data.sizes * (np.sqrt(np.pi) / 2) if square else data.sizes
 
-        # On the sphere the radii are angles. There is no point to compact toward.
+        # On the sphere the radii are angles
         sphere = data.projection == "sphere"
         if sphere:
             from .._sphere import angular_radii, count_overlaps, to_result_coordinates
@@ -466,7 +468,7 @@ class PackingLayout(Layout):
             radii=angular_radii(sizes) if sphere else sizes,
             adjacency=data.adjacency,
             spacing=self._options.spacing,
-            compactness=0.0 if sphere else self._options.compactness,
+            compactness=self._options.compactness,
             topology_weight=self._options.topology_weight,
             overlap_tolerance=self._options.overlap_tolerance,
             expansion_max_iterations=adv.expansion_max_iterations,

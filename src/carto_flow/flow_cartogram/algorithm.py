@@ -394,7 +394,12 @@ def morph_geometries(
 
     # PRE-SCALING (Feature 1 — remove this block to disable)
     prescaling = None
-    if options.prescale_components:
+    if options.prescale_components and sphere_rings is not None:
+        from .sphere_prescale import prescale_sphere
+
+        prescale_sphere(sphere_rings, geometries, values_array, unscaled_target_density)
+        geometries = sphere_rings.geometries()
+    elif options.prescale_components:
         from ..geo_utils.prescale import compute_connected_components, prescale_connected_components, prescale_scalings
 
         _, _components = compute_connected_components(geometries)

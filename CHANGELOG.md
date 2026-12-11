@@ -152,6 +152,8 @@ The breaking changes below make the next release 3.0.0. The
   vertices move on the sphere, across longitude 180 and the poles: a region on a pole, such as Antarctica, can leave it
   and grow or shrink like any other region. `grid` is the number of cells around the equator and must be even.
   `to_geodataframe` returns longitude and latitude, split at the antimeridian. `Cartogram.domain` records the domain.
+  `prescale_components=True` shrinks each group of touching regions that has to shrink, such as Antarctica, to its target
+  area before the morph, in the equal-area projection centered on the group, so that it does not end as a filament.
 - **`local_equal_area` for methods that work on each region alone.** `create_noncontiguous_cartogram`,
   `partition_geometries` and `generate_dot_density` take `local_equal_area=True`: each region is processed in its own
   equal-area projection, so that areas are those on the earth, also from longitude and latitude input and across the

@@ -213,7 +213,7 @@ class MorphOptions:
       is solved on the sphere. Areas are those on the earth. ``to_geodataframe`` returns longitude and latitude, split
       at the antimeridian; plots and ``get_geometry`` use the equal-area plane. ``grid`` is the number of cells around
       the equator, or ``(nx, ny)``; its margin and squareness do not apply. Vertices do not cross the poles. Not
-      supported: ladders of grids, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``, ``prescale_components``,
+      supported: ladders of grids, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``,
       ``validity`` repairs, ``density_rasterization="center"``, landmarks and displacement coordinates.
     """
 
@@ -231,6 +231,9 @@ class MorphOptions:
     applying large global transformations that can excessively distort the outer boundary.
     The landmarks are scaled with the component that contains them; the displacement coordinates are only with
     ``prescale_coords``.
+
+    With ``domain="sphere"`` only the groups that must shrink are scaled, each about its center in the equal-area
+    projection centered on the group; a group that must grow is left as it is, because it would overlap its neighbors.
 
     None (default) means False, and ``create_voronoi_cartogram(premorph=...)`` then follows
     ``VoronoiOptions.prescale_components``; an explicit True or False is used as given.
@@ -823,7 +826,6 @@ class MorphOptions:
                 "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
                 "anisotropy": self.anisotropy is not None,
                 "density_mod": self.density_mod is not None,
-                "prescale_components": bool(self.prescale_components),
                 "validity repairs": self.validity != VALIDITY_CHECK,
                 "density_rasterization='center'": self.density_rasterization != "exact",
             }

@@ -13,6 +13,7 @@ from carto_flow.data import load_world
 from carto_flow.flow_cartogram import Cartogram, MorphOptions, create_flow_cartogram
 from carto_flow.geo_utils import equal_area_crs, geodesic_area
 from carto_flow.geo_utils.projection import resolve_projection
+from carto_flow.geo_utils.validity import check_input
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries
 from carto_flow.voronoi_cartogram import SphereBackend, VoronoiOptions, create_voronoi_cartogram
@@ -141,3 +142,17 @@ def test_world_flow_uses_the_sphere():
     result = create_flow_cartogram(world, "pop_est", options=MorphOptions(grid=64, show_progress=False))
     assert result.projection == "sphere"
     assert result.to_geodataframe().crs == world.crs
+
+
+@pytest.mark.parametrize("continent", ["Africa", "South America", "Europe"])
+def test_projected_neighbors_still_share_their_borders(continent):
+    gdf = load_world().query("continent == @continent")
+    resolution = resolve_projection(gdf)
+    with warnings.catch_warnings(record=True) as before:
+        warnings.simplefilter("always")
+        check_input(gdf, "pop_est", coverage=True, zero="ok")
+    with warnings.catch_warnings(record=True) as after:
+        warnings.simplefilter("always")
+        check_input(resolution.forward(gdf), "pop_est", coverage=True, zero="ok")
+    mismatches = [[str(w.message) for w in caught if "does not match" in str(w.message)] for caught in (before, after)]
+    assert mismatches[1] == mismatches[0]

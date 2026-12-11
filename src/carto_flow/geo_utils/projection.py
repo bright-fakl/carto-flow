@@ -78,8 +78,12 @@ class Resolution:
         # a polygon collapsed to a point has no edges
         edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
         edges &= ~shapely.is_missing(geometries)
-        geometries[edges] = shapely.segmentize(
-            geometries[edges], DEFAULT_DENSIFY / self.crs.axis_info[0].unit_conversion_factor
+        unit = self.crs.axis_info[0].unit_conversion_factor
+        # The vertices added to an edge that two regions share differ by rounding errors between the two; rounding the
+        # coordinates to millimeters makes them equal again.
+        geometries[edges] = shapely.transform(
+            shapely.segmentize(geometries[edges], DEFAULT_DENSIFY / unit),
+            lambda coordinates: np.round(coordinates * unit, 3) / unit,
         )
         return _with_geometries(out, geometries)
 
@@ -112,11 +116,17 @@ def _join_at_180(source: Any, projected: Any) -> Any:
     split = np.flatnonzero((bounds[:, 0] <= -180.0 + 1e-6) & (bounds[:, 2] >= 180.0 - 1e-6))
     if not len(split):
         return projected
-    geometries = np.asarray(projected.geometry.values, dtype=object).copy()
+    # all regions go to the grid, so that the joined ones still share their borders with the others
+    unit = projected.crs.axis_info[0].unit_conversion_factor
+    geometries = shapely.transform(
+        np.asarray(projected.geometry.values, dtype=object),
+        lambda coordinates: np.round(coordinates * unit / _SEAM_GRID) * _SEAM_GRID / unit,
+    )
     for i in split:
         parts = shapely.get_parts(shapely.make_valid(geometries[i]))
-        parts = shapely.set_precision(parts[shapely.area(parts) > 0], _SEAM_GRID)
-        geometries[i] = shapely.union_all(parts)
+        parts = shapely.set_precision(parts[shapely.area(parts) > 0], _SEAM_GRID / unit)
+        # without the grid size, which would also apply to vertices added later
+        geometries[i] = shapely.set_precision(shapely.union_all(parts), 0)
     return _with_geometries(projected, geometries)
 
 

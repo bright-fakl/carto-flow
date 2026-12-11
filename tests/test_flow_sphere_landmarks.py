@@ -50,13 +50,14 @@ def _world(shift: float = 0.0) -> gpd.GeoDataFrame:
     return world.reset_index(drop=True)
 
 
-def _create(landmarks, world=None, **options):
+def _create(landmarks, world=None, coords=None, **options):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return create_flow_cartogram(
             _world() if world is None else world,
             "pop_est",
             landmarks=landmarks,
+            displacement_coords=coords,
             options=MorphOptions(**{**OPTIONS, **options}),
             validate=False,
         )
@@ -208,9 +209,8 @@ def test_projected_landmarks_match():
 
 
 def test_unsupported_calls_raise():
-    world = _world()
-    with pytest.raises(ValueError, match="displacement coordinates"):
-        CartogramWorkflow(world, "pop_est", coords=np.zeros((2, 2)), options=MorphOptions(**OPTIONS))
+    with pytest.raises(Exception, match="prescale_coords"):
+        MorphOptions(**OPTIONS, prescale_coords=True)
     with pytest.raises(Exception, match="landmark_probes"):
         MorphOptions(**OPTIONS, landmark_probes=10)
     cartogram = _create(_landmarks().iloc[:2], n_iter=10)
@@ -227,3 +227,76 @@ def test_unsupported_calls_raise():
 def test_unprojecting_the_plane_returns_the_input():
     lonlat = np.array([[10.0, 50.0], [-179.0, -3.0], [190.0, 20.0]])
     np.testing.assert_allclose(plane_to_lonlat(lonlat_to_plane(lonlat)), lonlat, atol=1e-9)
+
+
+# --- displacement coordinates -------------------------------------------------------------------------------------
+
+POINTS = np.array([[10.0, 50.0], [179.0, 5.0], [-179.0, 5.0], [20.0, 89.0], [20.0, -89.0], [-30.0, 0.0], [0.0, 90.0]])
+
+
+def _grid(shift: float = 0.0):
+    lon, lat = np.meshgrid(np.linspace(150, 210, 7) + shift, np.linspace(-20, 20, 5))
+    return lon, lat
+
+
+def test_coords_points_match_landmark_points():
+    cartogram = _create(None, coords=POINTS)
+    out = cartogram.get_coords()
+    assert out.shape == POINTS.shape
+    assert (out[:, 0] > -180).all() and (out[:, 0] <= 180).all()
+    marks = gpd.GeoDataFrame(geometry=[Point(*p) for p in POINTS], crs="EPSG:4326")
+    landmarks = _create(marks)
+    np.testing.assert_allclose(out, shapely.get_coordinates(np.asarray(landmarks.get_landmarks())), atol=1e-9)
+    assert np.abs(out[:, 1] - POINTS[:, 1]).max() > 0.5  # they move
+    assert 70 < out[3, 1] <= 90 and -90 <= out[4, 1] < -70
+
+
+def test_coords_grid_and_mesh_keep_their_shape_and_continue_across_longitude_180():
+    lon, lat = _grid()
+    out_lon, out_lat = _create(None, coords=(lon, lat)).get_coords()
+    assert out_lon.shape == lon.shape and out_lat.shape == lat.shape
+    # not wrapped: neighbors across longitude 180 stay neighbors
+    assert out_lon.max() > 180 and np.abs(np.diff(out_lon, axis=1)).max() < 20
+    mesh = _create(None, coords=np.dstack([lon, lat])).get_coords()
+    assert mesh.shape == (*lon.shape, 2)
+    np.testing.assert_allclose(mesh[..., 0], out_lon, atol=1e-9)
+    np.testing.assert_allclose(mesh[..., 1], out_lat, atol=1e-9)
+    points = _create(None, coords=np.column_stack([lon.ravel(), lat.ravel()])).get_coords()
+    wrapped = (points[:, 0] - out_lon.ravel() + 180) % 360 - 180
+    np.testing.assert_allclose(wrapped, 0.0, atol=1e-9)
+
+
+def test_coords_under_a_rotated_input_give_rotated_results():
+    shift = COLUMNS * 360 / 128
+    base = _create(None, coords=POINTS[[0, 1, 3, 4, 5]]).get_coords()
+    rotated = _create(None, _world(shift), coords=POINTS[[0, 1, 3, 4, 5]] + [shift, 0]).get_coords()
+    difference = (rotated[:, 0] - base[:, 0] - shift + 180) % 360 - 180
+    np.testing.assert_allclose(difference, 0.0, atol=1e-3)
+    np.testing.assert_allclose(rotated[:, 1], base[:, 1], atol=1e-3)
+
+
+def test_coords_second_pass_and_save_load(tmp_path):
+    lon, lat = _grid()
+    workflow = CartogramWorkflow(
+        _world(), "pop_est", coords=(lon, lat), landmarks=_landmarks(), options=MorphOptions(**OPTIONS), validate=False
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        first = workflow.morph(n_iter=40, mean_tol=1e-9)
+        second = workflow.morph(n_iter=40, mean_tol=1e-9)
+    one, two = first.get_coords(), second.get_coords()
+    assert not np.allclose(one[1], two[1])
+    save_workflow(workflow, tmp_path / "w.pkl")
+    loaded = load_workflow(tmp_path / "w.pkl")
+    np.testing.assert_array_equal(loaded.last.get_coords()[0], two[0])
+    # the initial state is the input
+    np.testing.assert_allclose(workflow.original.get_coords()[0], lon, atol=1e-9)
+    assert len(first.get_coords(iteration=first.last.iteration)) == 2
+
+
+def test_coords_unsupported_calls_raise():
+    cartogram = _create(None, coords=POINTS)
+    with pytest.raises(ValueError, match="uniform"):
+        cartogram.get_coords(uniform=True)
+    with pytest.raises(ValueError, match="longitude and latitude"):
+        CartogramWorkflow(_world(), "pop_est", coords=np.array([[0.0, 120.0]]), options=MorphOptions(**OPTIONS))

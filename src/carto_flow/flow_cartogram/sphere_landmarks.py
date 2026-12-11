@@ -23,7 +23,14 @@ from .sphere_rings import SphereRings, _move
 if TYPE_CHECKING:
     import geopandas as gpd
 
-__all__ = ["SphereLandmarks", "landmarks_from_plane", "landmarks_to_plane"]
+__all__ = [
+    "SphereLandmarks",
+    "coords_from_plane",
+    "coords_to_plane",
+    "landmarks_from_plane",
+    "landmarks_to_plane",
+    "move_points",
+]
 
 _POINTS = (0, 4)  # Point, MultiPoint
 _LINES = (1, 5)  # LineString, MultiLineString
@@ -161,3 +168,32 @@ class SphereLandmarks:
         if self._rings is not None:
             out[self._polygons] = self._rings.geometries()
         return list(out)
+
+
+def move_points(xy: NDArray, ve: NDArray, vn: NDArray, trig: NDArray, dt: float) -> NDArray:
+    """Plane coordinates of points moved on the sphere, each from its own position, like the landmark vertices."""
+    x, y = np.ascontiguousarray(xy[:, 0]), np.ascontiguousarray(xy[:, 1])
+    return _move(x, y, np.arange(len(xy) + 1, dtype=np.int64), ve, vn, trig, dt)
+
+
+def coords_to_plane(coords: Any) -> Any:
+    """Displacement coordinates (points, grid or mesh, longitude and latitude) in the plane, in the same format."""
+    from .algorithm import _convert_coords_to_input_format, _detect_coordinate_format, _normalize_coordinates
+
+    fmt, size = _detect_coordinate_format(coords)
+    xy = np.asarray(_normalize_coordinates(coords, fmt), dtype=float)
+    if len(xy) and (np.abs(xy[:, 1]) > 90.0).any():
+        raise ValueError("domain='sphere': coords must be longitude and latitude in degrees")
+    return _convert_coords_to_input_format(lonlat_to_plane(xy), fmt, size)
+
+
+def coords_from_plane(coords: Any) -> Any:
+    """Displacement coordinates in the plane as longitude and latitude, in the same format.
+
+    Points are wrapped to longitudes in (-180, 180]; the grid and mesh formats are not wrapped.
+    """
+    from .algorithm import _convert_coords_to_input_format, _detect_coordinate_format, _normalize_coordinates
+
+    fmt, size = _detect_coordinate_format(coords)
+    xy = _unproject(np.asarray(_normalize_coordinates(coords, fmt), dtype=float), wrap=fmt == "points")
+    return _convert_coords_to_input_format(xy, fmt, size)

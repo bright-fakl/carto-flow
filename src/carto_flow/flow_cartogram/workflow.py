@@ -45,7 +45,7 @@ from .history import CartogramSnapshot, History
 from .options import MorphOptions, MorphStatus
 from .resolution import auto_levels, auto_start, check_grid, check_resolution, check_segments
 from .sphere import to_plane
-from .sphere_landmarks import landmarks_to_plane
+from .sphere_landmarks import coords_to_plane, landmarks_to_plane
 
 __all__ = ["CartogramWorkflow"]
 
@@ -166,9 +166,9 @@ class CartogramWorkflow:
         # Sphere domain: the whole workflow runs in the equal-area plane of the sphere
         self._domain = options.domain if options is not None else "plane"
         if self._domain == "sphere":
-            if coords is not None:
-                raise ValueError("domain='sphere' does not support displacement coordinates")
             gdf = to_plane(gdf)
+            if coords is not None:
+                coords = coords_to_plane(coords)
             if landmarks is not None:
                 landmarks = landmarks_to_plane(landmarks)
 

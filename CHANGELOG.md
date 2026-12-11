@@ -150,13 +150,16 @@ The breaking changes below make the next release 3.0.0. The
   the input is converted to a cylindrical equal-area plane of the sphere, regions on both sides of longitude 180 are
   neighbors, the velocity is solved with the Laplace-Beltrami operator of the sphere on a longitude-latitude grid, and
   vertices move on the sphere, across longitude 180 and the poles: a region on a pole, such as Antarctica, can leave it
-  and grow or shrink like any other region. `grid` is the number of cells around the equator and must be even.
+  and grow or shrink like any other region, and a region that reaches from one pole to the other can come to enclose
+  both. `grid` is the number of cells around the equator and must be even.
   `to_geodataframe` returns longitude and latitude, split at the antimeridian. `Cartogram.domain` records the domain.
-- **Landmarks on the sphere.** With `MorphOptions(domain="sphere")`, `landmarks=` (points, lines and polygons) are carried
-  by the flow: every vertex of a point or line moves on the sphere by the velocity at its position, across the poles and
-  longitude 180, and a polygon moves like a region. `Cartogram.get_landmarks` returns longitude and latitude, with lines
-  and polygons split at the antimeridian. Displacement coordinates, `landmark_probes` and `get_landmarks(uniform=True)`
-  raise an error on the sphere.
+- **Landmarks and displacement coordinates on the sphere.** With `MorphOptions(domain="sphere")`, `landmarks=` (points,
+  lines and polygons) and `displacement_coords=` (points, grid or mesh, in longitude and latitude) are carried by the
+  flow: every vertex of a point or line moves on the sphere by the velocity at its position, across the poles and
+  longitude 180, and a polygon moves like a region. `Cartogram.get_landmarks` and `get_coords` return longitude and
+  latitude; lines and polygons are split at the antimeridian, points are wrapped to (-180, 180], and the grid and mesh
+  formats keep their shape with longitudes that continue from the input. `landmark_probes`, `prescale_coords` and
+  `uniform=True` raise an error on the sphere.
 - **`local_equal_area` for methods that work on each region alone.** `create_noncontiguous_cartogram`,
   `partition_geometries` and `generate_dot_density` take `local_equal_area=True`: each region is processed in its own
   equal-area projection, so that areas are those on the earth, also from longitude and latitude input and across the

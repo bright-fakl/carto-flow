@@ -22,7 +22,9 @@ areas on the earth.
 
 In the plane, `x` is not wrapped: a region keeps its `x` while it moves across longitude 180. A region around a pole is
 closed along the line of that pole (`y = ±R`). A region whose hole goes around a pole is the band between its exterior
-and the hole.
+and the hole. A region that encloses both poles, such as a lune between two meridians once the poles have moved off its
+corners, is the band of the whole earth (`y` from `-R` to `R`, one turn of `x`) with the rest of the earth as a hole.
+The band starts at longitude 180 if no ring of the region crosses it.
 
 [`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe` and `to_geojson` return longitude
 and latitude. `get_geometry`, `plot` and the animations use the plane.
@@ -69,19 +71,31 @@ crosses longitude 180 into the parts of a `MultiLineString`, and a polygon is sp
 a pole has the velocity of the pole and leaves it in the direction of that velocity. The area scaling of the flow is not
 computed, so `get_landmarks(uniform=True)` and `landmark_probes` raise an error.
 
+## Displacement coordinates
+
+`coords` takes longitude and latitude in degrees in the three formats of the plane: points `(n, 2)`, a grid
+`(X, Y)` of two arrays of the same shape (a meshgrid), or a mesh `(m, n, 2)`. Every point moves like a landmark point.
+`get_coords()` returns the moved points in longitude and latitude in the same format and shape. Points have longitude in
+(-180, 180]. The grid and mesh formats are not wrapped: their longitudes continue from the input, so a mesh that spans
+longitude 180 stays connected, and the values may exceed +-180. The result has no displacement accessor, in the plane
+either: the displacement of a point is the difference of the returned and the given position. On the sphere, take it as
+the geodesic offset in meters (for example `pyproj.Geod(ellps="WGS84").inv`) or as east and north components; a
+difference of longitudes is not a distance, and is distorted toward the poles. `prescale_coords`, `get_coords(uniform=True)` and probes
+are not supported.
+
 ## Not supported
 
 `domain="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a `Grid`
-object, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_components`, `validity` repairs,
-`density_rasterization="center"`, `landmark_probes`, displacement coordinates and `get_landmarks(uniform=True)`. The
-domain is set when a `CartogramWorkflow` is created and cannot change between passes. A region must not enclose both poles with one ring. A region that reaches
-from one pole to the other, such as a lune between two meridians, can come to enclose both once the poles move off its
-corners, and the morph then raises an error.
+object, a grid margin or squareness, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_components`, `prescale_coords`,
+`validity` repairs, `landmark_probes`, `density_rasterization="center"` and `get_landmarks(uniform=True)` /
+`get_coords(uniform=True)`. The domain is set when a `CartogramWorkflow` is created and cannot change between passes.
+A hole that comes to enclose both poles raises an error.
 
 Polygon edges are straight lines in the plane. Long edges at high latitudes are far from straight lines on the earth, so
 densify coarse input, for example with [`densify_coverage`][carto_flow.geo_utils.densify_coverage].
 
-A region that starts or stops going around a pole gains or loses the three vertices of its closure along the pole, so
-snapshots before and after differ in vertices; animate them with `interpolation="nearest"`. The density and velocity
+A region that starts or stops going around a pole gains or loses the three vertices of its closure along the pole, and
+one that starts or stops enclosing both poles gains or loses the band, so snapshots before and after differ in vertices;
+animate them with `interpolation="nearest"`. The density and velocity
 fields that `save_internals` keeps are on the longitude-latitude grid (`x = R * longitude`, `y = R * latitude`), and the
 velocity is given as its east and north components.

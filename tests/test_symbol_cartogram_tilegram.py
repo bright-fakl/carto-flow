@@ -13,7 +13,13 @@ from shapely.geometry import box
 
 matplotlib.use("Agg")
 
-from carto_flow.symbol_cartogram import SymbolCartogram, TileLayout, create_symbol_cartogram, tilegram_schema
+from carto_flow.symbol_cartogram import (
+    IsohedralTiling,
+    SymbolCartogram,
+    TileLayout,
+    create_symbol_cartogram,
+    tilegram_schema,
+)
 
 
 def _grid(nx: int, ny: int, x0: float = 0.0, y0: float = 0.0) -> list:
@@ -381,6 +387,9 @@ def test_cartogram_that_cannot_be_exported(tmp_path):
     cartogram = _make("single")
     path = tmp_path / "saved.json"
     cartogram.save(path)
+    data = json.loads(path.read_text())
+    del data["tile_data"]  # a file written by carto-flow 2
+    path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="no tile set"):
         SymbolCartogram.load(path).to_tilegram()
     gdf = _gdf(_grid(3, 3), v=np.arange(1.0, 10.0))
@@ -397,3 +406,76 @@ def test_duplicate_index_labels_and_unknown_columns():
         cartogram.to_tilegram()
     with pytest.raises(ValueError, match="'nope'"):
         _make("single").to_tilegram(properties=["nope"])
+
+
+# --- Saving and loading --------------------------------------------------------------------
+
+_CURVED = IsohedralTiling(4, edge_curves={0: [(0.0, 0.0), (0.25, 0.1), (0.75, -0.1), (1.0, 0.0)]})
+
+CASES = [
+    ("single", "hexagon", {}),
+    ("single", "square", {}),
+    ("single", "triangle", {"rotation": 17.0, "offset": (0.3, 0.2)}),
+    ("single", "quadrilateral", {}),
+    ("count", "hexagon", {}),
+    ("group", "hexagon", {}),
+    ("single", _CURVED, {}),
+]
+
+
+@pytest.mark.parametrize(("kind", "tiling", "options"), CASES)
+def test_loaded_result_has_the_data_of_the_computed_one(tmp_path, kind, tiling, options):
+    cartogram = _make(kind, tiling, **options)
+    path = tmp_path / "cartogram.json"
+    cartogram.save(path)
+    loaded = SymbolCartogram.load(path)
+    a, b = cartogram.layout_result, loaded.layout_result
+
+    assert a.metrics == b.metrics
+    assert np.array_equal(a.counts, b.counts)
+    assert np.array_equal(a.allowed_tile_indices, b.allowed_tile_indices)
+    assert np.array_equal(a.valid_mask, b.valid_mask)
+    for name in ("tiles_gdf", "regions_gdf"):
+        saved, restored = getattr(a, name), getattr(b, name)
+        assert restored.index.equals(saved.index)
+        assert list(restored.columns) == list(saved.columns)
+        assert restored.crs == saved.crs
+        assert restored.drop(columns="geometry").equals(saved.drop(columns="geometry"))
+        assert all(x.equals(y) for x, y in zip(restored.geometry, saved.geometry, strict=True))
+    ta, tb = a.tiling_result, b.tiling_result
+    for name in ("adjacency", "vertex_adjacency"):
+        assert (getattr(ta, name) != getattr(tb, name)).nnz == 0
+    assert np.array_equal(ta.tile_set.cell, tb.tile_set.cell)
+    assert np.array_equal(ta.tile_set.aspect, tb.tile_set.aspect)
+    assert np.allclose(ta.tile_set.transforms, tb.tile_set.transforms, rtol=0, atol=1e-9 * ta.tile_size)
+
+
+@pytest.mark.parametrize(("kind", "tiling", "options"), CASES)
+def test_loaded_result_can_be_exported_and_applied(tmp_path, kind, tiling, options):
+    cartogram = _make(kind, tiling, **options)
+    path = tmp_path / "cartogram.json"
+    cartogram.save(path)
+    loaded = SymbolCartogram.load(path)
+    document = json.loads(json.dumps(cartogram.to_tilegram()))
+    _same_tiles(cartogram, loaded.apply_tilegram(document))
+    assert loaded.to_tilegram()["assignment"] == document["assignment"]
+
+
+def test_saving_a_loaded_result_again(tmp_path):
+    cartogram = _make("group")
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
+    cartogram.save(first)
+    SymbolCartogram.load(first).save(second)
+    assert json.loads(first.read_text())["tile_data"] == json.loads(second.read_text())["tile_data"]
+
+
+@pytest.mark.parametrize("tiling", ["triangle", "quadrilateral"])
+def test_load_triangle_file_without_symbol_polygon(tmp_path, tiling):
+    cartogram = _make("single", tiling)
+    path = tmp_path / "cartogram.json"
+    cartogram.save(path)
+    data = json.loads(path.read_text())
+    del data["tile_data"], data["layout_result"]["canonical_symbol"]["params"]["polygon"]
+    path.write_text(json.dumps(data))
+    restyled = SymbolCartogram.load(path).restyle()
+    assert np.allclose(restyled.symbols.geometry.area, cartogram.symbols.geometry.area)

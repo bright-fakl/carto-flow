@@ -82,8 +82,7 @@ def _context(cartogram: SymbolCartogram) -> _Context:
         or result.regions_gdf is None
     ):
         raise ValueError(
-            "The cartogram has no tile set: a result read back with SymbolCartogram.load() cannot be exported or "
-            "applied. Export the tiles before saving, or compute the layout again."
+            "The cartogram has no tile set: a file written by carto-flow 2 does not hold one. Compute the layout again."
         )
     if cartogram._source_gdf is None:
         raise ValueError("A tilegram needs the input GeoDataFrame: the regions are identified by its index labels.")

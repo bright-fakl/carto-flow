@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import NDArray
+from shapely.geometry import Polygon
 
 from ..._plot_params import deprecated_params
 from ...style import _mix, resolve_style, styled
@@ -277,6 +278,8 @@ class LayoutResult:
         symbol_params: dict[str, Any] = {}
 
         # Handle different symbol types
+        if symbol_class == "TileSymbol":
+            symbol_params["polygon"] = [list(c) for c in self.canonical_symbol.unit_polygon().exterior.coords]
         if hasattr(self.canonical_symbol, "pointy_top"):
             symbol_params["pointy_top"] = self.canonical_symbol.pointy_top
         if hasattr(self.canonical_symbol, "tiling_type"):
@@ -289,6 +292,8 @@ class LayoutResult:
                 symbol_params["prototile_params"] = self.canonical_symbol.prototile_params
             if hasattr(self.canonical_symbol, "edge_curves") and self.canonical_symbol.edge_curves:
                 symbol_params["edge_curves"] = self.canonical_symbol.edge_curves
+            if hasattr(self.canonical_symbol, "edge_curve_modes") and self.canonical_symbol.edge_curve_modes:
+                symbol_params["edge_curve_modes"] = self.canonical_symbol.edge_curve_modes
 
         return {
             "canonical_symbol": {
@@ -334,6 +339,7 @@ class LayoutResult:
             HexagonSymbol,
             IsohedralTileSymbol,
             SquareSymbol,
+            TileSymbol,
         )
 
         # Reconstruct canonical symbol
@@ -346,21 +352,27 @@ class LayoutResult:
             "SquareSymbol": SquareSymbol,
             "HexagonSymbol": HexagonSymbol,
             "IsohedralTileSymbol": IsohedralTileSymbol,
+            "TileSymbol": TileSymbol,
         }
 
         symbol_cls = symbol_classes.get(symbol_class_name)
         if symbol_cls is None:
             raise ValueError(f"Unknown symbol class: {symbol_class_name}")
 
-        # Handle IsohedralTileSymbol specially
-        if symbol_class_name == "IsohedralTileSymbol":
+        # TileSymbol and IsohedralTileSymbol need their parameters converted
+        canonical_symbol: Symbol
+        if symbol_class_name == "TileSymbol":
+            canonical_symbol = TileSymbol(Polygon(symbol_params["polygon"]))
+        elif symbol_class_name == "IsohedralTileSymbol":
             tiling_type = symbol_params.get("tiling_type", 1)
             prototile_params = symbol_params.get("prototile_params")
             edge_curves = symbol_params.get("edge_curves")
+            edge_curve_modes = symbol_params.get("edge_curve_modes")
             canonical_symbol = IsohedralTileSymbol(
                 tiling_type=tiling_type,
                 prototile_params=prototile_params,
-                edge_curves=edge_curves,
+                edge_curves={int(k): v for k, v in edge_curves.items()} if edge_curves else None,
+                edge_curve_modes={int(k): v for k, v in edge_curve_modes.items()} if edge_curve_modes else None,
             )
         else:
             canonical_symbol = symbol_cls(**symbol_params)

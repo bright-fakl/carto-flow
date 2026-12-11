@@ -14,6 +14,13 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **One rule for regions without area.** A region of value zero is a polygon collapsed to a point (zero area) in the
+  output of `create_noncontiguous_cartogram`, `split`, `shrink` and `partition_geometries`; before, it was an empty
+  geometry, or 0.1 % of the area for a zero core fraction of `shrink`. A point polygon is valid input with the value
+  zero. With another value, the symbol layouts use its position and the area-based methods raise `ValueError`
+  (`generate_dot_density` dropped the value silently). An empty input geometry raises `ValueError` in the symbol layouts,
+  `split`, `shrink`, `partition_geometries` and `generate_dot_density`; the symbol layouts failed with a GEOS error and
+  the others returned empty parts or no dots.
 - **The deprecated names are removed.** `morph_gdf` and `multiresolution_morph` are removed from `carto_flow` and
   `carto_flow.flow_cartogram`; use `create_flow_cartogram` (a ladder is `MorphOptions(grid=LadderSpec(...))`, per-level
   option lists are available through `CartogramWorkflow.morph_multiresolution`). `Cartogram.latest` is removed; use
@@ -615,6 +622,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `from carto_flow.symbol_cartogram import *` works: `FlowDensityHistory`, `FlowDensityMetrics`, `PackingHistory` and
+  `PackingMetrics` were listed in `__all__` but not imported.
 - **Flow cartograms reach tight tolerances instead of settling at an error plateau.** The adaptive step could shrink to
   `dt / 8` at most; once there, the area errors kept alternating around a fixed level. The smallest step is now
   `dt * 1e-5`. Runs that never reach `dt / 8` give identical results. A run that does may take more iterations and end

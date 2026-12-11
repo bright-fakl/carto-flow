@@ -17,7 +17,13 @@ import numpy as np
 import pandas as pd
 
 from ..geo_utils.local import LocalProjections
-from ..geo_utils.validity import invalid_indices, repair_polygons
+from ..geo_utils.validity import (
+    collapsed_indices,
+    invalid_indices,
+    reject_empty,
+    reject_points_with_value,
+    repair_polygons,
+)
 from .shrinking import shrink
 from .splitting import split
 
@@ -296,13 +302,15 @@ def partition_geometries(
             raise ValueError("DataFrame must contain a 'geometry' column with Shapely geometries")
         gdf = gpd.GeoDataFrame(gdf, geometry="geometry")
 
+    reject_empty(gdf)
     local = None
     if local_equal_area:
         local = LocalProjections(gdf)
         gdf = local.frame
 
-    # Repair invalid (self-intersecting) polygons: they would give empty or wrong parts without an error
-    invalid = invalid_indices(gdf.geometry.values)
+    # Repair invalid (self-intersecting) polygons: they would give empty or wrong parts without an error.
+    # A polygon collapsed to a point is a region without area, not an invalid one.
+    invalid = np.setdiff1d(invalid_indices(gdf.geometry.values), collapsed_indices(gdf.geometry.values))
     if len(invalid):
         warnings.warn(
             f"{len(invalid)} geometries are not valid polygons (first rows {gdf.index[invalid[:5]].tolist()}); "
@@ -329,6 +337,7 @@ def partition_geometries(
             raise ValueError(f"Column '{col}' must contain numeric values")
         if (gdf[col] < 0).any():
             raise ValueError(f"Column '{col}' contains negative values. All values must be non-negative.")
+    reject_points_with_value(gdf, gdf[column_list].to_numpy(dtype=float))
 
     # Validate normalization parameter
     valid_normalizations = {"sum", "maximum", "row", None}
@@ -372,7 +381,7 @@ def partition_geometries(
 
     elif normalization == "row":
         # Normalize each row to sum to 1.0
-        # Handle zero rows by setting fractions to 0 (will produce empty geometries)
+        # Handle zero rows by setting fractions to 0 (will produce points)
         fractions = np.zeros_like(values)
         nonzero_mask = row_sums > 0
         fractions[nonzero_mask] = values[nonzero_mask] / row_sums[nonzero_mask, np.newaxis]

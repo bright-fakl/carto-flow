@@ -128,18 +128,11 @@ The breaking changes below make the next release 3.0.0. The
   generator ends, and the other cells share the area by their weights; before, a `ValueError` was raised. A point
   polygon is accepted as input. At least one weight must be positive. The `geodesic` mode and `ExactBackend` ignore
   weights, as for any other value.
-- **`SymbolCartogram.to_tilegram()` and `apply_tilegram(document)` take hand-edited tiles back into a tile map.** `to_tilegram`
-  writes the tiles of a `TileLayout` result as a versioned JSON document (version 1.0) that an editor can display and
-  change: the periodic lattice (prototile polygons, which tiles touch, the tiles of the layout window), the regions
-  identified by the index label of their row, the tiles of each region, the groups of `group_by`, the bordering pairs, and
-  the input outlines simplified to 3 % of a tile width; `properties`, `name` and `title` add region columns and a title.
-  `apply_tilegram` returns a new cartogram with the tiles of the document's assignment and metrics recomputed for them
-  (`regions_correct`, `n_split_groups`, `n_stray_tiles`, `n_pockets`, `n_holes`, `n_land_holes`); it keeps the data and
-  styling, and plots, restyles and saves like a computed cartogram. It raises `ValueError` that lists every problem when
-  the format or major version is unknown, the lattice is not the cartogram's, the regions do not match the data, a tile is
-  outside the layout window or used twice, or a region lacks its number of tiles. It works with all tilings, one tile per
-  region, `tile_count` and `group_by`. A cartogram read back with `load()` has no tile set and cannot be exported.
-  `carto_flow.symbol_cartogram.tilegram_schema()` returns the JSON Schema of the document, the contract with an editor.
+- **Tilegram documents: hand-edited tiles go back into a tile map.** `SymbolCartogram.to_tilegram()` writes the tiles of
+  `layout="tiles"` as a JSON document, `apply_tilegram(document)` returns a new cartogram with the edited assignment and
+  recomputed metrics, and `SymbolCartogram.from_tilegram(document)` builds a cartogram from a document of any producer.
+  `carto_flow.symbol_cartogram.tilegram_schema()` returns the JSON Schema; the format has its own documentation page.
+- `SymbolCartogram.save()` keeps the tile data of a tile layout (tile set, tile adjacency, tile counts, metrics, region table), so a cartogram read back with `load()` has the same layout result as the computed one and supports `to_tilegram` and `apply_tilegram`.
 - **Areas on the earth.** `carto_flow.geo_utils` has `equal_area_crs` (cylindrical and azimuthal equal-area
   coordinate systems), `to_lonlat` (projected geometries to longitude and latitude with unchanged areas, split at the
   antimeridian), `geodesic_area`, `check_geodesic_areas` and `area_distortion`. See the how-to page
@@ -629,6 +622,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `SymbolCartogram.save()` and `load()` work with datetime, date and timedelta columns and with datetime, period and
+  tuple (`MultiIndex`) index labels, which raised an error. The index level names are kept.
 - `from carto_flow.symbol_cartogram import *` works: `FlowDensityHistory`, `FlowDensityMetrics`, `PackingHistory` and
   `PackingMetrics` were listed in `__all__` but not imported.
 - **Flow cartograms reach tight tolerances instead of settling at an error plateau.** The adaptive step could shrink to

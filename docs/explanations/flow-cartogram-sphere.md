@@ -22,7 +22,9 @@ areas on the earth.
 
 In the plane, `x` is not wrapped: a region keeps its `x` while it moves across longitude 180. A region around a pole is
 closed along the line of that pole (`y = ±R`). A region whose hole goes around a pole is the band between its exterior
-and the hole.
+and the hole. A region that encloses both poles, such as a lune between two meridians once the poles have moved off its
+corners, is the band of the whole earth (`y` from `-R` to `R`, one turn of `x`) with the rest of the earth as a hole.
+The band starts at longitude 180 if no ring of the region crosses it.
 
 [`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe` and `to_geojson` return longitude
 and latitude. `get_geometry`, `plot` and the animations use the plane.
@@ -57,16 +59,16 @@ An edge that ends at a pole runs along the meridian of its other end. Regions th
 ## Not supported
 
 `domain="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a `Grid`
-object, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_components`, `validity` repairs,
+object, a grid margin or squareness, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_components`, `prescale_coords`,
+`validity` repairs,
 `density_rasterization="center"`, landmarks and displacement coordinates. The domain is set when a `CartogramWorkflow` is
-created and cannot change between passes. A region must not enclose both poles with one ring. A region that reaches
-from one pole to the other, such as a lune between two meridians, can come to enclose both once the poles move off its
-corners, and the morph then raises an error.
+created and cannot change between passes. A hole that comes to enclose both poles raises an error.
 
 Polygon edges are straight lines in the plane. Long edges at high latitudes are far from straight lines on the earth, so
 densify coarse input, for example with [`densify_coverage`][carto_flow.geo_utils.densify_coverage].
 
-A region that starts or stops going around a pole gains or loses the three vertices of its closure along the pole, so
-snapshots before and after differ in vertices; animate them with `interpolation="nearest"`. The density and velocity
+A region that starts or stops going around a pole gains or loses the three vertices of its closure along the pole, and
+one that starts or stops enclosing both poles gains or loses the band, so snapshots before and after differ in vertices;
+animate them with `interpolation="nearest"`. The density and velocity
 fields that `save_internals` keeps are on the longitude-latitude grid (`x = R * longitude`, `y = R * latitude`), and the
 velocity is given as its east and north components.

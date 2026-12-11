@@ -28,6 +28,83 @@ def _signed_area(P: np.ndarray) -> float:
 TURN = 2 * np.pi
 
 
+def _boundary_points(rings: list, phases: list, h: float) -> tuple:
+    """Points on the rings, with edges longer than ``h`` divided, their phases and their ring numbers."""
+    boundary: list = []
+    phases_on: list = []
+    ring_of: list = []
+    for k, (xy, t) in enumerate(zip(rings, phases, strict=True)):
+        ahead_xy = np.roll(xy, -1, axis=0)
+        ahead_t = np.append(t[1:], t[0] + TURN)
+        pieces = np.maximum(np.ceil(np.linalg.norm(ahead_xy - xy, axis=1) / h), 1).astype(int)
+        index = np.repeat(np.arange(len(xy)), pieces)
+        f = np.concatenate([np.arange(n) / n for n in pieces])
+        boundary.append(xy[index] + f[:, None] * (ahead_xy - xy)[index])
+        phases_on.append(t[index] + f * (ahead_t - t)[index])
+        ring_of.append(np.full(len(index), k))
+    return np.concatenate(boundary), np.concatenate(phases_on), np.concatenate(ring_of)
+
+
+def _interior_points(polygon: Any, h: float) -> np.ndarray:
+    """Points of a triangular grid of spacing ``h`` that are inside ``polygon`` and not close to its boundary."""
+    x0, y0, x1, y1 = polygon.bounds
+    gx, gy = np.meshgrid(np.arange(x0, x1, h), np.arange(y0, y1, 0.866 * h))
+    gx = gx + (np.arange(len(gx))[:, None] % 2) * h / 2
+    inner = np.column_stack([gx.ravel(), gy.ravel()])
+    keep = shapely.contains_xy(polygon, inner[:, 0], inner[:, 1])
+    keep &= ~shapely.dwithin(shapely.points(inner), polygon.boundary, 0.5 * h)
+    return inner[keep]
+
+
+def _triangulate(
+    polygon: Any, B: np.ndarray, phase: np.ndarray, ring: np.ndarray, inner: np.ndarray, h: float
+) -> tuple:
+    """Triangulation of ``polygon`` that has every boundary edge, with counterclockwise triangles.
+
+    Boundary edges are halved until all are edges of the Delaunay triangulation. Returns the vertices (the boundary
+    points first), the triangles, and the phases and ring numbers of the boundary points.
+    """
+    for attempt in range(30):
+        n = len(B)
+        P = np.concatenate([B, inner])
+        delaunay = Delaunay(P)
+        tri = delaunay.simplices.copy()
+        edges = np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1)
+        successor = np.arange(1, n + 1)
+        for k in range(ring[-1] + 1):
+            members = np.flatnonzero(ring == k)
+            successor[members[-1]] = members[0]
+        wanted = np.sort(np.column_stack([np.arange(n), successor]), axis=1)
+        present = np.isin(wanted @ [len(P), 1], edges @ [len(P), 1])
+        if present.all() or attempt == 29:
+            break
+        gone = np.flatnonzero(~present)
+        B = np.insert(B, gone + 1, 0.5 * (B[gone] + B[successor[gone]]), axis=0)
+        step = np.mod(phase[successor[gone]] - phase[gone], TURN)
+        phase = np.insert(phase, gone + 1, phase[gone] + 0.5 * step)
+        ring = np.insert(ring, gone + 1, ring[gone])
+    # Triangles that are connected without crossing a boundary edge lie on the same side of the boundary; the
+    # largest of each such group tells which. (The centre of a flat triangle on a straight edge does not.)
+    neighbors = delaunay.neighbors  # neighbors[t, i] shares the edge of triangle t opposite its vertex i
+    edge = np.sort(np.stack([tri[:, [1, 2]], tri[:, [2, 0]], tri[:, [0, 1]]], axis=1), axis=2)
+    crossable = (neighbors >= 0) & ~np.isin(edge @ [len(P), 1], wanted @ [len(P), 1])
+    t, i = np.nonzero(crossable)
+    graph = coo_matrix((np.ones(len(t)), (t, neighbors[t, i])), shape=(len(tri),) * 2)
+    _, group = connected_components(graph, directed=False)
+    u, v = P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]]
+    size = np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0])
+    order = np.lexsort((-size, group))
+    largest = order[np.concatenate([[True], np.diff(group[order]) > 0])]
+    centre = P[tri[largest]].mean(axis=1)
+    # a group of flat triangles only (collinear boundary points) is not part of the polygon
+    within = shapely.contains_xy(polygon, centre[:, 0], centre[:, 1]) & (size[largest] > 1e-6 * h * h)
+    tri = tri[within[group]]
+    a, b, c = P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]]
+    clockwise = (b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0] < 0
+    tri[clockwise] = tri[clockwise][:, [0, 2, 1]]
+    return P, tri, phase, ring
+
+
 class _Domain:
     """Triangulation of a polygon with holes.
 
@@ -39,69 +116,11 @@ class _Domain:
         """``rings``: the outer ring (counterclockwise) and the holes (clockwise) as open coordinate arrays;
         ``phases``: increasing angles of their vertices, the last less than a turn after the first; ``h``: the size of
         the triangles."""
-        boundary: list = []
-        phases_on: list = []
-        ring_of: list = []
-        for k, (xy, t) in enumerate(zip(rings, phases, strict=True)):
-            ahead_xy = np.roll(xy, -1, axis=0)
-            ahead_t = np.append(t[1:], t[0] + TURN)
-            pieces = np.maximum(np.ceil(np.linalg.norm(ahead_xy - xy, axis=1) / h), 1).astype(int)
-            index = np.repeat(np.arange(len(xy)), pieces)
-            f = np.concatenate([np.arange(n) / n for n in pieces])
-            boundary.append(xy[index] + f[:, None] * (ahead_xy - xy)[index])
-            phases_on.append(t[index] + f * (ahead_t - t)[index])
-            ring_of.append(np.full(len(index), k))
-        B, phase, ring = np.concatenate(boundary), np.concatenate(phases_on), np.concatenate(ring_of)
-
         polygon = shapely.Polygon(rings[0], rings[1:])
-        x0, y0, x1, y1 = polygon.bounds
-        gx, gy = np.meshgrid(np.arange(x0, x1, h), np.arange(y0, y1, 0.866 * h))
-        gx = gx + (np.arange(len(gx))[:, None] % 2) * h / 2
-        inner = np.column_stack([gx.ravel(), gy.ravel()])
         shapely.prepare(polygon)
-        keep = shapely.contains_xy(polygon, inner[:, 0], inner[:, 1])
-        keep &= ~shapely.dwithin(shapely.points(inner), polygon.boundary, 0.5 * h)
-        inner = inner[keep]
-        # halve boundary edges until all are edges of the Delaunay triangulation
-        for attempt in range(30):
-            n = len(B)
-            P = np.concatenate([B, inner])
-            delaunay = Delaunay(P)
-            tri = delaunay.simplices.copy()
-            edges = np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1)
-            successor = np.arange(1, n + 1)
-            for k in range(len(rings)):
-                members = np.flatnonzero(ring == k)
-                successor[members[-1]] = members[0]
-            wanted = np.sort(np.column_stack([np.arange(n), successor]), axis=1)
-            present = np.isin(wanted @ [len(P), 1], edges @ [len(P), 1])
-            if present.all() or attempt == 29:
-                break
-            gone = np.flatnonzero(~present)
-            B = np.insert(B, gone + 1, 0.5 * (B[gone] + B[successor[gone]]), axis=0)
-            step = np.mod(phase[successor[gone]] - phase[gone], TURN)
-            phase = np.insert(phase, gone + 1, phase[gone] + 0.5 * step)
-            ring = np.insert(ring, gone + 1, ring[gone])
-        # Triangles that are connected without crossing a boundary edge lie on the same side of the boundary; the
-        # largest of each such group tells which. (The centre of a flat triangle on a straight edge does not.)
-        neighbors = delaunay.neighbors  # neighbors[t, i] shares the edge of triangle t opposite its vertex i
-        edge = np.sort(np.stack([tri[:, [1, 2]], tri[:, [2, 0]], tri[:, [0, 1]]], axis=1), axis=2)
-        crossable = (neighbors >= 0) & ~np.isin(edge @ [len(P), 1], wanted @ [len(P), 1])
-        t, i = np.nonzero(crossable)
-        graph = coo_matrix((np.ones(len(t)), (t, neighbors[t, i])), shape=(len(tri),) * 2)
-        _, group = connected_components(graph, directed=False)
-        u, v = P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]]
-        size = np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0])
-        order = np.lexsort((-size, group))
-        largest = order[np.concatenate([[True], np.diff(group[order]) > 0])]
-        centre = P[tri[largest]].mean(axis=1)
-        # a group of flat triangles only (collinear boundary points) is not part of the polygon
-        within = shapely.contains_xy(polygon, centre[:, 0], centre[:, 1]) & (size[largest] > 1e-6 * h * h)
-        tri = tri[within[group]]
-        a, b, c = P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]]
-        clockwise = (b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0] < 0
-        tri[clockwise] = tri[clockwise][:, [0, 2, 1]]
-        self.P, self.tri, self.phase, self.ring = P, tri, phase, ring
+        B, phase, ring = _boundary_points(rings, phases, h)
+        inner = _interior_points(polygon, h)
+        self.P, self.tri, self.phase, self.ring = _triangulate(polygon, B, phase, ring, inner, h)
         self.seam: dict = {}  # directed boundary edge of a slit -> (slit, side)
 
     def nearest(self, k: int, phase: float) -> int:
@@ -258,18 +277,22 @@ def _transfer(points: np.ndarray, P: np.ndarray, Q: np.ndarray, tri: np.ndarray)
     """Points of the triangulation ``(P, tri)`` at the same barycentric coordinates in ``(Q, tri)``; a point outside
     all triangles is taken at the nearest triangle."""
     tree = shapely.STRtree(shapely.polygons(P[tri]))
-    out = np.empty_like(points)
-    for n, p in enumerate(points):
-        hits = tree.query(shapely.Point(p), predicate="intersects")
-        t = hits[0] if len(hits) else tree.nearest(shapely.Point(p))
-        a, b, c = P[tri[t]]
-        det = (b - a)[0] * (c - a)[1] - (b - a)[1] * (c - a)[0]
-        d = p - a
-        v = (d[0] * (c - a)[1] - d[1] * (c - a)[0]) / det if det else 0.0
-        w = ((b - a)[0] * d[1] - (b - a)[1] * d[0]) / det if det else 0.0
-        weights = np.clip([1 - v - w, v, w], 0, None)
-        out[n] = weights @ Q[tri[t]] / weights.sum()
-    return out
+    queries = shapely.points(points)
+    found, hits = tree.query(queries, predicate="intersects")
+    t = np.full(len(points), -1)
+    first = np.unique(found, return_index=True)[1]  # a point on an edge or vertex is in several triangles
+    t[found[first]] = hits[first]
+    outside = t < 0
+    t[outside] = tree.nearest(queries[outside])
+    a, b, c = np.moveaxis(P[tri[t]], 1, 0)
+    u, v, d = b - a, c - a, points - a
+    det = u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+    flat = det == 0
+    det[flat] = 1
+    s_b = np.where(flat, 0.0, (d[:, 0] * v[:, 1] - d[:, 1] * v[:, 0]) / det)
+    s_c = np.where(flat, 0.0, (u[:, 0] * d[:, 1] - u[:, 1] * d[:, 0]) / det)
+    weights = np.clip(np.column_stack([1 - s_b - s_c, s_b, s_c]), 0, None)
+    return np.einsum("ni,nij->nj", weights, Q[tri[t]]) / weights.sum(axis=1)[:, None]
 
 
 def through_disk(points: np.ndarray, part: Any, rings: list, h: float) -> np.ndarray | None:

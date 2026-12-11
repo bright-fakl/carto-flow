@@ -36,6 +36,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from ..geo_utils.projection import resolve_projection
 from ..geo_utils.validity import check_input, reject_points_with_value
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
@@ -58,6 +59,20 @@ _AREA_UNIT_SCALES = {
     "sqft": 0.09290304,  # 1 sq ft = 0.0929 m²
     "sqmi": 2.589988e6,  # 1 sq mile ≈ 2.59 km²
 }
+
+
+def _reproject_coords(coords: Any, resolution: Any) -> Any:
+    """Displacement coordinates in the coordinates of the computation, in the format they were given in."""
+    if coords is None:
+        return None
+    import pyproj
+
+    from .algorithm import _convert_coords_to_input_format, _detect_coordinate_format, _normalize_coordinates
+
+    fmt, size = _detect_coordinate_format(coords)
+    xy = _normalize_coordinates(coords, fmt)
+    forward = pyproj.Transformer.from_crs(resolution.input_crs, resolution.crs, always_xy=True)
+    return _convert_coords_to_input_format(np.column_stack(forward.transform(xy[:, 0], xy[:, 1])), fmt, size)
 
 
 def _get_crs_area_unit(gdf: Any) -> str:
@@ -161,13 +176,30 @@ class CartogramWorkflow:
         options: MorphOptions | None = None,
         density_per: Literal["m2", "km2", "ha", "acre", "sqft", "sqmi"] | None = None,
         validate: bool = True,
+        projection: Any = "auto",
     ):
-        # Sphere domain: the whole workflow runs in the equal-area plane of the sphere
-        self._domain = options.domain if options is not None else "plane"
-        if self._domain == "sphere":
-            if landmarks is not None or coords is not None:
-                raise ValueError("domain='sphere' does not support landmarks or displacement coordinates")
+        asked = options is not None and options.domain == "sphere"
+        if asked and not (isinstance(projection, str) and projection == "sphere"):
+            raise ValueError("MorphOptions(domain=...) is set by the cartogram functions; pass projection='sphere'")
+        unsupported = [
+            name
+            for name, given in (("landmarks", landmarks is not None), ("displacement coordinates", coords is not None))
+            if given
+        ]
+        if options is not None:
+            unsupported += options._unsupported_on_sphere()
+        self._resolution = resolve_projection(
+            gdf, projection, unsupported=unsupported, method="the flow cartogram", stacklevel=4
+        )
+        # On the sphere the whole workflow runs in the equal-area plane of the sphere
+        self._domain = "sphere" if self._resolution.sphere else "plane"
+        if self._resolution.sphere:
             gdf = to_plane(gdf)
+            options = (options or MorphOptions()).copy_with(domain="sphere")
+        elif self._resolution.reprojected:
+            gdf = self._resolution.forward(gdf)
+            landmarks = self._resolution.forward(landmarks)
+            coords = _reproject_coords(coords, self._resolution)
 
         if validate:
             # A region collapsed to a point is valid input if its value is zero: it stays a point that the flow moves.
@@ -239,7 +271,7 @@ class CartogramWorkflow:
             duration=0.0,
             options=options,
             grid=options.grid if isinstance(options.grid, Grid) else None,
-            domain=self._domain,
+            _resolution=self._resolution,
             _source_gdf=self._original_gdf,
             _source_landmarks_gdf=self._original_landmarks_gdf,
             _value_column=self._column,
@@ -315,10 +347,9 @@ class CartogramWorkflow:
     def _morph(self, effective_options: MorphOptions, check: bool) -> Cartogram:
         """One morphing pass with resolved options; ``check`` warns about the grid resolution."""
         if effective_options.domain != self._domain:
-            raise ValueError(
-                f"domain is set when the workflow is created ({self._domain!r}); create a new CartogramWorkflow "
-                "to change it"
-            )
+            if effective_options.domain == "sphere":
+                raise ValueError("the projection is set when the workflow is created; create a new CartogramWorkflow")
+            effective_options = effective_options.copy_with(domain=self._domain)
         latest = self._results[-1].best
         values = np.array(self._original_gdf[self._column])
 
@@ -375,6 +406,7 @@ class CartogramWorkflow:
         result._probe_region = self._probe_region
         result._source_landmarks_gdf = self._original_landmarks_gdf
         result._value_column = self._column
+        result._resolution = self._resolution
 
         self._results.append(result)
         return result
@@ -426,7 +458,7 @@ class CartogramWorkflow:
         ...     print(cartogram.status, cartogram.get_errors().mean_error_pct)
         """
         if self._domain == "sphere":
-            raise ValueError("domain='sphere' does not support a ladder of grids; use morph()")
+            raise ValueError("projection='sphere' does not support a ladder of grids; use morph()")
         spec = LadderSpec(min_resolution, levels, margin, square)
         return self._warn_if_stalled(self._run_ladder(spec, options))
 

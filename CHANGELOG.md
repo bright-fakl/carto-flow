@@ -14,6 +14,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **Data that is not equal-area is projected before the computation.** With the new default `projection="auto"`,
+  longitude and latitude or e.g. Web Mercator input to `create_flow_cartogram`, `create_voronoi_cartogram`,
+  `create_noncontiguous_cartogram`, `partition_geometries`, `generate_dot_density` and `compact_coverage` gives areas
+  that are those on the earth. Results are in the coordinate system of the input; distances in options are in meters.
+  Pass `projection=None` to compute on the coordinates as given.
 - **One rule for regions without area.** A region of value zero is a polygon collapsed to a point (zero area) in the
   output of `create_noncontiguous_cartogram`, `split`, `shrink` and `partition_geometries`; before, it was an empty
   geometry, or 0.1 % of the area for a zero core fraction of `shrink`. A point polygon is valid input with the value
@@ -141,22 +146,19 @@ The breaking changes below make the next release 3.0.0. The
   antimeridian), `geodesic_area`, `check_geodesic_areas` and `area_distortion`. See the how-to page
   [Cartograms for global data](https://bright-fakl.github.io/carto-flow/how-to/global-data/).
 - **`equal_area_crs("laea", data=gdf)`** centers the projection on the data.
-- **Compaction of the whole earth.** `compact_coverage(gdf, local_equal_area=True)` compacts each landmass in its own
-  equal-area projection and returns longitude and latitude.
-- **Voronoi cartograms of the whole earth.** `create_voronoi_cartogram(..., backend=SphereBackend())` computes the
-  cells on the sphere, across longitude 180 and the poles.
+- **`projection=` on the cartogram functions.** `create_flow_cartogram`, `CartogramWorkflow`,
+  `create_voronoi_cartogram`, `create_noncontiguous_cartogram`, `partition_geometries`, `generate_dot_density` and
+  `compact_coverage` take `"auto"` (default), an equal-area coordinate system, `"sphere"` or `None`. Results record the
+  projection that was used.
+- **`projection=` on plots and animations.** Results are drawn in an equal-area projection by default (the one of the
+  computation, or Equal Earth for the sphere); another coordinate system or `None` (that of the input) can be given.
+- **Cartograms on the sphere.** With `projection="sphere"`, or with `"auto"` for data of the whole earth, the flow
+  cartogram, the Voronoi cartogram and the compaction are computed on the sphere, across longitude 180 and the poles;
+  the noncontiguous cartogram, partitions and dot density maps treat each region in its own equal-area projection.
 - **Rotatable globes.** `to_globe_html` writes an HTML page with a globe of any result that turns, zooms and shows values
   on pointing; the page loads d3 from a public CDN.
 - **Globe views.** `plot_globe` draws any cartogram result or GeoDataFrame, polygons or points, as an orthographic globe:
   the far side is cut off, cuts at longitude 180 are not drawn as borders, and a second call on the same axes adds a layer.
-- **Flow cartogram on the sphere.** `MorphOptions(domain="sphere")` computes the contiguous cartogram of the whole earth:
-  the input is converted to a cylindrical equal-area plane of the sphere, regions on both sides of longitude 180 are
-  neighbors, the velocity is solved with the Laplace-Beltrami operator of the sphere, and no vertex passes a pole.
-  `to_geodataframe` returns longitude and latitude, split at the antimeridian. `Cartogram.domain` records the domain.
-- **`local_equal_area` for methods that work on each region alone.** `create_noncontiguous_cartogram`,
-  `partition_geometries` and `generate_dot_density` take `local_equal_area=True`: each region is processed in its own
-  equal-area projection, so that areas are those on the earth, also from longitude and latitude input and across the
-  antimeridian. The output is in longitude and latitude.
 - **Warning for a projection that is not equal-area.** `validate_geometries`, and the cartogram functions that call it,
   warn when the ratio of true area to planar area differs by more than 2 % between the regions.
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts

@@ -11,6 +11,8 @@ from shapely.geometry import Point
 from shapely.ops import unary_union
 
 from carto_flow._history import History
+from carto_flow.geo_utils.projection import resolve_projection
+from carto_flow.geo_utils.sphere import to_lonlat
 from carto_flow.geo_utils.validity import check_input, check_landmarks, collapsed_indices, point_polygon
 
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
@@ -101,13 +103,35 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
         else:
             values = gdf[weights].to_numpy(dtype=float)
         source[column] = np.where(point, 0.0, values)
-    morph = create_flow_cartogram(source, column, options=morph_options, validate=False)
+    morph = create_flow_cartogram(source, column, options=morph_options, validate=False, projection=None)
     geoms = np.asarray(morph.to_geodataframe(include_errors=False, include_density=False).geometry, dtype=object)
     invalid = ~shapely.is_valid(geoms)
     invalid[collapsed_indices(geoms)] = False  # still points, not rings to repair
     if invalid.any():
         geoms[invalid] = [_keep_polygonal(g) for g in shapely.make_valid(geoms[invalid])]
     return morph, list(geoms)
+
+
+def _not_on_sphere(backend, options, group_by, premorph, landmarks, boundary) -> list[str]:
+    """Names of the given arguments and options that the method on the sphere does not support."""
+    names = [
+        name
+        for name, given in (
+            ("group_by", group_by is not None),
+            ("premorph", premorph not in (None, False)),
+            ("landmarks", landmarks is not None),
+            (f"{type(backend).__name__}", backend is not None and not isinstance(backend, SphereBackend)),
+            (f"boundary={boundary!r}", isinstance(boundary, str) and boundary not in ("union", "bbox")),
+        )
+        if given
+    ]
+    if options is not None:
+        names += [
+            f"the option {name}"
+            for name in ("record_history", "record_cells", "fix_topology", "prescale_components", "simplify_tol")
+            if getattr(options, name) not in (None, False)
+        ]
+    return names
 
 
 def create_voronoi_cartogram(
@@ -121,6 +145,7 @@ def create_voronoi_cartogram(
     premorph: bool | Any = None,
     landmarks: gpd.GeoDataFrame | None = None,
     validate: bool = True,
+    projection: Any = "auto",
 ) -> VoronoiCartogram:
     """Run Lloyd relaxation (or FFT flow) on GeoDataFrame centroids.
 
@@ -213,6 +238,21 @@ def create_voronoi_cartogram(
         negative raise a ValueError that names the rows; overlapping polygons and geographic coordinates give a warning.
 
 
+    projection : "auto", None, "sphere" or CRS, default "auto"
+        The coordinates the cartogram is computed in. ``"auto"`` keeps data without a coordinate system or in an
+        equal-area one as it is. Other data that fits in a cap of radius 80 degrees is computed in an equal-area
+        projection centered on it, and larger data on the sphere. An equal-area CRS computes in that system, and None
+        on the coordinates as given. On the sphere the cells reach across longitude 180 and the poles, and
+        :class:`~carto_flow.voronoi_cartogram.sphere.SphereBackend` sets up the method. The sphere does not support
+        ``group_by``, ``premorph``, ``landmarks``, another backend, a boundary other than ``"union"``, ``"bbox"`` or a
+        polygon, or the options ``record_history``, ``record_cells``, ``fix_topology``, ``prescale_components`` and
+        ``simplify_tol``: with ``"auto"`` such a call is computed in the Equal Earth projection, with a warning, and
+        with ``"sphere"`` it raises an error.
+
+        :meth:`~VoronoiCartogram.to_geodataframe`, ``to_geojson`` and ``landmarks`` are in the coordinate system of the
+        input. ``cells``, ``positions`` and the distances in *options* are in the coordinates of the computation
+        (``result.projection``), which are longitude and latitude on the sphere.
+
     Returns
     -------
     VoronoiCartogram
@@ -269,15 +309,37 @@ def create_voronoi_cartogram(
     """
     from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
+    resolution = resolve_projection(
+        gdf,
+        projection,
+        unsupported=_not_on_sphere(backend, options, group_by, premorph, landmarks, boundary),
+        method="the Voronoi cartogram",
+    )
+    if resolution.sphere:
+        if not isinstance(boundary, str) and resolution.input_crs is not None and resolution.input_crs.is_projected:
+            boundary = to_lonlat(boundary, resolution.input_crs)
+        sphere_backend = backend if isinstance(backend, SphereBackend) else SphereBackend()
+        result = _sphere_voronoi(gdf, weights, sphere_backend, options or VoronoiOptions(), boundary, validate)
+        result._resolution = resolution
+        return result
     if isinstance(backend, SphereBackend):
-        if group_by is not None or premorph not in (None, False) or landmarks is not None:
-            raise ValueError("SphereBackend does not support group_by, premorph or landmarks")
-        return _sphere_voronoi(gdf, weights, backend, options or VoronoiOptions(), boundary, validate)
+        raise ValueError(  # noqa: TRY004
+            "SphereBackend sets up the method for the sphere, but this computation does not run on the sphere; "
+            "pass projection='sphere' or leave out the backend"
+        )
+
+    # the computation runs in the coordinates of the resolution
+    source_landmarks = landmarks
+    if landmarks is not None:
+        check_landmarks(landmarks, gdf)
+    if resolution.reprojected:
+        if not isinstance(boundary, str):
+            boundary = resolution.forward(gpd.GeoSeries([boundary], crs=resolution.input_crs)).iloc[0]
+        gdf = resolution.forward(gdf)
+        landmarks = resolution.forward(source_landmarks)
 
     if validate:
         check_input(gdf, weights, coverage=True, zero="ok")
-    if landmarks is not None:
-        check_landmarks(landmarks, gdf)
 
     if backend is None:
         backend = RasterBackend()
@@ -626,7 +688,10 @@ def create_voronoi_cartogram(
         area_errors=area_errors,
         _weighted=weights is not None,
         premorph=morph_result,
+        _resolution=resolution,
     )
+    if morph_result is not None:
+        morph_result._resolution = resolution
     if landmarks is not None:
         result._source_landmarks = landmarks
         result._place_landmarks()

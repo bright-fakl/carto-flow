@@ -148,8 +148,8 @@ def compare_results(
     >>> comparison = compare_results(result1, result2)
     """
     # Extract geometries from either GeoDataFrame or Cartogram
-    gdf1 = original.get_geometry() if hasattr(original, "get_geometry") else original
-    gdf2 = morphed.get_geometry()
+    gdf1 = original._computed_geometry() if hasattr(original, "_computed_geometry") else original
+    gdf2 = morphed._computed_geometry()
 
     # Compute centroid shifts
     shifts = compute_centroid_shifts(gdf1, gdf2)

@@ -1,5 +1,5 @@
 """
-Flow cartogram on the sphere (``MorphOptions(domain="sphere")``).
+Flow cartogram on the sphere (``projection="sphere"``).
 
 The morph runs in the Lambert cylindrical equal-area plane of the authalic sphere: ``x = R * longitude`` and
 ``y = R * sin(authalic latitude)``, a rectangle of width ``2 pi R`` and height ``2 R`` whose areas are the areas on the

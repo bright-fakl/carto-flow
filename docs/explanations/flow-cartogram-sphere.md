@@ -1,16 +1,17 @@
 # Flow Cartogram on the Sphere
 
 On a flat map, the west and east edges are unrelated: regions on opposite sides of longitude 180 are not neighbors, and a
-contiguous cartogram moves the two sides independently. `MorphOptions(domain="sphere")` computes the flow cartogram on the
-whole earth instead.
+contiguous cartogram moves the two sides independently. `projection="sphere"` computes the flow cartogram on the whole
+earth instead. The default `projection="auto"` does this for data that does not fit in a circle of radius 80 degrees
+(see [Cartograms for Global Data](../how-to/global-data.md#the-projection-argument)).
 
 ```python
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 
 world = load_world()  # longitude and latitude
-cartogram = create_flow_cartogram(world, "pop_est", options=MorphOptions(domain="sphere", grid=512))
-result = cartogram.to_geodataframe()  # longitude and latitude, split at longitude 180
+cartogram = create_flow_cartogram(world, "pop_est", projection="sphere", options=MorphOptions(grid=512))
+result = cartogram.to_geodataframe()  # in the input system, split at longitude 180
 ```
 
 ## Coordinates
@@ -20,7 +21,7 @@ The input, in longitude and latitude or in any projection, is converted to a Lam
 ellipsoid. The plane is a rectangle of width `2 pi R` and height `2 R`, and an area in it is the area on the earth. The
 errors that the cartogram reports are therefore errors of areas on the earth.
 
-[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe` and `to_geojson` return longitude and latitude. `get_geometry`, `plot` and the animations use the plane.
+[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input. `plot` and the geometry animations draw in Equal Earth by default and take `projection=`; the animations of the density and velocity fields use the plane.
 
 ## The flow
 
@@ -44,10 +45,11 @@ Longitudes that continue beyond ±180 are accepted.
 
 ## Not supported
 
-`domain="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a `Grid`
+`projection="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a `Grid`
 object, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_components`, `validity` repairs,
-`density_rasterization="center"`, landmarks and displacement coordinates. The domain is set when a `CartogramWorkflow` is
-created and cannot change between passes.
+`density_rasterization="center"`, landmarks and displacement coordinates. With `"auto"`, these lead to the Equal Earth
+projection and a warning instead. The projection is set when a `CartogramWorkflow` is created and cannot change between
+passes.
 
 Polygon edges are straight lines in the plane. Long edges at high latitudes are far from straight lines on the earth, so
 densify coarse input, for example with [`densify_coverage`][carto_flow.geo_utils.densify_coverage].

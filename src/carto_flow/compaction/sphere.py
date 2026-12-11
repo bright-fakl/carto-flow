@@ -1,5 +1,5 @@
 """
-Compaction of data that covers the earth (``compact_coverage(..., local_equal_area=True)``).
+Compaction of data that covers the earth (``compact_coverage(..., projection="sphere")``).
 
 Each landmass, the polygons that touch one another, is compacted in its own Lambert azimuthal equal-area projection
 centered on it, and converted back to longitude and latitude. A region with parts on several landmasses, such as a

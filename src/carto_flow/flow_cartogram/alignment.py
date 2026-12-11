@@ -29,11 +29,11 @@ _POLYGON = 3  # shapely.get_type_id of a Polygon
 def _chain_and_output(source: Any) -> tuple[list[Cartogram], int, np.ndarray]:
     """Cartograms to lift through, vertex count of the input, and output geometries of a source."""
     if isinstance(source, CartogramWorkflow):
-        output = np.asarray(source[-1].get_geometry(), dtype=object)
-        n_input = len(shapely.get_coordinates(np.asarray(source.original.get_geometry(), dtype=object)))
+        output = np.asarray(source[-1]._computed_geometry(), dtype=object)
+        n_input = len(shapely.get_coordinates(np.asarray(source.original._computed_geometry(), dtype=object)))
         return list(source)[1:], n_input, output
     if isinstance(source, Cartogram):
-        output = np.asarray(source.get_geometry(), dtype=object)
+        output = np.asarray(source._computed_geometry(), dtype=object)
         n_input = (
             source.vertex_lineage.n_input if source.vertex_lineage is not None else len(shapely.get_coordinates(output))
         )

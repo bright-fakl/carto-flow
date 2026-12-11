@@ -18,6 +18,7 @@ import pandas as pd
 
 from .._plot_params import deprecated_palette, deprecated_params
 from ..geo_utils.local import LocalProjections
+from ..geo_utils.projection import resolve_projection
 from ..geo_utils.validity import reject_empty, reject_points_with_value
 from ..style import resolve_style, styled
 
@@ -99,7 +100,7 @@ def generate_dot_density(
     normalization: Literal["sum", "maximum", "row", None] = None,
     invert: bool = False,
     seed: int | None = None,
-    local_equal_area: bool = False,
+    projection: Any = "auto",
 ) -> gpd.GeoDataFrame:
     """
     Generate randomly positioned dots inside geometries to represent variable magnitudes.
@@ -143,11 +144,12 @@ def generate_dot_density(
         Whether to invert computed fractions (1 - fraction).
     seed : int, optional
         Random seed for reproducibility.
-    local_equal_area : bool, default=False
-        Sample each geometry in its own equal-area projection, centered on the geometry, so that the dots are uniform
-        per area on the earth. *gdf* may be in longitude and latitude or in any projection; the dots are in longitude
-        and latitude. Without it, dots are uniform in the plane of the coordinates of *gdf*. Each geometry must be
-        smaller than a hemisphere.
+    projection : "auto", None, "sphere" or CRS, default "auto"
+        The coordinates the cartogram is computed in. ``"auto"`` keeps data without a coordinate system or in an
+        equal-area one as it is. Other data that fits in a cap of radius 80 degrees is computed in an equal-area
+        projection centered on it, and larger data on the sphere: each region in its own equal-area
+        projection, so that the areas are those on the earth. Each region must be smaller than a hemisphere. An equal-area CRS computes in that system,
+        and None on the coordinates as given. The result is in the coordinate system of the input.
 
     Returns
     -------
@@ -262,9 +264,9 @@ def generate_dot_density(
     # --- Sample dots ---
     rng = np.random.default_rng(seed)
 
-    local = LocalProjections(gdf) if local_equal_area else None
-    if local is not None:
-        gdf = local.frame
+    resolution = resolve_projection(gdf, projection)
+    local = LocalProjections(gdf) if resolution.sphere else None
+    gdf = local.frame if local is not None else resolution.forward(gdf)
 
     all_records: list[dict] = []
     positions: list[int] = []
@@ -311,7 +313,7 @@ def generate_dot_density(
                 })
                 positions.append(i)
 
-    crs = gdf.crs if local is None else local.source.crs
+    crs = resolution.input_crs if resolution.sphere or resolution.reprojected else gdf.crs
     if not all_records:
         return gpd.GeoDataFrame(
             columns=["geometry", "category", "original_index", "value"],
@@ -323,7 +325,12 @@ def generate_dot_density(
         for record, point in zip(all_records, points, strict=True):
             record["geometry"] = point
 
-    return gpd.GeoDataFrame(all_records, crs=crs)
+    # dots are returned in the coordinate system of the input
+    out = gpd.GeoDataFrame(all_records, crs=local.source.crs if local is not None else gdf.crs)
+    if resolution.sphere or resolution.reprojected:
+        out = out.set_geometry(resolution.backward(out.geometry))
+    out.attrs["projection"] = resolution.used
+    return out
 
 
 @deprecated_palette()
@@ -357,6 +364,7 @@ def plot_dot_density(
     # General
     ax: Axes | None = None,
     legend: bool = True,
+    projection: Any = "auto",
     **kwargs: Any,
 ) -> DotDensityPlotResult:
     """
@@ -413,6 +421,10 @@ def plot_dot_density(
         Axes to plot on. If None, a new figure is created.
     legend : bool, default=True
         Whether to add a legend for dot categories.
+    projection : "auto", None or CRS, optional
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+        in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+        are proportional on screen only in an equal-area system.
     **kwargs
         Additional keyword arguments passed to ``ax.scatter()``.
 
@@ -443,6 +455,8 @@ def plot_dot_density(
     >>> dots = generate_dot_density(gdf, "population", n_dots=100, seed=0)
     >>> result = plot_dot_density(gdf, dots_gdf=dots)
     """
+    from carto_flow.geo_utils.view import view_crs, view_frame
+
     from .plot_results import DotDensityPlotResult
 
     if ax is None:
@@ -474,6 +488,9 @@ def plot_dot_density(
             seed=seed,
         )
 
+    view = view_crs(projection, dots_gdf.attrs.get("projection"), gdf.crs)
+    gdf, dots_gdf = view_frame(gdf, view), view_frame(dots_gdf, view)
+
     # Plot base geometries
     base_collection: Collection | None = None
     before = len(ax.collections)
@@ -492,6 +509,7 @@ def plot_dot_density(
     if len(dots_gdf) == 0:
         ax.set_aspect("equal")
         return DotDensityPlotResult(
+            projection=view,
             ax=ax,
             dot_collections=[],
             base_collection=base_collection,
@@ -561,6 +579,7 @@ def plot_dot_density(
         legend_art = ax.legend(loc="best", title="Category", markerscale=2)
 
     return DotDensityPlotResult(
+        projection=view,
         ax=ax,
         dot_collections=dot_collections,
         base_collection=base_collection,

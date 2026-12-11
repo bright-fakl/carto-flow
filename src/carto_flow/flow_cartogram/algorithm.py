@@ -33,6 +33,7 @@ from ..geo_utils.geometry import (
     reconstruct_geometries,
     unpack_geometries,
 )
+from ..geo_utils.projection import Resolution
 from ..geo_utils.validity import collapsed_indices, invalid_indices
 from .cartogram import Cartogram
 from .density import DensityModulator, compute_density_field_from_geometries
@@ -369,7 +370,7 @@ def morph_geometries(
 
     sphere = options.domain == "sphere"
     if sphere and (landmarks is not None or coords is not None or probes is not None):
-        raise ValueError("domain='sphere' does not support landmarks, displacement coordinates or probes")
+        raise ValueError("projection='sphere' does not support landmarks, displacement coordinates or probes")
 
     # 1. Setup and validation
     if len(geometries) != len(values):
@@ -971,7 +972,7 @@ def morph_geometries(
         invalid_regions=invalid_regions,
         n_unresolved=n_unresolved,
         vertex_lineage=windows.lineage() if windows is not None else None,
-        domain=options.domain,
+        _resolution=Resolution(True, None, None) if sphere else None,
     )
     if _pt is not None:
         _pt.status = str(status)

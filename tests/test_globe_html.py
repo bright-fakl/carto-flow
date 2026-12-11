@@ -58,7 +58,7 @@ def test_points_categories_and_projected_input():
 
 
 def test_result_file_and_notebook_display(tmp_path):
-    result = create_noncontiguous_cartogram(_blocks(), "value", local_equal_area=True)
+    result = create_noncontiguous_cartogram(_blocks(), "value", projection="sphere")
     path = tmp_path / "globe.html"
     page = to_globe_html(result, path, title="A & B", view=(5, 5))
     assert path.read_text(encoding="utf-8") == page

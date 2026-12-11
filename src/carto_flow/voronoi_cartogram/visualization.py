@@ -127,6 +127,7 @@ def plot_cartogram(
     center: float | None = None,
     categorical: bool | None = None,
     style: Any = None,
+    projection: Any = "auto",
     **kwargs: Any,
 ) -> VoronoiPlotResult:
     """Plot Voronoi cells.
@@ -185,6 +186,10 @@ def plot_cartogram(
         (the Voronoi cell generator point).
     ax : matplotlib Axes or None
         Axes to draw on.  A new figure is created if ``None``.
+    projection : "auto", None or CRS, optional
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+        in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+        are proportional on screen only in an equal-area system.
     **kwargs
         Passed to ``GeoDataFrame.plot()``.
 
@@ -196,6 +201,7 @@ def plot_cartogram(
     import geopandas as gpd
     import matplotlib as mpl
     import matplotlib.pyplot as plt
+    from shapely.geometry import Point
 
     from .result import VoronoiPlotResult
 
@@ -206,10 +212,12 @@ def plot_cartogram(
         else:
             st.apply_axes(ax)
 
+        source_crs, view = result._view(projection)
+        cells = result._view_geometries(np.asarray(result.cells, dtype=object), projection)
         gdf_cells = gpd.GeoDataFrame(
-            {"_idx": np.arange(len(result.cells))},
-            geometry=list(result.cells),
-            crs=result._source_gdf.crs if result._source_gdf is not None else None,
+            {"_idx": np.arange(len(cells))},
+            geometry=list(cells),
+            crs=view if view is not None else (result._source_gdf.crs if result._source_gdf is not None else None),
         )
 
         kind, fill = _resolve_fill(facecolor, result)
@@ -256,7 +264,7 @@ def plot_cartogram(
                 label_texts = [str(x) for x in result._source_gdf[labels]]
             else:
                 label_texts = [str(x) for x in labels]
-            for idx, (cell, txt) in enumerate(zip(result.cells, label_texts, strict=False)):
+            for idx, (cell, txt) in enumerate(zip(cells, label_texts, strict=False)):
                 pt: tuple | np.ndarray
                 if label_location == "centroid":
                     pt = (cell.centroid.x, cell.centroid.y)
@@ -265,6 +273,9 @@ def plot_cartogram(
                     pt = (_rp.x, _rp.y)
                 elif label_location == "generator":
                     pt = result.positions[idx, :]
+                    if view is not None and view != source_crs:
+                        point = gpd.GeoSeries([Point(pt)], crs=source_crs).to_crs(view).iloc[0]
+                        pt = (point.x, point.y)
                 ax.annotate(
                     txt,
                     xy=pt,  # type: ignore[arg-type]
@@ -275,7 +286,7 @@ def plot_cartogram(
                 )
 
         ax.set_axis_off()
-    return VoronoiPlotResult(ax=ax, collections=list(ax.collections))
+    return VoronoiPlotResult(ax=ax, collections=list(ax.collections), projection=view)
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +308,7 @@ def plot_comparison(
     center: float | None = None,
     categorical: bool | None = None,
     style: Any = None,
+    projection: Any = "auto",
 ) -> VoronoiPlotResult:
     """Side-by-side comparison of original geometries vs Voronoi cells.
 
@@ -326,6 +338,10 @@ def plot_comparison(
         Force (True) or prevent (False) the categorical treatment of the data.
     style : PlotStyle or str, optional
         Style of the plot (default: the style of the block or session, else ``"default"``).
+    projection : "auto", None or CRS, optional
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+        in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+        are proportional on screen only in an equal-area system.
 
     Returns
     -------
@@ -333,6 +349,8 @@ def plot_comparison(
         ``ax`` is a tuple ``(ax_original, ax_cartogram)``.
     """
     import matplotlib.pyplot as plt
+
+    from carto_flow.geo_utils.view import view_frame
 
     from .result import VoronoiPlotResult
 
@@ -344,6 +362,9 @@ def plot_comparison(
             st.apply_axes(ax_cart)
         else:
             _, (ax_orig, ax_cart) = plt.subplots(1, 2, figsize=figsize)
+
+        view = result._view(projection)[1]
+        gdf = view_frame(gdf, view)
 
         kind, fill = _resolve_fill(facecolor, result, stacklevel=3)
         column_values = gdf[fill].values if kind == "column" else None
@@ -381,6 +402,7 @@ def plot_comparison(
             center=center,
             categorical=categorical,
             style=st,
+            projection=projection,
         )
         ax_cart.set_title("Voronoi Cartogram", fontsize=10)
         ax_cart.set_aspect("equal")
@@ -389,7 +411,7 @@ def plot_comparison(
             title = "Original vs Voronoi Cartogram"
         ax_orig.figure.suptitle(title, fontsize=12)
 
-    return VoronoiPlotResult(ax=(ax_orig, ax_cart), collections=list(ax_cart.collections))
+    return VoronoiPlotResult(ax=(ax_orig, ax_cart), collections=list(ax_cart.collections), projection=view)
 
 
 # ---------------------------------------------------------------------------

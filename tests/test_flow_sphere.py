@@ -1,4 +1,4 @@
-"""Tests for the flow cartogram on the sphere (``MorphOptions(domain="sphere")``)."""
+"""Tests for the flow cartogram on the sphere (``projection="sphere"``)."""
 
 import warnings
 
@@ -19,7 +19,7 @@ from carto_flow.flow_cartogram.grid import LadderSpec
 from carto_flow.flow_cartogram.sphere import RADIUS, SphereVelocityComputer, sphere_grid, to_plane
 from carto_flow.geo_utils.sphere import geodesic_area
 
-OPTIONS = {"domain": "sphere", "grid": 128, "show_progress": False}
+OPTIONS = {"grid": 128, "show_progress": False}
 
 
 def _caps() -> gpd.GeoDataFrame:
@@ -36,7 +36,7 @@ def _caps() -> gpd.GeoDataFrame:
 def _morph(gdf: gpd.GeoDataFrame, **options) -> Cartogram:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        return create_flow_cartogram(gdf, "value", options=MorphOptions(**{**OPTIONS, **options}))
+        return create_flow_cartogram(gdf, "value", projection="sphere", options=MorphOptions(**{**OPTIONS, **options}))
 
 
 @pytest.fixture(scope="module")
@@ -50,7 +50,7 @@ def test_areas_on_the_earth_follow_the_values(result):
     target = areas.sum() * out["value"] / out["value"].sum()
     assert np.max(np.abs(areas / target - 1)) < 0.11
     # the areas in the plane are the areas on the earth
-    np.testing.assert_allclose(areas, shapely.area(np.asarray(result.get_geometry())), rtol=1e-3)
+    np.testing.assert_allclose(areas, shapely.area(np.asarray(result._computed_geometry())), rtol=1e-3)
 
 
 def test_output_is_lonlat_within_the_globe(result):
@@ -64,14 +64,14 @@ def test_output_is_lonlat_within_the_globe(result):
 
 def test_vertices_stay_between_and_on_the_pole_lines(result):
     before = shapely.get_coordinates(np.asarray(result._source_gdf.geometry.values))
-    after = shapely.get_coordinates(np.asarray(result.get_geometry()))
+    after = shapely.get_coordinates(np.asarray(result._computed_geometry()))
     assert np.abs(after[:, 1]).max() <= RADIUS
     np.testing.assert_allclose(after[np.abs(before[:, 1]) > RADIUS - 1e-3, 1], RADIUS)
 
 
 def test_sides_of_the_antimeridian_stay_together(result):
     before = shapely.get_coordinates(np.asarray(result._source_gdf.geometry.values))
-    after = shapely.get_coordinates(np.asarray(result.get_geometry()))
+    after = shapely.get_coordinates(np.asarray(result._computed_geometry()))
     east = {round(y): i for i, (x, y) in enumerate(before) if abs(x - np.pi * RADIUS) < 1e-3}
     west = {round(y): i for i, (x, y) in enumerate(before) if abs(x + np.pi * RADIUS) < 1e-3}
     shared = sorted(set(east) & set(west))
@@ -88,10 +88,12 @@ def test_result_does_not_depend_on_where_the_antimeridian_is(result):
     shifted["geometry"] = gdf.geometry.translate(xoff=columns * 360 / 128)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        other = create_flow_cartogram(shifted, "value", options=MorphOptions(**OPTIONS), validate=False)
-    expected = shapely.get_coordinates(np.asarray(result.get_geometry()))
+        other = create_flow_cartogram(
+            shifted, "value", projection="sphere", options=MorphOptions(**OPTIONS), validate=False
+        )
+    expected = shapely.get_coordinates(np.asarray(result._computed_geometry()))
     expected[:, 0] += columns * 2 * np.pi * RADIUS / 128
-    np.testing.assert_allclose(shapely.get_coordinates(np.asarray(other.get_geometry())), expected, atol=1.0)
+    np.testing.assert_allclose(shapely.get_coordinates(np.asarray(other._computed_geometry())), expected, atol=1.0)
 
 
 def test_projected_input(result):
@@ -113,7 +115,7 @@ def test_velocity_flows_from_dense_to_sparse_across_the_seam():
 def test_save_and_load(result, tmp_path):
     result.save(tmp_path / "c.json")
     loaded = Cartogram.load(tmp_path / "c.json")
-    assert loaded.domain == "sphere"
+    assert loaded.projection == "sphere"
     np.testing.assert_allclose(loaded.to_geodataframe().total_bounds, result.to_geodataframe().total_bounds, atol=1e-6)
 
 
@@ -128,19 +130,19 @@ def test_save_and_load(result, tmp_path):
     ],
 )
 def test_unsupported_options(options):
-    with pytest.raises(MorphOptionsValidationError, match="domain='sphere' does not support"):
+    with pytest.raises(MorphOptionsValidationError, match="projection='sphere' does not support"):
         MorphOptions(domain="sphere", **{"grid": 128, **options})
 
 
 def test_unsupported_calls():
     gdf = _caps()
-    workflow = CartogramWorkflow(gdf, "value", options=MorphOptions(**OPTIONS))
+    workflow = CartogramWorkflow(gdf, "value", projection="sphere", options=MorphOptions(**OPTIONS))
     with pytest.raises(ValueError, match="ladder"):
         workflow.morph_multiresolution()
-    with pytest.raises(ValueError, match="domain is set when"):
-        workflow.morph(MorphOptions(show_progress=False))
+    with pytest.raises(ValueError, match="projection='sphere'"):
+        CartogramWorkflow(gdf, "value", options=MorphOptions(domain="sphere", **OPTIONS))
     with pytest.raises(ValueError, match="landmarks"):
-        CartogramWorkflow(gdf, "value", landmarks=gdf, options=MorphOptions(**OPTIONS))
+        CartogramWorkflow(gdf, "value", projection="sphere", landmarks=gdf, options=MorphOptions(**OPTIONS))
     with pytest.raises(ValueError, match="coordinate system"):
         to_plane(gdf.set_crs(None, allow_override=True))
 

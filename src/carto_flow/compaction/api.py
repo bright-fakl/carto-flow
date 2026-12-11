@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import shapely
 
-from ..geo_utils.validity import check_input, collapsed_indices, reject_points_with_value
+from ..geo_utils.validity import check_input, check_landmarks, collapsed_indices, reject_points_with_value
 from .engine import compact
 from .points import carry, mesh_parts
 from .result import CompactedCoverage
@@ -206,10 +206,7 @@ def compact_coverage(
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
     check_input(gdf, values, coverage=True, zero="ok")
     if landmarks is not None:
-        if not (landmarks.geom_type == "Point").all() or landmarks.geometry.is_empty.any():
-            raise ValueError("landmarks must be points")
-        if landmarks.crs is not None and gdf.crs is not None and landmarks.crs != gdf.crs:
-            raise ValueError("landmarks and gdf must have the same CRS")
+        check_landmarks(landmarks, gdf)
     geometries = shapely.force_2d(np.asarray(gdf.geometry.values, dtype=object))
     if not np.isin(shapely.get_type_id(geometries), (3, 6)).all():
         raise ValueError("compact_coverage needs Polygon or MultiPolygon geometries")

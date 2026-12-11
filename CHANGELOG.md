@@ -122,6 +122,8 @@ The breaking changes below make the next release 3.0.0. The
   collapsed to a point stays a point and moves with the region around it.
 - **`compact_coverage` moves landmarks along with the map** (`landmarks=`, points). A point of a region stays inside
   that region; positions are approximate.
+- **`create_voronoi_cartogram` places landmarks in the cells** (`landmarks=`, points; `result.landmarks`). A point of a
+  region ends in its cell, with the orientation of the region kept; positions are approximate.
 - **`create_voronoi_cartogram` accepts a weight of zero.** The region ends as a polygon collapsed to a point where its
   generator ends, and the other cells share the area by their weights; before, a `ValueError` was raised. A point
   polygon is accepted as input. At least one weight must be positive. The `geodesic` mode and `ExactBackend` ignore

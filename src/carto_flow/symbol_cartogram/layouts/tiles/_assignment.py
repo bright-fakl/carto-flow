@@ -468,18 +468,22 @@ def chain_search(
     return label
 
 
-def enclosed_tiles(used: NDArray[np.bool_], nbrs: list[list[int]]) -> NDArray[np.intp]:
+def enclosed_tiles(
+    used: NDArray[np.bool_], nbrs: list[list[int]], edge: NDArray[np.bool_] | None = None
+) -> NDArray[np.intp]:
     """Unused tiles from which no path over unused tiles leads to the edge of the lattice.
 
-    A tile is on the edge when it has fewer neighbors than the most of any tile.
+    A tile is on the edge when *edge* says so; without *edge*, when it has fewer neighbors than the most of any tile.
 
     These are the holes of the map: unused tiles that the used tiles enclose.
     The search starts from the unused tiles on the edge of the lattice and
     floods inward over unused tiles; whatever unused tile is never reached is
     enclosed.
     """
-    full = max(len(x) for x in nbrs)
-    open_ = [t for t in range(len(nbrs)) if not used[t] and len(nbrs[t]) < full]  # where the flood starts
+    if edge is None:
+        full = max(len(x) for x in nbrs)
+        edge = np.array([len(x) < full for x in nbrs])
+    open_ = [t for t in range(len(nbrs)) if not used[t] and edge[t]]  # where the flood starts
     seen = np.array(used, dtype=bool)  # used tiles block the flood
     seen[open_] = True
     while open_:

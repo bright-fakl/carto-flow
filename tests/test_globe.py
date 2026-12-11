@@ -105,6 +105,19 @@ def test_layers_share_the_view():
         plot_globe(_blocks(), view=(0, 0), ax=first.ax)
 
 
+@pytest.mark.parametrize("below", ["regions", "points"])
+@pytest.mark.parametrize("above", ["regions", "points"])
+def test_a_later_layer_is_drawn_above_an_earlier_one(below, above):
+    layers = {"regions": _blocks(), "points": gpd.GeoDataFrame(geometry=[Point(0, 0)], crs=4326)}
+    first = plot_globe(layers[below], view=(0, 0))
+    second = plot_globe(layers[above], ax=first.ax)
+    # the order in which matplotlib draws: by zorder, then by when the artist was added
+    drawn = sorted(first.ax.get_children(), key=lambda artist: artist.get_zorder())
+    earlier = [drawn.index(artist) for artist in first.collections + first.outlines]
+    later = [drawn.index(artist) for artist in second.collections + second.outlines]
+    assert max(earlier) < min(later)
+
+
 def test_colors_do_not_depend_on_the_view():
     gdf = _blocks()
     far = gpd.GeoDataFrame({"value": [100.0], "name": ["e"]}, geometry=[box(170, 0, 180, 10)], crs=4326)

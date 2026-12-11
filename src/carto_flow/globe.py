@@ -205,7 +205,7 @@ def plot_globe(
     graticule : float or None, default 30
         Spacing of the meridians and parallels in degrees; None draws none.
     ax : matplotlib Axes, optional
-        Axes to draw on. A second call on the same axes adds a layer, for example points over regions.
+        Axes to draw on. A second call on the same axes adds a layer above the earlier ones, for example points over regions.
     **kwargs
         Passed to ``GeoDataFrame.plot()``, for example ``alpha`` or ``markersize``.
 
@@ -300,7 +300,8 @@ def plot_globe(
     layer = layer.set_crs(None, allow_override=True)
 
     result = GlobePlotResult(ax=ax, view=view)
-    zorder = kwargs.setdefault("zorder", 2 if points.any() else 1)
+    # one zorder for every layer and its borders: matplotlib then draws them in the order they were added
+    zorder = kwargs.setdefault("zorder", 1)
     if len(layer):
         if not points.any():
             # an edge in the color of the face closes the hairline between the parts of a region cut at 180
@@ -334,9 +335,7 @@ def plot_globe(
         if len(borders):
             color = edgecolor if edgecolor is not None else st.channel_value("edge", "#333333")
             width = linewidth if linewidth is not None else st.channel_value("linewidth", 0.3)
-            result.outlines = [
-                _draw_lines(ax, borders, view, visible, colors=color, linewidths=width, zorder=zorder + 0.1)
-            ]
+            result.outlines = [_draw_lines(ax, borders, view, visible, colors=color, linewidths=width, zorder=zorder)]
     ax.set_xlim(-1.02, 1.02)
     ax.set_ylim(-1.02, 1.02)
     ax.set_aspect("equal")

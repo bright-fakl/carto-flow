@@ -21,7 +21,7 @@ The input, in longitude and latitude or in any projection, is converted to a Lam
 ellipsoid. The plane is a rectangle of width `2 pi R` and height `2 R`, and an area in it is the area on the earth. The
 errors that the cartogram reports are therefore errors of areas on the earth.
 
-[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input. `plot` and the animations use the plane.
+[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input. `plot` and the geometry animations draw in Equal Earth by default and take `projection=`; the animations of the density and velocity fields use the plane.
 
 ## The flow
 

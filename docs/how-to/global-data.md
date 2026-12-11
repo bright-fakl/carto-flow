@@ -39,7 +39,16 @@ print(cartogram.projection.name)
 ```
 
 Options that are distances or areas, such as buffers and tolerances, are in the units of the projection of the
-computation: meters, if the data was projected. Plots of a result draw the coordinates of the computation.
+computation: meters, if the data was projected.
+
+## Plots and animations
+
+The plot functions and the animations of the cartogram, Voronoi cell and geometry-keyframe kind draw in an equal-area
+projection by default, so that the areas on screen are proportional: the projection of the computation, or Equal Earth
+for a result computed on the sphere. Their `projection=` argument takes any other coordinate system, or `None` for the
+coordinate system of the input; areas in a view that is not equal-area are not proportional. The `projection` of a plot
+result is the coordinate system of its axes, for drawing other data on them. Plots of grids, density and velocity fields,
+displacements and topology draw the coordinates of the computation.
 
 Symbol cartograms (`create_symbol_cartogram`) compute on the coordinates as given: project the data first.
 

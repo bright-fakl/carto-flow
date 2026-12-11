@@ -23,6 +23,8 @@ class NoncontiguousPlotResult:
     ax: Any
     collections: list
     original_collections: list
+    #: The coordinate system of the axes.
+    projection: Any = None
 
 
 @dataclass

@@ -117,18 +117,22 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
-- **`SymbolCartogram.to_tilegram()` and `apply_tilegram(document)` take hand-edited tiles back into a tile map.** `to_tilegram`
-  writes the tiles of a `TileLayout` result as a versioned JSON document (version 1.0) that an editor can display and
-  change: the periodic lattice (prototile polygons, which tiles touch, the tiles of the layout window), the regions
-  identified by the index label of their row, the tiles of each region, the groups of `group_by`, the bordering pairs, and
-  the input outlines simplified to 3 % of a tile width; `properties`, `name` and `title` add region columns and a title.
-  `apply_tilegram` returns a new cartogram with the tiles of the document's assignment and metrics recomputed for them
-  (`regions_correct`, `n_split_groups`, `n_stray_tiles`, `n_pockets`, `n_holes`, `n_land_holes`); it keeps the data and
-  styling, and plots, restyles and saves like a computed cartogram. It raises `ValueError` that lists every problem when
-  the format or major version is unknown, the lattice is not the cartogram's, the regions do not match the data, a tile is
-  outside the layout window or used twice, or a region lacks its number of tiles. It works with all tilings, one tile per
-  region, `tile_count` and `group_by`. A cartogram read back with `load()` has no tile set and cannot be exported.
-  `carto_flow.symbol_cartogram.tilegram_schema()` returns the JSON Schema of the document, the contract with an editor.
+- **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
+  shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
+  collapsed to a point stays a point and moves with the region around it.
+- **`compact_coverage` moves landmarks along with the map** (`landmarks=`, points). A point of a region stays inside
+  that region; positions are approximate.
+- **`create_voronoi_cartogram` places landmarks in the cells** (`landmarks=`, points; `result.landmarks`). A point of a
+  region ends in its cell, with the orientation of the region kept; positions are approximate.
+- **`create_voronoi_cartogram` accepts a weight of zero.** The region ends as a polygon collapsed to a point where its
+  generator ends, and the other cells share the area by their weights; before, a `ValueError` was raised. A point
+  polygon is accepted as input. At least one weight must be positive. The `geodesic` mode and `ExactBackend` ignore
+  weights, as for any other value.
+- **Tilegram documents: hand-edited tiles go back into a tile map.** `SymbolCartogram.to_tilegram()` writes the tiles of
+  `layout="tiles"` as a JSON document, `apply_tilegram(document)` returns a new cartogram with the edited assignment and
+  recomputed metrics, and `SymbolCartogram.from_tilegram(document)` builds a cartogram from a document of any producer.
+  `carto_flow.symbol_cartogram.tilegram_schema()` returns the JSON Schema; the format has its own documentation page.
+- `SymbolCartogram.save()` keeps the tile data of a tile layout (tile set, tile adjacency, tile counts, metrics, region table), so a cartogram read back with `load()` has the same layout result as the computed one and supports `to_tilegram` and `apply_tilegram`.
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
   move as if under surface tension; `strength` and `coast_weight` set how far, and `adhesion` (between -1 and 1,
   default 0) the cost of a shared border: `1 - 0.8 * adhesion` stretches of coast, so neighbors part along the coast
@@ -140,6 +144,7 @@ The breaking changes below make the next release 3.0.0. The
   released, and an arm whose walls tension pulls closer than half that is cut, so some neighbors change; the last land
   connection between two regions is kept unless `allow_split=True`. The keyword `target_areas` adjusts areas that are
   already close, for example after a flow cartogram. The module is `carto_flow.compaction`.
+  It returns a `CompactedCoverage` with the regions (`to_geodataframe()`), the landmarks and the area errors.
 - **`to_geojson(path=None, ...)` on every cartogram result** (`Cartogram`, `CartogramWorkflow`, `SymbolCartogram`,
   `VoronoiCartogram`, `NoncontiguousCartogram`) returns the rows of `to_geodataframe` as GeoJSON text, or writes them to
   `path`. It takes the arguments of `to_geodataframe`. The coordinates stay in the CRS of the cartogram, which is written as the

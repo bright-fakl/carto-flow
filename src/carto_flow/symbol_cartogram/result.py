@@ -615,63 +615,67 @@ class SymbolCartogram:
 
     def to_tilegram(
         self,
+        path: str | Path | None = None,
         *,
-        properties: Sequence[str] | None = None,
+        properties: Sequence[str] | str | None = None,
         name: str | None = None,
         title: str | None = None,
     ) -> dict[str, Any]:
         """Export the tiles as a tilegram document that an editor can display and change.
 
         The document is a JSON-compatible dictionary (see :func:`~carto_flow.symbol_cartogram.tilegram_schema`
-        for its schema). It holds the periodic lattice of the tiles (polygons of the prototiles, which tiles touch,
-        and the tiles of the layout window), the regions, the tiles of each region, the groups of ``group_by``,
-        the bordering pairs of regions, and the outlines of the input simplified to 3 % of a tile width. Regions are
-        identified by the index label of their row, as text. A region with a null value in the sizing column is not
-        part of the layout and not of the document.
+        for its schema). It holds the periodic lattice of the tiles (polygons of the prototiles and which tiles
+        touch), the regions, the tiles of each region, the groups of ``group_by``, the bordering pairs of regions,
+        and the outlines of the input simplified to 3 % of a tile width. Regions are identified by the index label
+        of their row, as text. A group has its ``group_by`` value, as text, as id and name. A region with a null
+        value in the sizing column is not part of the layout and not of the document.
+
+        A cartogram made by :meth:`from_tilegram` writes the fields of its document that carto-flow uses.
 
         Parameters
         ----------
-        properties : sequence of str, optional
-            Columns of the input to write as ``properties`` of each region.
+        path : str or Path, optional
+            File to write the document to.
+        properties : str or sequence of str, optional
+            Columns of the input to write as ``properties`` of each region, in addition to the sizing column
+            (``size``, else ``tile_count``), which is always written.
         name : str, optional
-            Column of the input that holds the display name of each region.
+            Column of the input that holds the region names. A region with a missing value gets no name.
         title : str, optional
             Title of the document.
 
         Returns
         -------
         dict
-            The document. ``json.dump`` writes it.
+            The document.
 
         Raises
         ------
         ValueError
-            If the cartogram was not made with ``layout="tiles"``, was read back with :meth:`load` (the result then
-            has no tile set), has no input GeoDataFrame, or its index labels are not unique.
+            If the cartogram was not made with ``layout="tiles"``, has no tile set (read by :meth:`load` from a file
+            that holds none), has no input GeoDataFrame, a column is missing, or index labels or group values are
+            not unique as text.
 
         Examples
         --------
-        >>> document = cartogram.to_tilegram(properties=["population"])
-        >>> with open("states.tilegram.json", "w") as f:
-        ...     json.dump(document, f)
+        >>> document = cartogram.to_tilegram("states.tilegram.json", name="State Name")
         """
-        from .tilegram import build_tilegram
+        from .tilegram import _build_tilegram
 
-        return build_tilegram(self, properties=properties, name=name, title=title)
+        return _build_tilegram(self, path, properties=properties, name=name, title=title)
 
-    def apply_tilegram(self, document: dict[str, Any]) -> SymbolCartogram:
+    def apply_tilegram(self, document: dict[str, Any] | str | Path) -> SymbolCartogram:
         """Apply the edited tiles of a tilegram document and return a new cartogram.
 
         Only the assignment of the document is used: the tiles of every region. The result has the same data and
         styling as this cartogram, tiles and region tables of the edited tiles, symbol transforms for the new
         tiles, and metrics recomputed for them (``regions_correct``, ``n_split_groups``, ``n_stray_tiles``,
-        ``n_pockets``, ``n_holes`` and ``n_land_holes``). A group may occupy as many connected pieces as it
-        has land parts; further pieces count as split. Nothing is solved again.
+        ``n_pockets``, ``n_holes`` and ``n_land_holes``). Nothing is solved again.
 
         Parameters
         ----------
-        document : dict
-            A document of major version 1, as :meth:`to_tilegram` writes it, with the assignment changed.
+        document : dict, str or Path
+            The document, or the path of its file.
 
         Returns
         -------
@@ -681,26 +685,76 @@ class SymbolCartogram:
         Raises
         ------
         ValueError
-            If the document breaks a rule; the message lists every problem found. The rules: the format and major
-            version are known; the lattice is the periodic lattice of this cartogram; the regions are exactly the
-            regions of the data (compared by index label); every tile of the assignment is in the layout window and
-            is used once; every region has its number of tiles. Also raised for the cases of :meth:`to_tilegram`.
+            If the document breaks a rule of the format, or changes something other than the assignment: the
+            regions, their tile counts or group membership, the tile outlines of the lattice (compared to a
+            thousandth of a tile). Any tile of the lattice may be used: the tile set of the cartogram grows to cover it.
+            :meth:`from_tilegram` loads such a document as a new cartogram. Also raised for the cases of
+            :meth:`to_tilegram`.
+        TypeError
+            If *document* is not a dictionary or a path.
 
         Examples
         --------
-        >>> with open("states.tilegram.json") as f:
-        ...     edited = cartogram.apply_tilegram(json.load(f))
+        >>> edited = cartogram.apply_tilegram("states.tilegram.json")
         >>> edited.plot("population")
         """
-        from .tilegram import apply_tilegram
+        from .tilegram import _apply_tilegram
 
-        return apply_tilegram(self, document)
+        return _apply_tilegram(self, document)
+
+    @classmethod
+    def from_tilegram(cls, document: dict[str, Any] | str | Path) -> SymbolCartogram:
+        """Build a cartogram from a tilegram document alone.
+
+        The document may come from any producer; only ``format``, ``version``, ``lattice``, ``regions`` and
+        ``assignment`` are required. ``properties``, ``name`` and ``group`` of the regions are the columns of the
+        data. Its index holds the region ids as text; convert it to join other data, for example
+        ``cartogram.to_geodataframe().index.astype(int)``, or compare on ``str(label)``.
+
+        Each symbol is its full tile. The input geometry of a region is taken from the first of ``references``
+        that holds shapes for regions; without it the geometry is None, the region has no displacement, and the
+        metrics have no land holes. A reference by ``href`` is not read. A ``crs`` that cannot be parsed is
+        ignored with a warning. Fields that carto-flow does not use are not kept.
+
+        A region may hold more or fewer tiles than its ``tiles``; ``regions_correct`` counts those that hold
+        exactly that many. ``n_split_groups`` counts the regions, and the groups with ``contiguous`` true, whose
+        tiles are in more pieces than their outline has parts large enough to receive a tile (one piece without an
+        outline), and ``n_stray_tiles`` the tiles outside the allowed pieces.
+
+        Parameters
+        ----------
+        document : dict, str or Path
+            A document of major version 1, with a periodic or an explicit lattice, or the path of its file.
+
+        Returns
+        -------
+        SymbolCartogram
+            The cartogram of the document, with ``layout_type`` ``"tilegram"``. It plots, restyles and saves like
+            a computed one, and supports :meth:`to_tilegram` and :meth:`apply_tilegram`.
+
+        Raises
+        ------
+        ValueError
+            If the document breaks a rule of the format; the message lists the problems found.
+        TypeError
+            If *document* is not a dictionary or a path.
+
+        Examples
+        --------
+        >>> cartogram = SymbolCartogram.from_tilegram("states.tilegram.json")
+        >>> cartogram.plot("population")
+        """
+        from .tilegram_import import _from_tilegram
+
+        return _from_tilegram(document)
 
     def save(self, path: str | Path) -> None:
         """Save the symbol cartogram to a JSON file.
 
-        Saves the symbol geometries, layout result, source GeoDataFrame, and
-        metrics so the cartogram can be fully restored with SymbolCartogram.load().
+        Saves the symbol geometries, layout result, source GeoDataFrame and
+        metrics, so that SymbolCartogram.load() restores them. For a tile layout this
+        includes the tile set, the tile adjacency, the tile counts, the metrics and the
+        region table. The styling is not saved.
 
         Parameters
         ----------
@@ -734,7 +788,7 @@ class SymbolCartogram:
         if self.symbols.crs is not None:
             data["symbols_crs"] = self.symbols.crs.to_string()
 
-        # Layout result
+        # Layout result; one built from a tilegram document holds the document, which rebuilds it
         if self.layout_result is not None:
             data["layout_result"] = self.layout_result.serialize()
 
@@ -748,18 +802,22 @@ class SymbolCartogram:
             data["source_columns"] = non_geom_cols
             records = src[non_geom_cols].to_dict(orient="records")
             data["source_records"] = [{k: _encode(v) for k, v in row.items()} for row in records]
-            data["source_geometries"] = [geom.__geo_interface__ for geom in src.geometry]
+            data["source_geometries"] = [None if g is None else g.__geo_interface__ for g in src.geometry]
 
         # Valid mask
         if self._valid_mask is not None:
             data["valid_mask"] = self._valid_mask.tolist()
 
-        # Tile layout data: tiling polygons/transforms and symbol assignments.
-        # adjacency is NOT saved — it's only used during assignment (already done)
-        # and is not needed by plot_tiling().
-        from .layouts.layout_result import TiledLayoutResult
+        # Tile layout data: tiling polygons/transforms and symbol assignments, and for a
+        # tile result everything else that LayoutResult.serialize does not hold.
+        from .layouts.layout_result import TiledLayoutResult, TileLayoutResult
 
-        if isinstance(self.layout_result, TiledLayoutResult) and self.layout_result.tiling_result is not None:
+        from_document = getattr(self.layout_result, "document", None) is not None
+        if (
+            isinstance(self.layout_result, TiledLayoutResult)
+            and self.layout_result.tiling_result is not None
+            and not from_document
+        ):
             tr = self.layout_result.tiling_result
             data["tiling_result"] = {
                 "polygons": [p.__geo_interface__ for p in tr.polygons],
@@ -773,6 +831,11 @@ class SymbolCartogram:
             }
             if self.layout_result.assignments is not None:
                 data["assignments"] = self.layout_result.assignments.tolist()
+
+        if isinstance(self.layout_result, TileLayoutResult) and not from_document:
+            from .layouts.tiles._persist import tile_data_to_dict
+
+            data["tile_data"] = tile_data_to_dict(self.layout_result)
 
         with open(path, "w") as f:
             json.dump(data, f, indent=2)
@@ -793,7 +856,9 @@ class SymbolCartogram:
         -------
         SymbolCartogram
             Restored cartogram. Supports plot(), to_geodataframe(), and restyle()
-            (if layout_result was present at save time).
+            (if layout_result was present at save time). A tile layout also supports
+            to_tilegram() and apply_tilegram(). A file written by carto-flow 2
+            holds no tile data; those fields are then None.
 
         Examples
         --------
@@ -825,12 +890,16 @@ class SymbolCartogram:
         # Reconstruct layout_result
         layout_result = None
         if "layout_result" in data:
+            symbol = data["layout_result"].get("canonical_symbol", {})
+            if symbol.get("class") == "TileSymbol" and "polygon" not in symbol.get("params", {}):
+                # Files written before the polygon of a TileSymbol was saved: the canonical tile has its shape.
+                symbol["params"] = {"polygon": data["tiling_result"]["canonical_tile"]["coordinates"][0]}
             layout_result = LayoutResult.from_serialized(data["layout_result"])
 
         # Reconstruct source GeoDataFrame
         source_gdf = None
         if "source_geometries" in data:
-            src_geoms = [shape(g) for g in data["source_geometries"]]
+            src_geoms = [None if g is None else shape(g) for g in data["source_geometries"]]
             records = [{k: _decode(v) for k, v in row.items()} for row in data.get("source_records", [])]
             records = records or [{} for _ in src_geoms]
             index = _decode_index(data, len(src_geoms))
@@ -881,11 +950,16 @@ class SymbolCartogram:
             status = SymbolCartogramStatus.COMPLETED
 
         # Restore tiling data onto the layout_result subclass
-        from .layouts.layout_result import TiledLayoutResult
+        from .layouts.layout_result import TiledLayoutResult, TileLayoutResult
 
         if tiling_result is not None and isinstance(layout_result, TiledLayoutResult):
             layout_result.tiling_result = tiling_result
             layout_result.assignments = assignments
+            if "tile_data" in data and isinstance(layout_result, TileLayoutResult):
+                from .layouts.tiles._persist import restore_tile_data
+
+                restore_tile_data(layout_result, tiling_result, data["tile_data"])
+                layout_result.valid_mask = valid_mask
 
         return cls(
             symbols=symbols,

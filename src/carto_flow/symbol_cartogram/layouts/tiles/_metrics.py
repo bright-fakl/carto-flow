@@ -11,7 +11,11 @@ from ._single import covered_share
 
 
 def occupancy_metrics(
-    used: NDArray[np.bool_], nbrs: list, polygons: list, land: shapely.Geometry
+    used: NDArray[np.bool_],
+    nbrs: list,
+    polygons: list,
+    land: shapely.Geometry,
+    edge: NDArray[np.bool_] | None = None,
 ) -> tuple[int, int, int]:
     """Number of pockets, holes and land holes of the used tiles.
 
@@ -21,7 +25,7 @@ def occupancy_metrics(
     unused = np.flatnonzero(~used)
     k_pocket = max(len(x) for x in nbrs) // 2 + 1
     n_pockets = int(sum(1 for t in unused if sum(1 for u in nbrs[t] if used[u]) >= k_pocket))
-    holes = enclosed_tiles(used, nbrs)
+    holes = enclosed_tiles(used, nbrs, edge)
     over_land = covered_share(np.asarray(polygons, dtype=object)[holes], land)
     return n_pockets, len(holes), int(np.sum(over_land > 0.5))
 

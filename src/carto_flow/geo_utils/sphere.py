@@ -162,6 +162,9 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
             f"have no longitude and latitude: {outside[:10]!r}"
         )
 
+    # Holes wind against their outer ring; matplotlib and GeoJSON need this.
+    result = np.asarray(shapely.orient_polygons(result), dtype=object)
+
     geographic = crs.geodetic_crs
     if hasattr(source, "set_geometry"):  # GeoDataFrame
         out = source.copy()

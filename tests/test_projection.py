@@ -6,12 +6,12 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import Point, box
+from shapely.geometry import Point, Polygon, box
 
 from carto_flow import compact_coverage
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import Cartogram, MorphOptions, create_flow_cartogram
-from carto_flow.geo_utils import equal_area_crs, geodesic_area
+from carto_flow.geo_utils import equal_area_crs, geodesic_area, to_lonlat
 from carto_flow.geo_utils.projection import resolve_projection
 from carto_flow.geo_utils.validity import check_input
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
@@ -156,3 +156,12 @@ def test_projected_neighbors_still_share_their_borders(continent):
         check_input(resolution.forward(gdf), "pop_est", coverage=True, zero="ok")
     mismatches = [[str(w.message) for w in caught if "does not match" in str(w.message)] for caught in (before, after)]
     assert mismatches[1] == mismatches[0]
+
+
+@pytest.mark.parametrize("densify", [None, 25_000])
+def test_holes_of_converted_polygons_wind_against_the_outer_ring(densify):
+    ring = Polygon(box(0, 0, 1e6, 1e6).exterior, [box(2e5, 2e5, 8e5, 8e5).exterior])
+    converted = to_lonlat(gpd.GeoSeries([ring], crs=equal_area_crs()), densify=densify).iloc[0]
+    polygon = shapely.get_parts(converted)[0]
+    assert polygon.exterior.is_ccw
+    assert not polygon.interiors[0].is_ccw

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 from shapely import affinity
 
+from ..geo_utils.local import LocalProjections
 from ..geo_utils.validity import check_input, point_polygon, reject_points_with_value
 from .result import NoncontiguousCartogram
 
@@ -35,6 +36,7 @@ def create_noncontiguous_cartogram(
     max_scale: float | None = 1.0,
     multipart: Literal["group", "parts"] = "group",
     validate: bool = True,
+    local_equal_area: bool = False,
 ) -> NoncontiguousCartogram:
     """Scale every region about its own center so that its area is proportional to its value.
 
@@ -76,6 +78,11 @@ def create_noncontiguous_cartogram(
     validate : bool, default True
         Check the input first (:func:`carto_flow.geo_utils.validate_geometries`): invalid, empty or null
         geometries raise a ValueError that names the rows; geographic coordinates give a warning.
+    local_equal_area : bool, default False
+        Scale each region in its own equal-area projection, centered on the region, so that the areas are those on the
+        earth. *gdf* may be in longitude and latitude or in any projection. The result and its ``source`` are in
+        longitude and latitude, split at the antimeridian; reference densities are in value per square meter. A region
+        split at the antimeridian is scaled as one piece. Each region must be smaller than a hemisphere.
 
     Returns
     -------
@@ -101,6 +108,10 @@ def create_noncontiguous_cartogram(
     >>> cartogram = create_noncontiguous_cartogram(states, "Population")
     >>> cartogram.plot()
     """
+    local = None
+    if local_equal_area:
+        local = LocalProjections(gdf)
+        gdf = local.frame
     if validate:
         check_input(gdf, zero="ok")
     if multipart not in ("group", "parts"):
@@ -176,6 +187,12 @@ def create_noncontiguous_cartogram(
     geometries[geometries.geometry.name] = [
         _scaled(geometry, factor, multipart) for geometry, factor in zip(gdf.geometry, scale, strict=True)
     ]
+    if local is not None:
+        restored = local.restore(geometries.geometry.values)
+        geometries[geometries.geometry.name] = restored
+        geometries = geometries.set_crs(restored.crs, allow_override=True)
+        gdf = local.source
+
     return NoncontiguousCartogram(
         geometries=geometries,
         source=gdf,
@@ -184,6 +201,7 @@ def create_noncontiguous_cartogram(
         scale=scale,
         capped=capped,
         multipart=multipart,
+        geodesic=local_equal_area,
     )
 
 

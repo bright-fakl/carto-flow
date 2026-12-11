@@ -16,6 +16,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
+from ..geo_utils.local import LocalProjections
 from ..geo_utils.validity import (
     collapsed_indices,
     invalid_indices,
@@ -107,6 +108,7 @@ def partition_geometries(
     n_jobs: int = 1,
     progress: bool = False,
     isotropic: bool = False,
+    local_equal_area: bool = False,
 ) -> gpd.GeoDataFrame:
     """
     Process geometries in a GeoDataFrame using either shrinking or splitting methods.
@@ -201,6 +203,11 @@ def partition_geometries(
     isotropic : bool, default=False
         Erode in a frame where each geometry has equal spread in all
         directions (only used with 'shrink' method, see :func:`shrink`).
+    local_equal_area : bool, default=False
+        Partition each geometry in its own equal-area projection, centered on the geometry, so that the area fractions
+        are those on the earth. *gdf* may be in longitude and latitude or in any projection. The output geometries are
+        in longitude and latitude, split at the antimeridian. ``simplify`` and the split ``tol`` are in meters. Each
+        geometry must be smaller than a hemisphere.
 
     Returns
     -------
@@ -296,6 +303,11 @@ def partition_geometries(
         gdf = gpd.GeoDataFrame(gdf, geometry="geometry")
 
     reject_empty(gdf)
+    local = None
+    if local_equal_area:
+        local = LocalProjections(gdf)
+        gdf = local.frame
+
     # Repair invalid (self-intersecting) polygons: they would give empty or wrong parts without an error.
     # A polygon collapsed to a point is a region without area, not an invalid one.
     invalid = np.setdiff1d(invalid_indices(gdf.geometry.values), collapsed_indices(gdf.geometry.values))
@@ -528,20 +540,25 @@ def partition_geometries(
         if has_remainder:
             complement_geoms.append(complement_part)
 
+    crs = result_gdf.crs
+    if local is not None:
+        crs = local.source.crs
+        output_geoms = {col: list(local.restore(geoms)) for col, geoms in output_geoms.items()}
+        if has_remainder:
+            complement_geoms = list(local.restore(complement_geoms))
+
     # --- Build output DataFrame ---
     # First geometry column becomes the active geometry
     first_col = column_list[0]
-    result_gdf = result_gdf.set_geometry(
-        gpd.GeoSeries(output_geoms[first_col], index=result_gdf.index, crs=result_gdf.crs)
-    )
+    result_gdf = result_gdf.set_geometry(gpd.GeoSeries(output_geoms[first_col], index=result_gdf.index, crs=crs))
     result_gdf = result_gdf.rename_geometry(f"geometry_{first_col}")
 
     # Add remaining geometry columns
     for col in column_list[1:]:
-        result_gdf[f"geometry_{col}"] = gpd.GeoSeries(output_geoms[col], index=result_gdf.index, crs=result_gdf.crs)
+        result_gdf[f"geometry_{col}"] = gpd.GeoSeries(output_geoms[col], index=result_gdf.index, crs=crs)
 
     # Add complement column if needed
     if has_remainder:
-        result_gdf["geometry_complement"] = gpd.GeoSeries(complement_geoms, index=result_gdf.index, crs=result_gdf.crs)
+        result_gdf["geometry_complement"] = gpd.GeoSeries(complement_geoms, index=result_gdf.index, crs=crs)
 
     return result_gdf

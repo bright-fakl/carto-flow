@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ..geo_utils.sphere import geodesic_area
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -42,6 +44,8 @@ class NoncontiguousCartogram:
         Regions whose scale factor was limited by ``max_scale``, so that their area is smaller than proportional.
     multipart : str
         How multipolygons were scaled, ``"group"`` or ``"parts"``.
+    geodesic : bool
+        Whether areas are measured on the earth (``local_equal_area=True``) rather than in the plane.
     """
 
     geometries: gpd.GeoDataFrame
@@ -51,6 +55,7 @@ class NoncontiguousCartogram:
     scale: np.ndarray
     capped: np.ndarray
     multipart: str
+    geodesic: bool = False
 
     @property
     def area_error_pct(self) -> np.ndarray:
@@ -59,7 +64,10 @@ class NoncontiguousCartogram:
         0 for every region unless ``max_scale`` limited the scale; NaN for a region with no area or the value 0.
         """
         target = np.asarray(self.source[self.column], dtype=float) / self.reference_density
-        actual = np.asarray(self.geometries.geometry.area, dtype=float)
+        if self.geodesic:
+            actual = geodesic_area(self.geometries)
+        else:
+            actual = np.asarray(self.geometries.geometry.area, dtype=float)
         with np.errstate(divide="ignore", invalid="ignore"):
             error = (actual / target - 1.0) * 100.0
         return np.where(target > 0, error, np.nan)

@@ -137,6 +137,10 @@ The breaking changes below make the next release 3.0.0. The
   coordinate systems), `to_lonlat` (projected geometries to longitude and latitude with unchanged areas, split at the
   antimeridian), `geodesic_area`, `check_geodesic_areas` and `area_distortion`. See the how-to page
   [Cartograms for global data](https://bright-fakl.github.io/carto-flow/how-to/global-data/).
+- **`local_equal_area` for methods that work on each region alone.** `create_noncontiguous_cartogram`,
+  `partition_geometries` and `generate_dot_density` take `local_equal_area=True`: each region is processed in its own
+  equal-area projection, so that areas are those on the earth, also from longitude and latitude input and across the
+  antimeridian. The output is in longitude and latitude.
 - **Warning for a projection that is not equal-area.** `validate_geometries`, and the cartogram functions that call it,
   warn when the ratio of true area to planar area differs by more than 2 % between the regions.
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts

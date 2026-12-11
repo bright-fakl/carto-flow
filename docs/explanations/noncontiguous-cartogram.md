@@ -39,3 +39,7 @@ For a region with one polygon the two are the same.
 ## Scope
 
 Values must be finite and non-negative. A region with the value 0 becomes a polygon collapsed to a point (zero area) at its position (the row is kept, its scale factor is 0); such a polygon is also accepted as input with the value 0. A geographic coordinate system gives areas in square degrees, so `create_noncontiguous_cartogram` warns; project the data first.
+
+## Areas on the earth
+
+With `local_equal_area=True`, each region is scaled in its own Lambert azimuthal equal-area projection, centered on the region. The input may be in longitude and latitude or in any projection, the output is in longitude and latitude, and the reference density is in value per square meter. See [Cartograms for global data](../how-to/global-data.md).

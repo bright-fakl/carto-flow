@@ -9,7 +9,7 @@ longitude and latitude and splits polygons at the antimeridian. :func:`geodesic_
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -347,7 +347,7 @@ def _polygons(geometry: BaseGeometry | None) -> list[Polygon]:
     return [p for part in getattr(geometry, "geoms", []) for p in _polygons(part)]
 
 
-def _convert(geometry: BaseGeometry | None, inverse: _Inverse, split: bool) -> BaseGeometry | None:
+def _convert(geometry: BaseGeometry | None, inverse: Callable[[NDArray], NDArray], split: bool) -> BaseGeometry | None:
     if geometry is None or geometry.is_empty:
         return geometry
     # Points, lines and polygons without area (regions of value zero) are converted vertex by vertex.
@@ -362,7 +362,7 @@ def _convert(geometry: BaseGeometry | None, inverse: _Inverse, split: bool) -> B
     return MultiPolygon(polygons)
 
 
-def _convert_polygon(polygon: Polygon, inverse: _Inverse, split: bool) -> list[Polygon]:
+def _convert_polygon(polygon: Polygon, inverse: Callable[[NDArray], NDArray], split: bool) -> list[Polygon]:
     exterior = _ring(inverse(shapely.get_coordinates(polygon.exterior)))
     # Holes are clockwise; reversed, they enclose their area counter-clockwise as _ring requires.
     holes = [_ring(inverse(shapely.get_coordinates(ring))[::-1]) for ring in polygon.interiors]

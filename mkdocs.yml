@@ -106,6 +106,7 @@ nav:
             - API: reference/voronoi_cartogram/api.md
             - Options: reference/voronoi_cartogram/options.md
             - Backends: reference/voronoi_cartogram/backends.md
+            - Sphere backend: reference/voronoi_cartogram/sphere.md
             - Result: reference/voronoi_cartogram/result.md
             - History: reference/voronoi_cartogram/history.md
         - Computation:

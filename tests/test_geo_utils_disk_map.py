@@ -38,14 +38,15 @@ def points_in(part, n=2000):
 
 @SHAPES
 def test_same_outline_leaves_points_nearly_in_place(part):
-    # the two outlines are triangulated separately, so the error is that of the mesh and shrinks with its size
+    # The two outlines are triangulated separately, so points shift by the error of the mesh. A cut to a hole follows
+    # mesh edges and can pass on either side of the straight line, which shifts the points next to it by about one
+    # triangle.
     points = points_in(part)
-    errors = []
-    for h in (0.2, 0.05):
+    for h in (0.2, 0.025):
         out = through_disk(points, part, rings_of(part, np.copy), h)
-        errors.append(np.linalg.norm(out - points, axis=1).max())
-    assert errors[0] < 0.05
-    assert errors[1] < errors[0] / 4
+        shift = np.linalg.norm(out - points, axis=1)
+        assert shift.max() < 2 * h
+        assert np.median(shift) < h / 100
 
 
 @SHAPES

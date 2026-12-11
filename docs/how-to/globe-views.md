@@ -98,7 +98,8 @@ of the whole earth can move shapes off the map, and then `plot_globe` raises a `
 
 ## Layers
 
-A second call on the same axes draws on the same globe, for example dots over the regions:
+A second call on the same axes draws on the same globe, above everything drawn before, borders included. For example,
+dots over the regions:
 
 ```python
 from carto_flow.proportional_cartogram import generate_dot_density

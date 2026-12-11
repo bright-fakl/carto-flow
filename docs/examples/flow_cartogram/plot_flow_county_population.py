@@ -89,9 +89,11 @@ plt.tight_layout()
 # Accuracy
 # --------
 # The area error of a county is its area against the share of the total area
-# its population entitles it to. Almost all counties are within a few percent;
-# the few large errors belong to counties whose target is below one cell of the
-# finest grid.
+# its population entitles it to. Almost all counties are within a few percent.
+# Most of the large errors belong to counties that shrink strongly, to a target
+# of a few cells of the finest grid or less, and to polygons that cross
+# themselves. ``validity="repair-crossings"`` together with a larger ``n_iter``
+# (3000) removes most of them, at several times the run time.
 
 areas = result.geometry.area.to_numpy()
 target = counties["Population"].to_numpy() / counties["Population"].sum() * areas.sum()

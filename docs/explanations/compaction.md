@@ -18,7 +18,7 @@ applied to a map as it is, or to the result of a cartogram.
 ```python
 from carto_flow import compact_coverage
 
-compacted = compact_coverage(states, strength=0.3)
+compacted = compact_coverage(states, strength=0.3).to_geodataframe()
 ```
 
 ## The idea: soap bubbles
@@ -208,6 +208,12 @@ are proportional to the given values and the total area is unchanged: for areas 
 `target_areas=[1, 1]` the targets are 200 and 200. A region with islands gives the islands their
 own area, and its meshed parts share the rest in proportion to their areas.
 
+A target value of zero is allowed. The region then gets a target of a millionth of the mean target
+and loses its islands. It shrinks as far as its borders allow and keeps a small remainder, usually a
+few percent of the mean region area or less. A region much larger than its neighbors may stay much
+larger and make other regions miss their areas, which the area warning reports.
+
+
 The solver works in two phases.
 
 1. **Reach the areas.** Resampling changes the areas a little, and with `target_areas` the targets
@@ -328,11 +334,29 @@ nearest to it. If it is then closer to other land than it was in the input (or t
 fraction of the typical region size, if that is less), it moves to the nearest position that keeps
 that distance. An island that finds no such position stays where the vertex took it.
 
+## Positions inside regions
+
+Compaction moves borders. Landmarks (`landmarks=`, points such as cities) and rows that are polygons
+collapsed to a point are not part of the mesh, so their positions in the result are derived from the
+borders afterwards. These positions are approximate.
+
+Each part of a region is mapped onto the unit disk twice, from its input outline and from its output
+outline. The original positions of the mesh vertices say which places of the two outlines
+correspond, so corresponding places get the same position on the circle. A point is taken through the
+first map and back through the second. Both maps are piecewise linear on a triangulation, with mean
+value weights and a convex boundary, so they do not fold (Floater 2003) and a point inside a region
+stays inside it. A part with holes, such as a country around an enclave, is first cut from each hole
+to its outer border.
+
+Points on an island move with the island. A point outside all regions moves like the nearest mesh
+vertex. Where large area changes leave a region too distorted for the maps, its points also move like
+the nearest vertex and are then placed just inside the region; their positions are rough there.
+
 ## Parameters
 
 The positional order is
 `compact_coverage(gdf, strength, coast_weight, adhesion, release, coast_floor, allow_split)`;
-`target_areas` is keyword-only.
+`target_areas` and `landmarks` are keyword-only.
 
 | Parameter | Effect |
 |---|---|
@@ -342,6 +366,7 @@ The positional order is
 | `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm is zipped where its walls are closer than $r\sqrt{A}/2$. Larger values cut links sooner. |
 | `coast_floor` ($q$, default 0) | From 0 to 1. Every region with coast in the input keeps a coast of at least $q$ times its input share of coast times the circumference of a disk of its target area. 0 turns it off. A soft target. |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
+| `landmarks` | Points that move with the map. See [Positions inside regions](#positions-inside-regions). |
 | `target_areas` | Areas proportional to the given values instead of the input areas. For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |
 
 ## Limits

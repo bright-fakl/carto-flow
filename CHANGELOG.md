@@ -133,6 +133,12 @@ The breaking changes below make the next release 3.0.0. The
   recomputed metrics, and `SymbolCartogram.from_tilegram(document)` builds a cartogram from a document of any producer.
   `carto_flow.symbol_cartogram.tilegram_schema()` returns the JSON Schema; the format has its own documentation page.
 - `SymbolCartogram.save()` keeps the tile data of a tile layout (tile set, tile adjacency, tile counts, metrics, region table), so a cartogram read back with `load()` has the same layout result as the computed one and supports `to_tilegram` and `apply_tilegram`.
+- **Areas on the earth.** `carto_flow.geo_utils` has `equal_area_crs` (cylindrical and azimuthal equal-area
+  coordinate systems), `to_lonlat` (projected geometries to longitude and latitude with unchanged areas, split at the
+  antimeridian), `geodesic_area`, `check_geodesic_areas` and `area_distortion`. See the how-to page
+  [Cartograms for global data](https://bright-fakl.github.io/carto-flow/how-to/global-data/).
+- **Warning for a projection that is not equal-area.** `validate_geometries`, and the cartogram functions that call it,
+  warn when the ratio of true area to planar area differs by more than 2 % between the regions.
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
   move as if under surface tension; `strength` and `coast_weight` set how far, and `adhesion` (between -1 and 1,
   default 0) the cost of a shared border: `1 - 0.8 * adhesion` stretches of coast, so neighbors part along the coast

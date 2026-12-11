@@ -1,0 +1,413 @@
+"""
+Areas on the earth: equal-area projections, conversion to longitude and latitude, and geodesic areas.
+
+A cartogram is computed in a plane. On an equal-area projection, areas in the plane equal areas on the earth, and the
+result can be put back on the earth: :func:`to_lonlat` adds vertices along the edges in the plane, converts them to
+longitude and latitude and splits polygons at the antimeridian. :func:`geodesic_area` and
+:func:`check_geodesic_areas` measure the areas on the ellipsoid of the coordinate system.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import numpy as np
+import pyproj
+import shapely
+from numpy.typing import ArrayLike, NDArray
+from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry.base import BaseGeometry
+
+__all__ = [
+    "AreaCheck",
+    "area_distortion",
+    "check_geodesic_areas",
+    "equal_area_crs",
+    "geodesic_area",
+    "to_lonlat",
+]
+
+#: Default longest edge, in meters, before an edge is converted to longitude and latitude.
+DEFAULT_DENSIFY = 25_000.0
+
+# Longitudes this close to the antimeridian (degrees) are moved onto it, to avoid slivers when splitting.
+_SEAM_SNAP = 1e-9
+
+
+def equal_area_crs(
+    kind: Literal["cylindrical", "laea"] = "cylindrical", *, lon_0: float = 0.0, lat_0: float = 0.0
+) -> pyproj.CRS:
+    """An equal-area coordinate system in meters on the WGS 84 ellipsoid.
+
+    Parameters
+    ----------
+    kind : {"cylindrical", "laea"}, default "cylindrical"
+        ``"cylindrical"`` is the Lambert cylindrical equal-area projection, a rectangle that covers the whole earth,
+        with strong shape distortion at high latitudes. ``"laea"`` is the Lambert azimuthal equal-area projection,
+        with low shape distortion near its center; for a continent or a country.
+    lon_0 : float, default 0.0
+        Central meridian, or longitude of the center.
+    lat_0 : float, default 0.0
+        Latitude of the center; for ``"laea"`` only.
+
+    Returns
+    -------
+    pyproj.CRS
+    """
+    if kind == "cylindrical":
+        if lat_0 != 0:
+            raise ValueError("lat_0 applies to kind='laea' only")
+        projection = f"+proj=cea +lon_0={float(lon_0)}"
+    elif kind == "laea":
+        projection = f"+proj=laea +lat_0={float(lat_0)} +lon_0={float(lon_0)}"
+    else:
+        raise ValueError(f"kind must be 'cylindrical' or 'laea', got {kind!r}")
+    return pyproj.CRS.from_proj4(f"{projection} +ellps=WGS84 +units=m +no_defs")
+
+
+def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DENSIFY, split: bool = True) -> Any:
+    """Convert projected geometries to longitude and latitude, keeping their areas.
+
+    A straight edge in a projection is a curve on the earth. Vertices are added along the edges in the plane before
+    the conversion, so that the converted polygon covers the same part of the earth.
+
+    Parameters
+    ----------
+    data : GeoDataFrame, GeoSeries, geometry or sequence of geometries
+        Geometries in a projected coordinate system.
+    crs : any, optional
+        The coordinate system of *data*; anything :meth:`pyproj.CRS.from_user_input` accepts. Taken from *data* when
+        it has one.
+    densify : float or None, default 25000
+        Longest edge in meters before the conversion; None adds no vertices.
+    split : bool, default True
+        With True, polygons that cross the antimeridian are split there and all longitudes are in [-180, 180]. With
+        False, each polygon stays in one piece and its longitudes continue beyond ±180. A polygon that contains a
+        pole is closed along the pole in both cases.
+
+    Returns
+    -------
+    GeoDataFrame, GeoSeries, geometry or array of geometries
+        Matches the type of *data* (a sequence gives an array). The coordinate system is the geographic system of the
+        input projection.
+
+    Raises
+    ------
+    ValueError
+        If the coordinate system is missing or not projected, or a vertex lies outside the area that the projection
+        covers.
+    """
+    source, geometries, crs = _unpack(data, crs)
+    if crs is None:
+        raise ValueError("the coordinate system is unknown; pass crs")
+    if not crs.is_projected:
+        raise ValueError(f"to_lonlat needs a projected coordinate system, got {crs.name!r}")
+    if densify is not None and not densify > 0:
+        raise ValueError(f"densify must be positive or None, got {densify!r}")
+
+    inverse = _Inverse(crs)
+    multi = [isinstance(g, MultiPolygon) for g in geometries]
+    if densify is not None:
+        # A polygon collapsed to a point (a region of value zero) has no edges to add vertices to.
+        edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
+        geometries = geometries.copy()
+        geometries[edges] = shapely.segmentize(geometries[edges], densify / crs.axis_info[0].unit_conversion_factor)
+    # GeoDataFrame and GeoSeries rows are named by their index label, other input by position.
+    labels = list(source.index) if hasattr(source, "crs") else list(range(len(geometries)))
+    result = np.empty(len(geometries), dtype=object)
+    outside = []
+    for i, geometry in enumerate(geometries):
+        try:
+            result[i] = _convert(geometry, inverse, split)
+        except _OutsideDomain:
+            outside.append(labels[i])
+            continue
+        # Densification turns a MultiPolygon of one part into a Polygon.
+        if multi[i] and isinstance(result[i], Polygon):
+            result[i] = MultiPolygon([result[i]])
+    if outside:
+        raise ValueError(
+            f"{len(outside)} row(s) have vertices outside the area that the projection {crs.name!r} covers, so these "
+            f"have no longitude and latitude: {outside[:10]!r}"
+        )
+
+    geographic = crs.geodetic_crs
+    if hasattr(source, "set_geometry"):  # GeoDataFrame
+        out = source.copy()
+        column = source.geometry.name
+        out[column] = type(source.geometry)(result, index=source.index, crs=geographic)
+        return out.set_geometry(column)
+    if hasattr(source, "crs"):  # GeoSeries
+        return type(source)(result, index=source.index, crs=geographic, name=source.name)
+    if isinstance(source, BaseGeometry):
+        return result[0]
+    return result
+
+
+def geodesic_area(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DENSIFY) -> NDArray[np.float64]:
+    """Areas on the ellipsoid, in square meters.
+
+    Parameters
+    ----------
+    data : GeoDataFrame, GeoSeries, geometry or sequence of geometries
+        Polygons in longitude and latitude, where consecutive vertices are joined by geodesics, or in a projected
+        coordinate system, where the edges are straight in the plane.
+    crs : any, optional
+        The coordinate system of *data*. Taken from *data* when it has one; WGS 84 longitude and latitude otherwise.
+    densify : float or None, default 25000
+        For projected input, the longest edge in meters before the conversion; see :func:`to_lonlat`.
+
+    Returns
+    -------
+    numpy.ndarray
+        One area per geometry; 0 for points, lines, empty and missing geometries.
+    """
+    _, geometries, crs = _unpack(data, crs)
+    if crs is None:
+        crs = pyproj.CRS.from_epsg(4326)
+    elif crs.is_projected:
+        geometries = to_lonlat(geometries, crs, densify=densify, split=False)
+    geod = crs.get_geod()
+
+    def ring_area(ring: Any) -> float:
+        lon, lat = shapely.get_coordinates(ring).T
+        return abs(geod.polygon_area_perimeter(lon, lat)[0])
+
+    areas = np.zeros(len(geometries))
+    for i, geometry in enumerate(geometries):
+        for polygon in _polygons(geometry):
+            areas[i] += ring_area(polygon.exterior) - sum(ring_area(ring) for ring in polygon.interiors)
+    return areas
+
+
+@dataclass(frozen=True)
+class AreaCheck:
+    """Areas of a result on the ellipsoid compared with their targets.
+
+    Attributes
+    ----------
+    area : numpy.ndarray
+        Geodesic area of each region, in square meters.
+    target : numpy.ndarray
+        Target area of each region, in square meters.
+    log2_error : numpy.ndarray
+        ``log2(area / target)`` per region; 0 where both are 0, infinite where one of them is 0.
+    mean_error_pct, max_error_pct : float
+        Mean and maximum of ``(2**abs(log2_error) - 1) * 100``.
+    """
+
+    area: NDArray[np.float64]
+    target: NDArray[np.float64]
+    log2_error: NDArray[np.float64]
+    mean_error_pct: float
+    max_error_pct: float
+
+
+def check_geodesic_areas(
+    data: Any, target_areas: ArrayLike, crs: Any = None, *, densify: float | None = DEFAULT_DENSIFY
+) -> AreaCheck:
+    """Compare the areas of regions on the ellipsoid with target areas.
+
+    Parameters
+    ----------
+    data : GeoDataFrame, GeoSeries or sequence of geometries
+        The regions; see :func:`geodesic_area`.
+    target_areas : array-like
+        Target area of each region in square meters, for example each region's share of the value times the total
+        geodesic area of the input regions.
+    crs : any, optional
+        The coordinate system of *data*, when it has none.
+    densify : float or None, default 25000
+        See :func:`geodesic_area`.
+
+    Returns
+    -------
+    AreaCheck
+    """
+    target = np.asarray(target_areas, dtype=float)
+    area = geodesic_area(data, crs, densify=densify)
+    if target.shape != area.shape:
+        raise ValueError(f"target_areas has shape {target.shape}, expected {area.shape}")
+    if not (np.isfinite(target).all() and (target >= 0).all()):
+        raise ValueError("target_areas must be finite and non-negative")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        error = np.log2(area / target)
+    error[(area == 0) & (target == 0)] = 0.0
+    percent = (2.0 ** np.abs(error) - 1.0) * 100.0
+    return AreaCheck(area, target, error, float(percent.mean()), float(percent.max()))
+
+
+def area_distortion(data: Any, crs: Any = None, *, samples: int = 200) -> float:
+    """How much the ratio of true area to planar area varies across the geometries.
+
+    The ratio is measured on small squares at a sample of the vertices. 0 means that planar areas are proportional to
+    areas on the earth; 0.1 means that the ratio differs by 10 % between two places.
+
+    Parameters
+    ----------
+    data : GeoDataFrame, GeoSeries or sequence of geometries
+        Geometries in a projected coordinate system.
+    crs : any, optional
+        The coordinate system of *data*, when it has none.
+    samples : int, default 200
+        Largest number of places to measure.
+
+    Returns
+    -------
+    float
+        ``max(ratio) / min(ratio) - 1``; ``nan`` when the coordinate system is missing or not projected, or no place
+        can be measured.
+    """
+    _, geometries, crs = _unpack(data, crs)
+    if crs is None or not crs.is_projected:
+        return float("nan")
+    coordinates = shapely.get_coordinates(geometries)
+    if len(coordinates) == 0:
+        return float("nan")
+    coordinates = coordinates[:: max(1, int(np.ceil(len(coordinates) / samples)))]
+
+    half = 500.0 / crs.axis_info[0].unit_conversion_factor
+    corners = coordinates[:, None, :] + half * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
+    transformer = pyproj.Transformer.from_crs(crs, crs.geodetic_crs, always_xy=True)
+    lon, lat = transformer.transform(corners[..., 0], corners[..., 1])
+    geod = crs.get_geod()
+    # Leave out squares that reach beyond the outline of the map or across the antimeridian.
+    x, y = pyproj.Transformer.from_crs(crs.geodetic_crs, crs, always_xy=True).transform(lon, lat)
+    inside = (np.hypot(x - corners[..., 0], y - corners[..., 1]) <= half / 500.0).all(axis=1)
+    ratios = np.array([abs(geod.polygon_area_perimeter(lon[i], lat[i])[0]) for i in np.flatnonzero(inside)])
+    ratios = ratios[ratios > 0] / (2 * half) ** 2
+    if len(ratios) == 0:
+        return float("nan")
+    return float(ratios.max() / ratios.min() - 1.0)
+
+
+def _unpack(data: Any, crs: Any) -> tuple[Any, NDArray[np.object_], pyproj.CRS | None]:
+    """The input object, its geometries as an array and its coordinate system."""
+    if isinstance(data, BaseGeometry):
+        geometries = np.array([data], dtype=object)
+    elif hasattr(data, "geometry"):
+        geometries = np.asarray(data.geometry.values, dtype=object)
+    else:
+        values: Sequence[Any] = getattr(data, "values", data)
+        geometries = np.array(list(values), dtype=object)
+    own = getattr(data, "crs", None)
+    if own is not None:
+        if crs is not None and pyproj.CRS.from_user_input(crs) != pyproj.CRS.from_user_input(own):
+            raise ValueError("crs differs from the coordinate system of the data")
+        crs = own
+    return data, geometries, None if crs is None else pyproj.CRS.from_user_input(crs)
+
+
+class _OutsideDomain(Exception):
+    pass
+
+
+class _Inverse:
+    """Projected coordinates to longitude and latitude, rejecting points that the projection does not cover."""
+
+    def __init__(self, crs: pyproj.CRS) -> None:
+        self._inverse = pyproj.Transformer.from_crs(crs, crs.geodetic_crs, always_xy=True)
+        self._forward = pyproj.Transformer.from_crs(crs.geodetic_crs, crs, always_xy=True)
+        self._tolerance = 1.0 / crs.axis_info[0].unit_conversion_factor
+
+    def __call__(self, xy: NDArray[np.float64]) -> NDArray[np.float64]:
+        lon, lat = (np.array(v, dtype=float) for v in self._inverse.transform(xy[:, 0], xy[:, 1]))
+        # A vertex on the outline of the map can fall outside it by rounding; try again 1 mm inwards.
+        step = 1e-3 * self._tolerance
+        for shift in ((-step, 0.0), (step, 0.0), (0.0, -step), (0.0, step)):
+            bad = np.flatnonzero(~(np.isfinite(lon) & np.isfinite(lat)))
+            if not len(bad):
+                break
+            lon[bad], lat[bad] = self._inverse.transform(xy[bad, 0] + shift[0], xy[bad, 1] + shift[1])
+        if not (np.isfinite(lon).all() and np.isfinite(lat).all()):
+            raise _OutsideDomain
+        # Points beyond the edge of the map can have an inverse that lies elsewhere. A point on the antimeridian
+        # edge may come back on the opposite edge, so compare with both sides of it.
+        off = ~self._returns(xy, lon, lat)
+        for nudge in (-1e-9, 1e-9):
+            if off.any():
+                off[off] = ~self._returns(xy[off], lon[off] + nudge, lat[off])
+        if off.any():
+            raise _OutsideDomain
+        return np.column_stack([lon, lat])
+
+    def _returns(self, xy: NDArray, lon: NDArray, lat: NDArray) -> NDArray[np.bool_]:
+        x, y = self._forward.transform(lon, lat)
+        return np.hypot(x - xy[:, 0], y - xy[:, 1]) <= self._tolerance
+
+
+def _polygons(geometry: BaseGeometry | None) -> list[Polygon]:
+    """The polygons of a geometry."""
+    if geometry is None or geometry.is_empty:
+        return []
+    if isinstance(geometry, Polygon):
+        return [geometry]
+    return [p for part in getattr(geometry, "geoms", []) for p in _polygons(part)]
+
+
+def _convert(geometry: BaseGeometry | None, inverse: _Inverse, split: bool) -> BaseGeometry | None:
+    if geometry is None or geometry.is_empty:
+        return geometry
+    # Points, lines and polygons without area (regions of value zero) are converted vertex by vertex.
+    if not isinstance(geometry, (Polygon, MultiPolygon)) or geometry.area == 0:
+        return shapely.transform(geometry, inverse)
+
+    # Exteriors counter-clockwise, so that the interior is to the left of the ring.
+    parts = [_convert_polygon(p, inverse, split) for p in _polygons(shapely.orient_polygons(geometry))]
+    polygons = [p for part in parts for p in part]
+    if len(polygons) == 1 and isinstance(geometry, Polygon):
+        return polygons[0]
+    return MultiPolygon(polygons)
+
+
+def _convert_polygon(polygon: Polygon, inverse: _Inverse, split: bool) -> list[Polygon]:
+    exterior = _ring(inverse(shapely.get_coordinates(polygon.exterior)))
+    # Holes are clockwise; reversed, they enclose their area counter-clockwise as _ring requires.
+    holes = [_ring(inverse(shapely.get_coordinates(ring))[::-1]) for ring in polygon.interiors]
+    # Put each hole in the same turn of the globe as the exterior.
+    middle = exterior[:, 0].mean()
+    for hole in holes:
+        hole[:, 0] += 360.0 * np.round((middle - hole[:, 0].mean()) / 360.0)
+
+    crosses = any((np.abs(ring[:, 0]) > 180.0).any() for ring in [exterior, *holes])
+    if not (split and crosses):
+        out = Polygon(exterior, holes)
+        return [out] if out.is_valid else _polygons(shapely.make_valid(out))
+
+    area = _wrap(exterior)
+    if holes:
+        area = shapely.difference(area, shapely.union_all([_wrap(hole) for hole in holes]))
+    return _polygons(area)
+
+
+def _ring(lonlat: NDArray[np.float64]) -> NDArray[np.float64]:
+    """A ring with continuous longitudes, closed along a pole if it goes around that pole."""
+    lon = np.unwrap(lonlat[:, 0], period=360.0)
+    lat = lonlat[:, 1]
+    turn = lon[-1] - lon[0]
+    if abs(turn) < 180.0:
+        lon[-1] = lon[0]
+    else:
+        # Counter-clockwise and heading east, the enclosed side is north; heading west, south.
+        pole = 90.0 if turn > 0 else -90.0
+        back = np.linspace(lon[-1], lon[0], 361)
+        lon = np.concatenate([lon, back, lon[:1]])
+        lat = np.concatenate([lat, np.full(len(back), pole), lat[:1]])
+    # Start in [-180, 180).
+    lon -= 360.0 * np.floor((lon.min() + 180.0 + _SEAM_SNAP) / 360.0)
+    seam = 180.0 + 360.0 * np.round((lon - 180.0) / 360.0)
+    return np.column_stack([np.where(np.abs(lon - seam) < _SEAM_SNAP, seam, lon), lat])
+
+
+def _wrap(ring: NDArray[np.float64]) -> BaseGeometry:
+    """The area enclosed by a ring with continuous longitudes, cut at the antimeridian and moved to [-180, 180]."""
+    area = shapely.make_valid(Polygon(ring))
+    low, _, high, _ = area.bounds
+    pieces: list[Polygon] = []
+    for turn in range(int(np.floor((low + 180.0) / 360.0)), int(np.ceil((high - 180.0) / 360.0)) + 1):
+        offset = 360.0 * turn
+        piece = shapely.intersection(area, shapely.box(offset - 180.0, -90.0, offset + 180.0, 90.0))
+        pieces += [shapely.transform(p, lambda c, o=offset: c - [o, 0.0]) for p in _polygons(piece)]
+    return shapely.union_all(pieces)

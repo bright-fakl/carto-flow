@@ -11,7 +11,12 @@ import numpy as np
 import shapely
 from shapely.geometry import MultiPolygon, Polygon
 
+from .sphere import area_distortion
+
 __all__ = ["GeometryIssue", "GeometryReport", "invalid_indices", "repair_polygons", "validate_geometries"]
+
+# Largest variation of the ratio of true to planar area before a projection is reported as not equal-area.
+_AREA_DISTORTION_WARNING = 0.02
 
 MIN_PART_FRACTION = 1e-6
 """Parts of a repaired polygon with less than this fraction of its area are dropped (zero-area lobes)."""
@@ -205,7 +210,8 @@ def validate_geometries(
 
     Errors: null or empty geometries, invalid geometries (with the reason from
     :func:`shapely.explain_validity`), and values that are not finite, negative or (with ``zero="error"``) zero.
-    Warnings: coordinates in a geographic CRS (longitude and latitude), and, with ``coverage=True``, polygons that overlap or whose shared edges do not match
+    Warnings: coordinates in a geographic CRS (longitude and latitude) or in a projection
+    that is not equal-area over the extent of the regions, and, with ``coverage=True``, polygons that overlap or whose shared edges do not match
     (:func:`shapely.coverage_invalid_edges`). Information: repeated consecutive vertices, which do not affect a cartogram.
 
     Parameters
@@ -285,6 +291,19 @@ def validate_geometries(
                 "distorted. Project the data first, for example with gdf.to_crs(...) to an equal-area projection.",
             )
         )
+    elif crs is not None and crs.is_projected:
+        distortion = area_distortion(geoms[present], crs)
+        if distortion > _AREA_DISTORTION_WARNING:
+            issues.append(
+                GeometryIssue(
+                    "crs",
+                    "warning",
+                    (),
+                    f"The projection {crs.name!r} is not equal-area for these regions: the ratio of true area to "
+                    f"planar area varies by {distortion:.0%} between them. Use an equal-area projection, for example "
+                    "carto_flow.geo_utils.equal_area_crs(...).",
+                )
+            )
 
     ok = present & ~invalid & ~point
     if ok.any():

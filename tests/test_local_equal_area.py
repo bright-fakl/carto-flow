@@ -32,7 +32,7 @@ def parts_width(geometry):
 
 
 def test_noncontiguous_areas(world):
-    result = create_noncontiguous_cartogram(world, "pop_est", reference=2e-4, max_scale=None, local_equal_area=True)
+    result = create_noncontiguous_cartogram(world, "pop_est", reference=2e-4, max_scale=None, projection="sphere")
     scaled = result.geometries
     assert scaled.crs == world.crs
     assert scaled.is_valid.all()
@@ -46,7 +46,7 @@ def test_noncontiguous_areas(world):
 def test_region_at_the_antimeridian_has_one_center(selected, name):
     row = selected.loc[[name]].assign(value=1.0)
     area = geodesic_area(row)[0]
-    result = create_noncontiguous_cartogram(row, "value", reference=4 / area, local_equal_area=True)
+    result = create_noncontiguous_cartogram(row, "value", reference=4 / area, projection="sphere")
     scaled = result.geometries.geometry.iloc[0]
     assert geodesic_area(scaled)[0] == pytest.approx(area / 4, rel=1e-3)
     assert result.scale[0] == pytest.approx(0.5, rel=1e-3)
@@ -72,15 +72,16 @@ def test_noncontiguous_parts_and_projected_input():
         crs=crs,
     )
     for multipart in ("group", "parts"):
-        result = create_noncontiguous_cartogram(regions, "value", multipart=multipart, local_equal_area=True)
-        assert result.geometries.crs.is_geographic
-        assert result.source.crs.is_geographic
+        result = create_noncontiguous_cartogram(regions, "value", multipart=multipart, projection="sphere")
+        # results are in the coordinate system of the input
+        assert result.geometries.crs == regions.crs
+        assert result.source.crs == regions.crs
         np.testing.assert_allclose(geodesic_area(result.geometries), [5e11, 2e12], rtol=1e-3)
 
 
 def test_zero_value(selected):
     regions = selected.assign(value=[0, 1, 1, 1, 1, 1])
-    result = create_noncontiguous_cartogram(regions, "value", local_equal_area=True)
+    result = create_noncontiguous_cartogram(regions, "value", projection="sphere")
     assert result.geometries.geometry.iloc[0].area == 0
     assert geodesic_area(result.geometries)[0] == 0
 
@@ -89,7 +90,7 @@ def test_zero_value(selected):
 def test_partition_fractions(selected, method):
     regions = selected.assign(share=0.3)
     result = partition_geometries(
-        regions, "share", method=method, local_equal_area=True, tol=0.001 if method == "shrink" else 100.0
+        regions, "share", method=method, projection="sphere", tol=0.001 if method == "shrink" else 100.0
     )
     assert result.geometry.crs == selected.crs
     whole = geodesic_area(regions)
@@ -101,7 +102,7 @@ def test_partition_fractions(selected, method):
 
 def test_dots_are_uniform_per_area():
     region = gpd.GeoDataFrame({"value": [1.0]}, geometry=[box(0, 0, 40, 80).segmentize(1)], crs=4326)
-    dots = generate_dot_density(region, "value", n_dots=4000, seed=1, local_equal_area=True)
+    dots = generate_dot_density(region, "value", n_dots=4000, seed=1, projection="sphere")
     assert dots.crs == region.crs
     edges = np.array([0, 20, 40, 60, 80])
     counts = np.histogram(dots.geometry.y, edges)[0]
@@ -109,14 +110,15 @@ def test_dots_are_uniform_per_area():
     assert counts.sum() == 4000
     assert chisquare(counts, expected / expected.sum() * counts.sum()).pvalue > 0.01
     # in the plane of longitude and latitude the same dots are not uniform per area
-    planar = np.histogram(generate_dot_density(region, "value", n_dots=4000, seed=1).geometry.y, edges)[0]
+    flat = generate_dot_density(region, "value", n_dots=4000, seed=1, projection=None)
+    planar = np.histogram(flat.geometry.y, edges)[0]
     assert chisquare(planar, expected / expected.sum() * planar.sum()).pvalue < 1e-6
 
 
 def test_requires_coordinate_system():
     regions = gpd.GeoDataFrame({"value": [1.0]}, geometry=[Polygon([(0, 0), (1, 0), (0, 1)])])
     with pytest.raises(ValueError, match="coordinate system"):
-        create_noncontiguous_cartogram(regions, "value", local_equal_area=True)
+        create_noncontiguous_cartogram(regions, "value", projection="sphere")
 
 
 @pytest.mark.parametrize("longitude", [30.0, 180.0])
@@ -130,9 +132,9 @@ def test_point_polygons_are_regions_without_area(longitude):
         geometry=[point_polygon(Point(longitude, -10)), box(0, 0, 10, 10), box(10, 0, 20, 10)],
         crs="EPSG:4326",
     )
-    scaled = create_noncontiguous_cartogram(regions, "value", local_equal_area=True).to_geodataframe()
-    parts = partition_geometries(regions, "share", local_equal_area=True)
+    scaled = create_noncontiguous_cartogram(regions, "value", projection="sphere").to_geodataframe()
+    parts = partition_geometries(regions, "share", projection="sphere")
     for geometry in [scaled.geometry.iloc[0], parts.geometry.iloc[0]]:
         assert geometry.area == 0 and not geometry.is_empty
         np.testing.assert_allclose(shapely.get_coordinates(geometry)[0], [longitude, -10], atol=1e-9)
-    assert len(generate_dot_density(regions, "value", n_dots=50, seed=0, local_equal_area=True))
+    assert len(generate_dot_density(regions, "value", n_dots=50, seed=0, projection="sphere"))

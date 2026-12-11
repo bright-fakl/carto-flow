@@ -200,7 +200,7 @@ class TestArguments:
     def test_geographic_crs_warns(self, squares):
         geographic = squares.set_crs("EPSG:4326", allow_override=True)
         with pytest.warns(UserWarning, match="geographic"):
-            noncontiguous_cartogram(geographic, "value")
+            noncontiguous_cartogram(geographic, "value", projection=None)
 
     def test_no_crs_does_not_warn(self, squares):
         import warnings

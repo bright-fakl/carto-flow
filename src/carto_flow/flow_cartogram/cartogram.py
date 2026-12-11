@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
     import geopandas as gpd
 
+    from ..geo_utils.projection import Resolution
     from .errors import MorphErrors
     from .grid import Grid
     from .history import CartogramInternalsSnapshot, CartogramSnapshot, ConvergenceHistory, ErrorRecord, History
@@ -135,7 +136,7 @@ class Cartogram:
     invalid_regions: tuple[int, ...] = ()
     n_unresolved: int = 0
     vertex_lineage: Optional["VertexLineage"] = None
-    domain: str = "plane"
+    _resolution: "Resolution | None" = field(default=None, repr=False)
 
     # Source references for GeoDataFrame reconstruction (not shown in repr)
     _source_gdf: Any | None = field(default=None, repr=False)
@@ -261,7 +262,7 @@ class Cartogram:
         geometries = np.asarray(geometries, dtype=object)
         if self.vertex_lineage is None:
             return geometries.copy()
-        final = self.get_geometry()
+        final = self._computed_geometry()
         if final is None:
             raise ValueError("The cartogram has no geometry to lift to")
         final = np.asarray(final, dtype=object)
@@ -312,6 +313,38 @@ class Cartogram:
             return self.convergence[-1]
         return self.convergence.get_by_iteration(iteration)
 
+    @property
+    def projection(self) -> Any:
+        """What the cartogram was computed in: ``"sphere"``, a CRS, or None for data without a coordinate system."""
+        return None if self._resolution is None else self._resolution.used
+
+    def _converted(self) -> bool:
+        """Whether results are converted from the coordinates of the computation to those of the input."""
+        resolution = self._resolution
+        if resolution is None or resolution.input_crs is None:
+            return False
+        return resolution.sphere or resolution.reprojected
+
+    def _to_input(self, geometries: Any) -> Any:
+        """Geometries in the coordinates of the computation, as an array in the coordinate system of the input."""
+        import geopandas as gpd
+
+        resolution = self._resolution
+        if geometries is None or resolution is None or not self._converted():
+            return geometries
+        if resolution.sphere:
+            series = gpd.GeoSeries(from_plane(geometries), crs="EPSG:4326")
+        else:
+            series = gpd.GeoSeries(geometries, crs=resolution.crs)
+        return np.asarray(resolution.backward(series).values, dtype=object)
+
+    def _points_to_input(self, xy: np.ndarray) -> np.ndarray:
+        """Coordinates (N, 2) in the coordinate system of the input."""
+        import shapely
+
+        points = self._to_input(shapely.points(xy)) if len(xy) else xy
+        return shapely.get_coordinates(points) if len(xy) else xy
+
     def get_geometry(self, iteration: int | None = None, repair: bool = False) -> Any:
         """Get geometry sequence for a specific iteration.
 
@@ -328,8 +361,12 @@ class Cartogram:
         Returns
         -------
         array-like
-            Sequence of geometries.
+            Sequence of geometries, in the coordinate system of the input.
         """
+        return self._to_input(self._computed_geometry(iteration, repair))
+
+    def _computed_geometry(self, iteration: int | None = None, repair: bool = False) -> Any:
+        """:meth:`get_geometry` in the coordinates of the computation."""
         snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
         if snapshot is None:
             return None
@@ -373,6 +410,10 @@ class Cartogram:
         array-like or None
             Landmark geometries, or None if not available.
         """
+        return self._landmarks_to_input(self._computed_landmarks(iteration, uniform))
+
+    def _computed_landmarks(self, iteration: int | None = None, uniform: bool = False) -> Any:
+        """:meth:`get_landmarks` in the coordinates of the computation."""
         snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
         if not uniform or snapshot is None or snapshot.landmarks is None:
             return snapshot.landmarks if snapshot else None
@@ -459,6 +500,30 @@ class Cartogram:
         array-like or None
             Displaced coordinates, or None if not available.
         """
+        return self._coords_to_input(self._computed_coords(iteration, uniform))
+
+    def _landmarks_to_input(self, landmarks: Any) -> Any:
+        if landmarks is None or self._resolution is None or not self._converted():
+            return landmarks
+        if not hasattr(landmarks, "geometry"):
+            return self._to_input(landmarks)
+        out = landmarks.copy()
+        out[landmarks.geometry.name] = type(landmarks.geometry)(
+            self._to_input(landmarks.geometry.values), index=landmarks.index, crs=self._resolution.input_crs
+        )
+        return out
+
+    def _coords_to_input(self, coords: Any) -> Any:
+        if coords is None or not self._converted():
+            return coords
+        from .algorithm import _convert_coords_to_input_format, _detect_coordinate_format, _normalize_coordinates
+
+        fmt, size = _detect_coordinate_format(coords)
+        xy = self._points_to_input(_normalize_coordinates(coords, fmt))
+        return _convert_coords_to_input_format(xy, fmt, size)
+
+    def _computed_coords(self, iteration: int | None = None, uniform: bool = False) -> Any:
+        """:meth:`get_coords` in the coordinates of the computation."""
         snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
         if not uniform or snapshot is None or snapshot.coords is None:
             return snapshot.coords if snapshot else None
@@ -512,8 +577,7 @@ class Cartogram:
         Returns
         -------
         GeoDataFrame
-            Copy of source GeoDataFrame with morphed geometry and metrics. With ``domain="sphere"``, in longitude
-            and latitude (WGS 84), split at the antimeridian.
+            Copy of source GeoDataFrame with morphed geometry and metrics, in the coordinate system of the input.
 
         Raises
         ------
@@ -527,11 +591,11 @@ class Cartogram:
         >>> result_gdf.plot(column='_morph_error_pct', cmap='RdYlGn_r')
         """
         output = self._computed_geodataframe(iteration, include_errors, include_density, repair)
-        if self.domain == "sphere":
+        if self._resolution is not None and self._converted():
             output[output.geometry.name] = type(output.geometry)(
-                from_plane(output.geometry.values), index=output.index, crs=output.crs
+                self._to_input(output.geometry.values), index=output.index, crs=output.crs
             )
-            output = output.set_crs("EPSG:4326", allow_override=True)
+            output = output.set_crs(self._resolution.input_crs, allow_override=True)
         return output
 
     def _computed_geodataframe(

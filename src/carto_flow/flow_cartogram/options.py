@@ -803,6 +803,21 @@ class MorphOptions:
 
         return ""  # No errors
 
+    def _unsupported_on_sphere(self) -> list[str]:
+        """Names of the given options that the method on the sphere does not support."""
+        from .grid import Grid, LadderSpec
+
+        unsupported = {
+            "grid (a ladder or a Grid object)": isinstance(self.grid, (str, LadderSpec, Grid)),
+            "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
+            "anisotropy": self.anisotropy is not None,
+            "density_mod": self.density_mod is not None,
+            "prescale_components": bool(self.prescale_components),
+            "validity repairs": self.validity != VALIDITY_CHECK,
+            "density_rasterization='center'": self.density_rasterization != "exact",
+        }
+        return [name for name, present in unsupported.items() if present]
+
     def _validate_consistency(self) -> list[str]:
         """Validate logical consistency between related fields."""
         errors = []
@@ -815,21 +830,8 @@ class MorphOptions:
         if self.anisotropy is not None and (self.Dx != 1.0 or self.Dy != 1.0):
             errors.append("cannot combine anisotropy modulator with Dx/Dy != 1.0")
 
-        if self.domain == "sphere":
-            from .grid import Grid, LadderSpec
-
-            unsupported = {
-                "grid (a ladder or a Grid object)": isinstance(self.grid, (str, LadderSpec, Grid)),
-                "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
-                "anisotropy": self.anisotropy is not None,
-                "density_mod": self.density_mod is not None,
-                "prescale_components": bool(self.prescale_components),
-                "validity repairs": self.validity != VALIDITY_CHECK,
-                "density_rasterization='center'": self.density_rasterization != "exact",
-            }
-            named = [name for name, present in unsupported.items() if present]
-            if named:
-                errors.append(f"domain='sphere' does not support: {', '.join(named)}")
+        if self.domain == "sphere" and (named := self._unsupported_on_sphere()):
+            errors.append(f"projection='sphere' does not support: {', '.join(named)}")
 
         return errors
 

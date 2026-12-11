@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 
 from ..geo_utils.local import LocalProjections
+from ..geo_utils.projection import resolve_projection
 from ..geo_utils.validity import (
     collapsed_indices,
     invalid_indices,
@@ -108,7 +109,7 @@ def partition_geometries(
     n_jobs: int = 1,
     progress: bool = False,
     isotropic: bool = False,
-    local_equal_area: bool = False,
+    projection: Any = "auto",
 ) -> gpd.GeoDataFrame:
     """
     Process geometries in a GeoDataFrame using either shrinking or splitting methods.
@@ -203,11 +204,12 @@ def partition_geometries(
     isotropic : bool, default=False
         Erode in a frame where each geometry has equal spread in all
         directions (only used with 'shrink' method, see :func:`shrink`).
-    local_equal_area : bool, default=False
-        Partition each geometry in its own equal-area projection, centered on the geometry, so that the area fractions
-        are those on the earth. *gdf* may be in longitude and latitude or in any projection. The output geometries are
-        in longitude and latitude, split at the antimeridian. ``simplify`` and the split ``tol`` are in meters. Each
-        geometry must be smaller than a hemisphere.
+    projection : "auto", None, "sphere" or CRS, default "auto"
+        The coordinates the cartogram is computed in. ``"auto"`` keeps data without a coordinate system or in an
+        equal-area one as it is. Other data that fits in a cap of radius 80 degrees is computed in an equal-area
+        projection centered on it, and larger data on the sphere: each region in its own equal-area
+        projection, so that the areas are those on the earth. Each region must be smaller than a hemisphere. An equal-area CRS computes in that system,
+        and None on the coordinates as given. The result is in the coordinate system of the input.
 
     Returns
     -------
@@ -303,10 +305,13 @@ def partition_geometries(
         gdf = gpd.GeoDataFrame(gdf, geometry="geometry")
 
     reject_empty(gdf)
+    resolution = resolve_projection(gdf, projection)
     local = None
-    if local_equal_area:
+    if resolution.sphere:
         local = LocalProjections(gdf)
         gdf = local.frame
+    else:
+        gdf = resolution.forward(gdf)
 
     # Repair invalid (self-intersecting) polygons: they would give empty or wrong parts without an error.
     # A polygon collapsed to a point is a region without area, not an invalid one.
@@ -540,12 +545,17 @@ def partition_geometries(
         if has_remainder:
             complement_geoms.append(complement_part)
 
+    # results are in the coordinate system of the input
+    def restore(geoms: list) -> list:
+        series = local.restore(geoms) if local is not None else gpd.GeoSeries(geoms, crs=resolution.crs)
+        return list(resolution.backward(series))
+
     crs = result_gdf.crs
-    if local is not None:
-        crs = local.source.crs
-        output_geoms = {col: list(local.restore(geoms)) for col, geoms in output_geoms.items()}
+    if resolution.sphere or resolution.reprojected:
+        crs = resolution.input_crs
+        output_geoms = {col: restore(geoms) for col, geoms in output_geoms.items()}
         if has_remainder:
-            complement_geoms = list(local.restore(complement_geoms))
+            complement_geoms = restore(complement_geoms)
 
     # --- Build output DataFrame ---
     # First geometry column becomes the active geometry
@@ -561,4 +571,5 @@ def partition_geometries(
     if has_remainder:
         result_gdf["geometry_complement"] = gpd.GeoSeries(complement_geoms, index=result_gdf.index, crs=crs)
 
+    result_gdf.attrs["projection"] = resolution.used
     return result_gdf

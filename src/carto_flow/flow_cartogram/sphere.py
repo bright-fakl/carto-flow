@@ -1,5 +1,5 @@
 """
-Flow cartogram on the sphere (``MorphOptions(domain="sphere")``).
+Flow cartogram on the sphere (``projection="sphere"``).
 
 The morph runs in the Lambert cylindrical equal-area plane of the authalic sphere: ``x = R * longitude`` and
 ``y = R * sin(authalic latitude)``, a rectangle of width ``2 pi R`` and height ``2 R`` whose areas are the areas on the
@@ -66,7 +66,7 @@ def to_plane(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     converted to longitude and latitude first.
     """
     if gdf.crs is None:
-        raise ValueError("domain='sphere' needs input with a coordinate system")
+        raise ValueError("projection='sphere' needs input with a coordinate system")
     lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf.to_crs(_WGS84)
     geometries = np.asarray(lonlat.geometry.values, dtype=object)
     _check_rings(geometries, gdf.index)
@@ -95,7 +95,7 @@ def _check_rings(geometries: NDArray, index: Any) -> None:
     if jump.any():
         rows = index[np.unique(region[ring[:-1][jump]])].tolist()
         raise ValueError(
-            f"domain='sphere': rows {rows[:10]!r} have edges that span more than 180 degrees of longitude. Split "
+            f"projection='sphere': rows {rows[:10]!r} have edges that span more than 180 degrees of longitude. Split "
             "polygons at longitude 180, and close a polygon around a pole along the antimeridian and the pole."
         )
 

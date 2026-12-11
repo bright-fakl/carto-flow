@@ -170,6 +170,7 @@ hooks:
   - docs/hooks/quiet_third_party.py
   - docs/hooks/remove_hidden_toc.py
   - docs/hooks/generate_diagrams.py
+  - docs/hooks/publish_tilegram_schema.py
 
 plugins:
   - search

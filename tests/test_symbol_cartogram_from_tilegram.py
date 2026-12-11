@@ -238,11 +238,6 @@ def test_schema_ties_the_tile_reference_to_the_lattice(kind, reference):
         jsonschema.validate(doc, tilegram_schema())
 
 
-def test_published_schema_is_the_packaged_one():
-    published = Path(__file__).parent.parent / "docs" / "schema" / "tilegram.schema.json"
-    assert json.loads(published.read_text(encoding="utf-8")) == tilegram_schema()
-
-
 @pytest.mark.parametrize(
     ("change", "message"),
     [

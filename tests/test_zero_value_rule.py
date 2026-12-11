@@ -1,0 +1,114 @@
+"""The rule for regions without area, for every combination of geometry and value.
+
+A region of value zero ends as small as the method makes it (a point where possible). A polygon collapsed to a point is
+valid input with the value zero; with another value, position-based methods use its position and area-based methods
+raise. An empty geometry has no position and raises.
+"""
+
+import geopandas as gpd
+import numpy as np
+import pytest
+import shapely
+from shapely.geometry import Point, Polygon, box
+
+from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
+from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
+from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries, shrink, split
+from carto_flow.symbol_cartogram import create_symbol_cartogram
+
+POINT = Polygon([(1.5, 1.5)] * 4)
+
+
+def grid(geometry=None, zero=False):
+    """A 3 x 3 grid of squares of value 4; ``geometry`` and ``zero`` change the center region."""
+    cells = [shapely.segmentize(box(i, j, i + 1, j + 1), 0.25) for j in range(3) for i in range(3)]
+    gdf = gpd.GeoDataFrame({"v": np.full(9, 4.0), "f": np.full(9, 0.5)}, geometry=cells)
+    if geometry is not None:
+        gdf.loc[4, "geometry"] = geometry
+    if zero:
+        gdf.loc[4, ["v", "f"]] = 0.0
+    return gdf
+
+
+def flow(gdf):
+    return (
+        create_flow_cartogram(gdf, "v", options=MorphOptions(grid=64, show_progress=False)).to_geodataframe().geometry
+    )
+
+
+def noncontiguous(gdf):
+    return create_noncontiguous_cartogram(gdf, "v").to_geodataframe().geometry
+
+
+def partition(method):
+    return lambda gdf: partition_geometries(gdf, "f", method=method)["geometry_f"]
+
+
+def dots(gdf):
+    return generate_dot_density(gdf, "f", n_dots=100)
+
+
+def symbol(layout):
+    return lambda gdf: (
+        create_symbol_cartogram(gdf, layout=layout, size="v", show_progress=False).to_geodataframe().geometry
+    )
+
+
+AREA_BASED = {
+    "flow": flow,
+    "noncontiguous": noncontiguous,
+    "split": partition("split"),
+    "shrink": partition("shrink"),
+    "dots": dots,
+}
+SYMBOLS = {name: symbol(name) for name in ("centroid", "packing", "tiles")}
+
+
+def is_point(geometry):
+    xmin, ymin, xmax, ymax = geometry.bounds
+    return not geometry.is_empty and xmin == xmax and ymin == ymax
+
+
+@pytest.mark.parametrize("name", [*AREA_BASED, *SYMBOLS])
+@pytest.mark.parametrize("zero", [True, False])
+def test_empty_geometry_raises(name, zero):
+    with pytest.raises(ValueError, match="empty geometry"):
+        {**AREA_BASED, **SYMBOLS}[name](grid(Polygon(), zero))
+
+
+@pytest.mark.parametrize("name", ["noncontiguous", "split", "shrink", *SYMBOLS])
+def test_zero_value_gives_a_point(name):
+    for geometry in (None, POINT):
+        out = {**AREA_BASED, **SYMBOLS}[name](grid(geometry, zero=True))
+        assert is_point(out.iloc[4])
+
+
+def test_flow_zero_value():
+    assert flow(grid(zero=True)).iloc[4].area < 0.01  # as small as the flow makes it
+    assert is_point(flow(grid(POINT, zero=True)).iloc[4])
+
+
+def test_dots_zero_value():
+    for geometry in (None, POINT):
+        assert not (dots(grid(geometry, zero=True))["original_index"] == 4).any()
+
+
+@pytest.mark.parametrize("name", AREA_BASED)
+def test_point_with_a_value_raises_for_area_based_methods(name):
+    with pytest.raises(ValueError, match="collapsed to a point"):
+        AREA_BASED[name](grid(POINT))
+
+
+@pytest.mark.parametrize("name", SYMBOLS)
+def test_point_with_a_value_is_a_position_for_symbols(name):
+    assert SYMBOLS[name](grid(POINT)).iloc[4].area > 0
+
+
+@pytest.mark.parametrize("function", [split, shrink])
+def test_split_and_shrink_functions(function):
+    square = box(0, 0, 1, 1)
+    parts = function(square, [0.5, 0, 0.5])
+    assert is_point(parts[1]) and square.contains(Point(parts[1].exterior.coords[0]))
+    assert all(is_point(part) for part in function(POINT, [0.5, 0.5]))
+    with pytest.raises(ValueError, match="empty"):
+        function(Polygon(), 0.5)

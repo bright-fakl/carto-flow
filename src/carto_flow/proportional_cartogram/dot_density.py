@@ -18,6 +18,7 @@ import pandas as pd
 
 from .._plot_params import deprecated_palette, deprecated_params
 from ..geo_utils.local import LocalProjections
+from ..geo_utils.validity import reject_empty, reject_points_with_value
 from ..style import resolve_style, styled
 
 if TYPE_CHECKING:
@@ -202,6 +203,8 @@ def generate_dot_density(
             raise ValueError(f"Column '{col}' must contain numeric values")
         if (gdf[col] < 0).any():
             raise ValueError(f"Column '{col}' contains negative values. All values must be non-negative.")
+    reject_empty(gdf)
+    reject_points_with_value(gdf, gdf[column_list].to_numpy(dtype=float))
 
     valid_normalizations = {"sum", "maximum", "row", None}
     if normalization not in valid_normalizations:

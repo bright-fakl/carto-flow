@@ -28,10 +28,18 @@ import shapely.affinity
 from .mesh import Mesh, polygon_parts, signed_area
 
 
-def assemble(mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[Any], gap_rel: float = 0.02) -> list:
+def assemble(
+    mesh: Mesh,
+    X: np.ndarray,
+    anchor: np.ndarray,
+    original: Sequence[Any],
+    gap_rel: float = 0.02,
+    moved: list | None = None,
+) -> list:
     """One geometry per region, built from the mesh at positions ``X`` with the islands placed back.
 
-    ``anchor`` holds the original positions of the mesh vertices and ``original`` the input geometries.
+    ``anchor`` holds the original positions of the mesh vertices and ``original`` the input geometries. If ``moved`` is a
+    list, ``(region, island before, island after)`` is appended for every island.
 
     Islands keep their shape. Each moves with the mesh vertex whose original position is nearest, and from there to
     the nearest position at which it keeps a water gap of ``gap_rel * sqrt(mean region area)`` from other regions and
@@ -50,7 +58,7 @@ def assemble(mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[A
         if exterior:
             regions[region].append(shapely.Polygon(exterior[0], [c for c in rings if signed_area(c) <= 0]))
     if mesh.islands:
-        _place_islands(mesh, X, anchor, original, gap_rel, regions)
+        _place_islands(mesh, X, anchor, original, gap_rel, regions, moved)
     out = []
     for polygons in regions:
         g = polygons[0] if len(polygons) == 1 else shapely.MultiPolygon(polygons)
@@ -84,7 +92,13 @@ _BATCH_ENDS = (1, 17, 49, 113, 241, 497)
 
 
 def _place_islands(
-    mesh: Mesh, X: np.ndarray, anchor: np.ndarray, original: Sequence[Any], gap_rel: float, regions: list
+    mesh: Mesh,
+    X: np.ndarray,
+    anchor: np.ndarray,
+    original: Sequence[Any],
+    gap_rel: float,
+    regions: list,
+    moved: list | None = None,
 ) -> None:
     """Add the islands to ``regions``, each at a position that keeps a gap from other land.
 
@@ -152,3 +166,5 @@ def _place_islands(
         bounds.append(q.bounds)
         placed_region.append(region)
         regions[region].append(q)
+        if moved is not None:
+            moved.append((region, polygon, q))

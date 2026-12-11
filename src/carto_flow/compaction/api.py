@@ -43,10 +43,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import shapely
 
+from ..flow_cartogram.sphere import to_plane
+from ..geo_utils.sphere import to_lonlat
 from ..geo_utils.validity import check_input, check_landmarks, collapsed_indices, reject_points_with_value
 from .engine import compact
 from .points import carry, mesh_parts
 from .result import CompactedCoverage
+from .sphere import compact_landmasses
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -62,6 +65,17 @@ _MAX_AREA_CHANGE = 1.5  # larger requested changes of a region's area distort th
 _ADHESION_COST = 0.8
 
 
+def _warn_missed_areas(errors: np.ndarray, index: Any) -> None:
+    if errors.max() > _AREA_TOLERANCE:
+        worst = int(np.argmax(errors))
+        warnings.warn(
+            f"{int((errors > _AREA_TOLERANCE).sum())} of {len(errors)} regions miss their area by more than "
+            f"{_AREA_TOLERANCE:.0%} (worst: row {index[worst]!r}, {errors[worst]:.1%}).",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def compact_coverage(
     gdf: gpd.GeoDataFrame,
     strength: float = 0.3,
@@ -73,6 +87,7 @@ def compact_coverage(
     *,
     target_areas: str | ArrayLike | None = None,
     landmarks: gpd.GeoDataFrame | None = None,
+    local_equal_area: bool = False,
 ) -> CompactedCoverage:
     """Make the regions of a polygon coverage rounder while every region keeps its area.
 
@@ -146,6 +161,18 @@ def compact_coverage(
         Points, for example cities, to move along with the map; in the CRS of ``gdf``. The positions in the result
         are approximate: the compaction moves borders only, and a position inside a region is interpolated from them.
         A point of a region ends inside that region. A point outside all regions moves like the nearest border.
+    local_equal_area : bool, default=False
+        For data that covers the earth or several continents, in longitude and latitude or any projection. Each
+        landmass (the polygons that touch one another, also across longitude 180) is compacted in its own equal-area
+        projection centered on it, so every region keeps its area on the earth, and the result is in longitude and
+        latitude. A region with parts on several landmasses has each part compacted with its landmass; with
+        ``target_areas`` all its parts change by the same factor. A polygon that touches no other and is smaller than
+        1 % of its region is left as it is. Landmasses are compacted independently, so two that are separated by a
+        narrow strait can come to overlap; parts of one region that overlap are joined, and the warning on missed
+        areas covers the area lost. ``target_areas`` must be
+        positive here, and ``landmarks`` and regions collapsed to a point are not supported. In the result, ``source``
+        is the input in longitude and latitude, and ``target_areas`` and ``area_error_pct`` refer to areas on the
+        earth in square meters.
 
     Returns
     -------
@@ -204,6 +231,23 @@ def compact_coverage(
         values = np.asarray(target_areas)
         if values.shape != (len(gdf),):
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
+    if local_equal_area:
+        if gdf.crs is None:
+            raise ValueError("local_equal_area needs input with a coordinate system")
+        if landmarks is not None:
+            raise ValueError("landmarks are not supported with local_equal_area")
+        if len(collapsed_indices(gdf.geometry.values)):
+            raise ValueError("regions collapsed to a point are not supported with local_equal_area")
+        check_input(to_plane(gdf), values, coverage=True)
+        lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf
+        if values is not None:
+            values = np.asarray(gdf[values] if isinstance(values, str) else values, dtype=float)
+        parameters = (strength, coast_weight, 1 - _ADHESION_COST * adhesion, release, allow_split, coast_floor)
+        compacted, wanted, errors = compact_landmasses(lonlat, values, parameters)
+        _warn_missed_areas(errors, gdf.index)
+        out = lonlat.copy()
+        out[out.geometry.name] = type(lonlat.geometry)(compacted, index=gdf.index, crs=lonlat.crs)
+        return CompactedCoverage(out, lonlat, wanted, geodesic=True)
     check_input(gdf, values, coverage=True, zero="ok")
     if landmarks is not None:
         check_landmarks(landmarks, gdf)
@@ -275,15 +319,9 @@ def compact_coverage(
 
     # a target of zero has no relative error
     sized = np.flatnonzero(targets > 0)
-    errors = np.abs(shapely.area(output[sized]) / targets[sized] - 1)
-    if errors.max() > _AREA_TOLERANCE:
-        worst = int(sized[np.argmax(errors)])
-        warnings.warn(
-            f"{int((errors > _AREA_TOLERANCE).sum())} of {len(gdf)} regions miss their area by more than "
-            f"{_AREA_TOLERANCE:.0%} (worst: row {gdf.index[worst]!r}, {errors.max():.1%}).",
-            UserWarning,
-            stacklevel=2,
-        )
+    errors = np.zeros(len(gdf))
+    errors[sized] = np.abs(shapely.area(output[sized]) / targets[sized] - 1)
+    _warn_missed_areas(errors, gdf.index)
     out = gdf.copy()
     out[out.geometry.name] = type(gdf.geometry)(output, index=gdf.index, crs=gdf.crs)
     return CompactedCoverage(out, gdf, targets, carried)

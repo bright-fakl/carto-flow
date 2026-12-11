@@ -37,7 +37,7 @@ _SEAM_SNAP = 1e-9
 
 
 def equal_area_crs(
-    kind: Literal["cylindrical", "laea"] = "cylindrical", *, lon_0: float = 0.0, lat_0: float = 0.0
+    kind: Literal["cylindrical", "laea"] = "cylindrical", *, lon_0: float = 0.0, lat_0: float = 0.0, data: Any = None
 ) -> pyproj.CRS:
     """An equal-area coordinate system in meters on the WGS 84 ellipsoid.
 
@@ -51,11 +51,21 @@ def equal_area_crs(
         Central meridian, or longitude of the center.
     lat_0 : float, default 0.0
         Latitude of the center; for ``"laea"`` only.
+    data : GeoDataFrame or GeoSeries, optional
+        Center ``"laea"`` on these geometries, in longitude and latitude or any projection, instead of giving
+        ``lon_0`` and ``lat_0``. The center is the mean direction of the parts, weighted by their size.
 
     Returns
     -------
     pyproj.CRS
     """
+    if data is not None:
+        if kind != "laea" or lon_0 != 0 or lat_0 != 0:
+            raise ValueError("data centers kind='laea'; it cannot be combined with lon_0 or lat_0")
+        if getattr(data, "crs", None) is None:
+            raise ValueError("data needs a coordinate system")
+        lonlat = to_lonlat(data) if data.crs.is_projected else data
+        lon_0, lat_0 = (round(value, 3) for value in _central_point(np.asarray(lonlat.geometry, dtype=object)))
     if kind == "cylindrical":
         if lat_0 != 0:
             raise ValueError("lat_0 applies to kind='laea' only")

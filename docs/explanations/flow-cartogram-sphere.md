@@ -54,12 +54,27 @@ Longitudes that continue beyond ±180 are accepted.
 The conversion removes repeated points, the edges along a pole line and edges that go out and back along longitude 180.
 An edge that ends at a pole runs along the meridian of its other end. Regions that meet at a pole share the vertex there.
 
+## Landmarks
+
+Landmarks (`landmarks=`, a GeoDataFrame of points, lines and polygons with a coordinate system) are carried by the flow
+as in the plane. Every vertex of a point or line moves on its own on the sphere by the velocity at its position, as the
+vertices of the regions do, so landmarks pass the poles and longitude 180 and a landmark outside every region moves with
+the field around it. A polygon moves like a region: it is cleaned, closed along a pole when it goes around one, and
+split at the antimeridian in the output. Edges are straight in the plane, as for regions, and an edge of a landmark may
+not span more than 180 degrees of longitude, so split a line at longitude 180. Densify a line that passes within a few
+degrees of a pole: an edge between two vertices at different longitudes there winds around the pole in the plane.
+
+`get_landmarks` returns longitude and latitude (WGS 84): a point has a longitude in (-180, 180], a line is cut where it
+crosses longitude 180 into the parts of a `MultiLineString`, and a polygon is split like a region. Lines are densified like region edges. A vertex that lies on
+a pole has the velocity of the pole and leaves it in the direction of that velocity. The area scaling of the flow is not
+computed, so `get_landmarks(uniform=True)` and `landmark_probes` raise an error.
+
 ## Not supported
 
 `domain="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a `Grid`
 object, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_components`, `validity` repairs,
-`density_rasterization="center"`, landmarks and displacement coordinates. The domain is set when a `CartogramWorkflow` is
-created and cannot change between passes. A region must not enclose both poles with one ring. A region that reaches
+`density_rasterization="center"`, `landmark_probes`, displacement coordinates and `get_landmarks(uniform=True)`. The
+domain is set when a `CartogramWorkflow` is created and cannot change between passes. A region must not enclose both poles with one ring. A region that reaches
 from one pole to the other, such as a lune between two meridians, can come to enclose both once the poles move off its
 corners, and the morph then raises an error.
 

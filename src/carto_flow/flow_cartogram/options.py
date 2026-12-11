@@ -214,7 +214,11 @@ class MorphOptions:
       at the antimeridian; plots and ``get_geometry`` use the equal-area plane. ``grid`` is the number of cells around
       the equator, or ``(nx, ny)``; its margin and squareness do not apply. Vertices do not cross the poles. Not
       supported: ladders of grids, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``, ``prescale_components``,
-      ``validity`` repairs, ``density_rasterization="center"``, landmarks and displacement coordinates.
+      ``validity`` repairs, ``density_rasterization="center"``, ``landmark_probes``, displacement coordinates and
+      ``get_landmarks(uniform=True)``. Landmarks (points, lines, polygons) are carried by the flow: every vertex of a
+      point or line moves on the sphere by the velocity at its position, across the poles and longitude 180, and a
+      polygon moves like a region. ``get_landmarks`` returns longitude and latitude (WGS 84): a point at longitude in
+      (-180, 180], a line cut where it crosses longitude 180, a polygon split at the antimeridian like the regions.
     """
 
     area_scale: float = 1.0  # Multiplier for area values (e.g., 1e6 to convert m² to km²)
@@ -826,6 +830,7 @@ class MorphOptions:
                 "prescale_components": bool(self.prescale_components),
                 "validity repairs": self.validity != VALIDITY_CHECK,
                 "density_rasterization='center'": self.density_rasterization != "exact",
+                "landmark_probes": self.landmark_probes > 0,
             }
             named = [name for name, present in unsupported.items() if present]
             if named:

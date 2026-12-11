@@ -152,6 +152,11 @@ The breaking changes below make the next release 3.0.0. The
   vertices move on the sphere, across longitude 180 and the poles: a region on a pole, such as Antarctica, can leave it
   and grow or shrink like any other region. `grid` is the number of cells around the equator and must be even.
   `to_geodataframe` returns longitude and latitude, split at the antimeridian. `Cartogram.domain` records the domain.
+- **Landmarks on the sphere.** With `MorphOptions(domain="sphere")`, `landmarks=` (points, lines and polygons) are carried
+  by the flow: every vertex of a point or line moves on the sphere by the velocity at its position, across the poles and
+  longitude 180, and a polygon moves like a region. `Cartogram.get_landmarks` returns longitude and latitude, with lines
+  and polygons split at the antimeridian. Displacement coordinates, `landmark_probes` and `get_landmarks(uniform=True)`
+  raise an error on the sphere.
 - **`local_equal_area` for methods that work on each region alone.** `create_noncontiguous_cartogram`,
   `partition_geometries` and `generate_dot_density` take `local_equal_area=True`: each region is processed in its own
   equal-area projection, so that areas are those on the earth, also from longitude and latitude input and across the

@@ -355,8 +355,8 @@ def test_unsupported_calls():
         workflow.morph_multiresolution()
     with pytest.raises(ValueError, match="domain is set when"):
         workflow.morph(MorphOptions(show_progress=False))
-    with pytest.raises(ValueError, match="landmarks"):
-        CartogramWorkflow(gdf, "value", landmarks=gdf, options=MorphOptions(**OPTIONS))
+    with pytest.raises(ValueError, match="displacement coordinates"):
+        CartogramWorkflow(gdf, "value", coords=np.zeros((2, 2)), options=MorphOptions(**OPTIONS))
     with pytest.raises(ValueError, match="coordinate system"):
         to_plane(gdf.set_crs(None, allow_override=True))
 

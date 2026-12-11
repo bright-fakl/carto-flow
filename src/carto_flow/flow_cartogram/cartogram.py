@@ -367,6 +367,7 @@ class Cartogram:
             ``CartogramWorkflow``. Point landmarks are corrected with probe points
             (``MorphOptions.landmark_probes``) or, without them, with themselves; lines and polygons
             (every vertex is moved) need probes. The moves are small, a few percent of the width of the region.
+            Not supported with ``domain="sphere"``.
 
         Returns
         -------
@@ -374,6 +375,14 @@ class Cartogram:
             Landmark geometries, or None if not available.
         """
         snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
+        if self.domain == "sphere":
+            if uniform:
+                raise ValueError("domain='sphere' does not support get_landmarks(uniform=True)")
+            if snapshot is None or snapshot.landmarks is None:
+                return None
+            from .sphere_landmarks import landmarks_from_plane
+
+            return landmarks_from_plane(snapshot.landmarks)
         if not uniform or snapshot is None or snapshot.landmarks is None:
             return snapshot.landmarks if snapshot else None
         import shapely

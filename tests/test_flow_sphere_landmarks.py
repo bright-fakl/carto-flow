@@ -224,6 +224,13 @@ def test_unsupported_calls_raise():
         landmarks_to_plane(gpd.GeoDataFrame(geometry=[shapely.GeometryCollection([Point(0, 0)])], crs="EPSG:4326"))
 
 
+def test_prescale_with_points_is_rejected():
+    for kwargs in ({"landmarks": _landmarks().iloc[:2]}, {"landmarks": None, "coords": np.array([[10.0, 50.0]])}):
+        landmarks = kwargs.pop("landmarks")
+        with pytest.raises(ValueError, match="prescale_components with landmarks"):
+            _create(landmarks, prescale_components=True, **kwargs)
+
+
 def test_unprojecting_the_plane_returns_the_input():
     lonlat = np.array([[10.0, 50.0], [-179.0, -3.0], [190.0, 20.0]])
     np.testing.assert_allclose(plane_to_lonlat(lonlat_to_plane(lonlat)), lonlat, atol=1e-9)

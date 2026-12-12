@@ -61,29 +61,35 @@ def plane_crs() -> pyproj.CRS:
     return pyproj.CRS.from_proj4(f"+proj=cea +lat_ts={standard!r} +lon_0=0 +ellps=WGS84 +units=m +no_defs")
 
 
-def to_plane(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+def to_plane(gdf: gpd.GeoDataFrame, option: str = "domain='sphere'") -> gpd.GeoDataFrame:
     """The regions in the plane of the sphere domain.
 
     Longitudes are not wrapped: a polygon whose longitudes continue beyond ±180 stays in one piece. Projected input is
     converted to longitude and latitude first. Repeated points and runs along a pole line or back and forth along the
     antimeridian are removed, and a ring around a pole is closed along it from its vertex nearest to the pole, as the
-    morph does.
+    morph does. *option* is how the error messages name the request.
     """
     from .sphere_rings import SphereRings
 
     if gdf.crs is None:
-        raise ValueError("domain='sphere' needs input with a coordinate system")
+        raise ValueError(f"{option} needs input with a coordinate system")
     lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf.to_crs(_WGS84)
     geometries = np.asarray(lonlat.geometry.values, dtype=object)
-    _check_rings(geometries, gdf.index)
+    _check_rings(geometries, gdf.index, option)
 
     crs = plane_crs()
-    projected = SphereRings([
-        g if g is None or g.is_empty else shapely.transform(g, lonlat_to_plane) for g in geometries
-    ])
+    plane = np.array(
+        [g if g is None or g.is_empty else shapely.transform(g, lonlat_to_plane) for g in geometries], dtype=object
+    )
+    # a region collapsed to a point has no rings to clean and stays as it is; a stand-in keeps the row numbers
+    collapsed = shapely.area(plane) == 0
+    collapsed &= ~shapely.is_empty(plane)
+    cleaned = np.array(
+        SphereRings(np.where(collapsed, shapely.box(0.0, 0.0, 1e5, 1e5), plane)).geometries(), dtype=object
+    )
     out = lonlat.copy()
     name = lonlat.geometry.name
-    out[name] = type(lonlat.geometry)(projected.geometries(), index=lonlat.index, crs=lonlat.crs)
+    out[name] = type(lonlat.geometry)(np.where(collapsed, plane, cleaned), index=lonlat.index, crs=lonlat.crs)
     return out.set_crs(crs, allow_override=True)
 
 
@@ -113,7 +119,7 @@ def plane_to_lonlat(coordinates: NDArray) -> NDArray:
     return np.column_stack([np.degrees(coordinates[:, 0] / RADIUS), lat])
 
 
-def _check_rings(geometries: NDArray, index: Any) -> None:
+def _check_rings(geometries: NDArray, index: Any, option: str) -> None:
     """Reject rings with an edge that jumps across the antimeridian, which would cross the whole map instead."""
     rings, region = shapely.get_rings(geometries, return_index=True)
     coordinates, ring = shapely.get_coordinates(rings, return_index=True)
@@ -123,7 +129,7 @@ def _check_rings(geometries: NDArray, index: Any) -> None:
     if jump.any():
         rows = index[np.unique(region[ring[:-1][jump]])].tolist()
         raise ValueError(
-            f"domain='sphere': rows {rows[:10]!r} have edges that span more than 180 degrees of longitude. Split "
+            f"{option}: rows {rows[:10]!r} have edges that span more than 180 degrees of longitude. Split "
             "polygons at longitude 180, and close a polygon around a pole along the antimeridian and the pole."
         )
 

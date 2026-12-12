@@ -177,6 +177,10 @@ class LayoutResult:
     history : SimulationHistory | None
         Per-iteration diagnostics and optional position snapshots.
         Only populated by iterative layouts (packing, flow density, centroid).
+    projection : str | None
+        ``"sphere"`` for a layout on the sphere, else None. On the sphere ``positions``, ``bounds`` and the
+        position history are in longitude and latitude, ``sizes`` are in meters, and ``transforms`` are in the
+        cylindrical equal-area plane given by ``crs``; styled symbols are in longitude and latitude.
 
     """
 
@@ -194,6 +198,7 @@ class LayoutResult:
     valid_mask: NDArray[np.bool_] | None = None
     source_indices: NDArray[np.intp] | None = None
     group_ids: NDArray[np.intp] | None = None
+    projection: str | None = None
 
     def symbol_of(self, i: int) -> Symbol:
         """Shape of the tile or place of symbol *i*: ``canonical_symbol`` unless the shapes differ per symbol."""
@@ -299,7 +304,7 @@ class LayoutResult:
             if hasattr(self.canonical_symbol, "edge_curve_modes") and self.canonical_symbol.edge_curve_modes:
                 symbol_params["edge_curve_modes"] = self.canonical_symbol.edge_curve_modes
 
-        return {
+        data: dict[str, Any] = {
             "canonical_symbol": {
                 "class": symbol_class,
                 "params": symbol_params,
@@ -315,6 +320,9 @@ class LayoutResult:
             "source_indices": self.source_indices.tolist() if self.source_indices is not None else None,
             "group_ids": self.group_ids.tolist() if self.group_ids is not None else None,
         }
+        if self.projection is not None:
+            data["projection"] = self.projection
+        return data
 
     @classmethod
     def from_serialized(cls, data: dict[str, Any]) -> LayoutResult:
@@ -417,6 +425,7 @@ class LayoutResult:
         return result_cls(
             canonical_symbol=canonical_symbol,
             transforms=transforms,
+            projection=data.get("projection"),
             base_size=data["base_size"],
             positions=positions,
             sizes=sizes,

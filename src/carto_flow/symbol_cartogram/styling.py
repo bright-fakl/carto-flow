@@ -579,6 +579,12 @@ class Styling:
             )
         gdf["_displacement"] = displacements
 
+        if layout_result.projection == "sphere":
+            from .layouts._sphere import to_globe
+
+            gdf = to_globe(gdf, ref_positions)
+            displacements = gdf["_displacement"].to_numpy()
+
         # Compute placement quality metrics
         # A region of a loaded document may have no input geometry: its symbols have no displacement.
         known = displacements[np.isfinite(displacements)]

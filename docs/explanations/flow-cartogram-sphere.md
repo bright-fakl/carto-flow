@@ -43,6 +43,14 @@ and latitude. `get_geometry`, `plot` and the animations use the plane.
 - **Vertices move on the sphere.** Each step moves a vertex along the velocity in three dimensions and puts it back on
   the sphere, so vertices cross longitude 180 and the poles. A region on a pole, such as Antarctica, can leave it, and
   another region then takes its place. The size of a step follows the largest speed on the sphere.
+- **Pre-scaling** (`prescale_components=True`) shrinks every group of touching regions, also across longitude 180, to
+  its target area before the first step. A group is scaled about its center in the Lambert azimuthal equal-area
+  projection centered on the group: a point at angle `t` from the center moves along its great circle to the angle
+  `t'` with `sin(t'/2) = f sin(t/2)`, which multiplies every area by `f**2`. The center is the area-weighted centroid
+  direction of the group. A group whose target area is larger than its area, a group whose values are all zero and the
+  groups of a map that covers the whole earth are not scaled, because a group that grows overlaps its neighbors and the
+  morph then ends further from the targets than without pre-scaling. A group that contains the antipode of its center
+  or has no center raises an error. Landmarks and displacement coordinates are not supported.
 - **The result does not depend on where the poles are.** Rotating the input on the sphere, computing the cartogram and
   rotating it back gives the same borders within a fraction of a grid cell.
 
@@ -86,10 +94,11 @@ are not supported.
 ## Not supported
 
 `domain="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a `Grid`
-object, a grid margin or squareness, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_components`, `prescale_coords`,
+object, a grid margin or squareness, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_coords`,
 `validity` repairs, `landmark_probes`, `density_rasterization="center"` and `get_landmarks(uniform=True)` /
 `get_coords(uniform=True)`. The domain is set when a `CartogramWorkflow` is created and cannot change between passes.
 A hole that comes to enclose both poles raises an error.
+`prescale_components` cannot be combined with landmarks or displacement coordinates.
 
 Polygon edges are straight lines in the plane. Long edges at high latitudes are far from straight lines on the earth, so
 densify coarse input, for example with [`densify_coverage`][carto_flow.geo_utils.densify_coverage].

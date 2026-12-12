@@ -338,6 +338,10 @@ def plot_adjacency(
             "the result was created with adjacency computation.",
         )
 
+    sphere = result.layout_result is not None and result.layout_result.projection == "sphere"
+    if sphere and original_gdf is not None:
+        original_gdf = original_gdf.to_crs(result.symbols.crs)
+
     # Show underlay — capture original geometry collections
     original_collections: list = []
     if show_original and original_gdf is not None:
@@ -351,7 +355,8 @@ def plot_adjacency(
 
     # Get node positions
     if use_original_positions:
-        if original_gdf is not None:
+        # on the sphere the layout holds the middle of every region
+        if original_gdf is not None and not sphere:
             geoms = original_gdf.geometry
             centers = np.array([[g.centroid.x, g.centroid.y] for g in geoms])
         elif result.layout_result is not None:
@@ -375,6 +380,11 @@ def plot_adjacency(
         ])
         src_idx = result.layout_result.source_indices if result.layout_result is not None else None
         if src_idx is not None:
+            if sphere:  # the symbols of a region may lie on both sides of longitude 180
+                first = all_pos[np.unique(src_idx, return_index=True)[1], 0]
+                reference = np.zeros(adj.shape[0])
+                reference[np.unique(src_idx)] = first
+                all_pos[:, 0] = reference[src_idx] + (all_pos[:, 0] - reference[src_idx] + 180.0) % 360.0 - 180.0
             G = adj.shape[0]
             geom_centers = np.zeros((G, 2))
             np.add.at(geom_centers, src_idx, all_pos)
@@ -392,7 +402,10 @@ def plot_adjacency(
         for j in range(i + 1, n):
             w = max(adj[i, j], adj[j, i])  # handle asymmetric matrices
             if w > 0:
-                segments.append([centers[i], centers[j]])
+                end = centers[j]
+                if sphere:  # the short way around the earth
+                    end = np.array([centers[i][0] + (end[0] - centers[i][0] + 180.0) % 360.0 - 180.0, end[1]])
+                segments.append([centers[i], end])
                 weights.append(w)
                 edge_pairs.append((i, j))
 
@@ -1308,6 +1321,18 @@ def _add_hatch_legend(
 # ---------------------------------------------------------------------------
 
 
+def _symbol_patch(geom: Any) -> Any:
+    """One patch for the geometry of a symbol, which has several parts when it is split at longitude 180."""
+    from matplotlib.patches import PathPatch
+    from matplotlib.patches import Polygon as MplPolygon
+    from matplotlib.path import Path
+
+    if geom.geom_type == "Polygon":
+        return MplPolygon(np.array(geom.exterior.coords), closed=True)
+    rings = [ring for part in geom.geoms for ring in (part.exterior, *part.interiors)]
+    return PathPatch(Path.make_compound_path(*(Path(np.array(ring.coords), closed=True) for ring in rings)))
+
+
 @deprecated_params(
     _both="new",
     legend_kwargs="legend_kwds",
@@ -1616,7 +1641,6 @@ def plot_symbols(
     import matplotlib as mpl
     import matplotlib.pyplot as plt
     from matplotlib.collections import PatchCollection
-    from matplotlib.patches import Polygon as MplPolygon
 
     from .plot_results import SymbolsPlotResult
 
@@ -1733,10 +1757,7 @@ def plot_symbols(
         collection_alpha = float(alpha_val) if alpha_val is not None else None
 
     # --- Build Shapely exterior → matplotlib Polygon patches ---
-    patches: list[MplPolygon] = []
-    for geom in symbols.geometry:
-        coords = np.array(geom.exterior.coords)
-        patches.append(MplPolygon(coords, closed=True))
+    patches = [_symbol_patch(geom) for geom in symbols.geometry]
 
     # --- Render ---
     symbol_collections: list[PatchCollection] = []

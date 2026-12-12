@@ -372,8 +372,9 @@ The positional order is
 ## Limits
 
 - The input must be a clean coverage. Borders that do not match are treated as separate coasts.
-- The method is meant for maps of the size of countries or states. Run time grows faster than linearly
-  with the number of regions.
+- The method is meant for maps of the size of countries or states. A map with many regions is likely slow to
+  compute, because the run time grows faster than linearly with the number of regions (see
+  [Compaction performance](../performance/compaction.ipynb)).
 - At `strength=1` with a low `coast_weight` the regions rearrange like a foam: several arrangements
   have nearly the same energy, and small differences in the input or the parameters can select
   another one. A region in the middle of the input can end without coast; `coast_floor` keeps coast for regions that

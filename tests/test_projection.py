@@ -239,3 +239,11 @@ def test_compare_results_measures_in_the_coordinates_of_the_computation(make):
     )
     np.testing.assert_allclose(from_frame.area_changes, from_cartogram.area_changes, rtol=1e-2)
     np.testing.assert_allclose(from_frame.centroid_shifts, from_cartogram.centroid_shifts, atol=1e-3 * RADIUS)
+
+
+def test_world_data_can_be_computed_in_an_equal_area_projection():
+    # parts split at longitude 180 and tiny parts collapse on the grid that joins them
+    world = load_world()
+    with pytest.warns(UserWarning, match="Equal Earth"):
+        result = create_flow_cartogram(world, "pop_est", options=MorphOptions(Dx=1.5, **FAST))
+    assert result.projection.to_epsg() == 8857

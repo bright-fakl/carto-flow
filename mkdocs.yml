@@ -164,6 +164,7 @@ nav:
     - Overview: performance/index.md
     - Flow Cartogram: performance/flow-cartogram.ipynb
     - Voronoi and Proportional Cartograms: performance/voronoi-and-proportional.ipynb
+    - Compaction: performance/compaction.ipynb
     - Comparison with Other Implementations: performance/comparison.ipynb
   - Changelog: changelog.md
   - Migration:

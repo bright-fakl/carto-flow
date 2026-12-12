@@ -2,15 +2,17 @@
 
 On a flat map, the west and east edges are unrelated: regions on opposite sides of longitude 180 are not neighbors, and a
 contiguous cartogram moves the two sides independently. The poles are lines or points on the edge of the map, and a
-region on a pole cannot leave it. `MorphOptions(domain="sphere")` computes the flow cartogram on the whole earth instead.
+region on a pole cannot leave it. `projection="sphere"` computes the flow cartogram on the whole earth instead. The
+default `projection="auto"` does this for data that does not fit in a circle of radius 80 degrees (see
+[Cartograms for Global Data](../how-to/global-data.md#the-projection-argument)).
 
 ```python
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 
 world = load_world()  # longitude and latitude
-cartogram = create_flow_cartogram(world, "pop_est", options=MorphOptions(domain="sphere", grid=512))
-result = cartogram.to_geodataframe()  # longitude and latitude, split at longitude 180
+cartogram = create_flow_cartogram(world, "pop_est", projection="sphere", options=MorphOptions(grid=512))
+result = cartogram.to_geodataframe()  # in the input system, split at longitude 180
 ```
 
 ## Coordinates
@@ -26,8 +28,8 @@ and the hole. A region that encloses both poles, such as a lune between two meri
 corners, is the band of the whole earth (`y` from `-R` to `R`, one turn of `x`) with the rest of the earth as a hole.
 The band starts at longitude 180 if no ring of the region crosses it.
 
-[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe` and `to_geojson` return longitude
-and latitude. `get_geometry`, `plot` and the animations use the plane.
+[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe`, `to_geojson` and `get_geometry` return the
+coordinate system of the input. `plot` and the animations use the plane.
 
 ## The flow
 
@@ -50,7 +52,8 @@ and latitude. `get_geometry`, `plot` and the animations use the plane.
   direction of the group. A group whose target area is larger than its area, a group whose values are all zero and the
   groups of a map that covers the whole earth are not scaled, because a group that grows overlaps its neighbors and the
   morph then ends further from the targets than without pre-scaling. A group that contains the antipode of its center
-  or has no center raises an error. Landmarks and displacement coordinates are not supported.
+  or has no center raises an error. Landmarks move with their group, and so do displacement coordinates with
+  `prescale_coords=True`.
 - **The result does not depend on where the poles are.** Rotating the input on the sphere, computing the cartogram and
   rotating it back gives the same borders within a fraction of a grid cell.
 
@@ -74,18 +77,19 @@ split at the antimeridian in the output. Edges are straight in the plane, as for
 not span more than 180 degrees of longitude, so split a line at longitude 180. Densify a line that passes within a few
 degrees of a pole: an edge between two vertices at different longitudes there winds around the pole in the plane.
 
-`get_landmarks` returns longitude and latitude (WGS 84): a point has a longitude in (-180, 180], a line is cut where it
+`get_landmarks` returns the coordinate system of the input. In longitude and latitude, a point has a longitude in (-180, 180], a line is cut where it
 crosses longitude 180 into the parts of a `MultiLineString`, and a polygon is split like a region. Lines are densified like region edges. A vertex that lies on
 a pole has the velocity of the pole and leaves it in the direction of that velocity. The area scaling of the flow is not
 computed, so `get_landmarks(uniform=True)` and `landmark_probes` raise an error.
 
 ## Displacement coordinates
 
-`coords` takes longitude and latitude in degrees in the three formats of the plane: points `(n, 2)`, a grid
+`coords` (`displacement_coords=` of `create_flow_cartogram`) takes coordinates in the system of the input in the three
+formats of the plane: points `(n, 2)`, a grid
 `(X, Y)` of two arrays of the same shape (a meshgrid), or a mesh `(m, n, 2)`. Every point moves like a landmark point.
-`get_coords()` returns the moved points in longitude and latitude in the same format and shape. Points have longitude in
-(-180, 180]. The grid and mesh formats are not wrapped: their longitudes continue from the input, so a mesh that spans
-longitude 180 stays connected, and the values may exceed +-180. The result has no displacement accessor, in the plane
+`get_coords()` returns the moved points in the same system, format and shape. In longitude and latitude, points have
+longitude in (-180, 180], and the grid and mesh formats are not wrapped: their longitudes continue from the input, so a
+mesh that spans longitude 180 stays connected, and the values may exceed +-180. The result has no displacement accessor, in the plane
 either: the displacement of a point is the difference of the returned and the given position. On the sphere, take it as
 the geodesic offset in meters (for example `pyproj.Geod(ellps="WGS84").inv`) or as east and north components; a
 difference of longitudes is not a distance, and is distorted toward the poles. `get_coords(uniform=True)` and probes
@@ -93,12 +97,13 @@ are not supported.
 
 ## Not supported
 
-`domain="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a `Grid`
-object, a grid margin or squareness, `Dx`/`Dy`, `anisotropy`, `density_mod`,
-`validity` repairs, `landmark_probes`, `density_rasterization="center"` and `get_landmarks(uniform=True)` /
-`get_coords(uniform=True)`. The domain is set when a `CartogramWorkflow` is created and cannot change between passes.
-A hole that comes to enclose both poles raises an error.
-With `prescale_components`, landmarks move with their group, and so do displacement coordinates with `prescale_coords`.
+`projection="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a
+`Grid` object, a grid margin or squareness, an odd number of cells around the equator, `Dx`/`Dy`, `anisotropy`,
+`density_mod`, `validity` repairs, `landmark_probes`, `density_rasterization="center"` and `get_landmarks(uniform=True)` /
+`get_coords(uniform=True)`. With `"auto"`, the grid and option cases lead to the Equal Earth projection and a warning
+instead. The projection is set when a `CartogramWorkflow` is created and cannot change between passes; a workflow that
+computes on the sphere raises an error for an option or a ladder that the sphere does not support. A hole that comes to
+enclose both poles raises an error.
 
 Polygon edges are straight lines in the plane. Long edges at high latitudes are far from straight lines on the earth, so
 densify coarse input, for example with [`densify_coverage`][carto_flow.geo_utils.densify_coverage].

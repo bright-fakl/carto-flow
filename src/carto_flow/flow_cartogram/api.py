@@ -42,6 +42,7 @@ def create_flow_cartogram(
     displacement_coords: Any = None,
     density_per: Literal["m2", "km2", "ha", "acre", "sqft", "sqmi"] | None = None,
     validate: bool = True,
+    projection: Any = "auto",
 ) -> Cartogram:
     """
     Generate a flow cartogram from a GeoDataFrame.
@@ -75,6 +76,17 @@ def create_flow_cartogram(
         overlapping polygons and geographic coordinates give a warning. A polygon collapsed to a single point
         (zero area) is accepted if its value is zero: it keeps zero area and density 0. With a nonzero value it
         raises a ValueError, because a region without area cannot grow.
+
+    projection : "auto", None, "sphere" or CRS, default "auto"
+        The coordinates the cartogram is computed in. ``"auto"`` keeps data without a coordinate system or in an
+        equal-area one as it is. Other data that fits in a cap of radius 80 degrees is computed in an equal-area
+        projection centered on it, and larger data on the sphere. An equal-area CRS computes in that system, and None
+        on the coordinates as given. The sphere does not support a ladder of grids or a ``Grid`` object, a grid margin
+        or squareness, an odd number of grid cells around the equator, ``Dx``/``Dy``, anisotropy, density modulation,
+        validity repairs, ``landmark_probes`` or ``density_rasterization="center"``: with ``"auto"`` such a call is
+        computed in the Equal Earth projection, with a warning, and with ``"sphere"`` it raises an error. The results,
+        landmarks and displacement coordinates are in the coordinate system of the input; distances and areas in
+        *options* are in the coordinates of the computation (``result.projection``).
 
     Returns
     -------
@@ -111,6 +123,13 @@ def create_flow_cartogram(
     from .workflow import CartogramWorkflow
 
     workflow = CartogramWorkflow(
-        gdf, column, landmarks, displacement_coords, options, density_per=density_per, validate=validate
+        gdf,
+        column,
+        landmarks,
+        displacement_coords,
+        options,
+        density_per=density_per,
+        validate=validate,
+        projection=projection,
     )
     return workflow.morph()

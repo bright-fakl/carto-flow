@@ -44,6 +44,7 @@ import numpy as np
 import shapely
 
 from ..flow_cartogram.sphere import to_plane
+from ..geo_utils.projection import resolve_projection
 from ..geo_utils.sphere import to_lonlat
 from ..geo_utils.validity import check_input, check_landmarks, collapsed_indices, reject_points_with_value
 from .engine import compact
@@ -87,7 +88,7 @@ def compact_coverage(
     *,
     target_areas: str | ArrayLike | None = None,
     landmarks: gpd.GeoDataFrame | None = None,
-    local_equal_area: bool = False,
+    projection: Any = "auto",
 ) -> CompactedCoverage:
     """Make the regions of a polygon coverage rounder while every region keeps its area.
 
@@ -161,18 +162,23 @@ def compact_coverage(
         Points, for example cities, to move along with the map; in the CRS of ``gdf``. The positions in the result
         are approximate: the compaction moves borders only, and a position inside a region is interpolated from them.
         A point of a region ends inside that region. A point outside all regions moves like the nearest border.
-    local_equal_area : bool, default=False
-        For data that covers the earth or several continents, in longitude and latitude or any projection. Each
-        landmass (the polygons that touch one another, also across longitude 180) is compacted in its own equal-area
-        projection centered on it, so every region keeps its area on the earth, and the result is in longitude and
-        latitude. A region with parts on several landmasses has each part compacted with its landmass; with
-        ``target_areas`` all its parts change by the same factor. A polygon that touches no other and is smaller than
-        1 % of its region is left as it is. Landmasses are compacted independently, so two that are separated by a
-        narrow strait can come to overlap; parts of one region that overlap are joined, and the warning on missed
-        areas covers the area lost. ``target_areas`` must be
-        positive here, and ``landmarks`` and regions collapsed to a point are not supported. In the result, ``source``
-        is the input in longitude and latitude, and ``target_areas`` and ``area_error_pct`` refer to areas on the
-        earth in square meters.
+    projection : "auto", None, "sphere" or CRS, default "auto"
+        The coordinates the compaction runs in. ``"auto"`` keeps data without a coordinate system or in an equal-area
+        one as it is. Other data that fits in a cap of radius 80 degrees is compacted in an equal-area projection
+        centered on it, and larger data on the sphere. An equal-area CRS compacts in that system, and None on the
+        coordinates as given. The result is in the coordinate system of the input.
+
+        On the sphere each landmass (the polygons that touch one another, also across longitude 180) is compacted in
+        its own equal-area projection centered on it, so every region keeps its area on the earth. A region with parts
+        on several landmasses has each part compacted with its landmass; with ``target_areas`` all its parts change by
+        the same factor. A polygon that touches no other and is smaller than 1 % of its region is left as it is.
+        Landmasses are compacted independently, so two that are separated by a narrow strait can come to overlap; parts
+        of one region that overlap are joined, and the warning on missed areas covers the area lost. The sphere does not
+        support ``landmarks``, a target value of zero or regions collapsed to a point: with ``"auto"`` such data is
+        compacted in the Equal Earth projection, with a warning, and with ``"sphere"`` it raises an error.
+
+        When the compaction does not run in the coordinates of the input, ``target_areas`` and ``area_error_pct`` of the
+        result refer to areas in the projection (square meters).
 
     Returns
     -------
@@ -231,13 +237,21 @@ def compact_coverage(
         values = np.asarray(target_areas)
         if values.shape != (len(gdf),):
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
-    if local_equal_area:
-        if gdf.crs is None:
-            raise ValueError("local_equal_area needs input with a coordinate system")
-        if landmarks is not None:
-            raise ValueError("landmarks are not supported with local_equal_area")
-        if len(collapsed_indices(gdf.geometry.values)):
-            raise ValueError("regions collapsed to a point are not supported with local_equal_area")
+    source = gdf
+    unsupported = []
+    if landmarks is not None:
+        unsupported.append("landmarks")
+    if len(collapsed_indices(gdf.geometry.values)):
+        unsupported.append("regions collapsed to a point")
+    known = not isinstance(values, str) or values in gdf.columns
+    if (
+        target_areas is not None
+        and known
+        and (np.asarray(gdf[values] if isinstance(values, str) else values) == 0).any()
+    ):
+        unsupported.append("a target value of zero")
+    resolution = resolve_projection(gdf, projection, unsupported=unsupported, method="compaction")
+    if resolution.sphere:
         check_input(to_plane(gdf), values, coverage=True)
         lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf
         if values is not None:
@@ -247,10 +261,15 @@ def compact_coverage(
         _warn_missed_areas(errors, gdf.index)
         out = lonlat.copy()
         out[out.geometry.name] = type(lonlat.geometry)(compacted, index=gdf.index, crs=lonlat.crs)
-        return CompactedCoverage(out, lonlat, wanted, geodesic=True)
-    check_input(gdf, values, coverage=True, zero="ok")
+        if not gdf.crs.is_geographic:
+            out = out.to_crs(gdf.crs)
+        return CompactedCoverage(out, source, wanted, projection=resolution.used)
     if landmarks is not None:
         check_landmarks(landmarks, gdf)
+    source_landmarks = landmarks
+    gdf = resolution.forward(gdf)
+    landmarks = resolution.forward(landmarks)
+    check_input(gdf, values, coverage=True, zero="ok")
     geometries = shapely.force_2d(np.asarray(gdf.geometry.values, dtype=object))
     if not np.isin(shapely.get_type_id(geometries), (3, 6)).all():
         raise ValueError("compact_coverage needs Polygon or MultiPolygon geometries")
@@ -324,4 +343,10 @@ def compact_coverage(
     _warn_missed_areas(errors, gdf.index)
     out = gdf.copy()
     out[out.geometry.name] = type(gdf.geometry)(output, index=gdf.index, crs=gdf.crs)
-    return CompactedCoverage(out, gdf, targets, carried)
+    if resolution.reprojected:
+        out = out.set_geometry(resolution.backward(out.geometry))
+        if carried is not None:
+            carried = carried.set_geometry(resolution.backward(carried.geometry))
+            if source_landmarks is not None and source_landmarks.crs is None:
+                carried = carried.set_crs(None, allow_override=True)
+    return CompactedCoverage(out, source, targets, carried, projection=resolution.used)

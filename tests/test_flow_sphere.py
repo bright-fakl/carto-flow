@@ -1,4 +1,4 @@
-"""Tests for the flow cartogram on the sphere (``MorphOptions(domain="sphere")``)."""
+"""Tests for the flow cartogram on the sphere (``projection="sphere"``)."""
 
 import warnings
 
@@ -21,7 +21,7 @@ from carto_flow.flow_cartogram.sphere import RADIUS, SphereVelocityComputer, fro
 from carto_flow.flow_cartogram.sphere_rings import SphereRings, _ring_areas
 from carto_flow.geo_utils.sphere import _ring, _wrap, geodesic_area
 
-OPTIONS = {"domain": "sphere", "grid": 128, "show_progress": False}
+OPTIONS = {"grid": 128, "show_progress": False}
 
 
 def _caps() -> gpd.GeoDataFrame:
@@ -38,7 +38,7 @@ def _caps() -> gpd.GeoDataFrame:
 def _morph(gdf: gpd.GeoDataFrame, **options) -> Cartogram:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        return create_flow_cartogram(gdf, "value", options=MorphOptions(**{**OPTIONS, **options}))
+        return create_flow_cartogram(gdf, "value", projection="sphere", options=MorphOptions(**{**OPTIONS, **options}))
 
 
 @pytest.fixture(scope="module")
@@ -52,7 +52,7 @@ def test_areas_on_the_earth_follow_the_values(result):
     target = areas.sum() * out["value"] / out["value"].sum()
     assert np.max(np.abs(areas / target - 1)) < 0.11
     # the areas in the plane are the areas on the earth
-    np.testing.assert_allclose(areas, shapely.area(np.asarray(result.get_geometry())), rtol=1e-3)
+    np.testing.assert_allclose(areas, shapely.area(np.asarray(result._computed_geometry())), rtol=1e-3)
 
 
 def test_output_is_lonlat_within_the_globe(result):
@@ -65,7 +65,7 @@ def test_output_is_lonlat_within_the_globe(result):
 
 
 def test_vertices_stay_on_the_sphere(result):
-    after = shapely.get_coordinates(np.asarray(result.get_geometry()))
+    after = shapely.get_coordinates(np.asarray(result._computed_geometry()))
     assert np.abs(after[:, 1]).max() <= RADIUS
 
 
@@ -130,11 +130,11 @@ def test_a_region_on_a_pole_reaches_its_target_and_leaves_the_pole(cells):
     ratio = areas / (areas.sum() * out["value"] / out["value"].sum())
     assert np.abs(ratio - 1).max() < 0.11
     assert out.geometry.is_valid.all()
-    north, south = cells.get_geometry()[:2]
+    north, south = cells._computed_geometry()[:2]
     assert _turns(north)[0] == 1  # the growing cap still holds the north pole
     assert _turns(south)[0] == 0  # the shrinking cap left the south pole, and another cell holds it
     assert out.geometry.iloc[1].bounds[1] > -89.0
-    holder = [i for i, g in enumerate(cells.get_geometry()) if _turns(g)[0] == -1]
+    holder = [i for i, g in enumerate(cells._computed_geometry()) if _turns(g)[0] == -1]
     assert len(holder) == 1 and holder[0] > 1
 
 
@@ -143,7 +143,7 @@ def test_result_does_not_depend_on_where_the_poles_are():
     rotation = np.array([[np.cos(angle), 0, np.sin(angle)], [0, 1, 0], [-np.sin(angle), 0, np.cos(angle)]])
     result, rotated = _morph(_cells(), grid=128), _morph(_cells(rotation), grid=128)
     cell = 2 * np.pi * RADIUS / 128
-    for a, b in zip(result.get_geometry(), rotated.get_geometry(), strict=False):
+    for a, b in zip(result._computed_geometry(), rotated._computed_geometry(), strict=False):
         # The rotation turns geodetic coordinates, the morph runs on authalic ones: the inputs differ by up to 25 km.
         distance = RADIUS * cKDTree(_vertices(b) @ rotation).query(_vertices(a))[0]
         assert np.median(distance) < 0.1 * cell
@@ -244,7 +244,7 @@ def test_regions_that_meet_at_a_pole():
     out = result.to_geodataframe()
     assert out.geometry.is_valid.all()
     # the corner that the slices share at the pole moves as one point
-    vertices = [_vertices(g) for g in result.get_geometry()[:6]]
+    vertices = [_vertices(g) for g in result._computed_geometry()[:6]]
     gap = np.max([cKDTree(other).query(vertices[0])[0] for other in vertices[1:]], axis=0)
     corner = np.argmin(gap)
     assert RADIUS * gap[corner] < 1.0
@@ -267,7 +267,7 @@ def test_regions_from_pole_to_pole(values):
     np.testing.assert_allclose(plane.area.sum(), sphere, rtol=1e-9)
     result = _morph(gdf, grid=64)
     assert result.status.value == "converged"
-    rings = SphereRings(list(result.get_geometry()))
+    rings = SphereRings(list(result._computed_geometry()))
     assert rings.whole.sum() == 1  # one region encloses both poles
     output = result.to_geodataframe()
     assert output.geometry.is_valid.all()
@@ -286,7 +286,7 @@ def test_outputs_of_a_region_around_both_poles(tmp_path):
 
     gdf = _lunes([4.0, 1.0, 1.0, 0.05])
     result = _morph(gdf, grid=64, snapshot_every=5)
-    band = result.get_geometry()[0]
+    band = result._computed_geometry()[0]
     assert band.geom_type == "Polygon" and len(band.interiors) == 2  # the ring of the lune and the island
     assert result.to_geodataframe(repair=True).geometry.is_valid.all()
     result.plot()
@@ -331,7 +331,7 @@ def test_outputs_with_rings_around_a_pole(cells, tmp_path):
 
 def test_sides_of_the_antimeridian_stay_together(result):
     before = shapely.get_coordinates(np.asarray(result._source_gdf.geometry.values))
-    after = shapely.get_coordinates(np.asarray(result.get_geometry()))
+    after = shapely.get_coordinates(np.asarray(result._computed_geometry()))
     east = {round(y): i for i, (x, y) in enumerate(before) if abs(x - np.pi * RADIUS) < 1e-3}
     west = {round(y): i for i, (x, y) in enumerate(before) if abs(x + np.pi * RADIUS) < 1e-3}
     shared = sorted(set(east) & set(west))
@@ -348,10 +348,12 @@ def test_result_does_not_depend_on_where_the_antimeridian_is(result):
     shifted["geometry"] = gdf.geometry.translate(xoff=columns * 360 / 128)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        other = create_flow_cartogram(shifted, "value", options=MorphOptions(**OPTIONS), validate=False)
-    expected = shapely.get_coordinates(np.asarray(result.get_geometry()))
+        other = create_flow_cartogram(
+            shifted, "value", projection="sphere", options=MorphOptions(**OPTIONS), validate=False
+        )
+    expected = shapely.get_coordinates(np.asarray(result._computed_geometry()))
     expected[:, 0] += columns * 2 * np.pi * RADIUS / 128
-    np.testing.assert_allclose(shapely.get_coordinates(np.asarray(other.get_geometry())), expected, atol=1.0)
+    np.testing.assert_allclose(shapely.get_coordinates(np.asarray(other._computed_geometry())), expected, atol=1.0)
 
 
 def test_projected_input(result):
@@ -373,7 +375,7 @@ def test_velocity_flows_from_dense_to_sparse_across_the_seam():
 def test_save_and_load(result, tmp_path):
     result.save(tmp_path / "c.json")
     loaded = Cartogram.load(tmp_path / "c.json")
-    assert loaded.domain == "sphere"
+    assert loaded.projection == "sphere"
     np.testing.assert_allclose(loaded.to_geodataframe().total_bounds, result.to_geodataframe().total_bounds, atol=1e-6)
 
 
@@ -389,17 +391,17 @@ def test_save_and_load(result, tmp_path):
     ],
 )
 def test_unsupported_options(options):
-    with pytest.raises(MorphOptionsValidationError, match="domain='sphere' does not support"):
+    with pytest.raises(MorphOptionsValidationError, match="projection='sphere' does not support"):
         MorphOptions(domain="sphere", **{"grid": 128, **options})
 
 
 def test_unsupported_calls():
     gdf = _caps()
-    workflow = CartogramWorkflow(gdf, "value", options=MorphOptions(**OPTIONS))
+    workflow = CartogramWorkflow(gdf, "value", projection="sphere", options=MorphOptions(**OPTIONS))
     with pytest.raises(ValueError, match="ladder"):
         workflow.morph_multiresolution()
-    with pytest.raises(ValueError, match="domain is set when"):
-        workflow.morph(MorphOptions(show_progress=False))
+    with pytest.raises(ValueError, match="projection='sphere'"):
+        CartogramWorkflow(gdf, "value", options=MorphOptions(domain="sphere", **OPTIONS))
     with pytest.raises(ValueError, match="coordinate system"):
         to_plane(gdf.set_crs(None, allow_override=True))
 
@@ -495,7 +497,9 @@ def test_prescale_components_of_a_map_that_covers_the_earth_changes_nothing():
     cells = _cells()
     a = _morph(cells, grid=64, prescale_components=True)
     b = _morph(cells, grid=64)
-    np.testing.assert_allclose(shapely.area(np.asarray(a.get_geometry())), shapely.area(np.asarray(b.get_geometry())))
+    np.testing.assert_allclose(
+        shapely.area(np.asarray(a._computed_geometry())), shapely.area(np.asarray(b._computed_geometry()))
+    )
 
 
 def _shrinking_cap():

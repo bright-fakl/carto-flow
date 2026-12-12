@@ -1,0 +1,249 @@
+"""The ``projection=`` argument of the cartogram functions."""
+
+import warnings
+
+import geopandas as gpd
+import numpy as np
+import pytest
+import shapely
+from shapely.geometry import Point, Polygon, box
+
+from carto_flow import compact_coverage
+from carto_flow.data import load_world
+from carto_flow.flow_cartogram import Cartogram, CartogramWorkflow, MorphOptions, create_flow_cartogram
+from carto_flow.flow_cartogram.comparison import compare_results
+from carto_flow.flow_cartogram.sphere import RADIUS
+from carto_flow.geo_utils import equal_area_crs, geodesic_area, to_lonlat
+from carto_flow.geo_utils.projection import resolve_projection
+from carto_flow.geo_utils.validity import check_input
+from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
+from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries
+from carto_flow.voronoi_cartogram import SphereBackend, VoronoiOptions, create_voronoi_cartogram
+
+pytestmark = pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor")
+
+FAST = {"grid": 64, "show_progress": False}
+
+
+def _blocks(crs="EPSG:4326"):
+    """Two rows of squares near 45 degrees north."""
+    geometries = [box(x, y, x + 5, y + 5) for y in (40, 45) for x in (0, 5, 10)]
+    frame = gpd.GeoDataFrame({"v": [1.0, 2.0, 3.0, 1.0, 2.0, 1.0]}, geometry=geometries, crs="EPSG:4326")
+    return frame.to_crs(crs)
+
+
+def _wide():
+    """Regions that no cap of radius 80 degrees holds."""
+    geometries = [box(x, -20, x + 40, 20) for x in (-170, -50, 70)]
+    return gpd.GeoDataFrame({"v": [1.0, 2.0, 1.0]}, geometry=geometries, crs="EPSG:4326")
+
+
+def test_auto_keeps_equal_area_data_and_data_without_a_crs():
+    equal_area = _blocks(equal_area_crs())
+    assert resolve_projection(equal_area).crs == equal_area.crs
+    assert not resolve_projection(equal_area).reprojected
+    plain = _blocks().set_crs(None, allow_override=True)
+    assert resolve_projection(plain).used is None
+
+
+@pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:3857"])
+def test_auto_projects_around_the_data(crs):
+    resolution = resolve_projection(_blocks(crs))
+    assert not resolution.sphere
+    assert resolution.reprojected
+    assert "laea" in resolution.crs.to_proj4()
+
+
+def test_auto_uses_the_sphere_for_wide_data():
+    assert resolve_projection(_wide()).sphere
+
+
+def test_fallback_warns_with_the_cause_and_explicit_sphere_raises():
+    with pytest.warns(UserWarning, match="does not support landmarks"):
+        resolution = resolve_projection(_wide(), unsupported=["landmarks"], method="the flow cartogram")
+    assert resolution.crs.to_epsg() == 8857
+    with pytest.raises(ValueError, match="does not support landmarks"):
+        resolve_projection(_wide(), "sphere", unsupported=["landmarks"])
+    with pytest.warns(UserWarning, match="no method for the sphere"):
+        resolve_projection(_wide(), has_sphere=False)
+
+
+def test_a_crs_has_to_be_equal_area():
+    with pytest.raises(ValueError, match="not equal-area"):
+        resolve_projection(_blocks(), "EPSG:3857")
+    assert resolve_projection(_blocks(), equal_area_crs()).reprojected
+    assert not resolve_projection(_blocks(), None).reprojected
+
+
+def _results(gdf, **kwargs):
+    """The exported geometry of every cartogram type."""
+    options = MorphOptions(**FAST)
+    return {
+        "flow": create_flow_cartogram(gdf, "v", options=options, **kwargs).to_geodataframe(),
+        "noncontiguous": create_noncontiguous_cartogram(gdf, "v", **kwargs).to_geodataframe(),
+        "partition": partition_geometries(gdf.assign(s=0.5), "s", **kwargs),
+        "dots": generate_dot_density(gdf, "v", n_dots=20, seed=0, **kwargs),
+        "voronoi": create_voronoi_cartogram(gdf, weights="v", **kwargs).to_geodataframe(),
+        "compaction": compact_coverage(gdf, 0.3, **kwargs).to_geodataframe(),
+    }
+
+
+@pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:3857"])
+def test_results_are_in_the_coordinate_system_of_the_input(crs):
+    gdf = _blocks(crs)
+    gdf = gdf.set_geometry(gdf.segmentize(0.5 if gdf.crs.is_geographic else 50_000))
+    for name, out in _results(gdf).items():
+        assert out.crs == gdf.crs, name
+        span = np.ptp(gdf.total_bounds.reshape(2, 2), axis=0).max()
+        np.testing.assert_allclose(out.total_bounds, gdf.total_bounds, atol=0.3 * span, err_msg=name)
+
+
+def test_areas_are_those_on_the_earth():
+    gdf = _blocks()
+    out = create_noncontiguous_cartogram(gdf, "v")
+    np.testing.assert_allclose(out.area_error_pct, 0, atol=0.5)
+    compacted = compact_coverage(gdf, 0.3)
+    np.testing.assert_allclose(compacted.area_error_pct, 0, atol=1.5)
+    np.testing.assert_allclose(geodesic_area(compacted.geometries), geodesic_area(gdf), rtol=2e-2)
+
+
+def test_voronoi_arguments():
+    gdf = _blocks()
+    with pytest.raises(ValueError, match="sets up the method for the sphere"):
+        create_voronoi_cartogram(gdf, backend=SphereBackend())
+    marks = gpd.GeoDataFrame(geometry=[Point(7, 44)], crs=gdf.crs)
+    result = create_voronoi_cartogram(gdf, landmarks=marks)
+    assert result.landmarks.crs == gdf.crs
+    assert shapely.distance(result.landmarks.geometry.iloc[0], marks.geometry.iloc[0]) < 5
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        with pytest.warns(UserWarning, match="does not support group_by"):
+            wide = create_voronoi_cartogram(
+                _wide().assign(g=["a", "a", "b"]), group_by="g", options=VoronoiOptions(n_iter=3)
+            )
+    assert wide.projection.to_epsg() == 8857
+
+
+def test_flow_landmarks_and_coords_stay_in_the_input_system(tmp_path):
+    gdf = _blocks()
+    gdf = gdf.set_geometry(gdf.segmentize(0.5))
+    marks = gpd.GeoDataFrame(geometry=[Point(7, 44)], crs=gdf.crs)
+    coords = np.array([[2.0, 42.0], [12.0, 48.0]])
+    result = create_flow_cartogram(gdf, "v", landmarks=marks, displacement_coords=coords, options=MorphOptions(**FAST))
+    assert shapely.distance(result.get_landmarks()[0], marks.geometry.iloc[0]) < 5
+    assert np.abs(result.get_coords() - coords).max() < 5
+    assert shapely.bounds(result.get_geometry()).max() < 60
+    result.save(tmp_path / "c.json")
+    loaded = Cartogram.load(tmp_path / "c.json")
+    assert loaded.projection == result.projection
+    np.testing.assert_allclose(loaded.to_geodataframe().total_bounds, result.to_geodataframe().total_bounds, atol=1e-6)
+
+
+def test_world_flow_uses_the_sphere():
+    world = load_world()
+    result = create_flow_cartogram(world, "pop_est", options=MorphOptions(grid=64, show_progress=False))
+    assert result.projection == "sphere"
+    assert result.to_geodataframe().crs == world.crs
+
+
+@pytest.mark.parametrize("continent", ["Africa", "South America", "Europe"])
+def test_projected_neighbors_still_share_their_borders(continent):
+    gdf = load_world().query("continent == @continent")
+    resolution = resolve_projection(gdf)
+    with warnings.catch_warnings(record=True) as before:
+        warnings.simplefilter("always")
+        check_input(gdf, "pop_est", coverage=True, zero="ok")
+    with warnings.catch_warnings(record=True) as after:
+        warnings.simplefilter("always")
+        check_input(resolution.forward(gdf), "pop_est", coverage=True, zero="ok")
+    mismatches = [[str(w.message) for w in caught if "does not match" in str(w.message)] for caught in (before, after)]
+    assert mismatches[1] == mismatches[0]
+
+
+@pytest.mark.parametrize("densify", [None, 25_000])
+def test_holes_of_converted_polygons_wind_against_the_outer_ring(densify):
+    ring = Polygon(box(0, 0, 1e6, 1e6).exterior, [box(2e5, 2e5, 8e5, 8e5).exterior])
+    converted = to_lonlat(gpd.GeoSeries([ring], crs=equal_area_crs()), densify=densify).iloc[0]
+    polygon = shapely.get_parts(converted)[0]
+    assert polygon.exterior.is_ccw
+    assert not polygon.interiors[0].is_ccw
+
+
+def _wide_marks():
+    """Landmarks and displacement coordinates for the regions of :func:`_wide`."""
+    marks = gpd.GeoDataFrame(geometry=[Point(-150, 5)], crs="EPSG:4326")
+    return marks, np.array([[-150.0, 5.0], [90.0, -5.0]])
+
+
+@pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:8857"])
+def test_auto_uses_the_sphere_with_landmarks_coords_and_prescale(crs):
+    gdf = _wide()
+    gdf = gdf.set_geometry(gdf.segmentize(2.0))
+    marks, coords = _wide_marks()
+    if crs != "EPSG:4326":
+        # a world map that is equal-area is computed as given, so the sphere is asked for
+        gdf, marks = gdf.to_crs(crs), marks.to_crs(crs)
+        coords = shapely.get_coordinates(gpd.points_from_xy(*coords.T, crs="EPSG:4326").to_crs(crs))
+    options = MorphOptions(prescale_components=True, prescale_coords=True, **FAST)
+    projection = "auto" if crs == "EPSG:4326" else "sphere"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        warnings.filterwarnings("ignore", message=".*(segment|stalled|cells).*")
+        result = create_flow_cartogram(
+            gdf, "v", landmarks=marks, displacement_coords=coords, options=options, projection=projection
+        )
+    assert result.projection == "sphere"
+    assert result.to_geodataframe().crs == gdf.crs
+    # landmarks and coordinates are in the system of the input, near where they started
+    span = np.ptp(gdf.total_bounds.reshape(2, 2), axis=0).max()
+    out = result.get_landmarks()
+    assert shapely.distance(out[0], marks.geometry.iloc[0]) < 0.2 * span
+    assert np.abs(result.get_coords() - coords).max() < 0.2 * span
+    assert shapely.distance(shapely.points(result.get_coords()[0]), out[0]) < 1e-3 * span
+
+
+@pytest.mark.parametrize(
+    ("options", "cause"),
+    [
+        ({"grid": 65}, "odd number of cells"),
+        ({"grid": 64, "grid_square": True}, "grid margin or squareness"),
+        ({"grid": 64, "landmark_probes": 10}, "landmark_probes"),
+    ],
+)
+def test_flow_options_that_the_sphere_lacks(options, cause):
+    options = MorphOptions(show_progress=False, **options)
+    with pytest.warns(UserWarning, match=cause):
+        result = create_flow_cartogram(_wide(), "v", options=options)
+    assert result.projection.to_epsg() == 8857
+    with pytest.raises(ValueError, match=cause):
+        create_flow_cartogram(_wide(), "v", options=options, projection="sphere")
+
+
+def test_a_workflow_on_the_sphere_rejects_later_options_that_it_lacks():
+    workflow = CartogramWorkflow(_wide(), "v", options=MorphOptions(**FAST))
+    with pytest.raises(ValueError, match="computes on the sphere, which does not support: Dx/Dy"):
+        workflow.morph(Dx=2.0)
+    with pytest.raises(ValueError, match="computes on the sphere, which does not support a ladder"):
+        workflow.morph_multiresolution()
+
+
+@pytest.mark.parametrize("make", [_blocks, _wide])
+def test_compare_results_measures_in_the_coordinates_of_the_computation(make):
+    gdf = make()
+    gdf = gdf.set_geometry(gdf.segmentize(2.0))
+    result = create_flow_cartogram(gdf, "v", options=MorphOptions(**FAST))
+    from_frame = compare_results(gdf, result)
+    from_cartogram = compare_results(
+        CartogramWorkflow(gdf, "v", options=MorphOptions(**FAST)).original,
+        result,
+    )
+    np.testing.assert_allclose(from_frame.area_changes, from_cartogram.area_changes, rtol=1e-2)
+    np.testing.assert_allclose(from_frame.centroid_shifts, from_cartogram.centroid_shifts, atol=1e-3 * RADIUS)
+
+
+def test_world_data_can_be_computed_in_an_equal_area_projection():
+    # parts split at longitude 180 and tiny parts collapse on the grid that joins them
+    world = load_world()
+    with pytest.warns(UserWarning, match="Equal Earth"):
+        result = create_flow_cartogram(world, "pop_est", options=MorphOptions(Dx=1.5, **FAST))
+    assert result.projection.to_epsg() == 8857

@@ -1,4 +1,4 @@
-"""Tests for landmarks of the flow cartogram on the sphere (``MorphOptions(domain="sphere")``)."""
+"""Tests for landmarks of the flow cartogram on the sphere (``projection="sphere"``)."""
 
 import warnings
 
@@ -14,7 +14,7 @@ from carto_flow.flow_cartogram.serialization import load_workflow, save_workflow
 from carto_flow.flow_cartogram.sphere import RADIUS, lonlat_to_plane, plane_to_lonlat, to_plane
 from carto_flow.flow_cartogram.sphere_landmarks import landmarks_from_plane, landmarks_to_plane
 
-OPTIONS = {"domain": "sphere", "grid": 128, "show_progress": False}
+OPTIONS = {"grid": 128, "show_progress": False}
 COLUMNS = 32  # grid columns of a longitude shift that is a symmetry of the solver
 
 
@@ -59,6 +59,7 @@ def _create(landmarks, world=None, coords=None, **options):
             landmarks=landmarks,
             displacement_coords=coords,
             options=MorphOptions(**{**OPTIONS, **options}),
+            projection="sphere",
             validate=False,
         )
 
@@ -98,7 +99,7 @@ def test_a_landmark_on_a_vertex_moves_like_the_vertex():
     points = gpd.GeoDataFrame(geometry=[Point(x, y) for x, y in lonlat], crs="EPSG:4326")
     cartogram = _create(points, world)
     after = _plane(cartogram.best.landmarks)
-    vertices = shapely.get_coordinates(np.asarray(cartogram.get_geometry(), dtype=object)[10])[index]
+    vertices = shapely.get_coordinates(np.asarray(cartogram._computed_geometry(), dtype=object)[10])[index]
     assert np.linalg.norm(after - start, axis=1).min() > 1000.0
     np.testing.assert_allclose(after, vertices, atol=1.0)
 
@@ -168,7 +169,7 @@ def test_a_landmark_stays_in_its_region_through_a_long_run():
     points = gpd.GeoDataFrame(geometry=[world.geometry[i].representative_point() for i in big], crs="EPSG:4326")
     cartogram = _create(points, world, n_iter=600)
     assert cartogram.niterations >= 300
-    regions = np.asarray(cartogram.get_geometry(), dtype=object)[big]
+    regions = np.asarray(cartogram._computed_geometry(), dtype=object)[big]
     landmarks = np.asarray(cartogram.best.landmarks, dtype=object)
     inside = shapely.covers(regions, landmarks)
     assert inside.mean() >= 0.85
@@ -176,7 +177,12 @@ def test_a_landmark_stays_in_its_region_through_a_long_run():
 
 def test_landmarks_survive_the_second_pass_and_save_load(tmp_path):
     workflow = CartogramWorkflow(
-        _world(), "pop_est", landmarks=_landmarks(), options=MorphOptions(**OPTIONS), validate=False
+        _world(),
+        "pop_est",
+        landmarks=_landmarks(),
+        projection="sphere",
+        options=MorphOptions(**OPTIONS),
+        validate=False,
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -210,7 +216,7 @@ def test_projected_landmarks_match():
 
 def test_unsupported_calls_raise():
     with pytest.raises(Exception, match="landmark_probes"):
-        MorphOptions(**OPTIONS, landmark_probes=10)
+        MorphOptions(domain="sphere", **OPTIONS, landmark_probes=10)
     cartogram = _create(_landmarks().iloc[:2], n_iter=10)
     with pytest.raises(ValueError, match="uniform"):
         cartogram.get_landmarks(uniform=True)
@@ -276,7 +282,13 @@ def test_coords_under_a_rotated_input_give_rotated_results():
 def test_coords_second_pass_and_save_load(tmp_path):
     lon, lat = _grid()
     workflow = CartogramWorkflow(
-        _world(), "pop_est", coords=(lon, lat), landmarks=_landmarks(), options=MorphOptions(**OPTIONS), validate=False
+        _world(),
+        "pop_est",
+        coords=(lon, lat),
+        landmarks=_landmarks(),
+        projection="sphere",
+        options=MorphOptions(**OPTIONS),
+        validate=False,
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -297,4 +309,6 @@ def test_coords_unsupported_calls_raise():
     with pytest.raises(ValueError, match="uniform"):
         cartogram.get_coords(uniform=True)
     with pytest.raises(ValueError, match="longitude and latitude"):
-        CartogramWorkflow(_world(), "pop_est", coords=np.array([[0.0, 120.0]]), options=MorphOptions(**OPTIONS))
+        CartogramWorkflow(
+            _world(), "pop_est", coords=np.array([[0.0, 120.0]]), projection="sphere", options=MorphOptions(**OPTIONS)
+        )

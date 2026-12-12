@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ..geo_utils.projection import measured_on_earth
 from ..geo_utils.sphere import geodesic_area
 
 if TYPE_CHECKING:
@@ -30,21 +31,24 @@ class CompactedCoverage:
     landmarks : GeoDataFrame or None
         A copy of the ``landmarks`` argument with the points at their positions in the compacted map. The positions
         are approximate: the compaction moves borders, and a position inside a region is interpolated from them.
-    geodesic : bool
-        Whether the geometries are in longitude and latitude and ``target_areas`` are areas on the earth in square
-        meters, as from ``compact_coverage(..., local_equal_area=True)``.
+    projection : "sphere", CRS or None
+        What the compaction ran in; None for data without a coordinate system.
     """
 
     geometries: gpd.GeoDataFrame
     source: gpd.GeoDataFrame
     target_areas: np.ndarray
     landmarks: gpd.GeoDataFrame | None = None
-    geodesic: bool = False
+    projection: Any = None
 
     @property
     def area_error_pct(self) -> np.ndarray:
         """Percent difference of each area from its target area; NaN for a region with the target zero."""
-        areas = geodesic_area(self.geometries) if self.geodesic else self.geometries.geometry.area
+        areas = (
+            geodesic_area(self.geometries)
+            if measured_on_earth(self.projection, self.geometries)
+            else self.geometries.geometry.area
+        )
         actual = np.asarray(areas, dtype=float)
         with np.errstate(divide="ignore", invalid="ignore"):
             error = (actual / self.target_areas - 1.0) * 100.0
@@ -73,14 +77,20 @@ class CompactedCoverage:
 
         return geodataframe_to_geojson(self.to_geodataframe(), path, to_wgs84)
 
-    def plot(self, ax: Any = None, **kwargs: Any) -> Any:
+    def plot(self, ax: Any = None, projection: Any = "auto", **kwargs: Any) -> Any:
         """Plot the compacted regions with ``GeoDataFrame.plot`` (which receives ``kwargs``) and the landmarks.
+
+        ``projection`` sets the coordinates of the axes: ``"auto"`` (default) is an equal-area projection, the one of
+        the computation or Equal Earth for the sphere; None is the coordinate system of the input.
 
         Returns the axes.
         """
+        from carto_flow.geo_utils.view import view_crs, view_frame
+
+        view = view_crs(projection, self.projection, self.geometries.crs)
         kwargs.setdefault("edgecolor", "white")
-        ax = self.geometries.plot(ax=ax, **kwargs)
+        ax = view_frame(self.geometries, view).plot(ax=ax, **kwargs)
         if self.landmarks is not None:
-            self.landmarks.plot(ax=ax, color="black", markersize=8)
+            view_frame(self.landmarks, view).plot(ax=ax, color="black", markersize=8)
         ax.set_axis_off()
         return ax

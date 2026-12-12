@@ -204,8 +204,8 @@ def test_projected_input(world):
     projected = world.to_crs("ESRI:54035")
     result = _sphere(projected, "pop_est", layout="centroid")
     frame = result.to_geodataframe()
-    assert frame.crs.to_epsg() == 4326
-    assert np.abs(frame.total_bounds).max() <= 180
+    assert frame.crs == projected.crs  # the coordinate system of the input
+    assert result.projection == "sphere"
 
 
 def test_symbol_larger_than_a_hemisphere(results):
@@ -225,10 +225,10 @@ def test_symbols_that_cannot_be_separated_warn(layout):
 def test_arguments(world):
     with pytest.raises(ValueError, match="coordinate system"):
         _sphere(world.set_crs(None, allow_override=True), "pop_est")
-    with pytest.raises(ValueError, match="None or 'sphere'"):
-        create_symbol_cartogram(world, "pop_est", projection="auto")
+    with pytest.raises(ValueError, match="not equal-area"):
+        create_symbol_cartogram(world, "pop_est", projection="EPSG:3857", show_progress=False)
     for layout in ("tiles", "flow_density"):
-        with pytest.raises(ValueError, match="does not support projection='sphere'"):
+        with pytest.raises(ValueError, match="has no method for the sphere"):
             _sphere(world, "pop_est", layout=layout)
     for layout in (PackingLayout(shape="square"), CentroidLayout(shape="square")):
         with pytest.raises(ValueError, match="square"):

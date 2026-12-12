@@ -142,10 +142,10 @@ def test_one_color_per_row():
     [
         lambda g: create_flow_cartogram(g, "value", options=MorphOptions(grid=64, show_progress=False)),
         lambda g: create_flow_cartogram(
-            g, "value", options=MorphOptions(domain="sphere", grid=64, show_progress=False)
+            g, "value", projection="sphere", options=MorphOptions(grid=64, show_progress=False)
         ),
-        lambda g: create_noncontiguous_cartogram(g, "value", local_equal_area=True),
-        lambda g: partition_geometries(g.assign(share=0.5), "share", local_equal_area=True).set_geometry(
+        lambda g: create_noncontiguous_cartogram(g, "value", projection="sphere"),
+        lambda g: partition_geometries(g.assign(share=0.5), "share", projection="sphere").set_geometry(
             "geometry_share"
         ),
         lambda g: create_voronoi_cartogram(g.to_crs("+proj=cea"), weights="value"),

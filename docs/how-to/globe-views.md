@@ -5,11 +5,11 @@ away. It converts the coordinates to longitude and latitude, cuts off the far si
 polygons at longitude 180 as borders.
 
 ```python
-from carto_flow import MorphOptions, create_flow_cartogram, plot_globe
+from carto_flow import create_flow_cartogram, plot_globe
 from carto_flow.data import load_world
 
 world = load_world()
-cartogram = create_flow_cartogram(world, "pop_est", options=MorphOptions(domain="sphere", grid=512))
+cartogram = create_flow_cartogram(world, "pop_est")  # computed on the sphere
 
 plot_globe(cartogram, "pop_est", view=(20, 10))
 ```
@@ -35,10 +35,12 @@ The data is in the file. The d3 library is loaded from `cdn.jsdelivr.net`, so sh
 ## Which results can be drawn
 
 The data needs a coordinate system. A projected result is converted with
-[`to_lonlat`][carto_flow.geo_utils.to_lonlat], which keeps areas, so compute it in an equal-area projection.
+[`to_lonlat`][carto_flow.geo_utils.to_lonlat], which keeps areas.
 
-**One continent or country.** Every cartogram type works: project the data to a Lambert azimuthal equal-area
-projection centered on it, compute, and draw the result. `equal_area_crs("laea", data=...)` finds the center.
+**One continent or country.** Every cartogram type works. Symbol cartograms do not select a projection,
+so this example projects the data to a Lambert azimuthal equal-area projection centered on it
+(`equal_area_crs("laea", data=...)` finds the center); the other functions would also do this themselves
+(see [`projection=`](global-data.md#the-projection-argument)).
 
 ```python
 from carto_flow.geo_utils import equal_area_crs
@@ -71,35 +73,30 @@ for result in (flow, noncontiguous, voronoi, symbols, tiles, parts.set_geometry(
 plot_globe(dots, "crimson", ax=plot_globe(africa, "#d9d9d9").ax, markersize=1)
 ```
 
-**The whole earth, compacted.** `local_equal_area=True` compacts each landmass in its own equal-area projection, so
-every region keeps its area on the earth, and the result is in longitude and latitude.
+**The whole earth.** With the default `projection="auto"`, the flow and Voronoi cartograms and the compaction of
+data that covers the earth are computed on the sphere, and the noncontiguous cartogram, partitions and dot density
+maps treat each region in its own projection (see [Cartograms for Global Data](global-data.md#the-whole-earth)).
+Symbol cartograms of the whole earth are placed on the sphere ([below](#symbols-on-the-sphere)).
 
 ```python
-compacted_world = compact_coverage(load_world(), local_equal_area=True)
+compacted_world = compact_coverage(load_world())
 
 plot_globe(compacted_world, "#9ecae1", view=(20, 10))
 ```
 
-**The whole earth with Voronoi cells.** `backend=SphereBackend()` computes the cells on the sphere: they reach across
-longitude 180 and the poles, and their boundaries are great-circle arcs. With the default `boundary="union"` they are
-clipped to the land, with `boundary="bbox"` they cover the whole earth.
+Voronoi cells on the sphere reach across longitude 180 and the poles, and their boundaries are great-circle arcs. With
+the default `boundary="union"` they are clipped to the land, with `boundary="bbox"` they cover the whole earth.
 
 ```python
-from carto_flow.voronoi_cartogram import SphereBackend, create_voronoi_cartogram
-
-cells = create_voronoi_cartogram(load_world(), weights="pop_est", backend=SphereBackend())
+cells = create_voronoi_cartogram(load_world(), weights="pop_est")
 
 plot_globe(cells, "pop_est", view=(90, 25))
 ```
 
-**The whole earth.** The flow cartogram uses `MorphOptions(domain="sphere")`; the noncontiguous cartogram, partitions
-and dot density maps use `local_equal_area=True` (see [Cartograms for Global Data](global-data.md)). Symbol cartograms
-use `projection="sphere"` (below).
-
 ## Symbols on the sphere
 
-`projection="sphere"` places the symbols on the whole earth, for the packing layout (the default) and the centroid
-layout. Overlaps are removed with great-circle distances, so regions on both sides of longitude 180 and across a pole
+`projection="sphere"`, which the default `"auto"` chooses for data of the whole earth, places the symbols on the
+sphere, for the packing layout (the default) and the centroid layout. Overlaps are removed with great-circle distances, so regions on both sides of longitude 180 and across a pole
 are neighbors. Each symbol is drawn in the equal-area projection centered on it, so it keeps its shape and area at
 every latitude.
 
@@ -111,18 +108,19 @@ symbols = create_symbol_cartogram(load_world(), "pop_est", projection="sphere")
 plot_globe(symbols, "pop_est", view=(90, 25))
 ```
 
-- The input needs a coordinate system. `symbols.symbols` and `to_geodataframe()` are in longitude and latitude, split
-  at longitude 180; `_symbol_x` and `_symbol_y` are longitude and latitude, `_symbol_size` and `_displacement` are
-  meters.
-- `plot()` draws longitude and latitude as plane coordinates, so symbols look stretched toward the poles and areas on
-  the plot are not proportional. `plot_globe` shows the shapes of the symbols in the middle of the view.
+- The input needs a coordinate system. `to_geodataframe()` returns the coordinate system of the input;
+  `symbols.symbols` is in longitude and latitude, split at longitude 180; `_symbol_x` and `_symbol_y` are longitude and
+  latitude, `_symbol_size` and `_displacement` are meters.
+- `plot()` draws the symbols in Equal Earth, which keeps their areas but not their shapes; `plot_globe` shows the
+  shapes of the symbols in the middle of the view.
 - `PackingLayout`: `compactness` pulls each symbol along the great circle toward the area-weighted mean direction of
   the symbols, as it pulls toward the weighted centroid in the plane. If the symbols surround the sphere, their mean
   has no direction (its length is below 0.1); a `UserWarning` is issued and `compactness` has no effect.
 - `PackingLayout`: `expansion` multiplies the arc of every symbol from that mean direction. If the symbols do not lie
   within a hemisphere around it, as on a map of the world, a `UserWarning` is issued and `expansion` has no effect.
 - `shape="square"`, `pre_scale`, `save_history` with the centroid layout, and the tile and flow density layouts raise
-  a `ValueError`, and so does a symbol that would cover more than a hemisphere.
+  a `ValueError`, and so does a symbol that would cover more than a hemisphere. With `"auto"`, these arguments and
+  layouts lead to the Equal Earth projection and a warning instead; a symbol that covers more than a hemisphere raises.
 - `adjacency_mode` applies to regions that touch across longitude 180 as it does elsewhere.
 - `distance_tolerance` is in meters.
 - The packing layout compares all pairs of symbols; its run time grows with the square of their number.
@@ -135,7 +133,7 @@ dots over the regions:
 ```python
 from carto_flow.proportional_cartogram import generate_dot_density
 
-dots = generate_dot_density(world, "pop_est", n_dots=2000, local_equal_area=True)
+dots = generate_dot_density(world, "pop_est", n_dots=2000)
 
 globe = plot_globe(world, "#d9d9d9", view=(100, 30))
 plot_globe(dots, "crimson", ax=globe.ax, markersize=1)

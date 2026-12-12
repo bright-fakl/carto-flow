@@ -367,6 +367,7 @@ class Cartogram:
             ``CartogramWorkflow``. Point landmarks are corrected with probe points
             (``MorphOptions.landmark_probes``) or, without them, with themselves; lines and polygons
             (every vertex is moved) need probes. The moves are small, a few percent of the width of the region.
+            Not supported with ``domain="sphere"``.
 
         Returns
         -------
@@ -374,6 +375,14 @@ class Cartogram:
             Landmark geometries, or None if not available.
         """
         snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
+        if self.domain == "sphere":
+            if uniform:
+                raise ValueError("domain='sphere' does not support get_landmarks(uniform=True)")
+            if snapshot is None or snapshot.landmarks is None:
+                return None
+            from .sphere_landmarks import landmarks_from_plane
+
+            return landmarks_from_plane(snapshot.landmarks)
         if not uniform or snapshot is None or snapshot.landmarks is None:
             return snapshot.landmarks if snapshot else None
         import shapely
@@ -452,7 +461,8 @@ class Cartogram:
             Iteration number. If None, returns latest.
         uniform : bool, default=False
             Correct the coordinates for the border effect of the flow (see :meth:`get_landmarks`). Needs probe
-            points (``MorphOptions(landmark_probes=50)``).
+            points (``MorphOptions(landmark_probes=50)``). With ``domain="sphere"`` it raises an error; the
+            coordinates are returned in longitude and latitude in the format of the input.
 
         Returns
         -------
@@ -460,6 +470,14 @@ class Cartogram:
             Displaced coordinates, or None if not available.
         """
         snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
+        if self.domain == "sphere":
+            if uniform:
+                raise ValueError("domain='sphere' does not support get_coords(uniform=True)")
+            if snapshot is None or snapshot.coords is None:
+                return None
+            from .sphere_landmarks import coords_from_plane
+
+            return coords_from_plane(snapshot.coords)
         if not uniform or snapshot is None or snapshot.coords is None:
             return snapshot.coords if snapshot else None
         from .algorithm import _convert_coords_to_input_format, _detect_coordinate_format, _normalize_coordinates

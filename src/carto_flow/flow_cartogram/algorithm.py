@@ -54,6 +54,7 @@ from .history import (
 from .options import VALIDITY_REPAIR_CROSSINGS, VALIDITY_REPAIR_QUADTREE, MorphOptions, MorphStatus
 from .recompute import score_rose, should_recompute
 from .sphere import SphereVelocityComputer
+from .sphere_landmarks import SphereLandmarks, move_points
 from .sphere_rings import SphereRings
 from .stall import StallMonitor, cycle_length, region_size
 from .stepsize import DEAD_BAND_FRACTION, StepController
@@ -367,8 +368,11 @@ def morph_geometries(
         options = MorphOptions()
 
     sphere = options.domain == "sphere"
-    if sphere and (landmarks is not None or coords is not None or probes is not None):
-        raise ValueError("domain='sphere' does not support landmarks, displacement coordinates or probes")
+    if sphere and probes is not None:
+        raise ValueError("domain='sphere' does not support probes")
+    if sphere and options.prescale_components and (landmarks is not None or coords is not None):
+        # the pre-scaling on the sphere does not move these points yet
+        raise ValueError("domain='sphere' does not support prescale_components with landmarks or displacement_coords")
 
     # 1. Setup and validation
     if len(geometries) != len(values):
@@ -483,10 +487,15 @@ def morph_geometries(
         _pt.density_threads = _ndensity if _ndensity is not None else _os.cpu_count() or 1
 
     # Handle landmarks
-    flat_landmarks_geoms = GeometryCoordinates(landmarks) if landmarks is not None else None
+    flat_landmarks_geoms: Any = None
+    if landmarks is not None:
+        flat_landmarks_geoms = SphereLandmarks(landmarks) if sphere else GeometryCoordinates(landmarks)
 
     # Logarithm of the area scaling of the flow along the path of every landmark vertex, summed during the morph
-    landmark_log_scaling = np.zeros(len(flat_landmarks_geoms.coords)) if flat_landmarks_geoms is not None else None
+    # (not on the sphere: the correction for the border effect, uniform=True, is not defined there)
+    landmark_log_scaling = (
+        np.zeros(len(flat_landmarks_geoms.coords)) if flat_landmarks_geoms is not None and not sphere else None
+    )
     landmark_div = None
 
     # Handle displacement coordinates
@@ -498,7 +507,7 @@ def morph_geometries(
         coords_format, coords_sz = _detect_coordinate_format(coords)
         flat_coords = _normalize_coordinates(coords, coords_format)
 
-    coords_log_scaling = np.zeros(len(flat_coords)) if flat_coords is not None else None
+    coords_log_scaling = np.zeros(len(flat_coords)) if flat_coords is not None and not sphere else None
     probe_xy = np.array(probes, dtype=float).reshape(-1, 2) if probes is not None else None
     probe_log_scaling = np.zeros(len(probe_xy)) if probe_xy is not None else None
 
@@ -737,17 +746,20 @@ def morph_geometries(
                     grid.dy,
                     landmark_log_scaling,
                 )
-            flat_landmarks_geoms.coords = displace_coords_numba(
-                flat_landmarks_geoms.coords,
-                grid.x_coords,
-                grid.y_coords,
-                vx,
-                vy,
-                dt_prime,
-                grid.dx,
-                grid.dy,
-                use_parallel=False,
-            )
+            if sphere:
+                flat_landmarks_geoms.displace(vx, vy, cast(SphereVelocityComputer, velocity_computer).trig, dt_prime)
+            else:
+                flat_landmarks_geoms.coords = displace_coords_numba(
+                    flat_landmarks_geoms.coords,
+                    grid.x_coords,
+                    grid.y_coords,
+                    vx,
+                    vy,
+                    dt_prime,
+                    grid.dx,
+                    grid.dy,
+                    use_parallel=False,
+                )
             # no need to invalidate cache, because we do not compute the areas
 
         # 2b'. Displace the probes
@@ -780,17 +792,22 @@ def morph_geometries(
                     grid.dy,
                     coords_log_scaling,
                 )
-            flat_coords[:] = displace_coords_numba(
-                flat_coords,
-                grid.x_coords,
-                grid.y_coords,
-                vx,
-                vy,
-                dt_prime,
-                grid.dx,
-                grid.dy,
-                use_parallel=False,
-            )
+            if sphere:
+                flat_coords[:] = move_points(
+                    flat_coords, vx, vy, cast(SphereVelocityComputer, velocity_computer).trig, dt_prime
+                )
+            else:
+                flat_coords[:] = displace_coords_numba(
+                    flat_coords,
+                    grid.x_coords,
+                    grid.y_coords,
+                    vx,
+                    vy,
+                    dt_prime,
+                    grid.dx,
+                    grid.dy,
+                    use_parallel=False,
+                )
 
         if _pt is not None:
             _pt.displacement_s += _time.perf_counter() - _t0

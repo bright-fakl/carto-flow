@@ -215,8 +215,14 @@ class MorphOptions:
       the equator, which must be even, or ``(nx, ny)``, for a longitude-latitude grid of the whole earth. Vertices move
       on the sphere and cross longitude 180 and the poles. Not supported: ladders of grids, a ``Grid`` object, a grid
       margin or squareness, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``,
-      ``prescale_coords``, ``validity`` repairs, ``density_rasterization="center"``, landmarks and displacement
-      coordinates.
+      ``prescale_coords``, ``validity`` repairs, ``density_rasterization="center"``, ``landmark_probes`` and
+      ``get_landmarks(uniform=True)`` / ``get_coords(uniform=True)``. Landmarks (points, lines, polygons) and
+      displacement coordinates (``coords``, points, grid or mesh) are carried by the flow: every vertex of a point or
+      line moves on the sphere by the velocity at its position, across the poles and longitude 180, and a polygon moves
+      like a region. ``coords`` is given and returned in longitude and latitude. ``get_landmarks`` and ``get_coords``
+      return longitude and latitude (WGS 84): a point at longitude in (-180, 180], a line cut where it crosses
+      longitude 180, a polygon split at the antimeridian like the regions; the grid and mesh formats keep their shape
+      and their longitudes continue from the input, so they can exceed +-180.
     """
 
     area_scale: float = 1.0  # Multiplier for area values (e.g., 1e6 to convert m² to km²)
@@ -833,6 +839,7 @@ class MorphOptions:
                 "density_mod": self.density_mod is not None,
                 "validity repairs": self.validity != VALIDITY_CHECK,
                 "density_rasterization='center'": self.density_rasterization != "exact",
+                "landmark_probes": self.landmark_probes > 0,
             }
             named = [name for name, present in unsupported.items() if present]
             if named:

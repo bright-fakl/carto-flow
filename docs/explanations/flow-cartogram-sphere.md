@@ -64,13 +64,41 @@ Longitudes that continue beyond ±180 are accepted.
 The conversion removes repeated points, the edges along a pole line and edges that go out and back along longitude 180.
 An edge that ends at a pole runs along the meridian of its other end. Regions that meet at a pole share the vertex there.
 
+## Landmarks
+
+Landmarks (`landmarks=`, a GeoDataFrame of points, lines and polygons with a coordinate system) are carried by the flow
+as in the plane. Every vertex of a point or line moves on its own on the sphere by the velocity at its position, as the
+vertices of the regions do, so landmarks pass the poles and longitude 180 and a landmark outside every region moves with
+the field around it. A polygon moves like a region: it is cleaned, closed along a pole when it goes around one, and
+split at the antimeridian in the output. Edges are straight in the plane, as for regions, and an edge of a landmark may
+not span more than 180 degrees of longitude, so split a line at longitude 180. Densify a line that passes within a few
+degrees of a pole: an edge between two vertices at different longitudes there winds around the pole in the plane.
+
+`get_landmarks` returns longitude and latitude (WGS 84): a point has a longitude in (-180, 180], a line is cut where it
+crosses longitude 180 into the parts of a `MultiLineString`, and a polygon is split like a region. Lines are densified like region edges. A vertex that lies on
+a pole has the velocity of the pole and leaves it in the direction of that velocity. The area scaling of the flow is not
+computed, so `get_landmarks(uniform=True)` and `landmark_probes` raise an error.
+
+## Displacement coordinates
+
+`coords` takes longitude and latitude in degrees in the three formats of the plane: points `(n, 2)`, a grid
+`(X, Y)` of two arrays of the same shape (a meshgrid), or a mesh `(m, n, 2)`. Every point moves like a landmark point.
+`get_coords()` returns the moved points in longitude and latitude in the same format and shape. Points have longitude in
+(-180, 180]. The grid and mesh formats are not wrapped: their longitudes continue from the input, so a mesh that spans
+longitude 180 stays connected, and the values may exceed +-180. The result has no displacement accessor, in the plane
+either: the displacement of a point is the difference of the returned and the given position. On the sphere, take it as
+the geodesic offset in meters (for example `pyproj.Geod(ellps="WGS84").inv`) or as east and north components; a
+difference of longitudes is not a distance, and is distorted toward the poles. `prescale_coords`, `get_coords(uniform=True)` and probes
+are not supported.
+
 ## Not supported
 
 `domain="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a `Grid`
 object, a grid margin or squareness, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_coords`,
-`validity` repairs,
-`density_rasterization="center"`, landmarks and displacement coordinates. The domain is set when a `CartogramWorkflow` is
-created and cannot change between passes. A hole that comes to enclose both poles raises an error.
+`validity` repairs, `landmark_probes`, `density_rasterization="center"` and `get_landmarks(uniform=True)` /
+`get_coords(uniform=True)`. The domain is set when a `CartogramWorkflow` is created and cannot change between passes.
+A hole that comes to enclose both poles raises an error.
+`prescale_components` cannot be combined with landmarks or displacement coordinates.
 
 Polygon edges are straight lines in the plane. Long edges at high latitudes are far from straight lines on the earth, so
 densify coarse input, for example with [`densify_coverage`][carto_flow.geo_utils.densify_coverage].

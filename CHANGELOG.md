@@ -117,6 +117,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Symbol cartograms on the sphere.** `create_symbol_cartogram(..., projection="sphere")` and
+  `create_layout(..., projection="sphere")` place the symbols of the packing or the centroid layout on the whole earth:
+  without overlap across longitude 180 and the poles, each drawn with its area on the earth, in longitude and latitude.
+  `compactness` pulls along great circles toward the weighted mean direction. `expansion` applies when the symbols
+  lie within a hemisphere.
 - **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
   shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
   collapsed to a point stays a point and moves with the region around it.
@@ -150,7 +155,8 @@ The breaking changes below make the next release 3.0.0. The
   the input is converted to a cylindrical equal-area plane of the sphere, regions on both sides of longitude 180 are
   neighbors, the velocity is solved with the Laplace-Beltrami operator of the sphere on a longitude-latitude grid, and
   vertices move on the sphere, across longitude 180 and the poles: a region on a pole, such as Antarctica, can leave it
-  and grow or shrink like any other region. `grid` is the number of cells around the equator and must be even.
+  and grow or shrink like any other region, and a region that reaches from one pole to the other can come to enclose
+  both. `grid` is the number of cells around the equator and must be even.
   `to_geodataframe` returns longitude and latitude, split at the antimeridian. `Cartogram.domain` records the domain.
   `prescale_components=True` shrinks each group of touching regions that has to shrink, such as Antarctica, to its target
   area before the morph, in the equal-area projection centered on the group, so that it does not end as a filament.

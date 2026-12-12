@@ -26,6 +26,7 @@ from .sphere import RADIUS
 __all__ = ["SphereRings"]
 
 _TURN = 2.0 * np.pi * RADIUS
+_SPHERE = 4.0 * np.pi * RADIUS**2
 #: Input vertices closer to a pole than this (in 1 - |sin latitude|) are put on the pole.
 _POLE_SNAP = 1e-12
 #: Input vertices closer than this on the unit sphere (6 mm on the earth) are the same point.
@@ -343,6 +344,27 @@ def _unit(xy: NDArray) -> NDArray:
     return np.column_stack([c * np.cos(lon), c * np.sin(lon), z])
 
 
+def _free_meridian(rings: list[NDArray]) -> float:
+    """The x of a meridian that no ring reaches: longitude 180 if possible, else the middle of the widest free range."""
+    low = np.array([x.min() for x in rings])
+    high = np.array([x.max() for x in rings])
+    start = low[0]
+    low = start + (low - start) % _TURN  # every ring within one turn from the first
+    high = low + np.minimum(high - np.array([x.min() for x in rings]), _TURN)
+    order = np.argsort(low)
+    reach = np.maximum.accumulate(high[order])
+    # gaps after each ring, the last one up to the first ring one turn later
+    ends = np.append(low[order][1:], start + _TURN)
+    gaps = ends - reach
+    # longitude 180 if it is free, so that the conversion to longitude and latitude does not cut the band again
+    offset = (np.pi * RADIUS - reach) % _TURN
+    free = (gaps > 0) & (offset > 0) & (offset < gaps)
+    if free.any():
+        return float(reach[np.argmax(free)] + offset[np.argmax(free)])
+    best = int(np.argmax(gaps))
+    return float(reach[best] + 0.5 * max(gaps[best], 0.0))
+
+
 def _polygons(geometry: Any) -> list[shapely.Polygon]:
     if isinstance(geometry, shapely.Polygon):
         return [geometry]
@@ -361,6 +383,7 @@ class SphereRings:
     def __init__(self, geometries: Any) -> None:
         rings: list[NDArray] = []
         exterior: list[bool] = []
+        whole: list[int] = []
         poly_off = [0]
         geom_off = [0]
         self._single = []
@@ -370,17 +393,25 @@ class SphereRings:
             polygons = _polygons(shapely.orient_polygons(geometry))
             self._single.append(isinstance(geometry, shapely.Polygon))
             for polygon in polygons:
-                for j, ring in enumerate([polygon.exterior, *polygon.interiors]):
-                    xy = self._clean(shapely.get_coordinates(ring)[:-1], j == 0)
-                    if xy is None:
-                        if j == 0:
-                            raise ValueError(
-                                f"domain='sphere': region {index} has a ring without area on the sphere, or one that "
-                                "encloses both poles"
-                            )
-                        continue
-                    rings.append(xy)
-                    exterior.append(j == 0)
+                cleaned = [self._clean(shapely.get_coordinates(ring)[:-1], False) for ring in polygon.interiors]
+                holes = [xy for xy in cleaned if xy is not None]
+                xy = self._clean(shapely.get_coordinates(polygon.exterior)[:-1], True)
+                if xy is None and holes and self._is_band(polygon):  # the whole earth but the holes
+                    first = next((h for h, hole in enumerate(holes) if self._turns(hole) == 0), None)
+                    if first is None:
+                        raise ValueError(f"domain='sphere': region {index} has only holes that go around a pole")
+                    xy = holes.pop(first)
+                    whole.append(1)
+                elif xy is None:
+                    raise ValueError(
+                        f"domain='sphere': region {index} has a ring without area on the sphere, or one that "
+                        "encloses both poles"
+                    )
+                else:
+                    whole.append(0)
+                rings += [xy, *holes]
+                exterior += [True] + [False] * len(holes)
+                whole += [0] * len(holes)
                 poly_off.append(len(rings))
             geom_off.append(len(poly_off) - 1)
         lengths = [len(r) for r in rings]
@@ -390,8 +421,44 @@ class SphereRings:
         self.exterior = np.asarray(exterior, np.bool_)
         self.geom_rings = self.poly_off[self.geom_off]
         self.ring_geom = np.repeat(np.arange(len(self.geom_off) - 1), np.diff(self.geom_rings))
-        self.coords = np.vstack(rings) if rings else np.zeros((0, 2))
         self.metadata = range(len(self._single))
+        # Whole spheres to add to the area of each ring. An exterior ring with 1 encloses both poles: the region is the
+        # earth outside the ring. The ring alone cannot tell this from a region between the poles, so it is followed
+        # through the morph: the area of the ring jumps by a whole sphere when it comes to enclose both poles.
+        self._coords = np.vstack(rings) if rings else np.zeros((0, 2))
+        self._ring_area, turns = _ring_areas(self._coords[:, 0], self._coords[:, 1], self.ring_off, self.exterior)
+        # In the input, an exterior ring with the region on its left and a negative area encloses both poles: the
+        # parts of it along the pole lines and longitude 180 were removed.
+        self.whole = np.where(self.exterior & (turns == 0) & (self._ring_area < 0.0), 1, whole).astype(np.int64)
+
+    @property
+    def coords(self) -> NDArray:
+        """The vertices of all rings, ``x`` continuous along each ring."""
+        return self._coords
+
+    @coords.setter
+    def coords(self, value: NDArray) -> None:
+        # The area of a region changes between two sets of coordinates of the morph by far less than half the sphere:
+        # a larger jump of the area of a ring is a ring that has come to enclose both poles, or no longer encloses them.
+        area = _ring_areas(value[:, 0], value[:, 1], self.ring_off, self.exterior)[0]
+        whole = self.whole - np.round((area - self._ring_area) / _SPHERE).astype(np.int64)
+        bad = (whole != 0) & ~(self.exterior & (whole == 1))
+        if bad.any():
+            raise ValueError(
+                f"domain='sphere': a hole of region {int(self.ring_geom[np.argmax(bad)])} has come to enclose both "
+                "poles, which is not supported"
+            )
+        self._coords, self._ring_area, self.whole = value, area, whole
+
+    @staticmethod
+    def _is_band(polygon: shapely.Polygon) -> bool:
+        """Whether the exterior of a polygon in the plane covers the whole earth."""
+        return bool(abs(shapely.Polygon(polygon.exterior).area - _SPHERE) < 1e-6 * RADIUS**2)
+
+    @staticmethod
+    def _turns(xy: NDArray) -> int:
+        _, turns = _ring_areas(xy[:, 0], xy[:, 1], np.array([0, len(xy)]), np.array([False]))
+        return int(turns[0])
 
     @staticmethod
     def _clean(xy: NDArray, is_exterior: bool) -> NDArray | None:
@@ -399,6 +466,13 @@ class SphereRings:
         xy = xy.copy()
         snap = np.abs(xy[:, 1]) > RADIUS * (1.0 - _POLE_SNAP)
         xy[snap, 1] = np.sign(xy[snap, 1]) * RADIUS
+        # an edge from one pole to the other has no meridian of its own: give it a vertex on the equator
+        nxt = np.roll(xy, -1, axis=0)
+        across = np.flatnonzero(snap & np.roll(snap, -1) & (xy[:, 1] == -nxt[:, 1]))
+        if len(across):
+            xy = np.insert(
+                xy, across + 1, np.column_stack([0.5 * (xy[across, 0] + nxt[across, 0]), 0 * across]), axis=0
+            )
         keep = _clean_indices(_unit(xy), _SAME_POINT**2)
         if len(keep) < 3:
             return None
@@ -427,19 +501,8 @@ class SphereRings:
         """Areas are not cached; kept for the interface of the morph loop."""
 
     def compute_areas(self, use_parallel: bool = False, use_cache: bool = True) -> NDArray:
-        """Area of every region on the sphere.
-
-        Raises a ``ValueError`` if an exterior ring has come to enclose both poles, which happens when a region that
-        reaches from one pole to the other moves off them. Such a ring is taken for the complement of the region, with
-        an area below minus half the sphere; a ring that is only tangled has a far smaller negative area.
-        """
-        ring, turns = _ring_areas(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
-        both = self.exterior & (turns == 0) & (ring < -2.0 * np.pi * RADIUS**2)
-        if both.any():
-            raise ValueError(
-                f"domain='sphere': region {int(self.ring_geom[np.argmax(both)])} has come to enclose both poles, "
-                "which is not supported"
-            )
+        """Area of every region on the sphere."""
+        ring = self._ring_area + self.whole * _SPHERE
         return np.bincount(self.ring_geom, ring, minlength=len(self.geom_off) - 1)
 
     def longest_edge(self) -> float:
@@ -453,12 +516,53 @@ class SphereRings:
         """Move the vertices on the sphere with the velocity ``(ve, vn)`` east and north at the cell centers."""
         self.coords = _move(self.coords[:, 0], self.coords[:, 1], self.ring_off, ve, vn, trig, dt)
 
+    def _closed(self) -> tuple[NDArray, NDArray, NDArray, NDArray, NDArray, NDArray, NDArray]:
+        """Closed plane rings of all regions: x, y, ring offsets, exterior flags, polygon and geometry offsets of the
+        rings, and for every polygon whether it is its exterior minus its holes in every turn (a band, or a hole that
+        goes around a pole).
+
+        A region that encloses both poles is the band of the whole earth with its ring as a hole; the band starts on a
+        meridian that the ring does not cross.
+        """
+        ox, oy, out_off = _emit(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
+        _, turns = _ring_areas(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
+        hole_turns = np.where(self.exterior, 0, turns) != 0
+        split = np.add.reduceat(hole_turns | (self.whole != 0), self.poly_off[:-1]) > 0 if len(turns) else hole_turns
+        if not self.whole.any():
+            return ox, oy, out_off, self.exterior, self.poly_off, self.geom_off, split
+        xs, ys, exterior, poly_off = [], [], [], [0]
+        for p in range(len(self.poly_off) - 1):
+            x0 = None
+            for r in range(self.poly_off[p], self.poly_off[p + 1]):
+                x, y = ox[out_off[r] : out_off[r + 1]], oy[out_off[r] : out_off[r + 1]]
+                if self.whole[r]:
+                    x0 = _free_meridian([ox[out_off[q] : out_off[q + 1]] for q in range(r, self.poly_off[p + 1])])
+                    xs.append(np.array([x0, x0 + _TURN, x0 + _TURN, x0, x0]))
+                    ys.append(np.array([-RADIUS, -RADIUS, RADIUS, RADIUS, -RADIUS]))
+                    exterior.append(True)
+                if x0 is not None:  # every ring of the polygon in the turn of the band, so that it covers them
+                    x = x - _TURN * np.floor((x.min() - x0) / _TURN)
+                xs.append(x)
+                ys.append(y)
+                exterior.append(bool(self.exterior[r]) and not self.whole[r])
+            poly_off.append(len(xs))
+        poly = np.asarray(poly_off, np.int64)
+        return (
+            np.concatenate(xs),
+            np.concatenate(ys),
+            np.concatenate([[0], np.cumsum([len(x) for x in xs])]).astype(np.int64),
+            np.asarray(exterior, np.bool_),
+            poly,
+            self.geom_off,
+            split,
+        )
+
     def density(self, values: NDArray, mean_density: float, grid: Grid) -> tuple[NDArray, NDArray]:
         """Density of every grid cell (longitude and latitude), and the index of the region that covers most of it."""
         areas = self.compute_areas()
         ok = areas > 0
         density = np.where(ok, np.asarray(values, dtype=float) / np.where(ok, areas, 1.0), 0.0)
-        ox, oy, out_off = _emit(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
+        ox, oy, out_off, exterior, poly_off, geom_off, _ = self._closed()
         u = (ox / RADIUS + np.pi) * grid.sx / (2.0 * np.pi)
         v = (np.arcsin(np.clip(oy / RADIUS, -1.0, 1.0)) + 0.5 * np.pi) * grid.sy / np.pi
         rho = np.zeros((grid.sy, grid.sx))
@@ -466,7 +570,7 @@ class SphereRings:
         best = np.zeros_like(rho)
         mask = np.full(rho.shape, -1, dtype=np.int64)
         _exact_fields(
-            u, v, out_off, self.exterior, self.geom_rings, density, grid.sx, grid.sy, rho, cover, best, mask, True
+            u, v, out_off, exterior, poly_off[geom_off], density, grid.sx, grid.sy, rho, cover, best, mask, True
         )
         rho += np.clip(1.0 - cover, 0.0, 1.0) * mean_density
         mask[best < 0.5] = -1
@@ -474,18 +578,16 @@ class SphereRings:
 
     def geometries(self) -> list[Any]:
         """The regions as polygons in the plane, rings around a pole closed along it."""
-        ox, oy, out_off = _emit(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
-        _, turns = _ring_areas(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
+        ox, oy, out_off, _, poly_off, geom_off, split = self._closed()
         multi = shapely.from_ragged_array(
-            shapely.GeometryType.MULTIPOLYGON, np.column_stack([ox, oy]), (out_off, self.poly_off, self.geom_off)
+            shapely.GeometryType.MULTIPOLYGON, np.column_stack([ox, oy]), (out_off, poly_off, geom_off)
         )
         out: list[Any] = []
         for g, geometry in enumerate(multi):
             polygons = list(geometry.geoms)
-            for p in range(self.geom_off[g], self.geom_off[g + 1]):
-                holes = range(self.poly_off[p] + 1, self.poly_off[p + 1])
-                if any(turns[h] != 0 for h in holes):
-                    polygons[p - self.geom_off[g]] = self._with_holes_around_pole(geometry.geoms[p - self.geom_off[g]])
+            for p in range(geom_off[g], geom_off[g + 1]):
+                if split[p]:
+                    polygons[p - geom_off[g]] = self._with_holes_around_pole(geometry.geoms[p - geom_off[g]])
             parts = [q for polygon in polygons for q in _polygons(polygon) if not q.is_empty]
             out.append(parts[0] if self._single[g] and len(parts) == 1 else shapely.MultiPolygon(parts))
         return out

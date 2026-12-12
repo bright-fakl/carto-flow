@@ -16,7 +16,7 @@ from carto_flow.flow_cartogram import (
     MorphOptionsValidationError,
     create_flow_cartogram,
 )
-from carto_flow.flow_cartogram.grid import LadderSpec
+from carto_flow.flow_cartogram.grid import GridSpec, LadderSpec
 from carto_flow.flow_cartogram.sphere import RADIUS, SphereVelocityComputer, from_plane, sphere_grid, to_plane
 from carto_flow.flow_cartogram.sphere_rings import SphereRings, _ring_areas
 from carto_flow.geo_utils.sphere import _ring, _wrap, geodesic_area
@@ -212,10 +212,13 @@ def test_a_hole_around_a_pole():
     lon = np.linspace(np.pi, -np.pi, 61)[:-1]
     hole = np.column_stack([lon * RADIUS, np.full(60, np.sin(np.radians(80)) * RADIUS)])
     hole[:, 0] = np.unwrap(lon) * RADIUS
-    rings.coords = np.vstack([rings.coords, hole])
-    rings.ring_off = np.append(rings.ring_off, len(rings.coords))
+    coords = np.vstack([rings.coords, hole])
+    rings.ring_off = np.append(rings.ring_off, len(coords))
     rings.exterior = np.append(rings.exterior, False)
     rings.poly_off, rings.geom_rings, rings.ring_geom = np.array([0, 2]), np.array([0, 2]), np.array([0, 0])
+    rings.whole = np.zeros(2, np.int64)
+    rings._ring_area = _ring_areas(coords[:, 0], coords[:, 1], rings.ring_off, rings.exterior)[0]
+    rings.coords = coords
     assert list(_ring_areas(rings.coords[:, 0], rings.coords[:, 1], rings.ring_off, rings.exterior)[1]) == [1, -1]
     band = 2 * np.pi * RADIUS**2 * (np.sin(np.radians(80)) - np.sin(np.radians(50)))
     np.testing.assert_allclose(rings.compute_areas(), [band], rtol=1e-3)
@@ -248,18 +251,59 @@ def test_regions_that_meet_at_a_pole():
     assert vertices[0][corner, 2] < -0.9
 
 
-def test_regions_from_pole_to_pole():
-    """Lunes between two meridians, from 60 to 180 degrees wide: no ring goes around a pole.
+def _lunes(values) -> gpd.GeoDataFrame:
+    """Lunes between meridians -180, 0, 60 and 180; the first has a hole, filled by a fourth region."""
+    island = box(-100, -10, -80, 10)
+    lunes = [box(-180, -90, 0, 90).difference(island), box(0, -90, 60, 90), box(60, -90, 180, 90), island]
+    return gpd.GeoDataFrame({"value": values}, geometry=shapely.segmentize(lunes, 2), crs="EPSG:4326")
 
-    Once the poles move off the shared corners, one lune encloses both poles, which raises.
-    """
-    lunes = [box(-180, -90, 0, 90), box(0, -90, 60, 90), box(60, -90, 180, 90)]
-    gdf = gpd.GeoDataFrame({"value": [1.0, 2.0, 2.0]}, geometry=shapely.segmentize(lunes, 2), crs="EPSG:4326")
+
+@pytest.mark.parametrize("values", [[1.0, 2.0, 2.0, 0.05], [4.0, 1.0, 1.0, 0.05], [1.0, 1.0, 6.0, 0.05]])
+def test_regions_from_pole_to_pole(values):
+    """Once the poles move off the corners of the lunes, one lune encloses both poles and still reaches its target."""
+    gdf = _lunes(values)
     plane = to_plane(gdf)
-    np.testing.assert_allclose(plane.area, 4 * np.pi * RADIUS**2 * np.array([0.5, 1 / 6, 1 / 3]), rtol=1e-3)
-    assert [list(_turns(g)) for g in plane.geometry] == [[0], [0], [0]]
-    with pytest.raises(ValueError, match="both poles"):
-        _morph(gdf, grid=64)
+    sphere = 4 * np.pi * RADIUS**2
+    np.testing.assert_allclose(plane.area.sum(), sphere, rtol=1e-9)
+    result = _morph(gdf, grid=64)
+    assert result.status.value == "converged"
+    rings = SphereRings(list(result.get_geometry()))
+    assert rings.whole.sum() == 1  # one region encloses both poles
+    output = result.to_geodataframe()
+    assert output.geometry.is_valid.all()
+    # areas of the result in longitude and latitude, as the next morph reads them
+    area = to_plane(output).area.to_numpy()
+    np.testing.assert_allclose(area, rings.compute_areas(), rtol=1e-6)
+    target = sphere * np.array(values) / np.sum(values)
+    assert np.all(np.abs(np.log2(area / target)) < np.log2(1.2))
+
+
+def test_outputs_of_a_region_around_both_poles(tmp_path):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from carto_flow.flow_cartogram.animation import animate_morph_history
+
+    gdf = _lunes([4.0, 1.0, 1.0, 0.05])
+    result = _morph(gdf, grid=64, snapshot_every=5)
+    band = result.get_geometry()[0]
+    assert band.geom_type == "Polygon" and len(band.interiors) == 2  # the ring of the lune and the island
+    assert result.to_geodataframe(repair=True).geometry.is_valid.all()
+    result.plot()
+    animate_morph_history(result, duration=0.2, fps=5)
+    matplotlib.pyplot.close("all")
+    result.save(tmp_path / "lunes.json")
+    loaded = Cartogram.load(tmp_path / "lunes.json")
+    for a, b in zip(loaded.to_geodataframe().geometry, result.to_geodataframe().geometry, strict=True):
+        assert a.equals_exact(b, 1e-9)
+    # a second pass starts from a region that encloses both poles
+    workflow = CartogramWorkflow(gdf, "value", options=MorphOptions(**{**OPTIONS, "grid": 64}))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        first = workflow.morph()
+        second = workflow.morph(MorphOptions(**{**OPTIONS, "grid": 64, "max_tol": 0.05}))
+    assert second.get_errors().max_error_pct <= first.get_errors().max_error_pct + 1e-9
+    assert second.to_geodataframe().geometry.is_valid.all()
 
 
 def test_outputs_with_rings_around_a_pole(cells, tmp_path):
@@ -339,6 +383,9 @@ def test_save_and_load(result, tmp_path):
         {"grid": "auto"},
         {"grid": LadderSpec()},
         {"Dx": 2.0},
+        {"prescale_coords": True},
+        {"grid": GridSpec(128, margin=0.2)},
+        {"grid": GridSpec(128, square=True)},
         {"validity": "repair-crossings"},
     ],
 )

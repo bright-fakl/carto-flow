@@ -925,8 +925,10 @@ def animate_morph_history(
         Where the animation ends. ``"best"`` stops at the returned state
         (``best_iteration``); ``"last"`` continues through the iterations run after it.
     projection : "auto", None or CRS, optional
-        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
-        are proportional on screen only in an equal-area system.
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or Equal
+        Earth for a result computed on the sphere. None is the coordinate system of the input. Areas are proportional on
+        screen only in an equal-area system. The animation keeps the vertices of the regions, so in Equal Earth a region of
+        a result on the sphere that has moved past longitude 180 is drawn outside the outline of the map.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot()
 
@@ -1107,7 +1109,10 @@ def animate_morph_history(
     # Convert geometry arrays to GeoDataFrames for plotting
     import geopandas as gpd
 
-    gdfs = [gpd.GeoDataFrame(geometry=list(cartogram._view_geometries(geom, projection))) for geom in geometries]
+    gdfs = [
+        gpd.GeoDataFrame(geometry=list(cartogram._view_geometries(geom, projection, keep_vertices=True)))
+        for geom in geometries
+    ]
 
     # Determine coloring mode and compute global color limits
     use_coloring = color_values is not None
@@ -1578,8 +1583,10 @@ def animate_geometry_keyframes(
     figsize : tuple, default=(10, 8)
         Figure size (width, height)
     projection : "auto", None or CRS, optional
-        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
-        are proportional on screen only in an equal-area system.
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or Equal
+        Earth for a result computed on the sphere. None is the coordinate system of the input. Areas are proportional on
+        screen only in an equal-area system. The animation keeps the vertices of the regions, so in Equal Earth a region of
+        a result on the sphere that has moved past longitude 180 is drawn outside the outline of the map.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot()
 
@@ -2616,8 +2623,10 @@ def animate_workflow(
     figsize : tuple, default=(10, 8)
         Figure size (width, height).
     projection : "auto", None or CRS, optional
-        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
-        are proportional on screen only in an equal-area system.
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or Equal
+        Earth for a result computed on the sphere. None is the coordinate system of the input. Areas are proportional on
+        screen only in an equal-area system. The animation keeps the vertices of the regions, so in Equal Earth a region of
+        a result on the sphere that has moved past longitude 180 is drawn outside the outline of the map.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot().
 
@@ -2673,7 +2682,9 @@ def animate_workflow(
         if latest is None or latest.geometry is None:
             raise ValueError("Cartogram has no geometry snapshot")
 
-        gdf = gpd.GeoDataFrame(geometry=list(cartogram._view_geometries(latest.geometry, projection)))
+        gdf = gpd.GeoDataFrame(
+            geometry=list(cartogram._view_geometries(latest.geometry, projection, keep_vertices=True))
+        )
         keyframes.append(gdf)
 
         # Collect per-keyframe error scalars for title format context

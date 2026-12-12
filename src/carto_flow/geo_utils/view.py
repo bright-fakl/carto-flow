@@ -50,7 +50,8 @@ def view_crs(projection: Any, used: Any, input_crs: Any) -> Any:
 def view_geometries(geometries: Any, source: Any, view: Any, densify: bool = True) -> NDArray:
     """Geometries in the coordinates *source* (a CRS, or :data:`PLANE`), in the coordinates *view*.
 
-    With ``densify=False`` no vertices are added, so that each vertex of the result is one of the input.
+    With ``densify=False`` no vertices are added and no polygon is split, so that each vertex of the result is one of
+    the input, as animations need.
     """
     import geopandas as gpd
 
@@ -60,8 +61,8 @@ def view_geometries(geometries: Any, source: Any, view: Any, densify: bool = Tru
     if not isinstance(source, str) and _is_plane(source):
         source = PLANE
     if isinstance(source, str):  # PLANE
-        if view.to_epsg() == _EQUAL_EARTH:
-            return _plane_to_equal_earth(array)
+        if not densify:
+            return _plane_vertices(array, view)
         from carto_flow.flow_cartogram.sphere import from_plane
 
         array, source = np.asarray(from_plane(array), dtype=object), pyproj.CRS.from_epsg(4326)
@@ -133,7 +134,7 @@ def keyframe_frames(sources: Any, frames: list, projection: Any) -> list:
     out = []
     for source, frame in zip(sources, frames, strict=True):
         if hasattr(source, "_view"):
-            geometries = source._view_geometries(frame.geometry.values, projection)
+            geometries = source._view_geometries(frame.geometry.values, projection, keep_vertices=True)
         elif frame.crs is not None and frame.crs != view:
             geometries = view_geometries(frame.geometry.values, frame.crs, view, densify=False)
         else:
@@ -145,24 +146,30 @@ def keyframe_frames(sources: Any, frames: list, projection: Any) -> list:
     return out
 
 
-def _plane_to_equal_earth(geometries: NDArray) -> NDArray:
-    """The plane of the sphere in Equal Earth, vertex by vertex.
+def _plane_vertices(geometries: NDArray, view: Any) -> NDArray:
+    """The plane of the sphere in the coordinates *view*, vertex by vertex.
 
-    The structure of the geometries is kept, as animations need it. A vertex that has moved past longitude 180 stays
-    next to its neighbors, just outside the outline of the map.
+    The structure of the geometries is kept. In Equal Earth, a vertex that has moved past longitude 180 stays next to
+    its neighbors, outside the outline of the map.
     """
     from carto_flow.flow_cartogram.sphere import plane_crs
 
     to_geographic = pyproj.Transformer.from_crs(plane_crs(), 4326, always_xy=True)
-    project = pyproj.Transformer.from_crs(4326, _EQUAL_EARTH, always_xy=True)
+    project = pyproj.Transformer.from_crs(4326, view, always_xy=True)
     meters_per_degree = to_geographic.transform(1.0, 0.0)[0]  # degrees of longitude per meter of the plane
+    equal_earth = view.to_epsg() == _EQUAL_EARTH
 
     def convert(xy: NDArray) -> NDArray:
         longitude = xy[:, 0] * meters_per_degree
         latitude = np.asarray(to_geographic.transform(np.zeros(len(xy)), xy[:, 1])[1])
-        latitude = np.clip(latitude, -90.0, 90.0)
-        # Equal Earth: x is proportional to the longitude along a parallel
-        per_degree, y = project.transform(np.ones(len(xy)), latitude)
-        return np.column_stack([longitude * per_degree, y])
+        # just inside the poles: a pole that is opposite the center of an azimuthal view has no finite position
+        latitude = np.clip(latitude, -90.0 + 1e-7, 90.0 - 1e-7)
+        if equal_earth:  # x is proportional to the longitude along a parallel
+            per_degree, y = project.transform(np.ones(len(xy)), latitude)
+            return np.column_stack([longitude * per_degree, y])
+        if view.is_geographic:
+            return np.column_stack([longitude, latitude])
+        # the same place on the earth; PROJ rejects longitudes more than about 570 degrees from 0
+        return np.column_stack(project.transform((longitude + 180.0) % 360.0 - 180.0, latitude))
 
     return np.asarray(shapely.transform(geometries, convert), dtype=object)

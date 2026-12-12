@@ -23,6 +23,7 @@ Examples
 
 import time
 import warnings
+from typing import Any, cast
 
 import numpy as np
 import shapely
@@ -53,7 +54,9 @@ from .history import (
 )
 from .options import VALIDITY_REPAIR_CROSSINGS, VALIDITY_REPAIR_QUADTREE, MorphOptions, MorphStatus
 from .recompute import score_rose, should_recompute
-from .sphere import RADIUS, SphereVelocityComputer, displace_periodic
+from .sphere import SphereVelocityComputer
+from .sphere_landmarks import SphereLandmarks, move_points
+from .sphere_rings import SphereRings
 from .stall import StallMonitor, cycle_length, region_size
 from .stepsize import DEAD_BAND_FRACTION, StepController
 from .validity import ValidatedWindows, ValidityMethod
@@ -65,7 +68,7 @@ __all__ = [
 ]
 
 
-def _longest_edge_segment_length(geometries, pole_y: float = np.inf) -> float:
+def _longest_edge_segment_length(geometries) -> float:
     """Return the longest straight-line segment length across all rings.
 
     Vectorised over each ring's coordinate array (cheap: only geometries are
@@ -83,9 +86,6 @@ def _longest_edge_segment_length(geometries, pole_y: float = np.inf) -> float:
                     continue
                 deltas = np.diff(coords, axis=0)
                 seg_lengths = np.hypot(deltas[:, 0], deltas[:, 1])
-                # sphere domain: an edge along a pole line is a single point on the earth
-                on_pole = np.abs(coords[:, 1]) >= pole_y * (1.0 - 1e-9)
-                seg_lengths[on_pole[1:] & on_pole[:-1]] = 0.0
                 ring_max = seg_lengths.max()
                 if ring_max > max_len:
                     max_len = float(ring_max)
@@ -369,15 +369,17 @@ def morph_geometries(
         options = MorphOptions()
 
     sphere = options.domain == "sphere"
-    if sphere and (landmarks is not None or coords is not None or probes is not None):
-        raise ValueError("projection='sphere' does not support landmarks, displacement coordinates or probes")
+    if sphere and probes is not None:
+        raise ValueError("projection='sphere' does not support probes")
 
     # 1. Setup and validation
     if len(geometries) != len(values):
         raise ValueError("geometries and values must have same length")
 
     # 2. Compute areas and targets
-    current_areas = np.array([g.area for g in geometries])
+    # Sphere: the regions as rings that move on the sphere (sphere_rings.py)
+    sphere_rings = SphereRings(geometries) if sphere else None
+    current_areas = sphere_rings.compute_areas() if sphere_rings is not None else np.array([g.area for g in geometries])
 
     # 3. Compute algorithm inputs
     values_array = np.asarray(values)
@@ -394,7 +396,16 @@ def morph_geometries(
 
     # PRE-SCALING (Feature 1 — remove this block to disable)
     prescaling = None
-    if options.prescale_components:
+    sphere_prescaling = None
+    if options.prescale_components and sphere_rings is not None:
+        from .sphere_prescale import prescale_sphere
+
+        sphere_prescaling = (
+            list(geometries),
+            prescale_sphere(sphere_rings, geometries, values_array, unscaled_target_density),
+        )
+        geometries = sphere_rings.geometries()
+    elif options.prescale_components:
         from ..geo_utils.prescale import compute_connected_components, prescale_connected_components, prescale_scalings
 
         _, _components = compute_connected_components(geometries)
@@ -407,7 +418,7 @@ def morph_geometries(
         )
 
     # 4. Initialize algorithm state
-    flat_geoms = unpack_geometries(geometries)
+    flat_geoms: Any = sphere_rings if sphere_rings is not None else unpack_geometries(geometries)
     # Resolve grid using options
     grid = options.get_grid(options._calculate_bounds_from_geometries(geometries))
 
@@ -425,7 +436,9 @@ def morph_geometries(
     # correspondence between snapshots, so densification must be an explicit
     # pre-processing step (see carto_flow.geo_utils.densify_coverage).
     _cell_size = max(grid.dx, grid.dy)
-    _longest_segment = _longest_edge_segment_length(geometries, RADIUS if sphere else np.inf)
+    _longest_segment = (
+        sphere_rings.longest_edge() if sphere_rings is not None else _longest_edge_segment_length(geometries)
+    )
     if _longest_segment > 4 * _cell_size:
         warnings.warn(
             f"Input geometries contain a straight segment of length "
@@ -476,10 +489,15 @@ def morph_geometries(
         _pt.density_threads = _ndensity if _ndensity is not None else _os.cpu_count() or 1
 
     # Handle landmarks
-    flat_landmarks_geoms = GeometryCoordinates(landmarks) if landmarks is not None else None
+    flat_landmarks_geoms: Any = None
+    if landmarks is not None:
+        flat_landmarks_geoms = SphereLandmarks(landmarks) if sphere else GeometryCoordinates(landmarks)
 
     # Logarithm of the area scaling of the flow along the path of every landmark vertex, summed during the morph
-    landmark_log_scaling = np.zeros(len(flat_landmarks_geoms.coords)) if flat_landmarks_geoms is not None else None
+    # (not on the sphere: the correction for the border effect, uniform=True, is not defined there)
+    landmark_log_scaling = (
+        np.zeros(len(flat_landmarks_geoms.coords)) if flat_landmarks_geoms is not None and not sphere else None
+    )
     landmark_div = None
 
     # Handle displacement coordinates
@@ -491,7 +509,7 @@ def morph_geometries(
         coords_format, coords_sz = _detect_coordinate_format(coords)
         flat_coords = _normalize_coordinates(coords, coords_format)
 
-    coords_log_scaling = np.zeros(len(flat_coords)) if flat_coords is not None else None
+    coords_log_scaling = np.zeros(len(flat_coords)) if flat_coords is not None and not sphere else None
     probe_xy = np.array(probes, dtype=float).reshape(-1, 2) if probes is not None else None
     probe_log_scaling = np.zeros(len(probe_xy)) if probe_xy is not None else None
 
@@ -510,6 +528,17 @@ def morph_geometries(
                 flat_coords[:], coords_log_scaling = scale_points(flat_coords, *prescaling)
             else:
                 coords_log_scaling = None
+    if sphere_prescaling is not None and sphere_prescaling[1]:
+        # the same moves on the sphere, where the points have no area scaling (no uniform=True)
+        from .sphere_prescale import prescale_points
+
+        def move(xy: np.ndarray) -> np.ndarray:
+            return prescale_points(xy, *sphere_prescaling)
+
+        if flat_landmarks_geoms is not None:
+            flat_landmarks_geoms.prescale(move)
+        if flat_coords is not None and options.prescale_coords:
+            flat_coords[:] = move(flat_coords)
 
     if _pt is not None:
         _pt.n_geometries = len(flat_geoms.metadata)
@@ -573,7 +602,7 @@ def morph_geometries(
         """Snapshot of the current state of geometries, landmarks and coords."""
         return CartogramSnapshot(
             iteration=iteration,
-            geometry=reconstruct_geometries(flat_geoms),
+            geometry=sphere_rings.geometries() if sphere_rings is not None else reconstruct_geometries(flat_geoms),
             landmarks=flat_landmarks_geoms.reconstruct() if flat_landmarks_geoms is not None else None,
             coords=_convert_coords_to_input_format(flat_coords.copy(), coords_format, coords_sz)
             if flat_coords is not None
@@ -606,25 +635,27 @@ def morph_geometries(
                 best_state = windows.begin_window(flat_geoms, grid, best_state, step)
             if _pt is not None:
                 _t0 = _time.perf_counter()
-            current_geoms = list(
-                shapely.from_ragged_array(
-                    flat_geoms.ragged_geometry_type,
-                    flat_geoms.coords,
-                    flat_geoms.ragged_offsets,
+            if sphere_rings is not None:
+                rho, geom_mask = sphere_rings.density(values, unscaled_target_density, grid)
+            else:
+                current_geoms = list(
+                    shapely.from_ragged_array(
+                        flat_geoms.ragged_geometry_type,
+                        flat_geoms.coords,
+                        flat_geoms.ragged_offsets,
+                    )
                 )
-            )
 
-            rho, geom_mask = compute_density_field_from_geometries(
-                current_geoms,
-                values,
-                grid,
-                unscaled_target_density,
-                return_geometry_mask=True,
-                use_parallel=_parallel_density,
-                n_jobs=_ndensity,
-                rasterization=options.density_rasterization,
-                periodic=sphere,
-            )
+                rho, geom_mask = compute_density_field_from_geometries(
+                    current_geoms,
+                    values,
+                    grid,
+                    unscaled_target_density,
+                    return_geometry_mask=True,
+                    use_parallel=_parallel_density,
+                    n_jobs=_ndensity,
+                    rasterization=options.density_rasterization,
+                )
             if _pt is not None:
                 _pt.density_s += _time.perf_counter() - _t0
                 _pt.density_calls += 1
@@ -697,8 +728,8 @@ def morph_geometries(
             windows.record_step(dt_prime)
 
         # 2a. Displace geometry coordinates using the velocity field (quadtree windows: the map of the advected mesh)
-        if sphere:
-            flat_geoms.coords = displace_periodic(flat_geoms.coords, grid, vx, vy, dt_prime)
+        if sphere_rings is not None:
+            sphere_rings.displace(vx, vy, cast(SphereVelocityComputer, velocity_computer).trig, dt_prime)
         elif windows is not None and windows.displaces_geometry:
             flat_geoms.coords = windows.displace(grid, vx, vy, dt_prime)
         else:
@@ -728,17 +759,20 @@ def morph_geometries(
                     grid.dy,
                     landmark_log_scaling,
                 )
-            flat_landmarks_geoms.coords = displace_coords_numba(
-                flat_landmarks_geoms.coords,
-                grid.x_coords,
-                grid.y_coords,
-                vx,
-                vy,
-                dt_prime,
-                grid.dx,
-                grid.dy,
-                use_parallel=False,
-            )
+            if sphere:
+                flat_landmarks_geoms.displace(vx, vy, cast(SphereVelocityComputer, velocity_computer).trig, dt_prime)
+            else:
+                flat_landmarks_geoms.coords = displace_coords_numba(
+                    flat_landmarks_geoms.coords,
+                    grid.x_coords,
+                    grid.y_coords,
+                    vx,
+                    vy,
+                    dt_prime,
+                    grid.dx,
+                    grid.dy,
+                    use_parallel=False,
+                )
             # no need to invalidate cache, because we do not compute the areas
 
         # 2b'. Displace the probes
@@ -771,17 +805,22 @@ def morph_geometries(
                     grid.dy,
                     coords_log_scaling,
                 )
-            flat_coords[:] = displace_coords_numba(
-                flat_coords,
-                grid.x_coords,
-                grid.y_coords,
-                vx,
-                vy,
-                dt_prime,
-                grid.dx,
-                grid.dy,
-                use_parallel=False,
-            )
+            if sphere:
+                flat_coords[:] = move_points(
+                    flat_coords, vx, vy, cast(SphereVelocityComputer, velocity_computer).trig, dt_prime
+                )
+            else:
+                flat_coords[:] = displace_coords_numba(
+                    flat_coords,
+                    grid.x_coords,
+                    grid.y_coords,
+                    vx,
+                    vy,
+                    dt_prime,
+                    grid.dx,
+                    grid.dy,
+                    use_parallel=False,
+                )
 
         if _pt is not None:
             _pt.displacement_s += _time.perf_counter() - _t0

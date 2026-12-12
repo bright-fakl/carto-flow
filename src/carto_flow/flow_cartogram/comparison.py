@@ -126,7 +126,8 @@ def compare_results(
     original : GeoDataFrame or Cartogram
         Original geometries (GeoDataFrame) or a Cartogram to compare against
     morphed : Cartogram
-        Cartogram result containing transformed geometries
+        Cartogram result containing transformed geometries. Shifts and area changes are measured in the coordinates of
+        its computation (``morphed.projection``); a GeoDataFrame given as *original* is converted to them.
 
     Returns
     -------
@@ -148,7 +149,9 @@ def compare_results(
     >>> comparison = compare_results(result1, result2)
     """
     # Extract geometries from either GeoDataFrame or Cartogram
-    gdf1 = original._computed_geometry() if hasattr(original, "_computed_geometry") else original
+    gdf1 = (
+        original._computed_geometry() if hasattr(original, "_computed_geometry") else morphed._computed_frame(original)
+    )
     gdf2 = morphed._computed_geometry()
 
     # Compute centroid shifts

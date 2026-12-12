@@ -41,7 +41,8 @@ print(cartogram.projection.name)
 Options that are distances or areas, such as buffers and tolerances, are in the units of the projection of the
 computation: meters, if the data was projected. Plots of a result draw the coordinates of the computation.
 
-Symbol cartograms (`create_symbol_cartogram`) compute on the coordinates as given: project the data first.
+`create_symbol_cartogram` does not select a projection: it computes on the coordinates as given, or on the sphere with
+`projection="sphere"` (packing and centroid layouts; see [Draw Cartograms on a Globe](globe-views.md#symbols-on-the-sphere)).
 
 ## Choose an equal-area projection
 
@@ -85,8 +86,8 @@ longitude and latitude instead: an edge that crosses the antimeridian would go t
 
 ## The whole earth
 
-On the sphere, regions on both sides of longitude 180 are neighbors and no vertex passes a pole. With `"auto"`, data of
-the whole earth uses it:
+On the sphere, regions on both sides of longitude 180 are neighbors and regions move across the poles. With `"auto"`,
+data of the whole earth uses it:
 
 ```python
 world = load_world()

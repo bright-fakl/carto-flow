@@ -973,6 +973,9 @@ class SymbolCartogram:
     def get_displacement_vectors(self) -> NDArray[np.floating]:
         """Get displacement vectors from original centroid to symbol center.
 
+        For a layout on the sphere (``projection="sphere"``) they are differences of longitude and latitude, the
+        short way around the earth, from the middle of the region.
+
         Returns
         -------
         np.ndarray of shape (n, 2)
@@ -1004,4 +1007,7 @@ class SymbolCartogram:
             )
 
         final = np.column_stack([self.symbols["_symbol_x"], self.symbols["_symbol_y"]])
-        return final - original
+        vectors = final - original
+        if self.layout_result is not None and self.layout_result.projection == "sphere":
+            vectors[:, 0] = (vectors[:, 0] + 180.0) % 360.0 - 180.0
+        return vectors

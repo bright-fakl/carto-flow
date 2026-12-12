@@ -10,7 +10,9 @@ from shapely.geometry import Point, Polygon, box
 
 from carto_flow import compact_coverage
 from carto_flow.data import load_world
-from carto_flow.flow_cartogram import Cartogram, MorphOptions, create_flow_cartogram
+from carto_flow.flow_cartogram import Cartogram, CartogramWorkflow, MorphOptions, create_flow_cartogram
+from carto_flow.flow_cartogram.comparison import compare_results
+from carto_flow.flow_cartogram.sphere import RADIUS
 from carto_flow.geo_utils import equal_area_crs, geodesic_area, to_lonlat
 from carto_flow.geo_utils.projection import resolve_projection
 from carto_flow.geo_utils.validity import check_input
@@ -165,3 +167,75 @@ def test_holes_of_converted_polygons_wind_against_the_outer_ring(densify):
     polygon = shapely.get_parts(converted)[0]
     assert polygon.exterior.is_ccw
     assert not polygon.interiors[0].is_ccw
+
+
+def _wide_marks():
+    """Landmarks and displacement coordinates for the regions of :func:`_wide`."""
+    marks = gpd.GeoDataFrame(geometry=[Point(-150, 5)], crs="EPSG:4326")
+    return marks, np.array([[-150.0, 5.0], [90.0, -5.0]])
+
+
+@pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:8857"])
+def test_auto_uses_the_sphere_with_landmarks_coords_and_prescale(crs):
+    gdf = _wide()
+    gdf = gdf.set_geometry(gdf.segmentize(2.0))
+    marks, coords = _wide_marks()
+    if crs != "EPSG:4326":
+        # a world map that is equal-area is computed as given, so the sphere is asked for
+        gdf, marks = gdf.to_crs(crs), marks.to_crs(crs)
+        coords = shapely.get_coordinates(gpd.points_from_xy(*coords.T, crs="EPSG:4326").to_crs(crs))
+    options = MorphOptions(prescale_components=True, prescale_coords=True, **FAST)
+    projection = "auto" if crs == "EPSG:4326" else "sphere"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        warnings.filterwarnings("ignore", message=".*(segment|stalled|cells).*")
+        result = create_flow_cartogram(
+            gdf, "v", landmarks=marks, displacement_coords=coords, options=options, projection=projection
+        )
+    assert result.projection == "sphere"
+    assert result.to_geodataframe().crs == gdf.crs
+    # landmarks and coordinates are in the system of the input, near where they started
+    span = np.ptp(gdf.total_bounds.reshape(2, 2), axis=0).max()
+    out = result.get_landmarks()
+    assert shapely.distance(out[0], marks.geometry.iloc[0]) < 0.2 * span
+    assert np.abs(result.get_coords() - coords).max() < 0.2 * span
+    assert shapely.distance(shapely.points(result.get_coords()[0]), out[0]) < 1e-3 * span
+
+
+@pytest.mark.parametrize(
+    ("options", "cause"),
+    [
+        ({"grid": 65}, "odd number of cells"),
+        ({"grid": 64, "grid_square": True}, "grid margin or squareness"),
+        ({"grid": 64, "landmark_probes": 10}, "landmark_probes"),
+    ],
+)
+def test_flow_options_that_the_sphere_lacks(options, cause):
+    options = MorphOptions(show_progress=False, **options)
+    with pytest.warns(UserWarning, match=cause):
+        result = create_flow_cartogram(_wide(), "v", options=options)
+    assert result.projection.to_epsg() == 8857
+    with pytest.raises(ValueError, match=cause):
+        create_flow_cartogram(_wide(), "v", options=options, projection="sphere")
+
+
+def test_a_workflow_on_the_sphere_rejects_later_options_that_it_lacks():
+    workflow = CartogramWorkflow(_wide(), "v", options=MorphOptions(**FAST))
+    with pytest.raises(ValueError, match="computes on the sphere, which does not support: Dx/Dy"):
+        workflow.morph(Dx=2.0)
+    with pytest.raises(ValueError, match="computes on the sphere, which does not support a ladder"):
+        workflow.morph_multiresolution()
+
+
+@pytest.mark.parametrize("make", [_blocks, _wide])
+def test_compare_results_measures_in_the_coordinates_of_the_computation(make):
+    gdf = make()
+    gdf = gdf.set_geometry(gdf.segmentize(2.0))
+    result = create_flow_cartogram(gdf, "v", options=MorphOptions(**FAST))
+    from_frame = compare_results(gdf, result)
+    from_cartogram = compare_results(
+        CartogramWorkflow(gdf, "v", options=MorphOptions(**FAST)).original,
+        result,
+    )
+    np.testing.assert_allclose(from_frame.area_changes, from_cartogram.area_changes, rtol=1e-2)
+    np.testing.assert_allclose(from_frame.centroid_shifts, from_cartogram.centroid_shifts, atol=1e-3 * RADIUS)

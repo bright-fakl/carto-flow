@@ -212,8 +212,8 @@ def compact_coverage(
 
     Thin parts that the input already has stay as long as tension leaves their walls apart.
 
-    The method is meant for maps of the size of countries or states. Run time grows faster than linearly with the
-    number of regions.
+    The method is meant for maps of the size of countries or states. A map with many regions is likely slow to
+    compute, because the run time grows faster than linearly with the number of regions.
 
     Examples
     --------

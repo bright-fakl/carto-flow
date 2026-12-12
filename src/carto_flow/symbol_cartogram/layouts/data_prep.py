@@ -73,6 +73,10 @@ class LayoutData:
         Whether ``adjacency`` was supplied by the user rather than computed
         from the geometries. Set by ``create_layout`` with ``adjacency=``;
         set it as well when assigning your own matrix to ``adjacency``.
+    projection : str | None
+        ``"sphere"`` for a layout on the sphere (``projection="sphere"`` of ``create_layout``), else None. On the
+        sphere ``positions`` and ``geometry_positions`` are unit vectors of shape (N, 3) and (G, 3), ``sizes`` are
+        in meters, and ``source_gdf`` and ``bounds`` are in the cylindrical equal-area plane of the earth.
 
     """
 
@@ -90,6 +94,7 @@ class LayoutData:
     counts_G: NDArray[np.int32] | None = None
     sizes_G: NDArray[np.floating] | None = None
     user_adjacency: bool = False
+    projection: str | None = None
     # Kept for the export of a tile layout: the sizing column, and the group_by value of each group id.
     _size_column: str | None = None
     _group_values: list | None = None
@@ -170,6 +175,18 @@ def compute_symbol_sizes(
     if target_max_size is not None:
         return normalized * target_max_size
     return normalized
+
+
+def _collapse(positions: NDArray, group_ids: NDArray, weights: NDArray, fraction: float) -> NDArray:
+    """*positions* moved by *fraction* toward the weighted centroid of their group."""
+    out = positions.copy()  # don't mutate the geometry_positions reference
+    for g in np.unique(group_ids):
+        mask = group_ids == g
+        w = weights[mask]
+        w_sum = float(w.sum())
+        center = (positions[mask] * w[:, None]).sum(axis=0) / w_sum if w_sum > 0 else positions[mask].mean(axis=0)
+        out[mask] = positions[mask] + fraction * (center - positions[mask])
+    return out
 
 
 def prepare_layout_data(
@@ -514,18 +531,9 @@ def prepare_layout_data(
     # tile_count would use. For tile_count, all tiles share the same (state)
     # area, so area-weighting reduces to the simple mean.
     if collapse_group > 0 and group_ids is not None:
-        positions = positions.copy()  # don't mutate geometry_positions reference
         # N-level weights: for tile_count use per-tile state area; for group_by use district area.
         weights = geometry_areas[source_indices] if source_indices is not None else geometry_areas
-        unique_groups = np.unique(group_ids)
-        for g in unique_groups:
-            mask = group_ids == g
-            w = weights[mask]
-            w_sum = float(w.sum())
-            group_center = (
-                (positions[mask] * w[:, None]).sum(axis=0) / w_sum if w_sum > 0 else positions[mask].mean(axis=0)
-            )
-            positions[mask] = positions[mask] + collapse_group * (group_center - positions[mask])
+        positions = _collapse(positions, group_ids, weights, collapse_group)
 
     return LayoutData(
         positions=positions,

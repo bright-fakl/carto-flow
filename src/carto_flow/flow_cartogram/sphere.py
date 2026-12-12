@@ -1,11 +1,11 @@
 """
 Flow cartogram on the sphere (``MorphOptions(domain="sphere")``).
 
-The morph runs in the Lambert cylindrical equal-area plane of the authalic sphere: ``x = R * longitude`` and
+The regions are held in the Lambert cylindrical equal-area plane of the authalic sphere: ``x = R * longitude`` and
 ``y = R * sin(authalic latitude)``, a rectangle of width ``2 pi R`` and height ``2 R`` whose areas are the areas on the
-earth. The west and east edges are the same meridian, so the density is rasterized and the velocity interpolated
-periodically in x. The velocity is the gradient of the solution of the Poisson equation with the Laplace-Beltrami
-operator of the sphere, so no boundary condition is needed at the poles; the pole lines ``y = ±R`` are not crossed.
+earth. A region around a pole is closed along the pole line. The density is rasterized on a longitude-latitude grid, the
+velocity is the gradient of the solution of the Poisson equation with the Laplace-Beltrami operator of the sphere, and
+the vertices move on the sphere, across the antimeridian and the poles (:mod:`.sphere_rings`).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from numba import njit
 from numpy.typing import NDArray
 
 from ..geo_utils.sphere import DEFAULT_DENSIFY, _convert, to_lonlat
-from .displacement import displace_coords_numba
+from .displacement import max_velocity_magnitude
 from .grid import Grid, GridSpec
 
 if TYPE_CHECKING:
@@ -29,7 +29,6 @@ if TYPE_CHECKING:
 __all__ = [
     "RADIUS",
     "SphereVelocityComputer",
-    "displace_periodic",
     "from_plane",
     "plane_crs",
     "sphere_grid",
@@ -63,8 +62,12 @@ def to_plane(gdf: gpd.GeoDataFrame, option: str = "domain='sphere'") -> gpd.GeoD
     """The regions in the plane of the sphere domain.
 
     Longitudes are not wrapped: a polygon whose longitudes continue beyond ±180 stays in one piece. Projected input is
-    converted to longitude and latitude first. *option* is how the error messages name the request.
+    converted to longitude and latitude first. Repeated points and runs along a pole line or back and forth along the
+    antimeridian are removed, and a ring around a pole is closed along it from its vertex nearest to the pole, as the
+    morph does. *option* is how the error messages name the request.
     """
+    from .sphere_rings import SphereRings
+
     if gdf.crs is None:
         raise ValueError(f"{option} needs input with a coordinate system")
     lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf.to_crs(_WGS84)
@@ -78,10 +81,18 @@ def to_plane(gdf: gpd.GeoDataFrame, option: str = "domain='sphere'") -> gpd.GeoD
         _, y = forward.transform(np.zeros(len(coordinates)), coordinates[:, 1])
         return np.column_stack([RADIUS * np.radians(coordinates[:, 0]), np.clip(y, -RADIUS, RADIUS)])
 
-    projected = [g if g is None or g.is_empty else shapely.transform(g, project) for g in geometries]
+    plane = np.array(
+        [g if g is None or g.is_empty else shapely.transform(g, project) for g in geometries], dtype=object
+    )
+    # a region collapsed to a point has no rings to clean and stays as it is; a stand-in keeps the row numbers
+    collapsed = shapely.area(plane) == 0
+    collapsed &= ~shapely.is_empty(plane)
+    cleaned = np.array(
+        SphereRings(np.where(collapsed, shapely.box(0.0, 0.0, 1e5, 1e5), plane)).geometries(), dtype=object
+    )
     out = lonlat.copy()
     name = lonlat.geometry.name
-    out[name] = type(lonlat.geometry)(projected, index=lonlat.index, crs=lonlat.crs)
+    out[name] = type(lonlat.geometry)(np.where(collapsed, plane, cleaned), index=lonlat.index, crs=lonlat.crs)
     return out.set_crs(crs, allow_override=True)
 
 
@@ -115,22 +126,33 @@ def from_plane(geometries: Any) -> NDArray[np.object_]:
             continue
         if geometry.area > 0 or geometry.length > 0:
             geometry = shapely.segmentize(geometry, DEFAULT_DENSIFY)
-        out[i] = _convert(geometry, unproject, split=True)
+        converted = _convert(geometry, unproject, split=True)
+        if isinstance(converted, shapely.MultiPolygon) and not converted.is_valid:
+            # parts that were on both sides of the antimeridian in the plane can share a border after the split
+            merged = shapely.union_all(list(converted.geoms))
+            converted = merged if merged.is_valid else converted
+        out[i] = converted
     return out
 
 
 def sphere_grid(size: int | tuple[int | None, int | None] | GridSpec | None) -> Grid:
-    """The grid that covers the plane; *size* is the number of cells around the equator, or ``(nx, ny)``."""
+    """The longitude-latitude grid of the sphere; *size* is the number of cells around the equator, or ``(nx, ny)``.
+
+    The grid has ``x = R * longitude`` and ``y = R * latitude``, so its cells are square at the equator. The number of
+    cells around the equator must be even; ``ny`` defaults to half of it.
+    """
     if isinstance(size, GridSpec):
         size = size.size
     if size is None:
         size = 256
     nx, ny = (size, None) if isinstance(size, int) else size
     if nx is None:
-        nx = max(round(ny * np.pi), 4)  # type: ignore[operator]
+        nx = 2 * max(int(ny), 2)  # type: ignore[arg-type]
     if ny is None:
-        ny = max(round(nx / np.pi), 4)
-    return Grid((-np.pi * RADIUS, -RADIUS, np.pi * RADIUS, RADIUS), (nx, ny))
+        ny = max(nx // 2, 2)
+    if nx % 2:
+        raise ValueError(f"domain='sphere' needs an even number of grid cells around the equator, got {nx}")
+    return Grid((-np.pi * RADIUS, -0.5 * np.pi * RADIUS, np.pi * RADIUS, 0.5 * np.pi * RADIUS), (nx, ny))
 
 
 @njit(cache=True)
@@ -152,65 +174,51 @@ def _solve_modes(lower: NDArray, diagonal: NDArray, shift: NDArray, rhs: NDArray
 
 
 class SphereVelocityComputer:
-    """Velocity field in the plane from a density on a grid of the sphere.
+    """Velocity field on the sphere from a density on the longitude-latitude grid of :func:`sphere_grid`.
 
-    Solves ``laplacian(phi) = rho - mean(rho)`` on the sphere by finite volumes in (longitude, sin latitude): a Fourier
-    transform in longitude and one tridiagonal system per wavenumber. :meth:`compute` returns the rates of x and y of
-    points that move with the surface gradient of phi.
+    Solves ``laplacian(phi) = rho - mean(rho)`` with the Laplace-Beltrami operator by finite volumes: a Fourier
+    transform in longitude and one tridiagonal system per wavenumber. No flux passes through the poles, which are
+    points. :meth:`compute` returns the surface gradient of phi as its east and north components at the cell centers;
+    the latitude derivative in a row next to a pole uses the same row on the opposite meridian.
     """
 
     def __init__(self, grid: Grid, threads: int | None = None) -> None:
         self.threads = threads
         self.nx, self.ny = grid.sx, grid.sy
-        self.cos = np.sqrt(1.0 - (grid.y_coords / RADIUS) ** 2)[:, None]
-        self.d_lon = grid.dx / RADIUS
-        self.d_s = grid.dy / RADIUS
-        s_centers = grid.y_coords / RADIUS
-        s_faces = np.linspace(-1.0, 1.0, self.ny + 1)
-        faces = (1.0 - s_faces**2) / self.d_s**2  # zero at the poles: no flux through them
-        self.cos2 = 1.0 - s_centers**2
-        self.lower = faces[1:-1]
-        self.diagonal = -(faces[1:] + faces[:-1])
-        modes = (2.0 - 2.0 * np.cos(np.arange(self.nx // 2 + 1) * self.d_lon)) / self.d_lon**2
-        self.shift = modes[None, :] / self.cos2[:, None]
+        if self.nx % 2:
+            raise ValueError("the sphere grid needs an even number of cells around the equator")
+        self.d_lon = 2.0 * np.pi / self.nx
+        self.d_lat = np.pi / self.ny
+        lat_faces = -0.5 * np.pi + np.arange(self.ny + 1) * self.d_lat
+        lat = 0.5 * (lat_faces[1:] + lat_faces[:-1])
+        lon = -np.pi + (np.arange(self.nx) + 0.5) * self.d_lon
+        self.cos = np.cos(lat)
+        cos_faces = np.cos(lat_faces)
+        cos_faces[[0, -1]] = 0.0  # the poles have no length
+        self.area = self.d_lon * np.diff(np.sin(lat_faces))
+        ratio = self.d_lon / self.d_lat
+        self.lower = cos_faces[1:-1] * ratio
+        self.diagonal = -(cos_faces[1:] + cos_faces[:-1]) * ratio
+        modes = 2.0 - 2.0 * np.cos(np.arange(self.nx // 2 + 1) * self.d_lon)
+        self.shift = modes[None, :] * (self.d_lat / (self.cos[:, None] * self.d_lon))
         self.shift[:, 0] = 1e-9  # the constant mode has no unique solution
+        #: sin and cos of the longitudes and latitudes of the cell centers, for :meth:`SphereRings.displace`
+        self.trig = np.zeros((4, max(self.nx, self.ny)))
+        self.trig[0, : self.nx], self.trig[1, : self.nx] = np.sin(lon), np.cos(lon)
+        self.trig[2, : self.ny], self.trig[3, : self.ny] = np.sin(lat), self.cos
 
     def compute(self, rho: NDArray) -> tuple[NDArray, NDArray]:
-        spectrum = scipy.fft.rfft(rho - rho.mean(), axis=1, workers=self.threads)
+        weights = self.area[:, None]
+        mean = float((rho * weights).sum() / (weights.sum() * self.nx))
+        spectrum = scipy.fft.rfft((rho - mean) * weights, axis=1, workers=self.threads)
         solution = _solve_modes(self.lower, self.diagonal, self.shift, spectrum)
         phi = scipy.fft.irfft(solution, n=self.nx, axis=1, workers=self.threads)
-        phi_lon = (np.roll(phi, -1, axis=1) - np.roll(phi, 1, axis=1)) / (2.0 * self.d_lon)
-        padded = np.pad(phi, ((1, 1), (0, 0)), mode="edge")
-        phi_s = (padded[2:] - padded[:-2]) / (2.0 * self.d_s)
-        vx = np.ascontiguousarray(RADIUS * phi_lon / self.cos2[:, None])
-        vy = np.ascontiguousarray(RADIUS * self.cos2[:, None] * phi_s)
-        return vx, vy
+        across = np.roll(phi, self.nx // 2, axis=1)  # the cells on the other side of a pole
+        rows = np.vstack([across[:1], phi, across[-1:]])
+        north = RADIUS * (rows[2:] - rows[:-2]) / (2.0 * self.d_lat)
+        east = RADIUS * (np.roll(phi, -1, axis=1) - np.roll(phi, 1, axis=1)) / (2.0 * self.d_lon * self.cos[:, None])
+        return np.ascontiguousarray(east), np.ascontiguousarray(north)
 
-    def max_speed(self, vx: NDArray, vy: NDArray) -> float:
-        """Largest speed on the sphere of a velocity field in the plane.
-
-        The step size follows this speed: a rate of x near a pole is large for a slow motion on the earth.
-        """
-        return float(np.hypot(vx * self.cos, vy / self.cos).max())
-
-
-def displace_periodic(coords: NDArray, grid: Grid, vx: NDArray, vy: NDArray, dt: float) -> NDArray:
-    """Move points with a velocity field that is periodic in x and has no flow through the pole lines.
-
-    x is not wrapped, so that the vertices of a ring stay close to each other; the field is looked up at the wrapped x.
-    """
-    # One ghost cell on each side: the other edge of the map in x, and in y the mirror image, with vy = 0 on the line.
-    vx_padded = np.pad(np.pad(vx, ((1, 1), (0, 0)), mode="edge"), ((0, 0), (1, 1)), mode="wrap")
-    vy_padded = np.pad(vy, ((1, 1), (0, 0)), mode="edge")
-    vy_padded[0] *= -1.0
-    vy_padded[-1] *= -1.0
-    vy_padded = np.pad(vy_padded, ((0, 0), (1, 1)), mode="wrap")
-    x = np.concatenate([[grid.x_coords[0] - grid.dx], grid.x_coords, [grid.x_coords[-1] + grid.dx]])
-    y = np.concatenate([[grid.y_coords[0] - grid.dy], grid.y_coords, [grid.y_coords[-1] + grid.dy]])
-
-    wrapped = coords.copy()
-    wrapped[:, 0] = np.mod(coords[:, 0] + np.pi * RADIUS, 2.0 * np.pi * RADIUS) - np.pi * RADIUS
-    moved = displace_coords_numba(wrapped, x, y, vx_padded, vy_padded, dt, grid.dx, grid.dy, use_parallel=False)
-    out = coords + (moved - wrapped)
-    out[:, 1] = np.clip(out[:, 1], -RADIUS, RADIUS)
-    return out
+    def max_speed(self, east: NDArray, north: NDArray) -> float:
+        """Largest speed on the sphere."""
+        return float(max_velocity_magnitude(east, north))

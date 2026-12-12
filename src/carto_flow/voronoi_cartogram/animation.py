@@ -52,6 +52,7 @@ def animate_voronoi_history(
     fps: int = 15,
     repeat: bool = True,
     style: Any = None,
+    projection: Any = "auto",
 ) -> FuncAnimation:
     """Animate Lloyd relaxation through per-iteration snapshots.
 
@@ -71,6 +72,10 @@ def animate_voronoi_history(
         Overlay generator point positions.  Default ``True``.
     show_convergence_title : bool
         Include iteration number and CV(area) in the title.  Default ``True``.
+    projection : "auto", None or CRS, optional
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+        in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+        are proportional on screen only in an equal-area system.
     cell_kwargs : dict or None
         Styling for cell polygons, merged over defaults (the colors of ``style="classic"``)
         ``{"facecolor": "#d0e4f7", "edgecolor": "#1a5276", "linewidth": 0.4, "alpha": 0.7}``.
@@ -100,6 +105,7 @@ def animate_voronoi_history(
     """
     import geopandas as gpd
     import matplotlib.pyplot as plt
+    import shapely
     from matplotlib.animation import FuncAnimation
 
     if result.history is None:
@@ -108,6 +114,19 @@ def animate_voronoi_history(
     snapshots = list(result.history)
     if not snapshots:
         raise RuntimeError("result.history is empty — no snapshots were recorded")
+
+    import dataclasses
+
+    source_crs, view = result._view(projection)
+    if view is not None and view != source_crs:
+        snapshots = [
+            dataclasses.replace(
+                snap,
+                cells=None if snap.cells is None else result._view_geometries(snap.cells, projection),
+                positions=shapely.get_coordinates(result._view_geometries(shapely.points(snap.positions), projection)),
+            )
+            for snap in snapshots
+        ]
 
     st = resolve_style(style)
 
@@ -145,7 +164,7 @@ def animate_voronoi_history(
     ax.set_ylim(y_min - pad_y, y_max + pad_y)
 
     # Get CRS from source GDF if available
-    crs = getattr(getattr(result, "_source_gdf", None), "crs", None)
+    crs = view if view is not None else getattr(getattr(result, "_source_gdf", None), "crs", None)
 
     # Artists updated each frame
     _scatter: list[Any] = [None]

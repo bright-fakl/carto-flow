@@ -28,8 +28,7 @@ and the hole. A region that encloses both poles, such as a lune between two meri
 corners, is the band of the whole earth (`y` from `-R` to `R`, one turn of `x`) with the rest of the earth as a hole.
 The band starts at longitude 180 if no ring of the region crosses it.
 
-[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe`, `to_geojson` and `get_geometry` return the
-coordinate system of the input. `plot` and the animations use the plane.
+[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input. `plot` and the geometry animations draw in Equal Earth by default and take `projection=`; the animations of the density and velocity fields use the plane. `plot` cuts the regions at longitude 180. The geometry animations keep the vertices of the regions, so in Equal Earth a region that has moved past longitude 180 is drawn outside the outline of the map.
 
 ## The flow
 

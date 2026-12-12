@@ -152,6 +152,8 @@ The breaking changes below make the next release 3.0.0. The
   `create_voronoi_cartogram`, `create_noncontiguous_cartogram`, `partition_geometries`, `generate_dot_density` and
   `compact_coverage` take `"auto"` (default), an equal-area coordinate system, `"sphere"` or `None`. Results record the
   projection that was used.
+- **`projection=` on plots and animations.** Results are drawn in an equal-area projection by default (the one of the
+  computation, or Equal Earth for the sphere); another coordinate system or `None` (that of the input) can be given.
 - **Cartograms on the sphere.** With `projection="sphere"`, or with `"auto"` for data of the whole earth, the flow
   cartogram, the Voronoi cartogram and the compaction are computed on the sphere, across longitude 180 and the poles;
   the noncontiguous cartogram, partitions and dot density maps treat each region in its own equal-area projection.

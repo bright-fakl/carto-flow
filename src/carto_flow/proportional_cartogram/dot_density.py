@@ -364,6 +364,7 @@ def plot_dot_density(
     # General
     ax: Axes | None = None,
     legend: bool = True,
+    projection: Any = "auto",
     **kwargs: Any,
 ) -> DotDensityPlotResult:
     """
@@ -420,6 +421,10 @@ def plot_dot_density(
         Axes to plot on. If None, a new figure is created.
     legend : bool, default=True
         Whether to add a legend for dot categories.
+    projection : "auto", None or CRS, optional
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+        in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+        are proportional on screen only in an equal-area system.
     **kwargs
         Additional keyword arguments passed to ``ax.scatter()``.
 
@@ -450,6 +455,8 @@ def plot_dot_density(
     >>> dots = generate_dot_density(gdf, "population", n_dots=100, seed=0)
     >>> result = plot_dot_density(gdf, dots_gdf=dots)
     """
+    from carto_flow.geo_utils.view import view_crs, view_frame
+
     from .plot_results import DotDensityPlotResult
 
     if ax is None:
@@ -481,6 +488,9 @@ def plot_dot_density(
             seed=seed,
         )
 
+    view = view_crs(projection, dots_gdf.attrs.get("projection"), gdf.crs)
+    gdf, dots_gdf = view_frame(gdf, view), view_frame(dots_gdf, view)
+
     # Plot base geometries
     base_collection: Collection | None = None
     before = len(ax.collections)
@@ -499,6 +509,7 @@ def plot_dot_density(
     if len(dots_gdf) == 0:
         ax.set_aspect("equal")
         return DotDensityPlotResult(
+            projection=view,
             ax=ax,
             dot_collections=[],
             base_collection=base_collection,
@@ -568,6 +579,7 @@ def plot_dot_density(
         legend_art = ax.legend(loc="best", title="Category", markerscale=2)
 
     return DotDensityPlotResult(
+        projection=view,
         ax=ax,
         dot_collections=dot_collections,
         base_collection=base_collection,

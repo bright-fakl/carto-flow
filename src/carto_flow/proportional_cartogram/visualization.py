@@ -30,6 +30,7 @@ import pandas as pd
 from matplotlib.colors import Normalize
 
 from .._plot_params import classify_string, deprecated_palette, deprecated_params
+from ..geo_utils.view import view_crs, view_frame
 from ..style import resolve_style, styled
 
 if TYPE_CHECKING:
@@ -147,6 +148,7 @@ def plot_partitions(
     legend_kwargs: dict | None = None,
     legend_label: str | None = None,
     norm: Any = None,
+    projection: Any = "auto",
     **kwargs: Any,
 ) -> PartitionsPlotResult:
     """
@@ -233,6 +235,10 @@ def plot_partitions(
     norm : Normalize, {"linear", "sqrt", "log", "auto"}, optional
         Normalization of continuous data: an instance, or the scale of the style's normalization. A ``vmin`` or
         ``vmax`` fixes a linear normalization unless a scale is named.
+    projection : "auto", None or CRS, optional
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+        in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+        are proportional on screen only in an equal-area system.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot().
 
@@ -448,6 +454,8 @@ def plot_partitions(
 
     # Create unified GeoDataFrame
     plot_gdf = gpd.GeoDataFrame(records, crs=gdf.crs)
+    view = view_crs(projection, gdf.attrs.get("projection", gdf.crs), gdf.crs)
+    plot_gdf = view_frame(plot_gdf, view)
 
     # Pre-compute categorical color map once (avoids recomputing inside the loop)
     cat_values = plot_gdf[~plot_gdf["is_complement"]]["color_value"].unique()
@@ -587,6 +595,7 @@ def plot_partitions(
     from .plot_results import PartitionsPlotResult
 
     return PartitionsPlotResult(
+        projection=view,
         ax=ax,
         partition_collections=partition_collections,
         complement_collections=complement_collections,

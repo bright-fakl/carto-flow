@@ -79,7 +79,8 @@ def resolve_overlaps(
     ----------
     positions : (n, 2) array
         Symbol center positions, or unit vectors of shape (n, 3) on the sphere. On the sphere the radii are angles in
-        radians, distances are arcs, and there is no global expansion.
+        radians, distances are arcs, and the global expansion scales the arcs from the mean direction, if the
+        symbols lie within a hemisphere around it.
     radii : (n,) array
         Circle radii, or square half-sides when ``shape="square"``.
     shape : {"circle", "square"}
@@ -133,6 +134,8 @@ def resolve_overlaps(
 
     dim = positions.shape[1]
     sphere = dim == 3
+    if sphere:
+        from .._sphere import expand_about_mean
 
     # Compute scale factor to normalize to unit-ish coordinates
     all_mins = positions - radii[:, None]
@@ -144,7 +147,6 @@ def resolve_overlaps(
     scale = extent if extent > 0 else 1.0
     if sphere:
         center, scale = np.zeros(3), 1.0
-        global_step_fraction = 0.0
 
     # Normalize positions and radii
     positions_norm = (positions - center) / scale
@@ -265,7 +267,10 @@ def resolve_overlaps(
         s_global = min(s_global, max_expansion_factor)
         if s_global > 1.0:
             s_applied = 1.0 + global_step_fraction * (s_global - 1.0)
-            positions_norm = C + s_applied * (positions_norm - C)
+            if not sphere:
+                positions_norm = C + s_applied * (positions_norm - C)
+            elif s_applied > 1.0 and (expanded := expand_about_mean(positions_norm, C, s_applied)) is not None:
+                positions_norm = expanded
 
         # 3. Single-pass partial local separation
         max_overlap = separate_overlapping_pairs_partial(step_fraction=local_step_fraction)

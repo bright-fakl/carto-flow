@@ -247,13 +247,14 @@ class CentroidLayout(Layout):
         final_overlaps = 0
         if sphere:
             if self._options.remove_overlap:
-                # Without the global expansion, the capped passes above can leave overlaps.
+                # On the sphere the capped passes above can leave overlaps.
                 positions, last = resolve_overlaps(
                     positions=positions,
                     radii=radii,
                     spacing=self._options.spacing,
                     max_iterations=FINAL_ITERATIONS,
                     overlap_tolerance=self._options.overlap_tolerance,
+                    global_step_fraction=0.0,
                     local_step_fraction=1.0,
                 )
                 info["cleanup_iterations"] = info.get("cleanup_iterations", 0) + last["iterations"]

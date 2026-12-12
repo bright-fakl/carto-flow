@@ -21,6 +21,25 @@ def us_congressional_districts_gdf():
     return load_us_census(level="congressional_district", population=True, contiguous_only=True, simplify=1000)
 
 
+# Target numbers of regions of the nested sets of congressional districts.
+REGION_TARGETS = [50, 100, 200, 432]
+
+
+@pytest.fixture(scope="session")
+def district_subsets(us_congressional_districts_gdf):
+    """Districts of the first states in alphabetical order, as many as each target number of regions needs."""
+    gdf = us_congressional_districts_gdf
+    sizes = gdf.groupby("State Abbreviation").size().sort_index()
+    subsets, states, total = {}, [], 0
+    for state, count in sizes.items():
+        states.append(state)
+        total += count
+        for target in REGION_TARGETS:
+            if total >= target and target not in subsets:
+                subsets[target] = gdf[gdf["State Abbreviation"].isin(states)].reset_index(drop=True)
+    return subsets
+
+
 @pytest.fixture(scope="session", autouse=True)
 def warmup_numba(us_states_gdf):
     """Trigger Numba JIT compilation before any benchmark runs.

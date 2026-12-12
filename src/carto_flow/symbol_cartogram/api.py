@@ -132,11 +132,13 @@ def create_symbol_cartogram(
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
         coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing and the centroid
         layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. ``compactness`` of ``PackingLayout`` pulls along great circles toward the weighted
-        mean direction of the symbols. ``expansion`` other than 0 or 1, ``save_history`` with the centroid layout,
-        ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``; with ``"auto"`` they use the
-        Equal Earth projection and a warning that names them. ``to_geodataframe`` returns the coordinate system of
-        the input; ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
+        projection centered on it. ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
+        the weighted mean direction of the symbols; if the symbols have no such direction, or for ``expansion`` do not
+        lie within a hemisphere around it, a warning says that the option has no effect. ``save_history`` with the
+        centroid layout, ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``; with
+        ``"auto"`` they use the Equal Earth projection and a warning that names them. ``to_geodataframe`` returns the
+        coordinate system of the input; ``distance_tolerance`` is in meters when the data was projected or is on the
+        sphere.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -333,11 +335,13 @@ def create_layout(
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
         coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing and the centroid
         layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. ``compactness`` of ``PackingLayout`` pulls along great circles toward the weighted
-        mean direction of the symbols. ``expansion`` other than 0 or 1, ``save_history`` with the centroid layout,
-        ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``; with ``"auto"`` they use the
-        Equal Earth projection and a warning that names them. ``to_geodataframe`` returns the coordinate system of
-        the input; ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
+        projection centered on it. ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
+        the weighted mean direction of the symbols; if the symbols have no such direction, or for ``expansion`` do not
+        lie within a hemisphere around it, a warning says that the option has no effect. ``save_history`` with the
+        centroid layout, ``shape="square"``, ``pre_scale`` and the other layouts raise with ``"sphere"``; with
+        ``"auto"`` they use the Equal Earth projection and a warning that names them. ``to_geodataframe`` returns the
+        coordinate system of the input; ``distance_tolerance`` is in meters when the data was projected or is on the
+        sphere.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool

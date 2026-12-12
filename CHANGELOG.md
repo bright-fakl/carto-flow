@@ -126,7 +126,8 @@ The breaking changes below make the next release 3.0.0. The
 - **Symbol cartograms on the sphere.** `create_symbol_cartogram(..., projection="sphere")` and
   `create_layout(..., projection="sphere")` place the symbols of the packing or the centroid layout on the whole earth:
   without overlap across longitude 180 and the poles, each drawn with its area on the earth, in longitude and latitude.
-  `compactness` pulls along great circles toward the weighted mean direction.
+  `compactness` pulls along great circles toward the weighted mean direction. `expansion` applies when the symbols
+  lie within a hemisphere.
 - **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
   shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
   collapsed to a point stays a point and moves with the region around it.
@@ -161,6 +162,22 @@ The breaking changes below make the next release 3.0.0. The
   on pointing; the page loads d3 from a public CDN.
 - **Globe views.** `plot_globe` draws any cartogram result or GeoDataFrame, polygons or points, as an orthographic globe:
   the far side is cut off, cuts at longitude 180 are not drawn as borders, and a second call on the same axes adds a layer.
+- **Flow cartogram on the sphere.** With `projection="sphere"`, the input is converted to a cylindrical equal-area plane
+  of the sphere, regions on both sides of longitude 180 are neighbors, the velocity is solved with the Laplace-Beltrami
+  operator of the sphere on a longitude-latitude grid, and vertices move on the sphere, across longitude 180 and the
+  poles: a region on a pole, such as Antarctica, can leave it and grow or shrink like any other region, and a region that
+  reaches from one pole to the other can come to enclose both. `grid` is the number of cells around the equator and must
+  be even. `prescale_components=True` shrinks each group of touching regions that has to shrink, such as Antarctica, to
+  its target area before the morph, in the equal-area projection centered on the group, so that it does not end as a
+  filament.
+- **Landmarks and displacement coordinates on the sphere.** `landmarks=` (points, lines and polygons) and
+  `displacement_coords=` (points, grid or mesh) are carried by the flow: every vertex of a point or line moves on the
+  sphere by the velocity at its position, across the poles and longitude 180, and a polygon moves like a region.
+  Landmarks move with their group under `prescale_components`, and so do the displacement coordinates with
+  `prescale_coords=True`. `Cartogram.get_landmarks` and `get_coords` return the coordinate system of the input; in
+  longitude and latitude, lines and polygons are split at the antimeridian, points are wrapped to (-180, 180], and the
+  grid and mesh formats keep their shape with longitudes that continue from the input. `landmark_probes` and
+  `uniform=True` are not supported on the sphere.
 - **Warning for a projection that is not equal-area.** `validate_geometries`, and the cartogram functions that call it,
   warn when the ratio of true area to planar area differs by more than 2 % between the regions.
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts

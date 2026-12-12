@@ -37,8 +37,8 @@ The data is in the file. The d3 library is loaded from `cdn.jsdelivr.net`, so sh
 The data needs a coordinate system. A projected result is converted with
 [`to_lonlat`][carto_flow.geo_utils.to_lonlat], which keeps areas.
 
-**One continent or country.** Every cartogram type works. Symbol cartograms compute on the coordinates as given, so
-this example projects the data to a Lambert azimuthal equal-area projection centered on it
+**One continent or country.** Every cartogram type works. Symbol cartograms do not select a projection,
+so this example projects the data to a Lambert azimuthal equal-area projection centered on it
 (`equal_area_crs("laea", data=...)` finds the center); the other functions would also do this themselves
 (see [`projection=`](global-data.md#the-projection-argument)).
 
@@ -76,7 +76,7 @@ plot_globe(dots, "crimson", ax=plot_globe(africa, "#d9d9d9").ax, markersize=1)
 **The whole earth.** With the default `projection="auto"`, the flow and Voronoi cartograms and the compaction of
 data that covers the earth are computed on the sphere, and the noncontiguous cartogram, partitions and dot density
 maps treat each region in its own projection (see [Cartograms for Global Data](global-data.md#the-whole-earth)).
-Symbol cartograms of the whole earth are placed on the sphere (below).
+Symbol cartograms of the whole earth are placed on the sphere ([below](#symbols-on-the-sphere)).
 
 ```python
 compacted_world = compact_coverage(load_world())
@@ -95,8 +95,8 @@ plot_globe(cells, "pop_est", view=(90, 25))
 
 ## Symbols on the sphere
 
-`projection="sphere"`, which the default `"auto"` chooses for data of the whole earth, places the symbols on the sphere,
-for the packing layout (the default) and the centroid layout. Overlaps are removed with great-circle distances, so regions on both sides of longitude 180 and across a pole
+`projection="sphere"`, which the default `"auto"` chooses for data of the whole earth, places the symbols on the
+sphere, for the packing layout (the default) and the centroid layout. Overlaps are removed with great-circle distances, so regions on both sides of longitude 180 and across a pole
 are neighbors. Each symbol is drawn in the equal-area projection centered on it, so it keeps its shape and area at
 every latitude.
 
@@ -108,16 +108,19 @@ symbols = create_symbol_cartogram(load_world(), "pop_est", projection="sphere")
 plot_globe(symbols, "pop_est", view=(90, 25))
 ```
 
-- The input needs a coordinate system. `to_geodataframe()` returns the coordinate system of the input; `symbols.symbols` is in
-  longitude and latitude, split at longitude 180; `_symbol_x` and `_symbol_y` are longitude and latitude, `_symbol_size` and `_displacement` are
-  meters.
-- `plot()` draws the symbols in Equal Earth, which keeps their areas but not their shapes; `plot_globe` shows the shapes of the symbols in the middle of the view.
+- The input needs a coordinate system. `to_geodataframe()` returns the coordinate system of the input;
+  `symbols.symbols` is in longitude and latitude, split at longitude 180; `_symbol_x` and `_symbol_y` are longitude and
+  latitude, `_symbol_size` and `_displacement` are meters.
+- `plot()` draws the symbols in Equal Earth, which keeps their areas but not their shapes; `plot_globe` shows the
+  shapes of the symbols in the middle of the view.
 - `PackingLayout`: `compactness` pulls each symbol along the great circle toward the area-weighted mean direction of
   the symbols, as it pulls toward the weighted centroid in the plane. If the symbols surround the sphere, their mean
-  has no direction (its length is below 0.1); a `UserWarning` is issued and `compactness` has no effect. A sphere cannot
-  be scaled up about a point, so no `expansion` is applied; values other than 0 and 1 raise.
+  has no direction (its length is below 0.1); a `UserWarning` is issued and `compactness` has no effect.
+- `PackingLayout`: `expansion` multiplies the arc of every symbol from that mean direction. If the symbols do not lie
+  within a hemisphere around it, as on a map of the world, a `UserWarning` is issued and `expansion` has no effect.
 - `shape="square"`, `pre_scale`, `save_history` with the centroid layout, and the tile and flow density layouts raise
-  a `ValueError`, and so does a symbol that would cover more than a hemisphere.
+  a `ValueError`, and so does a symbol that would cover more than a hemisphere. With `"auto"`, these arguments and layouts lead to the Equal Earth
+  projection and a warning instead; a symbol that covers more than a hemisphere raises.
 - `adjacency_mode` applies to regions that touch across longitude 180 as it does elsewhere.
 - `distance_tolerance` is in meters.
 - The packing layout compares all pairs of symbols; its run time grows with the square of their number.

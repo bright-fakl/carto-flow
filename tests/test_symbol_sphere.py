@@ -16,6 +16,7 @@ from carto_flow import create_symbol_cartogram, plot_globe
 from carto_flow.data import load_world
 from carto_flow.geo_utils import geodesic_area
 from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout, SymbolCartogram, create_layout
+from carto_flow.symbol_cartogram.layouts._sphere import expand_about_mean
 from carto_flow.symbol_cartogram.visualization import plot_adjacency, plot_displacement
 
 RADIUS = 6371007.18
@@ -272,12 +273,59 @@ def test_presets_run():
         assert len(_sphere(regions, layout=layout).symbols) == 4
 
 
-def test_expansion_other_than_default_and_zero_raises(world):
-    for expansion in (0.5, 0.99):
-        with pytest.raises(ValueError, match="expansion"):
-            _sphere(world, "pop_est", layout=PackingLayout(expansion=expansion))
-    for expansion in (0.0, 1.0):
-        _sphere(world.iloc[:20], "pop_est", layout=PackingLayout(expansion=expansion, max_iterations=5))
+def _centers(result, crs):
+    """Symbol centers in the plane *crs*."""
+    centroids = result.to_geodataframe().to_crs(crs).geometry.centroid
+    return np.column_stack([centroids.x, centroids.y])
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_small_area_is_placed_as_in_the_plane(layout):
+    # over a few degrees an equal-area projection distorts little, so both computations solve the same problem
+    boxes = [(0, 0, 2, 2), (2, 0, 3, 3), (3, 0, 5, 1), (0, 2, 2, 4), (3, 1, 6, 4)]
+    regions = _regions(boxes, [40.0, 90.0, 10.0, 30.0, 60.0])
+    plane = "+proj=laea +lat_0=2 +lon_0=3 +R=6371007.18 +units=m"
+    flat = create_symbol_cartogram(regions.to_crs(plane), "value", layout=layout, show_progress=False)
+    sphere = _sphere(regions, layout=layout)
+    size = np.median(np.sqrt(flat.to_geodataframe().area / np.pi))
+    assert np.linalg.norm(_centers(flat, plane) - _centers(sphere, plane), axis=1).max() < 0.1 * size
+
+
+def test_symbols_start_at_the_centroid_of_their_region():
+    # an L shape: its centroid is far from the point on its surface
+    shape = Polygon([(0, 0), (20, 0), (20, 4), (4, 4), (4, 20), (0, 20)])
+    regions = gpd.GeoDataFrame({"value": [1.0]}, geometry=gpd.GeoSeries([shape], crs="EPSG:4326").segmentize(1))
+    result = _sphere(regions)
+    plane = "+proj=laea +lat_0=7 +lon_0=7 +R=6371007.18 +units=m"
+    expected = regions.to_crs(plane).geometry.centroid.iloc[0]
+    assert np.hypot(*(_centers(result, plane)[0] - [expected.x, expected.y])) < 5000
+
+
+def test_expansion_multiplies_the_arcs_from_the_mean_direction():
+    angles = np.radians([-4.0, 1.0, 3.0])
+    points = np.column_stack([np.cos(angles), np.sin(angles), np.zeros(3)])
+    scaled = expand_about_mean(points, np.array([1.0, 0.0, 0.0]), 2.0)
+    np.testing.assert_allclose(np.arctan2(scaled[:, 1], scaled[:, 0]), 2 * angles)
+    # no center: the points surround the sphere, or they do not lie within a hemisphere around their mean
+    assert expand_about_mean(points, np.zeros(3), 2.0) is None
+    assert expand_about_mean(points, np.array([-1.0, 0.0, 0.0]), 2.0) is None
+
+
+def test_expansion_changes_the_result():
+    regions = _regions([(0, 0, 2, 2), (2, 0, 3, 3), (3, 0, 5, 1), (0, 2, 2, 4), (3, 1, 6, 4)], [40.0, 90.0, 10, 30, 60])
+    none, full = (
+        _sphere(regions, layout=PackingLayout(expansion=e, max_iterations=0)).symbols[["_symbol_x", "_symbol_y"]]
+        for e in (0.0, 1.0)
+    )
+    assert not np.allclose(none, full)
+
+
+def test_expansion_without_a_hemisphere_warns(world):
+    with pytest.warns(UserWarning, match="expansion"):
+        _sphere(world, "pop_est", layout=PackingLayout(max_iterations=5))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _sphere(world, "pop_est", layout=PackingLayout(expansion=0, compactness=0, max_iterations=5))
 
 
 def test_save_history_with_the_centroid_layout_raises(world):

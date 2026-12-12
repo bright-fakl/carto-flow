@@ -92,8 +92,8 @@ longitude and latitude instead: an edge that crosses the antimeridian would go t
 
 ## The whole earth
 
-On the sphere, regions on both sides of longitude 180 are neighbors and no vertex passes a pole. With `"auto"`, data of
-the whole earth uses it:
+On the sphere, regions on both sides of longitude 180 are neighbors and regions move across the poles. With `"auto"`,
+data of the whole earth uses it:
 
 ```python
 world = load_world()

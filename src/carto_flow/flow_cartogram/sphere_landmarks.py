@@ -165,11 +165,13 @@ class SphereLandmarks:
         for r in range(len(rings.ring_off) - 1):
             ring = rings.coords[rings.ring_off[r] : rings.ring_off[r + 1]]
             xy = move(ring)
-            if not np.array_equal(xy, ring):
-                xy = SphereRings._clean(xy, bool(rings.exterior[r]))
-                if xy is None:
-                    raise ValueError("domain='sphere': prescale_components reduces a landmark polygon to a point")
-            moved.append(xy)
+            if np.array_equal(xy, ring):
+                moved.append(ring)
+                continue
+            cleaned = SphereRings._clean(xy, bool(rings.exterior[r]))
+            if cleaned is None:
+                raise ValueError("domain='sphere': prescale_components reduces a landmark polygon to a point")
+            moved.append(cleaned)
         rings.ring_off = np.concatenate([[0], np.cumsum([len(xy) for xy in moved])]).astype(np.int64)
         rings.coords = np.vstack(moved)
 

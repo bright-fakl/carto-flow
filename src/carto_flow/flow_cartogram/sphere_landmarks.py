@@ -10,6 +10,7 @@ stays closed along it. The edges are straight in the plane.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -152,6 +153,25 @@ class SphereLandmarks:
         self._xy = np.array(value[: len(self._xy)])
         if self._rings is not None:
             self._rings.coords = np.array(value[len(self._xy) :])
+
+    def prescale(self, move: Callable[[NDArray], NDArray]) -> None:
+        """Move every vertex with *move*, the pre-scaling of the regions (:func:`.sphere_prescale.prescale_points`)."""
+        if len(self._xy):
+            self._xy = move(self._xy)
+        rings = self._rings
+        if rings is None:
+            return
+        moved = []
+        for r in range(len(rings.ring_off) - 1):
+            ring = rings.coords[rings.ring_off[r] : rings.ring_off[r + 1]]
+            xy = move(ring)
+            if not np.array_equal(xy, ring):
+                xy = SphereRings._clean(xy, bool(rings.exterior[r]))
+                if xy is None:
+                    raise ValueError("domain='sphere': prescale_components reduces a landmark polygon to a point")
+            moved.append(xy)
+        rings.ring_off = np.concatenate([[0], np.cumsum([len(xy) for xy in moved])]).astype(np.int64)
+        rings.coords = np.vstack(moved)
 
     def displace(self, ve: NDArray, vn: NDArray, trig: NDArray, dt: float) -> None:
         """Move the vertices on the sphere with the velocity ``(ve, vn)`` east and north at the cell centers."""

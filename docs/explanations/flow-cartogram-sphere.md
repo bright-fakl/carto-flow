@@ -88,17 +88,17 @@ computed, so `get_landmarks(uniform=True)` and `landmark_probes` raise an error.
 longitude 180 stays connected, and the values may exceed +-180. The result has no displacement accessor, in the plane
 either: the displacement of a point is the difference of the returned and the given position. On the sphere, take it as
 the geodesic offset in meters (for example `pyproj.Geod(ellps="WGS84").inv`) or as east and north components; a
-difference of longitudes is not a distance, and is distorted toward the poles. `prescale_coords`, `get_coords(uniform=True)` and probes
+difference of longitudes is not a distance, and is distorted toward the poles. `get_coords(uniform=True)` and probes
 are not supported.
 
 ## Not supported
 
 `domain="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a `Grid`
-object, a grid margin or squareness, `Dx`/`Dy`, `anisotropy`, `density_mod`, `prescale_coords`,
+object, a grid margin or squareness, `Dx`/`Dy`, `anisotropy`, `density_mod`,
 `validity` repairs, `landmark_probes`, `density_rasterization="center"` and `get_landmarks(uniform=True)` /
 `get_coords(uniform=True)`. The domain is set when a `CartogramWorkflow` is created and cannot change between passes.
 A hole that comes to enclose both poles raises an error.
-`prescale_components` cannot be combined with landmarks or displacement coordinates.
+With `prescale_components`, landmarks move with their group, and so do displacement coordinates with `prescale_coords`.
 
 Polygon edges are straight lines in the plane. Long edges at high latitudes are far from straight lines on the earth, so
 densify coarse input, for example with [`densify_coverage`][carto_flow.geo_utils.densify_coverage].

@@ -215,7 +215,7 @@ class MorphOptions:
       the equator, which must be even, or ``(nx, ny)``, for a longitude-latitude grid of the whole earth. Vertices move
       on the sphere and cross longitude 180 and the poles. Not supported: ladders of grids, a ``Grid`` object, a grid
       margin or squareness, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``,
-      ``prescale_coords``, ``validity`` repairs, ``density_rasterization="center"``, ``landmark_probes`` and
+      ``validity`` repairs, ``density_rasterization="center"``, ``landmark_probes`` and
       ``get_landmarks(uniform=True)`` / ``get_coords(uniform=True)``. Landmarks (points, lines, polygons) and
       displacement coordinates (``coords``, points, grid or mesh) are carried by the flow: every vertex of a point or
       line moves on the sphere by the velocity at its position, across the poles and longitude 180, and a polygon moves
@@ -833,7 +833,6 @@ class MorphOptions:
                 "grid margin or squareness": self.grid_margin is not None
                 or self.grid_square is not None
                 or (spec is not None and (spec.margin != GridSpec.margin or spec.square)),
-                "prescale_coords": self.prescale_coords,
                 "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
                 "anisotropy": self.anisotropy is not None,
                 "density_mod": self.density_mod is not None,

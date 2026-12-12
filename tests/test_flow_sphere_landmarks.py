@@ -209,8 +209,6 @@ def test_projected_landmarks_match():
 
 
 def test_unsupported_calls_raise():
-    with pytest.raises(Exception, match="prescale_coords"):
-        MorphOptions(**OPTIONS, prescale_coords=True)
     with pytest.raises(Exception, match="landmark_probes"):
         MorphOptions(**OPTIONS, landmark_probes=10)
     cartogram = _create(_landmarks().iloc[:2], n_iter=10)
@@ -222,13 +220,6 @@ def test_unsupported_calls_raise():
         landmarks_to_plane(gpd.GeoDataFrame(geometry=[LineString([(-170, 0), (170, 0)])], crs="EPSG:4326"))
     with pytest.raises(ValueError, match="points, lines or polygons"):
         landmarks_to_plane(gpd.GeoDataFrame(geometry=[shapely.GeometryCollection([Point(0, 0)])], crs="EPSG:4326"))
-
-
-def test_prescale_with_points_is_rejected():
-    for kwargs in ({"landmarks": _landmarks().iloc[:2]}, {"landmarks": None, "coords": np.array([[10.0, 50.0]])}):
-        landmarks = kwargs.pop("landmarks")
-        with pytest.raises(ValueError, match="prescale_components with landmarks"):
-            _create(landmarks, prescale_components=True, **kwargs)
 
 
 def test_unprojecting_the_plane_returns_the_input():

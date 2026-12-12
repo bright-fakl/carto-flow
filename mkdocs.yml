@@ -163,7 +163,11 @@ nav:
   - Performance:
     - Overview: performance/index.md
     - Flow Cartogram: performance/flow-cartogram.ipynb
-    - Voronoi and Proportional Cartograms: performance/voronoi-and-proportional.ipynb
+    - Voronoi Cartogram: performance/voronoi.ipynb
+    - Proportional Cartogram: performance/proportional.ipynb
+    - Noncontiguous Cartogram: performance/noncontiguous.ipynb
+    - Symbol Cartogram: performance/symbol-cartogram.ipynb
+    - Dot Density Map: performance/dot-density.ipynb
     - Compaction: performance/compaction.ipynb
     - Comparison with Other Implementations: performance/comparison.ipynb
   - Changelog: changelog.md

@@ -119,8 +119,8 @@ plot_globe(symbols, "pop_est", view=(90, 25))
 - `PackingLayout`: `expansion` multiplies the arc of every symbol from that mean direction. If the symbols do not lie
   within a hemisphere around it, as on a map of the world, a `UserWarning` is issued and `expansion` has no effect.
 - `shape="square"`, `pre_scale`, `save_history` with the centroid layout, and the tile and flow density layouts raise
-  a `ValueError`, and so does a symbol that would cover more than a hemisphere. With `"auto"`, these arguments and layouts lead to the Equal Earth
-  projection and a warning instead; a symbol that covers more than a hemisphere raises.
+  a `ValueError`, and so does a symbol that would cover more than a hemisphere. With `"auto"`, these arguments and
+  layouts lead to the Equal Earth projection and a warning instead; a symbol that covers more than a hemisphere raises.
 - `adjacency_mode` applies to regions that touch across longitude 180 as it does elsewhere.
 - `distance_tolerance` is in meters.
 - The packing layout compares all pairs of symbols; its run time grows with the square of their number.

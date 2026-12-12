@@ -383,7 +383,6 @@ def test_save_and_load(result, tmp_path):
         {"grid": "auto"},
         {"grid": LadderSpec()},
         {"Dx": 2.0},
-        {"prescale_coords": True},
         {"grid": GridSpec(128, margin=0.2)},
         {"grid": GridSpec(128, square=True)},
         {"validity": "repair-crossings"},
@@ -497,3 +496,45 @@ def test_prescale_components_of_a_map_that_covers_the_earth_changes_nothing():
     a = _morph(cells, grid=64, prescale_components=True)
     b = _morph(cells, grid=64)
     np.testing.assert_allclose(shapely.area(np.asarray(a.get_geometry())), shapely.area(np.asarray(b.get_geometry())))
+
+
+def _shrinking_cap():
+    """A cap on the south pole that has to shrink, and a separate group across longitude 180 and the north."""
+    cap = box(-180, -90, 180, -65)
+    seam = shapely.union(box(170, -10, 180, 10), box(-180, -10, -170, 10))
+    rest = box(-180, -55, 180, 90).difference(box(-180, -20, -170, 20)).difference(box(170, -20, 180, 20))
+    geometry = shapely.segmentize([cap, seam, rest], 2)
+    return gpd.GeoDataFrame({"value": [0.1, 5.0, 10.0]}, geometry=geometry, crs="EPSG:4326")
+
+
+# three points in the cap that shrinks, one in a region that does not
+_MARKS = np.array([[0.0, -70.0], [100.0, -80.0], [-179.0, -66.0], [0.0, 40.0]])
+
+
+def _prescaled(**options):
+    """The state right after the pre-scaling (one negligible step), with the marks as landmarks and as coordinates."""
+    outline = shapely.segmentize(box(20, -85, 60, -70), 2)
+    marks = gpd.GeoDataFrame(geometry=[*shapely.points(_MARKS), outline], crs="EPSG:4326")
+    morph = MorphOptions(**{**OPTIONS, "prescale_components": True, "n_iter": 1, "dt": 1e-9, **options})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        return create_flow_cartogram(
+            _shrinking_cap(), "value", landmarks=marks, displacement_coords=_MARKS.copy(), options=morph
+        )
+
+
+def test_prescale_moves_landmarks_and_coords_with_their_region():
+    result = _prescaled(prescale_coords=True)
+    cap = result.to_geodataframe().geometry.iloc[0]
+    moved = np.asarray(result.get_landmarks(), dtype=object)
+    assert all(cap.buffer(1e-6).covers(geometry) for geometry in [*moved[:3], moved[4]])
+    coords = np.asarray(result.get_coords())
+    np.testing.assert_allclose(coords, shapely.get_coordinates(moved[:4]), atol=1e-6)
+    assert np.all(coords[:3, 1] < _MARKS[:3, 1])  # toward the pole, the center of the cap
+    np.testing.assert_allclose(coords[3], _MARKS[3], atol=1e-6)
+
+
+def test_prescale_leaves_coords_without_prescale_coords():
+    result = _prescaled()
+    np.testing.assert_allclose(np.asarray(result.get_coords()), _MARKS, atol=1e-6)
+    assert result.get_landmarks()[0].y < -75  # landmarks always move with their region

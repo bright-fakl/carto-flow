@@ -18,9 +18,9 @@ from numpy.typing import NDArray
 from ..geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 from ..geo_utils.prescale import _union_find
 from .sphere import RADIUS
-from .sphere_rings import SphereRings, _ring_areas, _unit
+from .sphere_rings import SphereRings, _ring_areas, _same_turn, _unit
 
-__all__ = ["prescale_sphere", "scale_unit_vectors"]
+__all__ = ["prescale_points", "prescale_sphere", "scale_unit_vectors"]
 
 _TURN = 2.0 * math.pi * RADIUS
 
@@ -162,3 +162,45 @@ def _apply(rings: SphereRings, scalings: list, p: NDArray) -> None:
         new_rings.append(cleaned)
     rings.ring_off = np.concatenate([[0], np.cumsum([len(r) for r in new_rings])]).astype(np.int64)
     rings.coords = np.vstack(new_rings)
+
+
+def prescale_points(xy: NDArray, geometries: list, scalings: list) -> NDArray:
+    """Points of the plane, each moved with the group of the region that contains it, as :func:`prescale_sphere` moves it.
+
+    Parameters
+    ----------
+    xy : array of shape (n, 2)
+        Points (landmark vertices, displacement coordinates) in the plane; ``x`` may continue beyond the edges.
+    geometries : list
+        The regions before the pre-scaling, as polygons in the plane.
+    scalings : list
+        The result of :func:`prescale_sphere`.
+
+    Returns
+    -------
+    array of shape (n, 2)
+        The moved points, each on the turn of the earth it was given on. A point outside every region, or in a group
+        that is not scaled, stays where it is.
+    """
+    out = np.array(xy, dtype=float)
+    if not scalings or not len(out):
+        return out
+    scaling_of_region = {i: s for s, (group, _, _) in enumerate(scalings) for i in group}
+    tree = shapely.STRtree(np.asarray(geometries, dtype=object))
+    wrapped = out[:, 0] - _TURN * np.round(out[:, 0] / _TURN)
+    found = np.full(len(out), -1)
+    for turn in (0, -1, 1):  # regions next to an edge of the plane continue beyond it
+        points, regions = tree.query(shapely.points(wrapped + turn * _TURN, out[:, 1]), predicate="intersects")
+        for point, region in zip(points, regions, strict=True):
+            if found[point] < 0:
+                found[point] = scaling_of_region.get(int(region), -1)
+    unit = _unit(out)
+    for s, (_, factor, center) in enumerate(scalings):
+        members = found == s
+        if not members.any():
+            continue
+        q = scale_unit_vectors(unit[members], center, factor)
+        x = RADIUS * np.arctan2(q[:, 1], q[:, 0])
+        out[members, 0] = [_same_turn(a, b) for a, b in zip(x, out[members, 0], strict=True)]
+        out[members, 1] = RADIUS * np.clip(q[:, 2], -1.0, 1.0)
+    return out

@@ -53,25 +53,10 @@ def test_compaction_runtime(benchmark, request, dataset, settings):
     _run(benchmark, request.getfixturevalue(dataset), settings, _ROUNDS, _WARMUP_ROUNDS)
 
 
-# Congressional districts of the states in alphabetical order, up to about this many regions.
+# Target numbers of regions of the nested sets of districts (fixture district_subsets).
 _REGION_TARGETS = [50, 100, 200, 432]
 # Simplification tolerances (meters) of the US states; the number of vertices grows as the tolerance gets smaller.
 _SIMPLIFY = [10000, 5000, 2000, 500]
-
-
-@pytest.fixture(scope="session")
-def district_subsets(us_congressional_districts_gdf):
-    """Districts of the first states in alphabetical order, as many as each target number of regions needs."""
-    gdf = us_congressional_districts_gdf
-    sizes = gdf.groupby("State Abbreviation").size().sort_index()
-    subsets, states, total = {}, [], 0
-    for state, count in sizes.items():
-        states.append(state)
-        total += count
-        for target in _REGION_TARGETS:
-            if total >= target and target not in subsets:
-                subsets[target] = gdf[gdf["State Abbreviation"].isin(states)].reset_index(drop=True)
-    return subsets
 
 
 @pytest.mark.parametrize("target", _REGION_TARGETS)

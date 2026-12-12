@@ -166,8 +166,8 @@ class PackingLayoutOptions:
 
         With ``projection="sphere"``, ``compactness`` pulls along great circles toward the direction of the
         area-weighted mean of the symbol positions; symbols that surround the sphere have no such direction, and then
-        it warns and has no effect. A sphere cannot be scaled up about a point: ``expansion`` must be 0 or 1 (the
-        default), and neither scales anything. ``shape="square"`` raises.
+        it warns and has no effect. ``expansion`` scales the arcs from that mean direction; it warns and has no effect
+        if the symbols do not lie within a hemisphere around it. ``shape="square"`` raises.
     compactness : float
         Global centroid attraction strength (0-1). Pulls all circles toward
         the weighted centroid of the layout. Default: 0.1

@@ -28,6 +28,9 @@ from .base import Layout, check_sphere_support
 from .data_prep import LayoutData, _collapse
 
 _WGS84 = pyproj.CRS.from_epsg(4326)
+#: Shortest weighted mean of the unit vectors of the symbols that gives a direction for compaction and expansion.
+MIN_MEAN_LENGTH = 0.1
+
 #: Distance from its center, in the plane of its own projection, beyond which a symbol covers more than a hemisphere.
 _LARGEST = RADIUS * np.sqrt(2.0)
 
@@ -126,8 +129,59 @@ def _from_plane(xy: NDArray) -> NDArray:
 
 
 def _region_centers(regions: NDArray) -> NDArray:
-    """Longitude and latitude of the middle of every region given in the plane."""
-    return np.array([_central_point(np.array([shapely.transform(region, _from_plane)])) for region in regions])
+    """Longitude and latitude of the centroid of every region given in the plane.
+
+    The centroid is taken in the Lambert azimuthal equal-area projection centered on the region, as the flat
+    computation takes the centroid in the projection of the input.
+    """
+    centers = []
+    for region in regions:
+        lonlat = shapely.transform(region, _from_plane)
+        lon0, lat0 = np.radians(_central_point(np.array([lonlat])))
+
+        def forward(xy: NDArray, lon0: float = lon0, lat0: float = lat0) -> NDArray:
+            lon, lat = np.radians(xy).T
+            cos_distance = np.sin(lat0) * np.sin(lat) + np.cos(lat0) * np.cos(lat) * np.cos(lon - lon0)
+            k = np.sqrt(2.0 / np.maximum(1.0 + cos_distance, 1e-12))
+            x = k * np.cos(lat) * np.sin(lon - lon0)
+            y = k * (np.cos(lat0) * np.sin(lat) - np.sin(lat0) * np.cos(lat) * np.cos(lon - lon0))
+            return np.column_stack([x, y])
+
+        point = shapely.transform(lonlat, forward).centroid
+        x, y = (0.0, 0.0) if point.is_empty else (point.x, point.y)
+        distance = np.hypot(x, y)
+        if distance == 0:
+            centers.append((np.degrees(lon0), np.degrees(lat0)))
+            continue
+        c = 2.0 * np.arcsin(min(distance / 2.0, 1.0))
+        lat = np.arcsin(np.clip(np.cos(c) * np.sin(lat0) + y * np.sin(c) * np.cos(lat0) / distance, -1.0, 1.0))
+        lon = lon0 + np.arctan2(x * np.sin(c), distance * np.cos(lat0) * np.cos(c) - y * np.sin(lat0) * np.sin(c))
+        centers.append(((np.degrees(lon) + 180.0) % 360.0 - 180.0, np.degrees(lat)))
+    return np.array(centers)
+
+
+def expand_about_mean(positions: NDArray, mean: NDArray, factor: float) -> NDArray | None:
+    """The counterpart on the sphere of scaling the positions about a point by *factor*.
+
+    The arc of every position from the direction of *mean* is multiplied by *factor*, which is lowered if the
+    farthest position would come close to the antipode. Returns None if there is no such center: the symbols
+    surround the sphere, or they do not lie within a hemisphere around it.
+    """
+    length = np.linalg.norm(mean)
+    if length < MIN_MEAN_LENGTH:
+        return None
+    center = mean / length
+    cos = np.clip(positions @ center, -1.0, 1.0)
+    arcs = np.arccos(cos)
+    if arcs.max() > np.pi / 2:
+        return None
+    if arcs.max() > 0:
+        factor = min(factor, 0.9 * np.pi / arcs.max())
+    tangent = positions - cos[:, None] * center
+    lengths = np.linalg.norm(tangent, axis=1, keepdims=True)
+    tangent = np.divide(tangent, lengths, out=np.zeros_like(tangent), where=lengths > 1e-12)
+    scaled = arcs * factor
+    return np.cos(scaled)[:, None] * center + np.sin(scaled)[:, None] * tangent
 
 
 def _with_seam_neighbors(

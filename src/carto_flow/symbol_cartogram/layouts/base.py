@@ -225,13 +225,6 @@ def check_sphere_support(layout: Layout) -> None:
     options = getattr(layout, "_options", None)
     if getattr(options, "shape", None) == "square":
         raise ValueError("projection='sphere' does not support shape='square': squares have no common axes on a sphere")
-    # 1 is the default and 0 asks for no scaling, which is what happens on a sphere
-    expansion = getattr(options, "expansion", 0.0)
-    if expansion not in (0.0, 1.0):
-        raise ValueError(
-            f"projection='sphere' does not support expansion={expansion!r}: a sphere cannot be scaled up "
-            "about a point (leave expansion at its default, or 0)"
-        )
 
 
 class Layout(ABC):

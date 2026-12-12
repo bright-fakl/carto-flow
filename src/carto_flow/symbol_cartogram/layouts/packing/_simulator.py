@@ -11,8 +11,6 @@ from tqdm import tqdm
 
 _MAX_EXPANSION_FACTOR = 2.0
 
-_MIN_MEAN_LENGTH = 0.1
-"""Shortest weighted mean of the unit vectors that gives a direction to compact toward on the sphere."""
 
 SQUARE_CLEANUP_FACTOR = 4
 """Multiple of the Gauss-Seidel passes of the final cleanup that squares get."""
@@ -176,7 +174,7 @@ class TopologyPreservingSimulator:
     ----------
     positions : NDArray[np.floating]
         Initial symbol positions, shape (n, 2), or unit vectors of shape (n, 3) on the sphere. On the sphere the
-        radii are angles in radians, distances are arcs, and ``expansion`` is not applied.
+        radii are angles in radians, distances are arcs, and ``expansion`` scales the arcs from the mean direction.
     radii : NDArray[np.floating]
         Symbol radii, shape (n,); the half-sides for ``shape="square"``.
     original_positions : NDArray[np.floating] | None
@@ -381,7 +379,9 @@ class TopologyPreservingSimulator:
         # Precompute original centroid for stable global compaction
         self.original_centroid = _area_weighted_centroid(self.original_positions, self.radii)
         if self.sphere:  # the direction of the mean, which symbols that surround the sphere do not have
-            if np.linalg.norm(self.original_centroid) < _MIN_MEAN_LENGTH and self.compactness > 0:
+            from .._sphere import MIN_MEAN_LENGTH
+
+            if np.linalg.norm(self.original_centroid) < MIN_MEAN_LENGTH and self.compactness > 0:
                 warnings.warn(
                     "projection='sphere': compactness has no effect, because the symbols surround the sphere and "
                     "their weighted mean has no direction",
@@ -691,13 +691,26 @@ class TopologyPreservingSimulator:
         self._jitter_coincident()
 
         # B: single topology-preserving global expansion
-        if self.expansion > 0 and not self.sphere:  # a sphere cannot be scaled up about a point
+        if self.sphere:
+            from .._sphere import expand_about_mean
+
+        if self.expansion > 0:
             C = self._weighted_centroid()
             s = self._global_expansion_factor()
             if s > 1.0:
                 s = min(s, _MAX_EXPANSION_FACTOR)
                 s_applied = 1.0 + self.expansion * (s - 1.0)
-                self.positions = C + s_applied * (self.positions - C)
+                if not self.sphere:
+                    self.positions = C + s_applied * (self.positions - C)
+                elif (expanded := expand_about_mean(self.positions, C, s_applied)) is not None:
+                    self.positions = expanded
+                else:
+                    warnings.warn(
+                        "projection='sphere': expansion has no effect, because the symbols do not lie within a "
+                        "hemisphere",
+                        UserWarning,
+                        stacklevel=2,
+                    )
 
         # C: Gauss-Seidel sequential separation to convergence
         tol = self.overlap_tolerance * self.avg_radius

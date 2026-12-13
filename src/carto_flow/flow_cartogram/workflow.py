@@ -363,7 +363,7 @@ class CartogramWorkflow:
             if unsupported := effective_options._unsupported_on_sphere():
                 raise ValueError(
                     f"this workflow computes on the sphere, which does not support: {', '.join(unsupported)}. Create "
-                    "the workflow with these options, or with an equal-area projection such as projection='EPSG:8857'"
+                    "the workflow with these options, or with projection=None or an equal-area coordinate system"
                 )
             if effective_options.domain != "sphere":
                 effective_options = effective_options.copy_with(domain="sphere")
@@ -477,7 +477,7 @@ class CartogramWorkflow:
         if self._domain == "sphere":
             raise ValueError(
                 "this workflow computes on the sphere, which does not support a ladder of grids; use morph(), or create "
-                "the workflow with an equal-area projection such as projection='EPSG:8857'"
+                "the workflow with projection=None or an equal-area coordinate system"
             )
         spec = LadderSpec(min_resolution, levels, margin, square)
         return self._warn_if_stalled(self._run_ladder(spec, options))

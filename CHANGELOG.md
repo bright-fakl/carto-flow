@@ -18,7 +18,9 @@ The breaking changes below make the next release 3.0.0. The
   longitude and latitude or e.g. Web Mercator input to `create_flow_cartogram`, `create_voronoi_cartogram`,
   `create_noncontiguous_cartogram`, `partition_geometries`, `generate_dot_density` and `compact_coverage` gives areas
   that are those on the earth. Results are in the coordinate system of the input; distances in options are in meters.
-  Pass `projection=None` to compute on the coordinates as given.
+  A warning says what
+  `"auto"` chose where that is not the coordinates as given. Pass `projection=None` to compute on the coordinates as
+  given.
 - **One rule for regions without area.** A region of value zero is a polygon collapsed to a point (zero area) in the
   output of `create_noncontiguous_cartogram`, `split`, `shrink` and `partition_geometries`; before, it was an empty
   geometry, or 0.1 % of the area for a zero core fraction of `shrink`. A point polygon is valid input with the value

@@ -37,6 +37,7 @@ def plot_cartogram(
     center: float | None = None,
     categorical: bool | None = None,
     ax: Any | None = None,
+    projection: Any = "auto",
     **kwargs: Any,
 ) -> NoncontiguousPlotResult:
     """Plot the scaled regions over the outlines of the original regions.
@@ -70,6 +71,10 @@ def plot_cartogram(
         Force (True) or prevent (False) the categorical treatment of the data; by default the data type decides.
     ax : matplotlib Axes, optional
         Axes to draw on. A new figure is created if ``None``.
+    projection : "auto", None or CRS, optional
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+        in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+        are proportional on screen only in an equal-area system.
     **kwargs
         Passed to ``GeoDataFrame.plot()`` for the scaled regions (for example ``edgecolor`` and ``linewidth``, which
         default to the edge and line width of the style, else dark gray and 0.5).
@@ -86,14 +91,19 @@ def plot_cartogram(
     """
     import matplotlib.pyplot as plt
 
+    from carto_flow.geo_utils.view import view_crs, view_frame
+
     st = resolve_style()
+    view = view_crs(projection, cartogram.projection, cartogram.source.crs)
+    source = view_frame(cartogram.source, view)
+    geometries = view_frame(cartogram.geometries, view)
     if ax is None:
         _, ax = plt.subplots()
 
     original_collections: list = []
     if show_original:
         before = len(ax.collections)
-        cartogram.source.plot(
+        source.plot(
             ax=ax,
             facecolor=st.pick("reference_facecolor", "#f0f0f0"),
             edgecolor=st.pick("reference_edgecolor", "#bbbbbb"),
@@ -105,9 +115,9 @@ def plot_cartogram(
 
     before = len(ax.collections)
     # the largest regions are drawn first, so that a region that grew over its neighbors does not hide them
-    order = np.argsort(-np.asarray(cartogram.geometries.geometry.area, dtype=float), kind="stable")
+    order = np.argsort(-np.asarray(geometries.geometry.area, dtype=float), kind="stable")
     gdf, fill = fill_plan(
-        cartogram.geometries,
+        geometries,
         facecolor,
         categorical,
         center,
@@ -138,4 +148,5 @@ def plot_cartogram(
         ax=ax,
         collections=list(ax.collections[before:]),
         original_collections=original_collections,
+        projection=view,
     )

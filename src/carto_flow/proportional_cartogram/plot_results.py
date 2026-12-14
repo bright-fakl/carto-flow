@@ -22,7 +22,7 @@ Examples
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import matplotlib.pyplot as plt
@@ -53,6 +53,8 @@ class PartitionsPlotResult:
     legend : Legend or None
         Patch legend for categorical coloring.  Present when *color_by* =
         ``'category'`` and *legend* = ``True``.
+    projection : CRS or None
+        The coordinate system of the axes.
     """
 
     ax: plt.Axes
@@ -60,6 +62,7 @@ class PartitionsPlotResult:
     complement_collections: list[Collection] = field(default_factory=list)
     colorbar: Colorbar | None = None
     legend: Legend | None = None
+    projection: Any = None
 
 
 @dataclass
@@ -79,9 +82,12 @@ class DotDensityPlotResult:
     legend : Legend or None
         Categorical legend for dot colors. Present when *legend* = ``True``
         and at least one category exists.
+    projection : CRS or None
+        The coordinate system of the axes.
     """
 
     ax: plt.Axes
     dot_collections: list[PathCollection]
     base_collection: Collection | None = None
     legend: Legend | None = None
+    projection: Any = None

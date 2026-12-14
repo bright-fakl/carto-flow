@@ -22,7 +22,7 @@ Examples
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import matplotlib.pyplot as plt
@@ -47,10 +47,13 @@ class CartogramPlotResult:
         Geometry collections added by ``gdf.plot()``.  Geopandas may create
         multiple collections for mixed geometry types; individual row mapping
         is not supported.
+    projection : CRS or None
+        The coordinate system of the axes.
     """
 
     ax: plt.Axes
     collections: list[Collection]
+    projection: Any = None
 
 
 @dataclass
@@ -69,6 +72,8 @@ class CartogramComparisonResult:
         Collections added by the left panel's ``gdf.plot()`` call.
     right_collections : list[Collection]
         Collections added by the right panel's ``gdf.plot()`` call.
+    projection : CRS or None
+        The coordinate system of the axes.
     """
 
     fig: Figure
@@ -76,6 +81,7 @@ class CartogramComparisonResult:
     ax_right: plt.Axes
     left_collections: list[Collection]
     right_collections: list[Collection]
+    projection: Any = None
 
 
 @dataclass

@@ -599,6 +599,7 @@ def plot_cartogram(
     center: float | None = None,
     categorical: bool | None = None,
     style: Any = None,
+    projection: Any = "auto",
     **kwargs: Any,
 ) -> "CartogramPlotResult":
     """Plot morphed geometries from a Cartogram.
@@ -637,6 +638,10 @@ def plot_cartogram(
         Force (True) or prevent (False) the categorical treatment of the data; by default the data type decides.
     style : PlotStyle or str, optional
         Style of the plot (default: the style of the block or session, else ``"default"``).
+    projection : "auto", None or CRS, optional
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+        in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+        are proportional on screen only in an equal-area system.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot()
 
@@ -661,6 +666,7 @@ def plot_cartogram(
             st.apply_axes(ax)
 
         gdf = cartogram._computed_geodataframe(iteration=iteration, include_errors=True, include_density=True)
+        gdf = cartogram._view_frame(gdf, projection)
 
         # Default to the error column if no fill is given and errors are available
         if facecolor is None and "_morph_error_pct" in gdf.columns:
@@ -690,7 +696,7 @@ def plot_cartogram(
         ax.set_title("Cartogram Result")
     from .plot_results import CartogramPlotResult
 
-    return CartogramPlotResult(ax=ax, collections=collections)
+    return CartogramPlotResult(ax=ax, collections=collections, projection=cartogram._view(projection))
 
 
 @deprecated_params(facecolor="column")
@@ -706,6 +712,7 @@ def plot_comparison(
     center: float | None = None,
     categorical: bool | None = None,
     style: Any = None,
+    projection: Any = "auto",
     **kwargs: Any,
 ) -> "CartogramComparisonResult":
     """Side-by-side comparison of two geometries.
@@ -742,6 +749,10 @@ def plot_comparison(
         Force (True) or prevent (False) the categorical treatment of the data; by default the data type decides.
     style : PlotStyle or str, optional
         Style of the plot (default: the style of the block or session, else ``"default"``).
+    projection : "auto", None or CRS, optional
+        Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the right cartogram was computed
+        in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+        are proportional on screen only in an equal-area system.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot()
 
@@ -765,6 +776,8 @@ def plot_comparison(
     """
     import numpy as np
 
+    from carto_flow.geo_utils.view import view_frame
+
     from .cartogram import Cartogram
 
     st = resolve_style(style)
@@ -776,16 +789,17 @@ def plot_comparison(
 
         # Plot left panel
         if left_is_cartogram:
-            left_gdf = left._computed_geodataframe(iteration=left_iteration)
+            left_gdf = left._view_frame(left._computed_geodataframe(iteration=left_iteration), projection)
             left_title = "Cartogram (left)"
             if left.status is not None:
                 status_str = left.status.value if hasattr(left.status, "value") else str(left.status)
                 left_title = f"Cartogram (status: {status_str})"
         else:
-            left_gdf = left
+            left_gdf = view_frame(left, right._view(projection)) if hasattr(left, "plot") else left
             left_title = "Original"
 
         right_gdf = right._computed_geodataframe(iteration=iteration, include_errors=True, include_density=True)
+        right_gdf = right._view_frame(right_gdf, projection)
         right_gdf, right_fill = _fill_plan(right_gdf, facecolor, categorical, center)
         left_fill = _Fill({})
         if (
@@ -840,6 +854,7 @@ def plot_comparison(
         fig=fig,
         ax_left=ax1,
         ax_right=ax2,
+        projection=right._view(projection),
         left_collections=left_collections,
         right_collections=right_collections,
     )

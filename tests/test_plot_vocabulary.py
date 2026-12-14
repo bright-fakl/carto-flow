@@ -15,6 +15,8 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "carto_flow"
 # Parameters that are functional, not about appearance, are listed with the vocabulary names.
 ALLOWED = {
     "flow_cartogram": {
+        # coordinates of the axes
+        "projection",
         # data and objects
         "ax",
         "bounds",
@@ -107,6 +109,8 @@ ALLOWED = {
         "use_pct",
     },
     "proportional_cartogram": {
+        # coordinates of the axes
+        "projection",
         "style",
         "legend_kwargs",
         "legend_label",
@@ -147,6 +151,8 @@ ALLOWED = {
         "vmin",
     },
     "noncontiguous_cartogram": {
+        # coordinates of the axes
+        "projection",
         "ax",
         "cartogram",
         "categorical",
@@ -162,6 +168,8 @@ ALLOWED = {
         "kwargs",
     },
     "voronoi_cartogram": {
+        # coordinates of the axes
+        "projection",
         "categorical",
         "center",
         "legend_kwargs",

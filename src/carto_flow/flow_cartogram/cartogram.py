@@ -355,6 +355,38 @@ class Cartogram:
         points = self._to_input(shapely.points(xy)) if len(xy) else xy
         return shapely.get_coordinates(points) if len(xy) else xy
 
+    def _view(self, projection: Any) -> Any:
+        """The coordinate system of a plot of this cartogram; None to draw the computed coordinates."""
+        from carto_flow.geo_utils.view import view_crs
+
+        resolution = self._resolution
+        if resolution is None or resolution.input_crs is None:
+            return None
+        return view_crs(projection, resolution.used, resolution.input_crs)
+
+    def _view_geometries(self, geometries: Any, projection: Any, keep_vertices: bool = False) -> Any:
+        """Geometries in the coordinates of the computation, in the coordinates of a plot.
+
+        With *keep_vertices*, as the animations need, no vertices are added and no polygon is split.
+        """
+        from carto_flow.geo_utils.view import PLANE, view_geometries
+
+        view = self._view(projection)
+        if view is None or geometries is None:
+            return geometries
+        source = PLANE if self._resolution.sphere else self._resolution.crs  # type: ignore[union-attr]
+        return view_geometries(geometries, source, view, densify=not keep_vertices)
+
+    def _view_frame(self, frame: Any, projection: Any) -> Any:
+        """A frame in the coordinates of the computation, in the coordinates of a plot."""
+        view = self._view(projection)
+        if view is None:
+            return frame
+        out = frame.copy()
+        geometries = self._view_geometries(frame.geometry.values, projection)
+        out[frame.geometry.name] = type(frame.geometry)(geometries, index=frame.index, crs=view)
+        return out.set_crs(view, allow_override=True)
+
     def get_geometry(self, iteration: int | None = None, repair: bool = False) -> Any:
         """Get geometry sequence for a specific iteration.
 
@@ -734,6 +766,7 @@ class Cartogram:
         center: float | None = None,
         categorical: bool | None = None,
         style: Any = None,
+        projection: Any = "auto",
         **kwargs,
     ) -> "CartogramPlotResult":
         """Plot the cartogram.
@@ -767,6 +800,10 @@ class Cartogram:
             Style of the plot (default: the style of the block or session, else ``"default"``).
         ax : matplotlib.axes.Axes, optional
             Axes to plot on. If None, creates new figure.
+        projection : "auto", None or CRS, optional
+                Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
+                in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
+                are proportional on screen only in an equal-area system.
         **kwargs
             Additional arguments passed to GeoDataFrame.plot().
 
@@ -795,6 +832,7 @@ class Cartogram:
             center=center,
             categorical=categorical,
             style=style,
+            projection=projection,
             **kwargs,
         )
 

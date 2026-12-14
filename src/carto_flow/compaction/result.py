@@ -77,14 +77,20 @@ class CompactedCoverage:
 
         return geodataframe_to_geojson(self.to_geodataframe(), path, to_wgs84)
 
-    def plot(self, ax: Any = None, **kwargs: Any) -> Any:
+    def plot(self, ax: Any = None, projection: Any = "auto", **kwargs: Any) -> Any:
         """Plot the compacted regions with ``GeoDataFrame.plot`` (which receives ``kwargs``) and the landmarks.
+
+        ``projection`` sets the coordinates of the axes: ``"auto"`` (default) is an equal-area projection, the one of
+        the computation or Equal Earth for the sphere; None is the coordinate system of the input.
 
         Returns the axes.
         """
+        from carto_flow.geo_utils.view import view_crs, view_frame
+
+        view = view_crs(projection, self.projection, self.geometries.crs)
         kwargs.setdefault("edgecolor", "white")
-        ax = self.geometries.plot(ax=ax, **kwargs)
+        ax = view_frame(self.geometries, view).plot(ax=ax, **kwargs)
         if self.landmarks is not None:
-            self.landmarks.plot(ax=ax, color="black", markersize=8)
+            view_frame(self.landmarks, view).plot(ax=ax, color="black", markersize=8)
         ax.set_axis_off()
         return ax

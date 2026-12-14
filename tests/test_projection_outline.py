@@ -27,12 +27,12 @@ def test_the_unmoved_world_converts_back():
     assert len(resolution.backward(resolution.forward(world))) == len(world)
 
 
-@pytest.mark.parametrize(("layout", "sphere"), [("centroid", True), ("packing", True), ("tiles", False)])
-def test_symbols_beyond_the_outline_raise_with_advice(layout, sphere):
-    gdf = _at_the_edge()
-    with pytest.raises(ValueError, match=_ADVICE) as error:
-        create_symbol_cartogram(gdf, "v", layout=layout, projection="EPSG:8857", show_progress=False)
-    assert ("pass projection='sphere'" in str(error.value)) is sphere
+@pytest.mark.parametrize("layout", ["centroid", "packing", "tiles"])
+def test_symbols_beyond_the_outline_raise_with_advice_on_conversion(layout):
+    result = create_symbol_cartogram(_at_the_edge(), "v", layout=layout, projection="EPSG:8857", show_progress=False)
+    assert result.symbols.crs.to_epsg() == 8857  # kept in the coordinates of the computation
+    with pytest.raises(ValueError, match=_ADVICE):
+        result.to_geodataframe()
 
 
 @pytest.mark.parametrize("layout", ["centroid", "packing", "tiles"])
@@ -44,17 +44,18 @@ def test_symbols_beyond_the_outline_are_returned_for_input_in_the_projection(lay
     assert result.to_geodataframe().crs == gdf.crs
 
 
-def test_voronoi_cells_beyond_the_outline_raise_with_advice():
+def test_voronoi_cells_beyond_the_outline_raise_with_advice_on_conversion():
     # the corners of the bounding box lie outside the outline, which narrows away from the equator
+    result = create_voronoi_cartogram(_at_the_edge(), projection="EPSG:8857", boundary="bbox")
     with pytest.raises(ValueError, match=_ADVICE):
-        create_voronoi_cartogram(_at_the_edge(), projection="EPSG:8857", boundary="bbox")
+        result.to_geodataframe()
 
 
-def test_a_morph_beyond_the_outline_raises_with_advice_and_is_kept():
+def test_a_morph_beyond_the_outline_raises_with_advice_on_conversion():
     gdf = _at_the_edge().assign(v=[20.0, 1.0])
     workflow = CartogramWorkflow(gdf, "v", projection="EPSG:8857")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        with pytest.raises(ValueError, match=_ADVICE):
-            workflow.morph(MorphOptions(show_progress=False, grid=64, n_iter=40))
-    assert len(workflow) == 2
+        result = workflow.morph(MorphOptions(show_progress=False, grid=64, n_iter=40))
+    with pytest.raises(ValueError, match=_ADVICE):
+        result.to_geodataframe()

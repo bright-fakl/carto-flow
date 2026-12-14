@@ -321,15 +321,8 @@ class CartogramWorkflow:
         effective_options = self._effective_options(options, overrides)
         spec = effective_options.grid_spec
         if isinstance(spec, LadderSpec):
-            return self._returnable(self._run_ladder(spec, effective_options))
-        return self._returnable(self._morph(effective_options, check=True))
-
-    def _returnable(self, result: Cartogram) -> Cartogram:
-        """``result``, after checking that its geometries have coordinates in the coordinate system of the input, with
-        the warning about a stalled run."""
-        if self._resolution is not None:
-            self._resolution.check(result._computed_geometry())
-        return self._warn_if_stalled(result)
+            return self._warn_if_stalled(self._run_ladder(spec, effective_options))
+        return self._warn_if_stalled(self._morph(effective_options, check=True))
 
     @staticmethod
     def _warn_if_stalled(result: Cartogram) -> Cartogram:
@@ -342,7 +335,7 @@ class CartogramWorkflow:
                 "workflow.morph(stall_patience=None, n_iter=N) continues from the best iterate with the stall rule "
                 "off and runs N more iterations; other options (a finer grid=, a looser max_tol=) can be passed in the same call.",
                 UserWarning,
-                stacklevel=4,
+                stacklevel=3,
             )
         return result
 
@@ -487,7 +480,7 @@ class CartogramWorkflow:
                 "the workflow with projection=None or an equal-area coordinate system"
             )
         spec = LadderSpec(min_resolution, levels, margin, square)
-        return self._returnable(self._run_ladder(spec, options))
+        return self._warn_if_stalled(self._run_ladder(spec, options))
 
     def _run_ladder(self, spec: LadderSpec, options: MorphOptions | list[MorphOptions] | None) -> Cartogram:
         """Run the levels of ``spec`` from coarse to fine, one pass each, ending at the first converged level.

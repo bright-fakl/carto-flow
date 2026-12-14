@@ -43,14 +43,11 @@ class Resolution:
         The projection that the planar method runs in; None on the sphere and for data without a coordinate system.
     input_crs : pyproj.CRS or None
         The coordinate system of the input, which results are returned in.
-    sphere_available : bool
-        ``projection="sphere"`` could be used instead of the planar computation; for messages.
     """
 
     sphere: bool
     crs: pyproj.CRS | None
     input_crs: pyproj.CRS | None
-    sphere_available: bool = False
 
     @property
     def used(self) -> Any:
@@ -114,28 +111,14 @@ class Resolution:
         except _OutsideProjection as error:
             raise ValueError(f"{error}. {self._advice()}") from None
 
-    def check(self, geometries: Any) -> None:
-        """Raise the error of :meth:`backward` if *geometries*, in the coordinates of the computation, cannot be
-        returned in the coordinate system of the input."""
-        if geometries is None or self.input_crs is None or not self.reprojected:
-            return
-        import geopandas as gpd
-
-        if not isinstance(geometries, gpd.GeoSeries):
-            geometries = gpd.GeoSeries(geometries)
-        if geometries.crs is None:
-            geometries = geometries.set_crs(self.crs)
-        self.backward(geometries)
-
     def _advice(self) -> str:
         """What to do when results cannot be returned in the coordinate system of the input."""
         authority = None if self.crs is None else self.crs.to_authority()
         code = "projection" if authority is None else repr(":".join(authority))
-        sphere = ", or pass projection='sphere'" if self.sphere_available else ""
         return (
             "Results are returned in the coordinate system of the input, and shapes beyond the outline of the map "
             f"have none there. Convert the input first, for example with gdf.to_crs({code}), so that the results "
-            f"stay in that system{sphere}."
+            "stay in that system. Methods with a sphere mode also take projection='sphere'."
         )
 
 
@@ -252,7 +235,6 @@ def resolve_projection(
         ``stacklevel`` of the warning, counted from this function.
     """
     input_crs = getattr(gdf, "crs", None)
-    sphere_available = has_sphere and not unsupported
     if projection is None:
         return Resolution(False, input_crs, input_crs)
     if not has_sphere:
@@ -280,7 +262,7 @@ def resolve_projection(
                 f"projection={crs.name!r} is not equal-area for these {len(present)} regions; pass an equal-area "
                 "coordinate system, 'auto', or None to compute on the coordinates as given"
             )
-        return Resolution(False, crs, input_crs, sphere_available)
+        return Resolution(False, crs, input_crs)
 
     if input_crs is None or _is_equal_area(geometries, input_crs):
         return Resolution(False, input_crs, input_crs)

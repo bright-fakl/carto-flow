@@ -666,10 +666,8 @@ The breaking changes below make the next release 3.0.0. The
 ### Fixed
 
 - **Results that reach beyond the outline of a map.** With input in another coordinate system than the computation,
-  shapes outside the outline cannot be converted back. `create_flow_cartogram` and `CartogramWorkflow.morph`,
-  `create_voronoi_cartogram` and `create_symbol_cartogram` now say so when they are called, not when the result is
-  first read, and the error says to give the input in the projection of the computation or to use
-  `projection="sphere"`. Vertices that lie outside only by rounding, such as those of an unmoved world map at
+  shapes outside the outline cannot be converted back. The error of the conversion now says to give the input in the
+  projection of the computation or to use `projection="sphere"`. Vertices that lie outside only by rounding, such as those of an unmoved world map at
   longitude 180, are converted.
 - `SymbolCartogram.save()` and `load()` work with datetime, date and timedelta columns and with datetime, period and
   tuple (`MultiIndex`) index labels, which raised an error. The index level names are kept.

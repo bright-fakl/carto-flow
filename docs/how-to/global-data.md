@@ -125,7 +125,7 @@ These apply to planar computations of the whole earth:
 
 - **Results in another coordinate system must stay inside the projection.** A cartogram can move vertices, and place
   symbols, beyond the outline of the map. Such a point has no longitude and latitude, so where the input is in another
-  coordinate system than the computation, the cartogram function raises a `ValueError` that names the regions. Give the
+  coordinate system than the computation, converting the result raises a `ValueError` that names the regions. Give the
   input in the projection of the computation, for example `gdf.to_crs("EPSG:8857")`: the results then stay in it. Where
   the method has one, `projection="sphere"` avoids the outline altogether. Tile layouts have none, and `"auto"`
   computes them in Equal Earth, so a tile layout of a world map in longitude and latitude can raise this error.

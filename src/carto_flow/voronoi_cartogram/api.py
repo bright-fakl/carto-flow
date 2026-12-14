@@ -692,7 +692,6 @@ def create_voronoi_cartogram(
     )
     if morph_result is not None:
         morph_result._resolution = resolution
-    resolution.check(result.cells)
     if landmarks is not None:
         result._source_landmarks = landmarks
         result._place_landmarks()

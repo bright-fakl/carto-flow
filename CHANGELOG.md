@@ -680,6 +680,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Coasts across narrow water with `component_scaling="flow"`.** A landmass closer than the blend width pulled on its
+  neighbor's coast, which could draw the coast out into a thread. Every landmass but the nearest now counts less by the
+  square of the ratio of the distances.
 - **Landmarks and displacement coordinates with `validity="repair-quadtree"`.** The regions moved with the adaptive
   mesh while landmarks, probes and displacement coordinates moved with the velocity field, so on a coarse grid they ended
   outside their regions. They now move with the mesh.

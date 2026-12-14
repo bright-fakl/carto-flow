@@ -16,7 +16,7 @@ import shapely
 from numpy.typing import NDArray
 
 from ..geo_utils.components import periodic_components
-from ..geo_utils.prescale import _share_by_area
+from ..geo_utils.prescale import _share_by_area, _warn_component_overlap
 from .sphere import RADIUS
 from .sphere_rings import SphereRings, _ring_areas, _same_turn, _unit
 
@@ -95,6 +95,9 @@ def prescale_sphere(
         area is smaller than their area are scaled; groups that would grow, and groups whose values are all zero, are
         left as they are.
 
+    A ``UserWarning`` is issued when regions or polygons of different groups overlap after the scaling by more than
+    before it, by over 1 % of the area of the smaller one.
+
     Raises
     ------
     ValueError
@@ -141,6 +144,8 @@ def prescale_sphere(
 
     if scalings:
         _apply(rings, scalings, p, ring_unit)
+        scaled = rings.geometries() if polygon_components is None else rings.polygons()
+        _warn_component_overlap(units, scaled, groups, unit_region, _TURN)
     return scalings
 
 

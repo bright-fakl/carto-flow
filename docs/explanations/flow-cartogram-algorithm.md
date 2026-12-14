@@ -85,7 +85,7 @@ flowchart LR
 
 1. Compute initial polygon areas and target density $\rho^*$.
 2. Build a `Grid` covering the input bounds (with optional margin).
-3. Optionally pre-scale connected components (`component_scaling="prescale"`): each group of geometrically adjacent polygons is uniformly scaled to its target combined area before morphing begins. This reduces over-deformation of outer polygons. See [Reduce Boundary Distortion](../how-to/reduce-boundary-distortion.ipynb).
+3. Optionally pre-scale connected components (`component_scaling="prescale"`): each group of geometrically adjacent polygons is uniformly scaled to its target combined area before morphing begins. This reduces over-deformation of outer polygons. Components are scaled without regard to each other, and a warning is issued when that makes them overlap, because a morph of overlapping regions may not converge. See [Reduce Boundary Distortion](../how-to/reduce-boundary-distortion.ipynb).
 
 ### Per-Iteration Steps
 

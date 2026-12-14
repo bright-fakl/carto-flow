@@ -29,6 +29,7 @@ import numpy as np
 import shapely
 import tqdm
 
+from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.geometry import (
     GeometryCoordinates,
     reconstruct_geometries,
@@ -590,7 +591,9 @@ def morph_geometries(
 
     # COMPONENT SCALING (remove this block, component_flow.py and the uses of `scaling` to disable)
     scaling = None
+    components = None
     if options.component_scaling == "flow":
+        components, _ = compute_polygon_components(geometries)
         scaling = component_flow(
             geometries,
             np.maximum(target_areas, error_eps),  # floored like the errors: a finite size change for a value of 0
@@ -598,6 +601,7 @@ def morph_geometries(
             strength=options.component_strength,
             width=options.component_blend_width,
             reach=options.component_reach,
+            labels=components,
         )
 
     # Validity method (validity="repair-crossings" or "repair-quadtree"; remove this and the calls of `windows` below to disable)
@@ -1165,6 +1169,7 @@ def morph_geometries(
         invalid_regions=invalid_regions,
         n_unresolved=n_unresolved,
         vertex_lineage=windows.lineage() if windows is not None else None,
+        components=components,
         _resolution=Resolution(True, None, None) if sphere else None,
     )
     if _pt is not None:

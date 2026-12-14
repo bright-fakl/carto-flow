@@ -140,7 +140,8 @@ The breaking changes below make the next release 3.0.0. The
   `projection="sphere"`, a ladder of grids, `Dx`/`Dy`, `anisotropy` or `density_mod` it raises `ValueError`. It takes
   more time than the plain morph. With `save_internals`, `rho` is the
   density of the regions, `rho_flow` the density the flow solver works on, and `vx_scaling` and `vy_scaling` the
-  scaling's part of `vx` and `vy`. After a `premorph` with `"flow"`, `create_voronoi_cartogram` skips its own
+  scaling's part of `vx` and `vy`. `Cartogram.components` gives the landmass of every
+  polygon. After a `premorph` with `"flow"`, `create_voronoi_cartogram` skips its own
   pre-scaling.
 - **A warning when pre-scaling makes components overlap.** Components are scaled without regard to each other.
   `component_scaling="prescale"`, `VoronoiOptions(prescale_components=True)`, the symbol functions with

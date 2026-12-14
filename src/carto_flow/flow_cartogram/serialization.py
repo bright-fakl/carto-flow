@@ -123,6 +123,9 @@ def save_cartogram(
     if cartogram.vertex_lineage is not None:
         data["vertex_lineage"] = cartogram.vertex_lineage.to_dict()
 
+    if cartogram.components is not None:
+        data["components"] = cartogram.components.tolist()
+
     # Source GeoDataFrame — original geometries + attribute columns
     if cartogram._source_gdf is not None:
         src = cartogram._source_gdf
@@ -278,6 +281,7 @@ def load_cartogram(path: str | Path) -> "Cartogram":
         _source_gdf=source_gdf,
         _value_column=data.get("value_column"),
         vertex_lineage=vertex_lineage,
+        components=np.array(data["components"], dtype=np.int32) if "components" in data else None,
         _resolution=_resolution_from(data.get("projection")),
     )
 

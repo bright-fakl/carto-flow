@@ -665,6 +665,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Tile layouts stay inside the map.** With data in a projected coordinate system, tiles are only placed within the
+  area that the projection covers. A tile layout of the world could put tiles beyond the outline of the Equal Earth
+  map, which have no longitude and latitude. Layouts whose lattice lies within that area are unchanged.
 - **Results that reach beyond the outline of a map.** A planar computation can place shapes outside the outline of a
   world map, where there is no place on the earth. The flow, Voronoi, symbol, noncontiguous and compaction functions
   now warn when a result has such shapes, whatever the coordinate system of the input, and the error of converting

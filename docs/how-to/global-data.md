@@ -126,7 +126,8 @@ These apply to planar computations of the whole earth:
 - **The result must stay inside the projection.** A cartogram can move vertices, and place symbols, beyond the outline
   of the map, where there is no place on the earth. The cartogram function then warns, and converting the result to
   another coordinate system raises a `ValueError` that names the regions. Where the method has one,
-  `projection="sphere"` avoids the outline altogether.
+  `projection="sphere"` avoids the outline altogether. Tile layouts place their tiles inside the outline; only symbols
+  drawn larger than their tile can reach beyond it.
 - **The antimeridian is not one line.** The west and east edges of a world map are unrelated map edges: regions on
   opposite edges are not neighbors, and a contiguous cartogram moves the two sides of longitude 180 independently, so
   that they no longer meet after the conversion.

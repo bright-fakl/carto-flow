@@ -16,6 +16,7 @@ from carto_flow.flow_cartogram import (
     create_flow_cartogram,
     morph_geometries,
 )
+from carto_flow.flow_cartogram import component_flow as component_flow_module
 from carto_flow.flow_cartogram.anisotropy import BoundaryDecay, VelocityModulator
 from carto_flow.flow_cartogram.component_flow import (
     ComponentFlow,
@@ -24,6 +25,7 @@ from carto_flow.flow_cartogram.component_flow import (
     component_reach,
 )
 from carto_flow.flow_cartogram.density import compute_density_field_from_geometries
+from carto_flow.flow_cartogram.grid import Grid
 from carto_flow.flow_cartogram.velocity import VelocityComputerFFTW
 from carto_flow.geo_utils.components import compute_polygon_components
 from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
@@ -78,7 +80,8 @@ INPUT = {
 
 
 @pytest.mark.parametrize("strength", list(INPUT))
-def test_reproduces_the_prototype(strength):
+def test_reproduces_the_prototype(strength, monkeypatch):
+    monkeypatch.setattr(component_flow_module, "_NEAREST_POWER", 0)  # the prototype did not favor the nearest
     geometries, grid, flow = _setup(GEOMETRIES, VALUES, strength=strength)
     assert flow.labels.tolist() == [0, 0, 0, 1, 2]
     np.testing.assert_allclose(flow.solver_input(geometries), INPUT[strength], atol=1e-9)
@@ -126,6 +129,19 @@ def test_velocity_is_independent_of_the_units():
     large = [shapely.transform(g, lambda c: c * 1000) for g in geometries]
     for small_v, large_v in zip(flow.velocity(geometries, grid), large_flow.velocity(large, large_grid), strict=True):
         np.testing.assert_allclose(large_v, 1000 * small_v, rtol=1e-8, atol=1e-8)
+
+
+def test_a_coast_moves_with_its_own_component_across_narrow_water():
+    geometries = [box(0, 0, 4, 4), box(4.2, 0, 8.2, 4)]  # closer than the blend width
+    grid = Grid(bounds=(-2, -2, 10, 6), size=(240, 160))
+    flow = ComponentFlow(np.array([0, 1]), np.array([16.0, 64.0]), width=1.0, reach=2.0)
+    vx, vy = flow.velocity(geometries, grid)
+    apart = ComponentFlow(np.array([0, 1]), np.array([16.0, 64.0]), width=0.01, reach=2.0)
+    own_x, own_y = apart.velocity(geometries, grid)  # a blend too narrow to reach across
+    coast = (np.abs(grid.X - 3.975) < 0.03) & (grid.Y > 0) & (grid.Y < 4)
+    assert coast.any()
+    other = np.hypot(vx - own_x, vy - own_y)[coast].max()
+    assert other < 0.05 * np.hypot(own_x, own_y)[grid.X > 4.2].max()
 
 
 def test_blend_width_and_reach():

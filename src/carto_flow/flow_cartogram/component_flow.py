@@ -43,6 +43,14 @@ _REACH = 0.163
 _SPACING = 1 / 6
 #: The velocity of a component is dropped beyond this many blend widths from its outline.
 _CUT = 5.0
+#: A component other than the nearest one counts less by the ratio of the distances to this power, each distance
+#: increased by this fraction of the blend width.
+_NEAREST_POWER = 2
+_NEAREST_SOFTENING = 0.1
+#: The components other than the nearest one count less by the ratio of the distances to this power, each distance
+#: increased by this fraction of the blend width.
+_NEAREST_POWER = 2
+_NEAREST_SOFTENING = 0.1
 
 
 def blend_width(total_area: float, grid: Grid, width: float | None = None) -> float:
@@ -159,8 +167,10 @@ class ComponentFlow:
 
         A component with center ``c``, size change ``d = log(target area / area)`` and shift ``t`` has the velocity
         ``0.5 * strength * d * (x - c) + t``. It counts fully on the component's own land and with the weight
-        ``exp(-(distance / width)**2)`` elsewhere. The field is the weighted sum, divided by the sum of the weights or
-        by 0.5, whichever is larger.
+        ``exp(-(distance / width)**2)`` elsewhere. Where another component is nearer, the weight is multiplied by
+        ``((nearest + s) / (distance + s))**2``, with ``s = width / 10``, so that a coast across narrow water moves with
+        its own component. The field is the weighted sum, divided by the sum of the weights or by 0.5, whichever is
+        larger.
         """
         state = self._state(geometries)
         parts, labels = state.parts, self.labels
@@ -308,6 +318,8 @@ def _blend(
     number = compute_density_field_from_geometries(list(parts), (labels + 1) * part_areas, grid, 0.0)
     land = np.where(cover > 0.5, np.rint(number / np.maximum(cover, 1e-9)), 0).astype(int)
     vx, vy, total = np.zeros(shape), np.zeros(shape), np.zeros(shape)
+    nearest = np.full(shape, np.inf)  # distance to the land of the nearest component
+    fields = []
     component_areas = np.bincount(labels, weights=part_areas, minlength=len(points))
     for k, outline in enumerate(points):
         if not component_areas[k] > 0:  # collapsed to a point: nothing to move, and no hold on the land around it
@@ -329,6 +341,13 @@ def _blend(
         jj, ii = np.nonzero(~own & near)
         distance = cKDTree(outline).query(np.column_stack([x[i0 + ii], y[j0 + jj]]), distance_upper_bound=reach)[0]
         weight[jj, ii] = np.where(distance < reach, np.exp(-((distance / width) ** 2)), 0.0)
+        away = np.where(own, 0.0, np.inf)
+        away[jj, ii] = distance  # infinite beyond the reach
+        nearest[window] = np.minimum(nearest[window], away)
+        fields.append((k, window, (i0, i1, j0, j1), weight, away))
+    soft = _NEAREST_SOFTENING * width
+    for k, window, (i0, i1, j0, j1), weight, away in fields:
+        weight *= ((np.minimum(nearest[window], reach) + soft) / (np.minimum(away, reach) + soft)) ** _NEAREST_POWER
         vx[window] += weight * (rates[k] * (x[i0:i1][None, :] - centers[k, 0]) + shifts[k, 0])
         vy[window] += weight * (rates[k] * (y[j0:j1][:, None] - centers[k, 1]) + shifts[k, 1])
         total[window] += weight

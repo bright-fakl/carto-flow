@@ -47,10 +47,6 @@ _CUT = 5.0
 #: increased by this fraction of the blend width.
 _NEAREST_POWER = 2
 _NEAREST_SOFTENING = 0.1
-#: The components other than the nearest one count less by the ratio of the distances to this power, each distance
-#: increased by this fraction of the blend width.
-_NEAREST_POWER = 2
-_NEAREST_SOFTENING = 0.1
 
 
 def blend_width(total_area: float, grid: Grid, width: float | None = None) -> float:

@@ -21,6 +21,7 @@ component_reach
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import shapely
@@ -100,7 +101,8 @@ def component_flow(
 class _State:
     """The geometries of one iteration, by polygon and by component."""
 
-    parts: NDArray  # the polygons of all regions
+    parts: Any  # the polygons of all regions, as the velocity field needs them
+    region: NDArray  # per polygon, its region
     part_areas: NDArray
     areas: NDArray  # per region
     share_of_region: NDArray  # per polygon, its fraction of the area of its region
@@ -144,21 +146,20 @@ class ComponentFlow:
     strength: float = 1.0
     sized: NDArray | None = None
 
-    def solver_input(self, geometries: list) -> NDArray:
+    def solver_input(self, geometries: Any) -> NDArray:
         """Input of the velocity solver per region, ``target / area / exp(share) - 1``, dimensionless, for a background
         of 0. The share is the size change that the component scaling carries out, ``strength`` times the mean of the
         size changes of the components of the region's polygons, weighted by their areas.
         """
         state = self._state(geometries)
-        region = shapely.get_parts(np.asarray(geometries, dtype=object), return_index=True)[1]
         share = self.strength * np.bincount(
-            region,
+            state.region,
             weights=state.share_of_region * state.size_change[self.labels],
             minlength=len(state.areas),
         )
         return self.target_areas / np.maximum(state.areas, self.tiny_area) * np.exp(-share) - 1.0
 
-    def velocity(self, geometries: list, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
+    def velocity(self, geometries: Any, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
         """Velocity field ``(vx, vy)`` on the grid: the scaling and the motion of every component, blended.
 
         A component with center ``c``, size change ``d = log(target area / area)`` and shift ``t`` has the velocity
@@ -190,19 +191,24 @@ class ComponentFlow:
         """Smallest area in a ratio, so that collapsed polygons give finite results."""
         return 1e-12 * self.width**2
 
-    def _state(self, geometries: list) -> _State:
+    def _state(self, geometries: Any) -> _State:
         regions = np.asarray(geometries, dtype=object)
         parts, region = shapely.get_parts(regions, return_index=True)
         areas = shapely.area(regions)
         part_areas = shapely.area(parts)
-        share_of_region = part_areas / np.maximum(areas, 1e-300)[region]
+        return self._sized_state(parts, region, part_areas, areas, part_areas / np.maximum(areas, 1e-300)[region])
+
+    def _sized_state(
+        self, parts: Any, region: NDArray, part_areas: NDArray, areas: NDArray, share_of_region: NDArray
+    ) -> _State:
+        """The state with the areas of the components and their size changes."""
         n = int(self.labels.max()) + 1
         current = np.maximum(np.bincount(self.labels, weights=part_areas, minlength=n), self.tiny_area)
         target = np.bincount(self.labels, weights=share_of_region * self.target_areas[region], minlength=n)
         # a component without area has no size to change: the flow treats it as in the plain morph
         sized = current > self.tiny_area if self.sized is None else self.sized & (current > self.tiny_area)
         size_change = np.where(sized, np.log(np.maximum(target, self.tiny_area) / current), 0.0)
-        return _State(parts, part_areas, areas, share_of_region, current, size_change)
+        return _State(parts, region, part_areas, areas, share_of_region, current, size_change)
 
 
 def _outline_points(polygon: shapely.Geometry, spacing: float) -> NDArray:
@@ -225,27 +231,38 @@ def _coast_points(parts: NDArray, labels: NDArray, n: int, spacing: float, toler
     rings, part_of = shapely.get_rings(parts, return_index=True)
     xy, ring_of = shapely.get_coordinates(rings, return_index=True)
     start = np.flatnonzero(ring_of[:-1] == ring_of[1:])  # the first vertex of every edge
-    vertex = np.unique(np.round(xy / tolerance), axis=0, return_inverse=True)[1].ravel()
-    ends = np.sort(np.column_stack([vertex[start], vertex[start + 1]]), axis=1)
-    _, edge, times = np.unique(ends, axis=0, return_inverse=True, return_counts=True)
-    start = start[times[edge.ravel()] == 1]
+    start = start[_unshared(xy, start, start + 1, tolerance)]
     component = labels[part_of[ring_of[start]]]
     coasts = []
     for k in range(n):
         first = start[component == k]
-        a, b = xy[first], xy[first + 1]
-        length = np.hypot(*(b - a).T)
-        total = length.sum()
-        if not total > 0:
+        if np.hypot(*(xy[first + 1] - xy[first]).T).sum() > 0:
+            coasts.append(_along_edges(xy[first], xy[first + 1], spacing))
+        else:
             coasts.append(shapely.get_coordinates(parts[labels == k]))
-            continue
-        count = max(int(np.ceil(total / spacing)), 8)
-        at = (np.arange(count) + 0.5) * total / count
-        end = np.cumsum(length)
-        j = np.minimum(np.searchsorted(end, at), len(end) - 1)
-        fraction = 1 - (end[j] - at) / np.maximum(length[j], 1e-300)
-        coasts.append(a[j] + (b[j] - a[j]) * fraction[:, None])
     return coasts
+
+
+def _unshared(points: NDArray, start: NDArray, end: NDArray, tolerance: float) -> NDArray:
+    """Which of the edges between ``points[start]`` and ``points[end]`` occur only once. Points closer than about
+    *tolerance* are the same point.
+    """
+    vertex = np.unique(np.round(points / tolerance), axis=0, return_inverse=True)[1].ravel()
+    ends = np.sort(np.column_stack([vertex[start], vertex[end]]), axis=1)
+    _, edge, times = np.unique(ends, axis=0, return_inverse=True, return_counts=True)
+    return times[edge.ravel()] == 1
+
+
+def _along_edges(a: NDArray, b: NDArray, spacing: float, at_least: int = 8) -> NDArray:
+    """Points at equal distances along the straight edges from *a* to *b*, at most *spacing* apart."""
+    length = np.linalg.norm(b - a, axis=1)
+    total = length.sum()
+    count = max(int(np.ceil(total / spacing)), at_least)
+    at = (np.arange(count) + 0.5) * total / count
+    end = np.cumsum(length)
+    j = np.minimum(np.searchsorted(end, at), len(end) - 1)
+    fraction = 1 - (end[j] - at) / np.maximum(length[j], 1e-300)
+    return a[j] + (b[j] - a[j]) * fraction[:, None]
 
 
 def _fit_shifts(

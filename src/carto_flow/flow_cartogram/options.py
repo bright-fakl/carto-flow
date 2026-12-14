@@ -234,7 +234,8 @@ class MorphOptions:
       area equals the area implied by the global target density, before the morph starts. This reduces distortion of
       the outer boundary, especially for maps with disconnected regions (archipelagos, separate land masses): the
       morph then redistributes area within each component. The landmarks are scaled with the component that
-      contains them; the displacement coordinates are only with ``prescale_coords``.
+      contains them; the displacement coordinates are only with ``prescale_coords``. Components are
+      scaled without regard to each other; a ``UserWarning`` is issued when the scaling makes them overlap.
 
     With ``projection="sphere"`` only the groups that must shrink are scaled, each about its center in the equal-area
     projection centered on the group; a group that must grow is left as it is, because it would overlap its neighbors.

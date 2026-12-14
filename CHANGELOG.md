@@ -129,6 +129,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **A warning when pre-scaling makes components overlap.** Components are scaled without regard to each other.
+  `component_scaling="prescale"`, `VoronoiOptions(prescale_components=True)`, the symbol functions with
+  `pre_scale=True` and `prescale_connected_components` now issue a `UserWarning` that names the rows when geometries of
+  different components overlap afterwards by over 1 % of the smaller one. Results are unchanged.
 - **Symbol cartograms on the sphere.** `create_symbol_cartogram(..., projection="sphere")` and
   `create_layout(..., projection="sphere")` place the symbols of the packing or the centroid layout on the whole earth:
   without overlap across longitude 180 and the poles, each drawn with its area on the earth, in longitude and latitude.

@@ -49,6 +49,74 @@ def _split_polygons(geometries: list, values: np.ndarray) -> tuple[np.ndarray, n
 
 
 # ---------------------------------------------------------------------------
+# Overlap of scaled components
+# ---------------------------------------------------------------------------
+
+#: An overlap of two components is reported above this share of the area of the smaller of the two geometries.
+_OVERLAP = 0.01
+
+
+def _overlap_areas(geometries: list, label: np.ndarray, period: float | None) -> dict[tuple[int, int], float]:
+    """The area shared by every pair of geometries with different labels that intersect.
+
+    With *period*, the ``x`` axis of the plane wraps around: geometries that reach beyond ``period / 2`` on one side
+    are also compared a period further on the other side.
+    """
+    shapes = shapely.make_valid(np.asarray(geometries, dtype=object))
+    owner = np.arange(len(shapes))
+    if period is not None:
+        bounds = shapely.bounds(shapes)
+        for sign, beyond in ((-1.0, bounds[:, 2] > period / 2.0), (1.0, bounds[:, 0] < -period / 2.0)):
+            index = np.flatnonzero(beyond)
+            copies = [shapely.transform(shapes[i], lambda c, s=sign: c + np.array([s * period, 0.0])) for i in index]
+            shapes = np.concatenate([shapes, np.array(copies, dtype=object)])
+            owner = np.concatenate([owner, index])
+    i, j = shapely.STRtree(shapes).query(shapes, predicate="intersects")
+    keep = (owner[i] < owner[j]) & (label[owner[i]] != label[owner[j]])
+    i, j = i[keep], j[keep]
+    shared = shapely.area(shapely.intersection(shapes[i], shapes[j]))
+    areas: dict[tuple[int, int], float] = {}
+    for a, b, area in zip(owner[i].tolist(), owner[j].tolist(), shared.tolist(), strict=True):
+        if area > 0:
+            areas[a, b] = max(area, areas.get((a, b), 0.0))
+    return areas
+
+
+def _warn_component_overlap(
+    before: list, after: list, components: list[list[int]], row: np.ndarray, period: float | None = None
+) -> None:
+    """Warn if geometries of different components overlap after the scaling by more than they did before it.
+
+    *row* is the input row of every geometry, for the message.
+    """
+    label = -1 - np.arange(len(after))  # a geometry outside every component is one of its own
+    for k, members in enumerate(components):
+        label[members] = k
+    overlap = _overlap_areas(after, label, period)
+    if not overlap:
+        return
+    old = _overlap_areas(before, label, period)
+    area = shapely.area(np.asarray(after, dtype=object))
+    share = {
+        (a, b): (shared - old.get((a, b), 0.0)) / min(area[a], area[b])
+        for (a, b), shared in overlap.items()
+        if min(area[a], area[b]) > 0
+    }
+    share = {pair: value for pair, value in share.items() if value > _OVERLAP}
+    if not share:
+        return
+    (a, b), largest = max(share.items(), key=lambda item: item[1])
+    where = f"rows {row[a]} and {row[b]}" if row[a] != row[b] else f"two parts of row {row[a]}"
+    warnings.warn(
+        f"Pre-scaling makes components overlap: {len(share)} pair(s) of geometries from different components, the "
+        f"largest by {min(largest, 1.0):.0%} of the smaller one ({where}). A morph of overlapping regions may not "
+        "converge.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Public: pre-scaling
 # ---------------------------------------------------------------------------
 
@@ -218,28 +286,35 @@ def prescale_connected_components(
     scale factor and is left unchanged. When *target_density* is zero (the
     whole dataset sums to zero), there is nothing to redistribute space by,
     and all geometries are returned unchanged.
+
+    Components are scaled without regard to each other. A ``UserWarning`` is issued when geometries of different
+    components overlap afterwards by more than they did before, by over 1 % of the area of the smaller one.
     """
     from shapely import affinity
 
+    # the units that are grouped and scaled: the geometries, or their polygons
+    units, row = list(geometries), np.arange(len(geometries))
     if polygon_components is not None:
-        polygons, geometry, polygon_values = _split_polygons(geometries, values)
-        scaled = prescale_connected_components(
-            list(polygons), polygon_values, target_density, components=polygon_components
-        )
-        result = list(geometries)
-        for i in np.unique(geometry):
-            members = np.flatnonzero(geometry == i)
-            if any(scaled[k] is not polygons[k] for k in members):
-                parts = [scaled[k] for k in members]
-                single = geometries[i].geom_type == "Polygon"
-                result[i] = parts[0] if single else shapely.MultiPolygon(parts)
-        return result
+        polygons, row, values = _split_polygons(geometries, values)
+        units, components = list(polygons), polygon_components
+    elif components is None:
+        _, components = compute_connected_components(units, distance_tolerance)
+
+    scaled = list(units)
+    scalings = prescale_scalings(units, values, target_density, components=components)
+    for indices, scale_factor, center in scalings:
+        for idx in indices:
+            scaled[idx] = affinity.scale(units[idx], scale_factor, scale_factor, origin=center)
+    if scalings:
+        _warn_component_overlap(units, scaled, components, row)
+    if polygon_components is None:
+        return scaled
 
     result = list(geometries)
-    for indices, scale_factor, center in prescale_scalings(
-        geometries, values, target_density, components=components, distance_tolerance=distance_tolerance
-    ):
-        for idx in indices:
-            result[idx] = affinity.scale(geometries[idx], scale_factor, scale_factor, origin=center)
-
+    for i in np.unique(row):
+        members = np.flatnonzero(row == i)
+        if any(scaled[k] is not units[k] for k in members):
+            parts = [scaled[k] for k in members]
+            single = geometries[i].geom_type == "Polygon"
+            result[i] = parts[0] if single else shapely.MultiPolygon(parts)
     return result

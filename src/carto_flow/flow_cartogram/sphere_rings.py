@@ -592,6 +592,14 @@ class SphereRings:
             out.append(parts[0] if self._single[g] and len(parts) == 1 else shapely.MultiPolygon(parts))
         return out
 
+    def polygons(self) -> list[Any]:
+        """Every polygon of every region as a geometry in the plane, in the order of the input polygons."""
+        ox, oy, out_off, _, poly_off, _, split = self._closed()
+        polygons = shapely.from_ragged_array(
+            shapely.GeometryType.POLYGON, np.column_stack([ox, oy]), (out_off, poly_off)
+        )
+        return [self._with_holes_around_pole(q) if s else q for q, s in zip(polygons, split, strict=True)]
+
     @staticmethod
     def _with_holes_around_pole(polygon: shapely.Polygon) -> Any:
         """A polygon whose holes include one closed along a pole: the exterior minus the holes, in every turn."""

@@ -96,6 +96,26 @@ def _longest_edge_segment_length(geometries) -> float:
     return max_len
 
 
+def _check_regions(geometries, values) -> None:
+    """Raise for input that has no cartogram: a region without a position, a region without area whose value is not zero,
+    and values that are all zero."""
+    regions = np.empty(len(geometries), dtype=object)
+    regions[:] = list(geometries)
+    values = np.asarray(values, dtype=float)
+    missing = np.flatnonzero(shapely.is_missing(regions) | shapely.is_empty(regions))
+    if len(missing):
+        raise ValueError(f"invalid input: null or empty geometry at positions {missing.tolist()[:10]}")
+    collapsed = collapsed_indices(regions)
+    grown = collapsed[values[collapsed] != 0]
+    if len(grown):
+        raise ValueError(
+            "invalid input: region collapsed to a point has a value other than zero at positions "
+            f"{grown.tolist()[:10]}. A region without area cannot grow."
+        )
+    if not np.any(values > 0):
+        raise ValueError("invalid input: all values are zero; at least one region needs a value above zero")
+
+
 # ============================================================================
 # Coordinate Format Utilities
 # ============================================================================
@@ -429,6 +449,12 @@ def morph_geometries(
         - .errors: MorphErrors with log and percentage error metrics
         - .density: Current density values
 
+    Raises
+    ------
+    ValueError
+        For values that are all zero, a null or empty geometry, or a region collapsed to a point with a value other than
+        zero.
+
     Examples
     --------
     >>> from carto_flow.flow_cartogram import morph_geometries, MorphOptions
@@ -485,6 +511,7 @@ def morph_geometries(
     # 1. Setup and validation
     if len(geometries) != len(values):
         raise ValueError("geometries and values must have same length")
+    _check_regions(geometries, values)
 
     # 2. Compute areas and targets
     # Sphere: the regions as rings that move on the sphere (sphere_rings.py)

@@ -715,7 +715,7 @@ def morph_geometries(
         flat_coords = _normalize_coordinates(coords, coords_format)
 
     coords_log_scaling = np.zeros(len(flat_coords)) if flat_coords is not None and not sphere else None
-    probe_xy = np.array(probes, dtype=float).reshape(-1, 2) if probes is not None else None
+    probe_xy: np.ndarray | None = np.array(probes, dtype=float).reshape(-1, 2) if probes is not None else None
     probe_log_scaling = np.zeros(len(probe_xy)) if probe_xy is not None else None
 
     # The pre-scaling moves the landmarks, the probes, and with prescale_coords the displacement coordinates, with the

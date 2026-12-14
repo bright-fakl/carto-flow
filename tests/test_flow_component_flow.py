@@ -6,7 +6,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import MultiPolygon, Point, box
+from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from carto_flow.flow_cartogram import (
     CartogramWorkflow,
@@ -195,6 +195,25 @@ def test_internals_of_flow_hold_the_density_and_both_parts_of_the_field():
     solver = np.concatenate([ux, uy])
     factor = np.sum(rest * solver) / np.sum(solver**2)
     np.testing.assert_allclose(rest, factor * solver, atol=1e-9 * np.abs(rest).max())
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [Polygon(), Polygon([(9, 6), (10, 6), (11, 6), (9, 6)])],
+    ids=["empty", "line"],
+)
+def test_flow_takes_a_region_without_area(extra):
+    result = _morph([*MAP, extra], [*POPULATION, 5.0])
+    geometries = list(result.get_geometry())
+    assert all(np.isfinite(shapely.get_coordinates(g)).all() for g in geometries)
+    if not extra.is_empty:  # with an empty geometry, the plain morph's result already differs between runs
+        assert np.abs(result.get_errors().errors_pct[:4]).max() < 10.0
+
+
+def test_flow_without_any_target_is_the_plain_morph():
+    flow, plain = _morph(values=[0.0] * 4), _morph(values=[0.0] * 4, scaling="none")
+    for a, b in zip(flow.get_geometry(), plain.get_geometry(), strict=True):
+        assert a.equals_exact(b, 0.0)
 
 
 def test_flow_of_one_component_is_the_plain_morph():

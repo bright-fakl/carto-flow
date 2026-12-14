@@ -279,7 +279,7 @@ def _solver_input(
             )
         )
         if scaling is not None:
-            areas = shapely.area(np.array(current_geoms, dtype=object))
+            areas = np.maximum(shapely.area(np.array(current_geoms, dtype=object)), scaling.tiny_area)
             values = (1.0 + scaling.solver_input(current_geoms)) * areas * unscaled_target_density
 
         rho, geom_mask = compute_density_field_from_geometries(

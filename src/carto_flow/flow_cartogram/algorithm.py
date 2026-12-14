@@ -406,6 +406,16 @@ def _velocity_field(
 # ============================================================================
 
 
+def _point_sets(landmarks, probe_xy: np.ndarray | None, flat_coords: np.ndarray | None) -> list[np.ndarray]:
+    """Coordinates of the landmarks, the probes and the displacement coordinates, empty where there are none."""
+    none = np.empty((0, 2))
+    return [
+        none if landmarks is None else landmarks.coords,
+        none if probe_xy is None else probe_xy,
+        none if flat_coords is None else flat_coords,
+    ]
+
+
 def _check_output(snapshot) -> tuple[int, ...]:
     """Indices of the invalid regions of the returned snapshot; warns if there are any."""
     if snapshot is None or snapshot.geometry is None:
@@ -705,7 +715,7 @@ def morph_geometries(
         flat_coords = _normalize_coordinates(coords, coords_format)
 
     coords_log_scaling = np.zeros(len(flat_coords)) if flat_coords is not None and not sphere else None
-    probe_xy = np.array(probes, dtype=float).reshape(-1, 2) if probes is not None else None
+    probe_xy: np.ndarray | None = np.array(probes, dtype=float).reshape(-1, 2) if probes is not None else None
     probe_log_scaling = np.zeros(len(probe_xy)) if probe_xy is not None else None
 
     # The pre-scaling moves the landmarks, the probes, and with prescale_coords the displacement coordinates, with the
@@ -851,7 +861,7 @@ def morph_geometries(
             )
 
             if windows is not None:
-                windows.set_density(mesh_density)
+                windows.set_density(mesh_density, np.vstack(_point_sets(flat_landmarks_geoms, probe_xy, flat_coords)))
                 windows.add_field(vx, vy)
 
             # 1c. Divergence of the field, for the area scaling of the landmarks
@@ -992,6 +1002,19 @@ def morph_geometries(
                     grid.dy,
                     use_parallel=False,
                 )
+
+        # 2d. Validity repair by a mesh: the points move with it, as the vertices do, not with the field above
+        if windows is not None and windows.displaces_geometry:
+            sets = _point_sets(flat_landmarks_geoms, probe_xy, flat_coords)
+            if any(len(points) for points in sets):
+                moved = windows.displaced_points(np.vstack(sets))
+                landmarks_xy, probes_moved, coords_moved = np.split(moved, np.cumsum([len(s) for s in sets])[:2])
+                if flat_landmarks_geoms is not None:
+                    flat_landmarks_geoms.coords = landmarks_xy
+                if probe_xy is not None:
+                    probe_xy = probes_moved
+                if flat_coords is not None:
+                    flat_coords[:] = coords_moved
 
         if _pt is not None:
             _pt.displacement_s += _time.perf_counter() - _t0

@@ -66,8 +66,7 @@ def component_flow(
     width: float | None = None,
     reach: float | None = None,
 ) -> ComponentFlow | None:
-    """The component scaling of a morph of *geometries*, or None when fewer than two components have an area or when
-    no target area is above zero.
+    """The component scaling of a morph of *geometries*, or None when fewer than two components have an area.
 
     The components are those of :func:`~carto_flow.geo_utils.components.compute_polygon_components`. *width* and
     *reach* default to :func:`blend_width` and :func:`component_reach` of the total area of the geometries. The other
@@ -76,7 +75,7 @@ def component_flow(
     labels, _ = compute_polygon_components(geometries)
     areas = shapely.area(shapely.get_parts(np.asarray(geometries, dtype=object)))
     component_areas = np.bincount(labels, weights=areas)
-    if np.count_nonzero(component_areas) < 2 or not np.sum(target_areas) > 0:
+    if np.count_nonzero(component_areas) < 2:
         return None
     total = float(areas.sum())
     return ComponentFlow(
@@ -163,9 +162,7 @@ class ComponentFlow:
         state = self._state(geometries)
         parts, labels = state.parts, self.labels
         n = len(state.component_areas)
-        centroids = np.zeros((len(parts), 2))  # an empty part has no centroid, and no area and so no weight
-        filled = ~shapely.is_empty(parts)
-        centroids[filled] = shapely.get_coordinates(shapely.centroid(parts[filled]))
+        centroids = shapely.get_coordinates(shapely.centroid(parts))
         centers = (
             np.column_stack([
                 np.bincount(labels, weights=state.part_areas * centroids[:, j], minlength=n) for j in (0, 1)
@@ -231,8 +228,7 @@ def _coast_points(parts: NDArray, labels: NDArray, n: int, spacing: float, toler
         length = np.hypot(*(b - a).T)
         total = length.sum()
         if not total > 0:
-            vertices = shapely.get_coordinates(parts[labels == k])
-            coasts.append(vertices if len(vertices) else np.zeros((1, 2)))  # empty: a component without weight
+            coasts.append(shapely.get_coordinates(parts[labels == k]))
             continue
         count = max(int(np.ceil(total / spacing)), 8)
         at = (np.arange(count) + 0.5) * total / count

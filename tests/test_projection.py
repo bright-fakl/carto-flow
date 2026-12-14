@@ -293,7 +293,7 @@ def test_parts_that_collapse_on_the_grid_are_dropped():
     assert (converted.area > 0).all()
 
 
-def test_auto_falls_back_for_what_the_sphere_does_not_support():
+def test_a_symbol_argument_that_the_sphere_lacks_raises_for_wide_data():
     from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout
 
     world = load_world()
@@ -303,11 +303,9 @@ def test_auto_falls_back_for_what_the_sphere_does_not_support():
         ({"pre_scale": True}, "pre_scale"),
     ]
     for kwargs, cause in cases:
-        with pytest.warns(UserWarning, match=cause):
-            result = create_symbol_cartogram(world, "pop_est", show_progress=False, **kwargs)
-        assert result.projection.to_epsg() == 8857
-        with pytest.raises(ValueError, match=cause):
-            create_symbol_cartogram(world, "pop_est", projection="sphere", show_progress=False, **kwargs)
+        for projection in ("auto", "sphere"):
+            with pytest.raises(ValueError, match=cause):
+                create_symbol_cartogram(world, "pop_est", projection=projection, show_progress=False, **kwargs)
 
 
 def test_expansion_is_used_on_the_sphere():
@@ -318,5 +316,6 @@ def test_expansion_is_used_on_the_sphere():
     gdf = gpd.GeoDataFrame({"v": [1.0, 2.0, 1.0]}, geometry=geometries, crs="EPSG:4326")
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
+        warnings.filterwarnings("ignore", message="projection='auto'")
         result = create_symbol_cartogram(gdf, "v", layout=PackingLayout(expansion=0.5), show_progress=False)
     assert result.projection == "sphere"

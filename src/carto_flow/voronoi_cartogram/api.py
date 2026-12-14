@@ -11,7 +11,7 @@ from shapely.geometry import Point
 from shapely.ops import unary_union
 
 from carto_flow._history import History
-from carto_flow.geo_utils.projection import resolve_projection
+from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
 from carto_flow.geo_utils.sphere import to_lonlat
 from carto_flow.geo_utils.validity import check_input, check_landmarks, collapsed_indices, point_polygon
 
@@ -692,6 +692,7 @@ def create_voronoi_cartogram(
     )
     if morph_result is not None:
         morph_result._resolution = resolution
+    warn_off_the_map(result.cells, resolution.crs)
     if landmarks is not None:
         result._source_landmarks = landmarks
         result._place_landmarks()

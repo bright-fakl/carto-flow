@@ -37,7 +37,7 @@ from typing import Any, Literal, cast
 import numpy as np
 import pyproj
 
-from ..geo_utils.projection import resolve_projection
+from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, reject_points_with_value
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
@@ -321,8 +321,14 @@ class CartogramWorkflow:
         effective_options = self._effective_options(options, overrides)
         spec = effective_options.grid_spec
         if isinstance(spec, LadderSpec):
-            return self._warn_if_stalled(self._run_ladder(spec, effective_options))
-        return self._warn_if_stalled(self._morph(effective_options, check=True))
+            return self._returned(self._run_ladder(spec, effective_options))
+        return self._returned(self._morph(effective_options, check=True))
+
+    def _returned(self, result: Cartogram) -> Cartogram:
+        """``result``, after the warnings about what it holds."""
+        if self._resolution is not None:
+            warn_off_the_map(result._computed_geometry(), self._resolution.crs, stacklevel=4)
+        return self._warn_if_stalled(result)
 
     @staticmethod
     def _warn_if_stalled(result: Cartogram) -> Cartogram:
@@ -335,7 +341,7 @@ class CartogramWorkflow:
                 "workflow.morph(stall_patience=None, n_iter=N) continues from the best iterate with the stall rule "
                 "off and runs N more iterations; other options (a finer grid=, a looser max_tol=) can be passed in the same call.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=4,
             )
         return result
 
@@ -480,7 +486,7 @@ class CartogramWorkflow:
                 "the workflow with projection=None or an equal-area coordinate system"
             )
         spec = LadderSpec(min_resolution, levels, margin, square)
-        return self._warn_if_stalled(self._run_ladder(spec, options))
+        return self._returned(self._run_ladder(spec, options))
 
     def _run_ladder(self, spec: LadderSpec, options: MorphOptions | list[MorphOptions] | None) -> Cartogram:
         """Run the levels of ``spec`` from coarse to fine, one pass each, ending at the first converged level.

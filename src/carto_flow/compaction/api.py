@@ -44,7 +44,7 @@ import numpy as np
 import shapely
 
 from ..flow_cartogram.sphere import to_plane
-from ..geo_utils.projection import resolve_projection
+from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.sphere import to_lonlat
 from ..geo_utils.validity import check_input, check_landmarks, collapsed_indices, reject_points_with_value
 from .engine import compact
@@ -350,4 +350,5 @@ def compact_coverage(
             carried = carried.set_geometry(resolution.backward(carried.geometry))
             if source_landmarks is not None and source_landmarks.crs is None:
                 carried = carried.set_crs(None, allow_override=True)
+    warn_off_the_map(output, resolution.crs)
     return CompactedCoverage(out, source, targets, carried, projection=resolution.used)

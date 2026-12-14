@@ -15,7 +15,7 @@ import numpy as np
 from shapely import affinity
 
 from ..geo_utils.local import LocalProjections
-from ..geo_utils.projection import resolve_projection
+from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, point_polygon, reject_points_with_value
 from .result import NoncontiguousCartogram
 
@@ -198,6 +198,8 @@ def create_noncontiguous_cartogram(
         geometries[geometries.geometry.name] = restored
         geometries = geometries.set_crs(restored.crs, allow_override=True)
         source = local.source
+    if not resolution.sphere:
+        warn_off_the_map(geometries.geometry, resolution.crs)
     if resolution.sphere or resolution.reprojected:
         restored = resolution.backward(geometries.geometry)
         geometries[geometries.geometry.name] = restored

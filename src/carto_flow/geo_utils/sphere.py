@@ -157,7 +157,7 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
         if multi[i] and isinstance(result[i], Polygon):
             result[i] = MultiPolygon([result[i]])
     if outside:
-        raise ValueError(
+        raise _OutsideProjection(
             f"{len(outside)} row(s) have vertices outside the area that the projection {crs.name!r} covers, so these "
             f"have no longitude and latitude: {outside[:10]!r}"
         )
@@ -336,6 +336,10 @@ class _OutsideDomain(Exception):
     pass
 
 
+class _OutsideProjection(ValueError):
+    """Geometries reach beyond the area that their projection covers."""
+
+
 class _Inverse:
     """Projected coordinates to longitude and latitude, rejecting points that the projection does not cover."""
 
@@ -345,6 +349,17 @@ class _Inverse:
         self._tolerance = 1.0 / crs.axis_info[0].unit_conversion_factor
 
     def __call__(self, xy: NDArray[np.float64]) -> NDArray[np.float64]:
+        lonlat, covered = self._solve(xy)
+        if not covered.all():
+            raise _OutsideDomain
+        return lonlat
+
+    def covers(self, xy: NDArray[np.float64]) -> NDArray[np.bool_]:
+        """Which points (N, 2) lie in the area that the projection covers."""
+        return self._solve(xy)[1]
+
+    def _solve(self, xy: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+        """Longitude and latitude of the points, and which of them the projection covers."""
         lon, lat = (np.array(v, dtype=float) for v in self._inverse.transform(xy[:, 0], xy[:, 1]))
         # A vertex on the outline of the map can fall outside it by rounding; try again 1 mm inwards.
         step = 1e-3 * self._tolerance
@@ -353,17 +368,26 @@ class _Inverse:
             if not len(bad):
                 break
             lon[bad], lat[bad] = self._inverse.transform(xy[bad, 0] + shift[0], xy[bad, 1] + shift[1])
-        if not (np.isfinite(lon).all() and np.isfinite(lat).all()):
-            raise _OutsideDomain
+        finite = np.isfinite(lon) & np.isfinite(lat)
         # Points beyond the edge of the map can have an inverse that lies elsewhere. A point on the antimeridian
         # edge may come back on the opposite edge, so compare with both sides of it.
-        off = ~self._returns(xy, lon, lat)
+        off = ~finite
+        off[finite] = ~self._returns(xy[finite], lon[finite], lat[finite])
         for nudge in (-1e-9, 1e-9):
             if off.any():
                 off[off] = ~self._returns(xy[off], lon[off] + nudge, lat[off])
-        if off.any():
-            raise _OutsideDomain
-        return np.column_stack([lon, lat])
+        # A vertex on the outline that rounding put just outside it, by less than 1 m: move it inwards.
+        step = self._tolerance
+        for shift in ((-step, 0.0), (step, 0.0), (0.0, -step), (0.0, step)):
+            rows = np.flatnonzero(off)
+            if not len(rows):
+                break
+            moved = xy[rows] + shift
+            x, y = (np.array(v, dtype=float) for v in self._inverse.transform(moved[:, 0], moved[:, 1]))
+            ok = np.isfinite(x) & np.isfinite(y)
+            ok[ok] = self._returns(moved[ok], x[ok], y[ok])
+            lon[rows[ok]], lat[rows[ok]], off[rows[ok]] = x[ok], y[ok], False
+        return np.column_stack([lon, lat]), ~off
 
     def _returns(self, xy: NDArray, lon: NDArray, lat: NDArray) -> NDArray[np.bool_]:
         x, y = self._forward.transform(lon, lat)

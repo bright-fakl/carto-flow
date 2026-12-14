@@ -18,7 +18,7 @@ import pyproj
 import shapely
 from numpy.typing import NDArray
 
-from .sphere import DEFAULT_DENSIFY, _unit_vectors, area_distortion, to_lonlat
+from .sphere import DEFAULT_DENSIFY, _Inverse, _OutsideProjection, _unit_vectors, area_distortion, to_lonlat
 from .validity import _AREA_DISTORTION_WARNING
 
 __all__ = ["Resolution", "resolve_projection"]
@@ -26,6 +26,12 @@ __all__ = ["Resolution", "resolve_projection"]
 #: With ``"auto"``, data within a cap of this radius (degrees) is projected around the middle of the cap; larger data
 #: uses the sphere.
 SPHERE_RADIUS = 80.0
+
+#: What an error about shapes beyond the outline of a map adds to the rows.
+_NO_POSITION = (
+    "Results are returned in the coordinate system of the input, and shapes beyond the outline of the map have none "
+    "there. Methods with a sphere mode avoid this with projection='sphere'."
+)
 
 #: Grid (meters) on which the two sides of a region split at longitude 180 are joined.
 _SEAM_GRID = 1.0
@@ -91,6 +97,12 @@ class Resolution:
         """A GeoDataFrame or GeoSeries in the coordinates of the computation, in the coordinate system of the input.
 
         Polygons are split at longitude 180 where the input system is longitude and latitude.
+
+        Raises
+        ------
+        ValueError
+            If polygons reach beyond the outline of the map of the computation, so that they have no coordinates in
+            the input system.
         """
         if data is None or self.input_crs is None:
             return data
@@ -100,7 +112,32 @@ class Resolution:
             return data
         if data.geom_type.isin(["Point", "MultiPoint"]).all():
             return data.to_crs(self.input_crs)
-        return to_lonlat(data, densify=None).to_crs(self.input_crs)
+        try:
+            return to_lonlat(data, densify=None).to_crs(self.input_crs)
+        except _OutsideProjection as error:
+            raise ValueError(f"{error}. {_NO_POSITION}") from None
+
+
+def warn_off_the_map(geometries: Any, crs: Any, stacklevel: int = 3) -> None:
+    """Warn if shapes computed in the projection *crs* reach beyond the area that it covers.
+
+    Such shapes are numbers in the plane of the map, not places on the earth. Nothing is done for data without a
+    projection.
+    """
+    if geometries is None or crs is None or not pyproj.CRS(crs).is_projected:
+        return
+    coordinates, shape = shapely.get_coordinates(np.asarray(geometries, dtype=object), return_index=True)
+    finite = np.isfinite(coordinates).all(axis=1)
+    coordinates, shape = coordinates[finite], shape[finite]
+    off = ~_Inverse(pyproj.CRS(crs)).covers(coordinates)
+    if off.any():
+        warnings.warn(
+            f"{len(np.unique(shape[off]))} shape(s) reach beyond the outline of the map of the projection "
+            f"{pyproj.CRS(crs).name!r} and have no position on the earth. Methods with a sphere mode avoid this with "
+            "projection='sphere'.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
 
 
 def measured_on_earth(projection: Any, frame: Any) -> bool:

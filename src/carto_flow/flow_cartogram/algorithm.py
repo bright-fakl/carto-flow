@@ -338,7 +338,9 @@ def _velocity_field(
 ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray, tuple[np.ndarray, np.ndarray] | None]:
     """Velocity field that moves the geometries, from the solver input.
 
-    With component scaling, its field for the current geometries is added to the solver's.
+    With component scaling, its field for the current geometries is added to the solver's. ``options.anisotropy``
+    modulates the whole field without component scaling and only the solver's with it: the landmasses are scaled
+    unchanged.
 
     The field's largest velocity is its value relative to that of the first field of the run, ``vmax_initial`` (None for
     the first field). Returns the field, ``vmax_initial``, the density of the total motion (the solver input plus the
@@ -351,7 +353,15 @@ def _velocity_field(
     vx, vy = velocity_computer.compute(rho)
     total = rho
     scaling_field = None
+    anisotropy = options.anisotropy
     if scaling is not None and current_geoms is not None:
+        if anisotropy is not None:  # of the solver's field alone, keeping its largest velocity
+            largest = max_velocity_magnitude(vx, vy)
+            if largest > 1e-12:
+                vx, vy = anisotropy(vx / largest, vy / largest, grid, geom_mask)
+                largest /= max_velocity_magnitude(vx, vy) or 1.0
+                vx, vy = vx * largest, vy * largest
+            anisotropy = None
         # the solver's divergence is that of the density, target_density times the logarithmic rate of area change
         sx, sy = scaling.velocity(current_geoms, grid)
         sx *= target_density
@@ -375,8 +385,8 @@ def _velocity_field(
     vmax_scale = vmax / vmax_initial if vmax_initial > 1e-12 else 1.0
 
     # Optional velocity modulation + re-normalize
-    if options.anisotropy is not None:
-        vx, vy = options.anisotropy(vx, vy, grid, geom_mask)
+    if anisotropy is not None:
+        vx, vy = anisotropy(vx, vy, grid, geom_mask)
         vmax = max_velocity_magnitude(vx, vy)
         if vmax > 1e-12:
             vx /= vmax

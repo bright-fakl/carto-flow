@@ -1,4 +1,4 @@
-"""Compaction of data that covers the earth (``compact_coverage(..., local_equal_area=True)``)."""
+"""Compaction of data that covers the earth (``compact_coverage(..., projection="sphere")``)."""
 
 import matplotlib
 
@@ -28,7 +28,7 @@ def _regions():
 
 def test_areas_borders_and_longitude_180():
     regions = _regions()
-    result = compact_coverage(regions, 0.8, local_equal_area=True)
+    result = compact_coverage(regions, 0.8, projection="sphere")
     assert np.nanmax(np.abs(result.area_error_pct)) < 0.5
     result = result.to_geodataframe()
     assert result.crs.is_geographic
@@ -46,7 +46,7 @@ def test_areas_borders_and_longitude_180():
 def test_target_areas_and_projected_input():
     regions = _regions().assign(v=[1.0, 1.2, 1.0, 1.0])
     projected = regions.to_crs(equal_area_crs())
-    result = compact_coverage(projected, 0.3, target_areas="v", local_equal_area=True)
+    result = compact_coverage(projected, 0.3, target_areas="v", projection="sphere")
     assert np.nanmax(np.abs(result.area_error_pct)) < 1
     result = result.to_geodataframe()
     area = np.asarray(geodesic_area(result))
@@ -56,15 +56,15 @@ def test_target_areas_and_projected_input():
 
 def test_needs_a_coordinate_system():
     with pytest.raises(ValueError, match="coordinate system"):
-        compact_coverage(_regions().set_crs(None, allow_override=True), local_equal_area=True)
+        compact_coverage(_regions().set_crs(None, allow_override=True), projection="sphere")
 
 
 def test_unsupported_inputs():
     regions = _regions()
     marks = gpd.GeoDataFrame(geometry=[Point(175, 0)], crs=regions.crs)
     with pytest.raises(ValueError, match="landmarks"):
-        compact_coverage(regions, local_equal_area=True, landmarks=marks)
+        compact_coverage(regions, projection="sphere", landmarks=marks)
     collapsed = regions.copy()
     collapsed.loc[2, "geometry"] = Polygon([(10, 65)] * 4)
     with pytest.raises(ValueError, match="collapsed to a point"):
-        compact_coverage(collapsed, local_equal_area=True)
+        compact_coverage(collapsed, projection="sphere")

@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 
     import geopandas as gpd
 
+    from carto_flow.geo_utils.projection import Resolution
+
     from .options import VoronoiOptions
 
 from carto_flow._history import History
@@ -434,6 +436,24 @@ class VoronoiCartogram:
     premorph: Any = field(default=None, repr=False)
     landmarks: gpd.GeoDataFrame | None = field(default=None, repr=False)
     _source_landmarks: gpd.GeoDataFrame | None = field(default=None, repr=False)
+    _resolution: Resolution | None = field(default=None, repr=False)
+
+    @property
+    def projection(self) -> Any:
+        """What the cartogram was computed in: ``"sphere"``, a CRS, or None for data without a coordinate system.
+
+        ``cells`` and ``positions`` are in these coordinates (longitude and latitude on the sphere).
+        """
+        return None if self._resolution is None else self._resolution.used
+
+    def _in_input_crs(self, frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+        """A frame in the coordinates of the computation, in the coordinate system of the input."""
+        resolution = self._resolution
+        if resolution is None or not (resolution.sphere or resolution.reprojected):
+            return frame
+        if frame.crs is None:
+            frame = frame.set_crs(resolution.crs)
+        return frame.set_geometry(resolution.backward(frame.geometry))
 
     def _place_landmarks(self) -> None:
         """Set :attr:`landmarks` from the source landmarks and the present cells."""
@@ -451,6 +471,7 @@ class VoronoiCartogram:
         self.landmarks[source.geometry.name] = type(source.geometry)(
             shapely.points(xy), index=source.index, crs=source.crs
         )
+        self.landmarks = self._in_input_crs(self.landmarks)
 
     @property
     def degenerate_cells(self) -> list[Any]:
@@ -925,7 +946,7 @@ class VoronoiCartogram:
         result = result.set_geometry(list(self.cells))
         if self.area_errors is not None:
             result["area_error_pct"] = self.area_errors
-        return result
+        return self._in_input_crs(result)
 
     def to_geojson(self, path: str | Path | None = None, to_wgs84: bool = False) -> str | None:
         """Export the cartogram as GeoJSON.

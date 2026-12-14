@@ -51,7 +51,7 @@ class LocalProjections:
     def __init__(self, gdf: gpd.GeoDataFrame) -> None:
         crs = getattr(gdf, "crs", None)
         if crs is None:
-            raise ValueError("local_equal_area needs input with a coordinate system")
+            raise ValueError("projection='sphere' needs input with a coordinate system")
         self.source = to_lonlat(gdf) if crs.is_projected else gdf
         self._crs = self.source.crs
         ellipsoid = self._crs.ellipsoid

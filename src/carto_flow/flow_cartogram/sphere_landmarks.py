@@ -1,5 +1,5 @@
 """
-Landmarks of the flow cartogram on the sphere (``MorphOptions(domain="sphere")``).
+Landmarks of the flow cartogram on the sphere (``projection="sphere"``).
 
 Landmarks are points, lines and polygons that the flow carries along with the regions. In the plane of the sphere
 (see :mod:`.sphere`) every vertex of a point or line moves on its own by the velocity at its position, as the vertices
@@ -45,7 +45,7 @@ def landmarks_to_plane(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     are cleaned and closed along a pole as the regions are.
     """
     if gdf.crs is None:
-        raise ValueError("domain='sphere' needs landmarks with a coordinate system")
+        raise ValueError("projection='sphere' needs landmarks with a coordinate system")
     lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf.to_crs(_WGS84)
     geometries = np.asarray(lonlat.geometry.values, dtype=object)
     present = np.array([g is not None and not g.is_empty for g in geometries])
@@ -53,7 +53,7 @@ def landmarks_to_plane(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     bad = present & ~np.isin(kinds, _POINTS + _LINES + _POLYGONS)
     if bad.any():
         raise ValueError(
-            f"domain='sphere': landmarks must be points, lines or polygons; rows {gdf.index[bad][:10].tolist()!r} are not"
+            f"projection='sphere': landmarks must be points, lines or polygons; rows {gdf.index[bad][:10].tolist()!r} are not"
         )
     for row in np.flatnonzero(present & np.isin(kinds, _LINES + _POLYGONS)):
         for part in shapely.get_parts(
@@ -64,7 +64,7 @@ def landmarks_to_plane(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
             jump &= ~((np.abs(lat[1:]) > 90.0 - 1e-9) & (np.abs(lat[:-1]) > 90.0 - 1e-9))  # along a pole
             if jump.any():
                 raise ValueError(
-                    f"domain='sphere': landmark row {gdf.index[row]!r} has an edge that spans more than 180 degrees "
+                    f"projection='sphere': landmark row {gdf.index[row]!r} has an edge that spans more than 180 degrees "
                     "of longitude. Split it at longitude 180."
                 )
     projected = geometries.copy()
@@ -170,7 +170,7 @@ class SphereLandmarks:
                 continue
             cleaned = SphereRings._clean(xy, bool(rings.exterior[r]))
             if cleaned is None:
-                raise ValueError("domain='sphere': prescale_components reduces a landmark polygon to a point")
+                raise ValueError("projection='sphere': prescale_components reduces a landmark polygon to a point")
             moved.append(cleaned)
         rings.ring_off = np.concatenate([[0], np.cumsum([len(xy) for xy in moved])]).astype(np.int64)
         rings.coords = np.vstack(moved)
@@ -205,7 +205,7 @@ def coords_to_plane(coords: Any) -> Any:
     fmt, size = _detect_coordinate_format(coords)
     xy = np.asarray(_normalize_coordinates(coords, fmt), dtype=float)
     if len(xy) and (np.abs(xy[:, 1]) > 90.0).any():
-        raise ValueError("domain='sphere': coords must be longitude and latitude in degrees")
+        raise ValueError("projection='sphere': coords must be longitude and latitude in degrees")
     return _convert_coords_to_input_format(lonlat_to_plane(xy), fmt, size)
 
 

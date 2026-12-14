@@ -1,5 +1,5 @@
 """
-Flow cartogram on the sphere (``MorphOptions(domain="sphere")``).
+Flow cartogram on the sphere (``projection="sphere"``).
 
 The regions are held in the Lambert cylindrical equal-area plane of the authalic sphere: ``x = R * longitude`` and
 ``y = R * sin(authalic latitude)``, a rectangle of width ``2 pi R`` and height ``2 R`` whose areas are the areas on the
@@ -61,7 +61,7 @@ def plane_crs() -> pyproj.CRS:
     return pyproj.CRS.from_proj4(f"+proj=cea +lat_ts={standard!r} +lon_0=0 +ellps=WGS84 +units=m +no_defs")
 
 
-def to_plane(gdf: gpd.GeoDataFrame, option: str = "domain='sphere'") -> gpd.GeoDataFrame:
+def to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> gpd.GeoDataFrame:
     """The regions in the plane of the sphere domain.
 
     Longitudes are not wrapped: a polygon whose longitudes continue beyond ±180 stays in one piece. Projected input is
@@ -168,7 +168,7 @@ def sphere_grid(size: int | tuple[int | None, int | None] | GridSpec | None) -> 
     if ny is None:
         ny = max(nx // 2, 2)
     if nx % 2:
-        raise ValueError(f"domain='sphere' needs an even number of grid cells around the equator, got {nx}")
+        raise ValueError(f"projection='sphere' needs an even number of grid cells around the equator, got {nx}")
     return Grid((-np.pi * RADIUS, -0.5 * np.pi * RADIUS, np.pi * RADIUS, 0.5 * np.pi * RADIUS), (nx, ny))
 
 

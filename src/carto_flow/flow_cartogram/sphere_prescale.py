@@ -1,5 +1,5 @@
 """
-Pre-scaling of connected components on the sphere (``MorphOptions(domain="sphere", prescale_components=True)``).
+Pre-scaling of connected components on the sphere (``projection="sphere"`` with ``MorphOptions(prescale_components=True)``).
 
 Every group of touching regions is scaled about its center to its target area, in the Lambert azimuthal equal-area
 projection centered on the group. A point at angle ``t`` from the center moves to the angle ``t'`` with
@@ -126,13 +126,13 @@ def prescale_sphere(
         vector = centers[group].sum(axis=0)
         if np.linalg.norm(vector) < 1e-9 * current / RADIUS**2:
             raise ValueError(
-                f"domain='sphere': prescale_components cannot scale the regions {group[:5]}: they have no center "
+                f"projection='sphere': prescale_components cannot scale the regions {group[:5]}: they have no center "
                 "(they surround the earth evenly)"
             )
         center = vector / np.linalg.norm(vector)
         if _contains_antipode([geometries[i] for i in group], center):
             raise ValueError(
-                f"domain='sphere': prescale_components cannot scale the regions {group[:5]}: the group contains the "
+                f"projection='sphere': prescale_components cannot scale the regions {group[:5]}: the group contains the "
                 "antipode of its center, so it surrounds more than a hemisphere"
             )
         scalings.append((list(group), factor, center))
@@ -157,7 +157,7 @@ def _apply(rings: SphereRings, scalings: list, p: NDArray) -> None:
         cleaned = SphereRings._clean(xy, bool(rings.exterior[r]))
         if cleaned is None:
             raise ValueError(
-                f"domain='sphere': prescale_components reduces region {int(rings.ring_geom[r])} to a point"
+                f"projection='sphere': prescale_components reduces region {int(rings.ring_geom[r])} to a point"
             )
         new_rings.append(cleaned)
     rings.ring_off = np.concatenate([[0], np.cumsum([len(r) for r in new_rings])]).astype(np.int64)

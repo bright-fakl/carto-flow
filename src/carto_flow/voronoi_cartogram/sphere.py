@@ -1,5 +1,5 @@
 """
-Voronoi cartograms on the sphere (``backend=SphereBackend()``).
+Voronoi cartograms on the sphere (``projection="sphere"``).
 
 Every region has a generator point on the earth and a positive weight factor. A place belongs to the generator with the
 largest ``factor * cos(distance)``, so all boundaries between cells are great-circle arcs, longitude 180 and the poles
@@ -74,9 +74,9 @@ def _sphere_voronoi(
         if getattr(options, name) not in (None, False)
     ]
     if unsupported:
-        raise ValueError(f"SphereBackend does not support the options: {', '.join(unsupported)}")
+        raise ValueError(f"projection='sphere' does not support the options: {', '.join(unsupported)}")
     if gdf.crs is None:
-        raise ValueError("SphereBackend needs input with a coordinate system")
+        raise ValueError("projection='sphere' needs input with a coordinate system")
     if validate:
         check_input(to_plane(gdf), weights, coverage=True, zero="ok")
     lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf.to_crs(_WGS84)
@@ -93,7 +93,7 @@ def _sphere_voronoi(
     union = shapely.union_all(regions)
     if isinstance(boundary, str):
         if boundary not in ("union", "bbox"):
-            raise ValueError("SphereBackend takes boundary='union', 'bbox' (the whole earth) or a polygon")
+            raise ValueError("projection='sphere' takes boundary='union', 'bbox' (the whole earth) or a polygon")
         land = union if boundary == "union" else box(-180.0, -90.0, 180.0, 90.0)
     else:
         land = boundary

@@ -31,6 +31,10 @@ import pickle
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union
 
+import pyproj
+
+from ..geo_utils.projection import Resolution
+
 if TYPE_CHECKING:
     from .cartogram import Cartogram
     from .history import ConvergenceHistory, History
@@ -76,7 +80,7 @@ def save_cartogram(
         "best_iteration": cartogram.best_iteration,
         "duration": cartogram.duration,
         "target_density": cartogram.target_density,
-        "domain": cartogram.domain,
+        "projection": _resolution_data(cartogram._resolution),
     }
 
     # Grid with full bounds for reconstruction
@@ -274,8 +278,25 @@ def load_cartogram(path: str | Path) -> "Cartogram":
         _source_gdf=source_gdf,
         _value_column=data.get("value_column"),
         vertex_lineage=vertex_lineage,
-        domain=data.get("domain", "plane"),
+        _resolution=_resolution_from(data.get("projection")),
     )
+
+
+def _resolution_data(resolution: Resolution | None) -> dict | None:
+    if resolution is None:
+        return None
+    return {
+        "sphere": resolution.sphere,
+        "crs": None if resolution.crs is None else resolution.crs.to_wkt(),
+        "input_crs": None if resolution.input_crs is None else resolution.input_crs.to_wkt(),
+    }
+
+
+def _resolution_from(data: dict | None) -> Resolution | None:
+    if data is None:
+        return None
+    crs, input_crs = (None if data[key] is None else pyproj.CRS.from_wkt(data[key]) for key in ("crs", "input_crs"))
+    return Resolution(data["sphere"], crs, input_crs)
 
 
 def save_workflow(

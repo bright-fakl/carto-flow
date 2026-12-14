@@ -205,24 +205,23 @@ class MorphOptions:
 
     # Unit scaling options
     domain: str = "plane"
-    """Surface the cartogram is computed on.
+    """Surface the cartogram is computed on. The cartogram functions set it from their ``projection`` argument.
 
-    - ``"plane"``: the coordinates of the data, as they are.
-    - ``"sphere"``: the whole earth. The input (longitude and latitude, or any projection) is converted to the
-      cylindrical equal-area plane of the sphere, where the west and east edges are the same meridian, and the velocity
-      is solved on the sphere. Areas are those on the earth. ``to_geodataframe`` returns longitude and latitude, split
-      at the antimeridian; plots and ``get_geometry`` use the equal-area plane. ``grid`` is the number of cells around
-      the equator, which must be even, or ``(nx, ny)``, for a longitude-latitude grid of the whole earth. Vertices move
-      on the sphere and cross longitude 180 and the poles. Not supported: ladders of grids, a ``Grid`` object, a grid
-      margin or squareness, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``,
-      ``validity`` repairs, ``density_rasterization="center"``, ``landmark_probes`` and
-      ``get_landmarks(uniform=True)`` / ``get_coords(uniform=True)``. Landmarks (points, lines, polygons) and
-      displacement coordinates (``coords``, points, grid or mesh) are carried by the flow: every vertex of a point or
-      line moves on the sphere by the velocity at its position, across the poles and longitude 180, and a polygon moves
-      like a region. ``coords`` is given and returned in longitude and latitude. ``get_landmarks`` and ``get_coords``
-      return longitude and latitude (WGS 84): a point at longitude in (-180, 180], a line cut where it crosses
-      longitude 180, a polygon split at the antimeridian like the regions; the grid and mesh formats keep their shape
-      and their longitudes continue from the input, so they can exceed +-180.
+    - ``"plane"``: the coordinates of the computation, as a plane.
+    - ``"sphere"`` (``projection="sphere"``): the whole earth. The input (longitude and latitude, or any projection) is
+      converted to the cylindrical equal-area plane of the sphere, where the west and east edges are the same meridian,
+      and the velocity is solved on the sphere. Areas are those on the earth. ``to_geodataframe``, ``get_geometry``,
+      ``get_landmarks`` and ``get_coords`` return the coordinate system of the input. ``grid`` is the number of cells
+      around the equator, which must be even, or ``(nx, ny)``, for a longitude-latitude grid of the whole earth.
+      Vertices move on the sphere and cross longitude 180 and the poles. Not supported: ladders of grids, a ``Grid``
+      object, a grid margin or squareness, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``, ``validity`` repairs,
+      ``density_rasterization="center"``, ``landmark_probes`` and ``get_landmarks(uniform=True)`` /
+      ``get_coords(uniform=True)``. Landmarks (points, lines, polygons) and displacement coordinates (points, grid or
+      mesh) are carried by the flow: every vertex of a point or line moves on the sphere by the velocity at its position,
+      across the poles and longitude 180, and a polygon moves like a region. In longitude and latitude, a returned point
+      has a longitude in (-180, 180], a line is cut where it crosses longitude 180 and a polygon is split at the
+      antimeridian like the regions; the grid and mesh formats keep their shape and their longitudes continue from the
+      input, so they can exceed +-180.
     """
 
     area_scale: float = 1.0  # Multiplier for area values (e.g., 1e6 to convert m² to km²)
@@ -240,7 +239,7 @@ class MorphOptions:
     The landmarks are scaled with the component that contains them; the displacement coordinates are only with
     ``prescale_coords``.
 
-    With ``domain="sphere"`` only the groups that must shrink are scaled, each about its center in the equal-area
+    With ``projection="sphere"`` only the groups that must shrink are scaled, each about its center in the equal-area
     projection centered on the group; a group that must grow is left as it is, because it would overlap its neighbors.
 
     None (default) means False, and ``create_voronoi_cartogram(premorph=...)`` then follows
@@ -814,6 +813,28 @@ class MorphOptions:
 
         return ""  # No errors
 
+    def _unsupported_on_sphere(self) -> list[str]:
+        """Names of the given options that the method on the sphere does not support."""
+        from .grid import Grid, LadderSpec
+
+        spec = self.grid if isinstance(self.grid, GridSpec) else None
+        size = spec.size if spec is not None else self.grid
+        nx = size if isinstance(size, int) else size[0] if isinstance(size, tuple) else None
+        unsupported = {
+            "grid (a ladder or a Grid object)": isinstance(self.grid, (str, LadderSpec, Grid)),
+            "grid margin or squareness": self.grid_margin is not None
+            or self.grid_square is not None
+            or (spec is not None and (spec.margin != GridSpec.margin or spec.square)),
+            "grid (an odd number of cells around the equator)": isinstance(nx, int) and nx % 2 != 0,
+            "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
+            "anisotropy": self.anisotropy is not None,
+            "density_mod": self.density_mod is not None,
+            "validity repairs": self.validity != VALIDITY_CHECK,
+            "density_rasterization='center'": self.density_rasterization != "exact",
+            "landmark_probes": self.landmark_probes > 0,
+        }
+        return [name for name, present in unsupported.items() if present]
+
     def _validate_consistency(self) -> list[str]:
         """Validate logical consistency between related fields."""
         errors = []
@@ -826,23 +847,8 @@ class MorphOptions:
         if self.anisotropy is not None and (self.Dx != 1.0 or self.Dy != 1.0):
             errors.append("cannot combine anisotropy modulator with Dx/Dy != 1.0")
 
-        if self.domain == "sphere":
-            spec = self.grid if isinstance(self.grid, GridSpec) else None
-            unsupported = {
-                "grid (a ladder or a Grid object)": isinstance(self.grid, (str, LadderSpec, Grid)),
-                "grid margin or squareness": self.grid_margin is not None
-                or self.grid_square is not None
-                or (spec is not None and (spec.margin != GridSpec.margin or spec.square)),
-                "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
-                "anisotropy": self.anisotropy is not None,
-                "density_mod": self.density_mod is not None,
-                "validity repairs": self.validity != VALIDITY_CHECK,
-                "density_rasterization='center'": self.density_rasterization != "exact",
-                "landmark_probes": self.landmark_probes > 0,
-            }
-            named = [name for name, present in unsupported.items() if present]
-            if named:
-                errors.append(f"domain='sphere' does not support: {', '.join(named)}")
+        if self.domain == "sphere" and (named := self._unsupported_on_sphere()):
+            errors.append(f"projection='sphere' does not support: {', '.join(named)}")
 
         return errors
 

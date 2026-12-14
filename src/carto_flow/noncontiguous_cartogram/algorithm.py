@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Hashable
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from shapely import affinity
 
 from ..geo_utils.local import LocalProjections
+from ..geo_utils.projection import resolve_projection
 from ..geo_utils.validity import check_input, point_polygon, reject_points_with_value
 from .result import NoncontiguousCartogram
 
@@ -36,7 +37,7 @@ def create_noncontiguous_cartogram(
     max_scale: float | None = 1.0,
     multipart: Literal["group", "parts"] = "group",
     validate: bool = True,
-    local_equal_area: bool = False,
+    projection: Any = "auto",
 ) -> NoncontiguousCartogram:
     """Scale every region about its own center so that its area is proportional to its value.
 
@@ -59,7 +60,7 @@ def create_noncontiguous_cartogram(
           region grows, so every area is proportional to its value.
         * ``"largest"`` — the density of the region with the largest value, as in the Olson cartogram of the R
           package ``cartogram``. Regions that are denser than that region would have to grow; see *max_scale*.
-        * a float — the density to use, in value per unit of area of the coordinate system. A smaller density makes all
+        * a float — the density to use, in value per unit of area of the coordinates of the computation. A smaller density makes all
           regions larger.
     reference_region : label, optional
         The index label of a region that keeps its size: the reference density is the density of that region.
@@ -78,11 +79,12 @@ def create_noncontiguous_cartogram(
     validate : bool, default True
         Check the input first (:func:`carto_flow.geo_utils.validate_geometries`): invalid, empty or null
         geometries raise a ValueError that names the rows; geographic coordinates give a warning.
-    local_equal_area : bool, default False
-        Scale each region in its own equal-area projection, centered on the region, so that the areas are those on the
-        earth. *gdf* may be in longitude and latitude or in any projection. The result and its ``source`` are in
-        longitude and latitude, split at the antimeridian; reference densities are in value per square meter. A region
-        split at the antimeridian is scaled as one piece. Each region must be smaller than a hemisphere.
+    projection : "auto", None, "sphere" or CRS, default "auto"
+        The coordinates the cartogram is computed in. ``"auto"`` keeps data without a coordinate system or in an
+        equal-area one as it is. Other data that fits in a cap of radius 80 degrees is computed in an equal-area
+        projection centered on it, and larger data on the sphere: each region in its own equal-area
+        projection, so that the areas are those on the earth. Each region must be smaller than a hemisphere. An equal-area CRS computes in that system,
+        and None on the coordinates as given. The result is in the coordinate system of the input.
 
     Returns
     -------
@@ -108,10 +110,14 @@ def create_noncontiguous_cartogram(
     >>> cartogram = create_noncontiguous_cartogram(states, "Population")
     >>> cartogram.plot()
     """
+    resolution = resolve_projection(gdf, projection)
+    source = gdf
     local = None
-    if local_equal_area:
+    if resolution.sphere:
         local = LocalProjections(gdf)
         gdf = local.frame
+    else:
+        gdf = resolution.forward(gdf)
     if validate:
         check_input(gdf, zero="ok")
     if multipart not in ("group", "parts"):
@@ -191,17 +197,24 @@ def create_noncontiguous_cartogram(
         restored = local.restore(geometries.geometry.values)
         geometries[geometries.geometry.name] = restored
         geometries = geometries.set_crs(restored.crs, allow_override=True)
-        gdf = local.source
+        source = local.source
+    if resolution.sphere or resolution.reprojected:
+        restored = resolution.backward(geometries.geometry)
+        geometries[geometries.geometry.name] = restored
+        geometries = geometries.set_crs(restored.crs, allow_override=True)
+        # results are in the coordinate system of the input
+        if resolution.sphere and resolution.input_crs is not None and resolution.input_crs.is_projected:
+            source = source.to_crs(resolution.input_crs)
 
     return NoncontiguousCartogram(
         geometries=geometries,
-        source=gdf,
+        source=source,
         column=column,
         reference_density=reference_density,
         scale=scale,
         capped=capped,
         multipart=multipart,
-        geodesic=local_equal_area,
+        projection=resolution.used,
     )
 
 

@@ -98,7 +98,7 @@ def validate_result(result: "Cartogram") -> QualityReport:
     warnings = []
 
     # Check topology
-    topology_ok, invalid_indices = check_topology(result.get_geometry())
+    topology_ok, invalid_indices = check_topology(result._computed_geometry())
 
     has_self_intersections = len(invalid_indices) > 0
     is_valid = topology_ok
@@ -149,7 +149,7 @@ def check_topology(geometries: Any) -> tuple[bool, list[int]]:
 
     Examples
     --------
-    >>> is_valid, invalid = check_topology(result.get_geometry())
+    >>> is_valid, invalid = check_topology(result._computed_geometry())
     >>> if not is_valid:
     ...     print(f"Found {len(invalid)} invalid geometries")
     """

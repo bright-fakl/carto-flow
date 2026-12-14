@@ -1,4 +1,4 @@
-"""Voronoi cartograms on the sphere (``backend=SphereBackend()``)."""
+"""Voronoi cartograms on the sphere (``projection="sphere", backend=SphereBackend()``)."""
 
 import matplotlib
 
@@ -43,7 +43,9 @@ def world():
 
 @pytest.fixture(scope="module")
 def result(world):
-    return create_voronoi_cartogram(world, backend=SphereBackend(resolution=200), options=VoronoiOptions(n_iter=10))
+    return create_voronoi_cartogram(
+        world, projection="sphere", backend=SphereBackend(resolution=200), options=VoronoiOptions(n_iter=10)
+    )
 
 
 def test_world(world, result):
@@ -66,7 +68,9 @@ def test_whole_earth_across_the_poles_and_longitude_180():
     regions = _regions(
         [(170, -10, 180, 10), (-180, -10, -170, 10), (0, -10, 10, 10), (40, 60, 50, 70)], [1.0, 1.0, 2.0, 4.0]
     )
-    result = create_voronoi_cartogram(regions, weights="value", backend=SphereBackend(resolution=200), boundary="bbox")
+    result = create_voronoi_cartogram(
+        regions, weights="value", projection="sphere", backend=SphereBackend(resolution=200), boundary="bbox"
+    )
     frame = result.to_geodataframe()
     assert result.metrics["converged"]
     assert frame.geometry.is_valid.all()
@@ -80,10 +84,14 @@ def test_projected_input_zero_weight_and_drawing(world):
     africa.loc[0, "v"] = 0.0
     projected = africa.to_crs(equal_area_crs("laea", data=africa))
     result = create_voronoi_cartogram(
-        projected, weights="v", backend=SphereBackend(resolution=200), options=VoronoiOptions(n_iter=10)
+        projected,
+        weights="v",
+        projection="sphere",
+        backend=SphereBackend(resolution=200),
+        options=VoronoiOptions(n_iter=10),
     )
     frame = result.to_geodataframe()
-    assert frame.crs.is_geographic
+    assert frame.crs == projected.crs  # the coordinate system of the input
     point = frame.geometry.iloc[0]
     assert point.geom_type == "Polygon" and point.area == 0 and len(set(point.exterior.coords)) == 1
     assert result.degenerate_cells == []
@@ -97,18 +105,20 @@ def test_projected_input_zero_weight_and_drawing(world):
 def test_arguments(world):
     backend = SphereBackend()
     with pytest.raises(ValueError, match="coordinate system"):
-        create_voronoi_cartogram(world.set_crs(None, allow_override=True), backend=backend)
+        create_voronoi_cartogram(world.set_crs(None, allow_override=True), projection="sphere", backend=backend)
     with pytest.raises(ValueError, match="group_by"):
-        create_voronoi_cartogram(world, backend=backend, group_by="continent")
+        create_voronoi_cartogram(world, projection="sphere", backend=backend, group_by="continent")
     with pytest.raises(ValueError, match="premorph"):
-        create_voronoi_cartogram(world, backend=backend, premorph=True)
+        create_voronoi_cartogram(world, projection="sphere", backend=backend, premorph=True)
     marks = gpd.GeoDataFrame(geometry=[shapely.Point(0, 0)], crs=world.crs)
     with pytest.raises(ValueError, match="landmarks"):
-        create_voronoi_cartogram(world, backend=backend, landmarks=marks)
+        create_voronoi_cartogram(world, projection="sphere", backend=backend, landmarks=marks)
     with pytest.raises(ValueError, match="record_history"):
-        create_voronoi_cartogram(world, backend=backend, options=VoronoiOptions(record_history=True))
+        create_voronoi_cartogram(
+            world, projection="sphere", backend=backend, options=VoronoiOptions(record_history=True)
+        )
     with pytest.raises(ValueError, match="boundary"):
-        create_voronoi_cartogram(world, backend=backend, boundary="convex_hull")
+        create_voronoi_cartogram(world, projection="sphere", backend=backend, boundary="convex_hull")
     with pytest.raises(ValueError, match="resolution"):
         SphereBackend(resolution=1)
 

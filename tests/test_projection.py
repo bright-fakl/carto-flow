@@ -255,8 +255,11 @@ def test_compare_results_measures_in_the_coordinates_of_the_computation(make):
 def test_world_data_can_be_computed_in_an_equal_area_projection():
     # parts split at longitude 180 and tiny parts collapse on the grid that joins them
     world = load_world()
-    result = create_flow_cartogram(world, "pop_est", options=MorphOptions(Dx=1.5, **FAST), projection="EPSG:8857")
+    # a step too small to move a vertex beyond the outline of the map
+    options = MorphOptions(Dx=1.5, **{**FAST, "n_iter": 1, "dt": 1e-9})
+    result = create_flow_cartogram(world, "pop_est", options=options, projection="EPSG:8857")
     assert result.projection.to_epsg() == 8857
+    assert result.to_geodataframe().crs == world.crs
 
 
 @pytest.mark.parametrize("layout", ["packing", "centroid", "tiles"])
@@ -281,9 +284,15 @@ def test_symbols_of_the_world_use_the_sphere_or_the_fallback():
     assert result.projection == "sphere"
     assert np.abs(result.plot().ax.get_xlim()).max() > 1.5e7
     plt.close("all")
-    with pytest.warns(UserWarning, match="has no method for the sphere"):
-        tiles = create_symbol_cartogram(world, "pop_est", layout="tiles", show_progress=False)
+    # tiles beyond the outline of the Equal Earth map have no longitude and latitude
+    with (
+        pytest.warns(UserWarning, match="has no method for the sphere"),
+        pytest.raises(ValueError, match="Convert the input first"),
+    ):
+        create_symbol_cartogram(world, "pop_est", layout="tiles", show_progress=False)
+    tiles = create_symbol_cartogram(world.to_crs("EPSG:8857"), "pop_est", layout="tiles", show_progress=False)
     assert tiles.projection.to_epsg() == 8857
+    assert tiles.to_geodataframe().crs.to_epsg() == 8857
 
 
 def test_parts_that_collapse_on_the_grid_are_dropped():

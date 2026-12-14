@@ -212,7 +212,29 @@ def create_symbol_cartogram(
     cartogram = styling.apply(layout_result)
     # Store source_gdf reference for attribute merging
     cartogram._source_gdf = gdf
+    _check_returnable(cartogram, layout, pre_scale, save_history)
     return cartogram
+
+
+def _check_returnable(cartogram: SymbolCartogram, layout: Layout | str, pre_scale: bool, save_history: bool) -> None:
+    """Raise if the symbols have no coordinates in the coordinate system of the input."""
+    import pyproj
+
+    from ..geo_utils.projection import Resolution
+    from .layouts import get_layout
+    from .layouts._sphere import unsupported_options
+
+    layout_result = cartogram.layout_result
+    if layout_result is None or layout_result.input_crs is None or cartogram.projection == "sphere":
+        return
+    if isinstance(layout, str):
+        layout = get_layout(layout)
+    Resolution(
+        False,
+        cartogram.symbols.crs,
+        pyproj.CRS(layout_result.input_crs),
+        sphere_available=layout.supports_sphere and not unsupported_options(layout, pre_scale, save_history),
+    ).check(cartogram.symbols.geometry)
 
 
 # ---------------------------------------------------------------------------

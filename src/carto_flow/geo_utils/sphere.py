@@ -157,7 +157,7 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
         if multi[i] and isinstance(result[i], Polygon):
             result[i] = MultiPolygon([result[i]])
     if outside:
-        raise ValueError(
+        raise _OutsideProjection(
             f"{len(outside)} row(s) have vertices outside the area that the projection {crs.name!r} covers, so these "
             f"have no longitude and latitude: {outside[:10]!r}"
         )
@@ -336,6 +336,10 @@ class _OutsideDomain(Exception):
     pass
 
 
+class _OutsideProjection(ValueError):
+    """Geometries reach beyond the area that their projection covers."""
+
+
 class _Inverse:
     """Projected coordinates to longitude and latitude, rejecting points that the projection does not cover."""
 
@@ -361,6 +365,16 @@ class _Inverse:
         for nudge in (-1e-9, 1e-9):
             if off.any():
                 off[off] = ~self._returns(xy[off], lon[off] + nudge, lat[off])
+        # A vertex on the outline that rounding put just outside it, by less than 1 m: move it inwards.
+        step = self._tolerance
+        for shift in ((-step, 0.0), (step, 0.0), (0.0, -step), (0.0, step)):
+            rows = np.flatnonzero(off)
+            if not len(rows):
+                break
+            moved = xy[rows] + shift
+            x, y = (np.array(v, dtype=float) for v in self._inverse.transform(moved[:, 0], moved[:, 1]))
+            ok = self._returns(moved, x, y)
+            lon[rows[ok]], lat[rows[ok]], off[rows[ok]] = x[ok], y[ok], False
         if off.any():
             raise _OutsideDomain
         return np.column_stack([lon, lat])

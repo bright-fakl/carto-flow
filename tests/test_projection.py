@@ -197,7 +197,7 @@ def test_auto_uses_the_sphere_with_landmarks_coords_and_prescale(crs):
         # a world map that is equal-area is computed as given, so the sphere is asked for
         gdf, marks = gdf.to_crs(crs), marks.to_crs(crs)
         coords = shapely.get_coordinates(gpd.points_from_xy(*coords.T, crs="EPSG:4326").to_crs(crs))
-    options = MorphOptions(prescale_components=True, prescale_coords=True, **FAST)
+    options = MorphOptions(component_scaling="prescale", prescale_coords=True, **FAST)
     projection = "auto" if crs == "EPSG:4326" else "sphere"
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)

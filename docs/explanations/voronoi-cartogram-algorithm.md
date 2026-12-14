@@ -272,9 +272,9 @@ target areas at the start.
 
 With `premorph`, the flow cartogram morph pre-scales its components too (it
 converges in fewer iterations on inputs with disconnected parts), unless the
-`MorphOptions` given as `premorph` sets `prescale_components` itself, True or
-False. `MorphOptions.prescale_components` is None by default, which means
-False and lets `create_voronoi_cartogram` decide. The scaling of the Voronoi run
+`MorphOptions` given as `premorph` sets `component_scaling` itself, `"none"` or
+`"prescale"`. `MorphOptions.component_scaling` is None by default, which means
+`"none"` and lets `create_voronoi_cartogram` decide. The scaling of the Voronoi run
 itself is applied to the morphed regions and stays necessary: it matches the
 component areas to the weights.
 

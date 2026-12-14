@@ -85,7 +85,7 @@ flowchart LR
 
 1. Compute initial polygon areas and target density $\rho^*$.
 2. Build a `Grid` covering the input bounds (with optional margin).
-3. Optionally pre-scale connected components (`prescale_components=True`): each group of geometrically adjacent polygons is uniformly scaled to its target combined area before morphing begins. This reduces over-deformation of outer polygons. See [Reduce Boundary Distortion](../how-to/reduce-boundary-distortion.ipynb).
+3. Optionally pre-scale connected components (`component_scaling="prescale"`): each group of geometrically adjacent polygons is uniformly scaled to its target combined area before morphing begins. This reduces over-deformation of outer polygons. See [Reduce Boundary Distortion](../how-to/reduce-boundary-distortion.ipynb).
 
 ### Per-Iteration Steps
 
@@ -194,7 +194,7 @@ Landmarks (points, lines or polygons given with `landmarks=`) are displaced with
 
 The divergence of the field is constant inside a region, as for a uniform scaling, but lower in a band along its border whose width follows the cell size: the rasterized density there is a blend of the region and its neighbors. Points that are uniform in a region before the morph therefore crowd the border of an expanding region and leave the border of a shrinking one. Every snapshot stores the area scaling up to its iteration (`CartogramSnapshot.landmark_area_scaling`). `Cartogram.get_landmarks(iteration, uniform=True)` corrects point landmarks at any saved iteration: the density of the landmarks relative to a uniform one follows from the area scaling, and the distance of every landmark to the border of its region is remapped, along the direction to the nearest border point, so that the density is uniform again (`flow_cartogram.landmarks.uniform_landmarks`). The remap needs the distribution of the distance to the border of a uniform sample of the region; it is computed deterministically from a distance transform of the polygon, once per cartogram, so the correction changes smoothly from one iteration to the next and can be used for the frames of an animation. The moves are a few percent of the width of the region.
 
-With point landmarks that were uniform in their region and numerous (dot density, about 30 per region), the landmarks measure the crowding themselves. For lines, polygons, other point sets and displacement coordinates `MorphOptions(landmark_probes=50)` carries 50 probe points per region, uniform in the region before the morph, which measure the crowding independently of the landmarks; every vertex of a landmark and every coordinate is then moved with the same remap (`Cartogram.get_coords(uniform=True)`). The probes are passive and do not change the result. With `prescale_components`, the landmarks and probes are scaled with their component and the area scaling includes that scaling; displacement coordinates have an area scaling only with `prescale_coords`.
+With point landmarks that were uniform in their region and numerous (dot density, about 30 per region), the landmarks measure the crowding themselves. For lines, polygons, other point sets and displacement coordinates `MorphOptions(landmark_probes=50)` carries 50 probe points per region, uniform in the region before the morph, which measure the crowding independently of the landmarks; every vertex of a landmark and every coordinate is then moved with the same remap (`Cartogram.get_coords(uniform=True)`). The probes are passive and do not change the result. With `component_scaling="prescale"`, the landmarks and probes are scaled with their component and the area scaling includes that scaling; displacement coordinates have an area scaling only with `prescale_coords`.
 
 ### Multi-Resolution Grids
 
@@ -270,8 +270,8 @@ The methods, their diagrams, the memory budget, the vertex lineage and the anima
 | `anisotropy` | `None` | `VelocityModulator` applied after the FFT solve |
 | `density_mod` | `None` | `DensityModulator` applied after rasterization |
 | `area_scale` | 1.0 | Multiplier applied to polygon areas before density computation |
-| `prescale_components` | `None` (False) | Pre-scale connected components to target area; the landmarks are scaled with their component (the displacement coordinates with `prescale_coords`). `create_voronoi_cartogram(premorph=...)` sets it from `VoronoiOptions.prescale_components` when it is None |
-| `prescale_coords` | `False` | Scale the displacement coordinates with their component when `prescale_components` is on |
+| `component_scaling` | `None` (`"none"`) | `"prescale"` pre-scales connected components to their target areas; the landmarks are scaled with their component (the displacement coordinates with `prescale_coords`). `create_voronoi_cartogram(premorph=...)` sets it from `VoronoiOptions.prescale_components` when it is None |
+| `prescale_coords` | `False` | Scale the displacement coordinates with their component when `component_scaling` is `"prescale"` |
 | `save_internals` | `False` | Save density/velocity grids in `Cartogram.internals` |
 
 Three preset factory methods are available:
@@ -290,7 +290,7 @@ All three converge on the bundled states and congressional districts. None conve
 
 **Periodic boundary conditions.** The FFT solver assumes periodic boundary conditions. This means the velocity field wraps at grid edges, which can produce artifacts if input geometries are close to the grid boundary. Mitigate by setting `grid_margin` to add sufficient padding (default 0.5 = 50% of the bounding box on each side).
 
-**Outer-boundary distortion.** Exterior cells are assigned mean density, creating a sharp density step at the boundary of the data region. Outer polygons tend to expand more than expected. This is partly mitigated by `prescale_components` and by density modulators such as `DensityBorderExtension`.
+**Outer-boundary distortion.** Exterior cells are assigned mean density, creating a sharp density step at the boundary of the data region. Outer polygons tend to expand more than expected. This is partly mitigated by `component_scaling="prescale"` and by density modulators such as `DensityBorderExtension`.
 
 **Grid resolution trade-off.** Higher grid resolution produces a smoother, more accurate velocity field but increases computation time. The density field is only as detailed as the grid; very thin or small polygons may not rasterize correctly at low resolution.
 

@@ -208,7 +208,7 @@ def _two_far_squares():
 def test_prescale_components_moves_the_landmarks_with_their_component():
     gdf, points, owner = _two_far_squares()
     options = flow.MorphOptions(
-        show_progress=False, grid=128, prescale_components=True, mean_tol=0.005, max_tol=0.01, landmark_probes=50
+        show_progress=False, grid=128, component_scaling="prescale", mean_tol=0.005, max_tol=0.01, landmark_probes=50
     )
     cartogram = flow.create_flow_cartogram(gdf, "v", landmarks=gpd.GeoSeries(shapely.points(points)), options=options)
     geoms = list(cartogram.get_geometry())
@@ -226,7 +226,7 @@ def test_prescale_components_moves_the_landmarks_with_their_component():
 def test_prescale_coords_moves_the_displacement_coordinates_with_their_component():
     gdf, points, owner = _two_far_squares()
     options = flow.MorphOptions(
-        show_progress=False, grid=128, prescale_components=True, prescale_coords=True, mean_tol=0.005, max_tol=0.01
+        show_progress=False, grid=128, component_scaling="prescale", prescale_coords=True, mean_tol=0.005, max_tol=0.01
     )
     cartogram = flow.create_flow_cartogram(gdf, "v", displacement_coords=points, options=options)
     geoms = list(cartogram.get_geometry())
@@ -238,7 +238,9 @@ def test_prescale_coords_moves_the_displacement_coordinates_with_their_component
 
 def test_displacement_coordinates_are_not_prescaled_by_default_and_have_no_area_scaling():
     gdf, points, _ = _two_far_squares()
-    options = flow.MorphOptions(show_progress=False, grid=128, prescale_components=True, mean_tol=0.005, max_tol=0.01)
+    options = flow.MorphOptions(
+        show_progress=False, grid=128, component_scaling="prescale", mean_tol=0.005, max_tol=0.01
+    )
     cartogram = flow.create_flow_cartogram(gdf, "v", displacement_coords=points, options=options)
     assert cartogram.best.coords_area_scaling is None
     with pytest.raises(ValueError, match="prescale_coords"):

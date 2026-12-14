@@ -536,7 +536,7 @@ def test_prescale_raises_when_a_group_surrounds_the_antipode_of_its_center():
 
 def test_prescale_components_morph_reaches_the_targets():
     gdf = _caps()
-    out = _morph(gdf, prescale_components=True)
+    out = _morph(gdf, component_scaling="prescale")
     areas = geodesic_area(out.to_geodataframe().geometry)
     target = areas.sum() * gdf["value"] / gdf["value"].sum()
     assert np.max(np.abs(areas / target - 1)) < 0.11
@@ -544,7 +544,7 @@ def test_prescale_components_morph_reaches_the_targets():
 
 def test_prescale_components_of_a_map_that_covers_the_earth_changes_nothing():
     cells = _cells()
-    a = _morph(cells, grid=64, prescale_components=True)
+    a = _morph(cells, grid=64, component_scaling="prescale")
     b = _morph(cells, grid=64)
     np.testing.assert_allclose(
         shapely.area(np.asarray(a._computed_geometry())), shapely.area(np.asarray(b._computed_geometry()))
@@ -568,7 +568,7 @@ def _prescaled(**options):
     """The state right after the pre-scaling (one negligible step), with the marks as landmarks and as coordinates."""
     outline = shapely.segmentize(box(20, -85, 60, -70), 2)
     marks = gpd.GeoDataFrame(geometry=[*shapely.points(_MARKS), outline], crs="EPSG:4326")
-    morph = MorphOptions(**{**OPTIONS, "prescale_components": True, "n_iter": 1, "dt": 1e-9, **options})
+    morph = MorphOptions(**{**OPTIONS, "component_scaling": "prescale", "n_iter": 1, "dt": 1e-9, **options})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         return create_flow_cartogram(

@@ -59,7 +59,7 @@ Builds a dyadic grid hierarchy with `levels` grids and runs one morphing pass pe
 
 A pass that ends `STALLED` can be continued without starting over: `workflow.morph(stall_patience=None, n_iter=N)` takes the best iterate of the last result as input, keeps the previous options except for the overrides, runs again (a different `grid` is allowed) and appends the new `Cartogram`. `CartogramWorkflow.morph` and `morph_multiresolution` warn when the last pass stalled and name this call.
 
-`prescale_components` is applied only at the first (coarsest) level; subsequent levels disable it automatically to avoid rescaling already-morphed geometry.
+`component_scaling="prescale"` is applied only at the first (coarsest) level; subsequent levels disable it automatically to avoid rescaling already-morphed geometry.
 
 ### Access and State Management
 

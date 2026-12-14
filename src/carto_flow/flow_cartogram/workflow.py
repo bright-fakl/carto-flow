@@ -537,7 +537,7 @@ class CartogramWorkflow:
             if level > 0:
                 # Pre-scaling is a one-time correction on the initial geometry;
                 # suppress it on refinement levels where geometry is already scaled.
-                level_options.prescale_components = False  # type: ignore[union-attr]
+                level_options.component_scaling = "none"  # type: ignore[union-attr]
 
             result = self._morph(level_options, check=False)  # type: ignore[arg-type]
             if remaining is not None:

@@ -19,7 +19,7 @@ Understand what `CONVERGED`, `COMPLETED`, and `STALLED` status mean, read error 
 Save a cartogram to disk and reload it, or export the morphed geometries to a GeoDataFrame / GeoPackage for use in GIS tools.
 
 ### [Reduce Boundary Distortion](reduce-boundary-distortion.ipynb)
-Use `prescale_components`, `DensityBorderExtension`, anisotropy fields, and velocity modifiers like `BoundaryDecay` to control distortion at the edges of your cartogram.
+Use `component_scaling`, `DensityBorderExtension`, anisotropy fields, and velocity modifiers like `BoundaryDecay` to control distortion at the edges of your cartogram.
 
 ### [Steer the Flow with a Directional Tensor](steer-the-flow-with-a-directional-tensor.ipynb)
 Choose along which direction a map is stretched with `DirectionalTensor`: a uniform direction, or a radial or tangential one, compared on the same data.
@@ -63,7 +63,7 @@ Compare `RasterBackend` (fast, pixel-based) and `ExactBackend` (exact Voronoi ge
 Prevent pixel labels from crossing bays and straits by switching to `distance_mode="geodesic"` — a BFS that propagates only through active (land) pixels.
 
 ### [Inspect and Improve Convergence](voronoi_cartogram/inspect-convergence.ipynb)
-Read `metrics`, plot convergence curves and area errors, visualize displacement, and tune `n_iter`, `area_cv_tol`, and `prescale_components`.
+Read `metrics`, plot convergence curves and area errors, visualize displacement, and tune `n_iter`, `area_cv_tol`, and `component_scaling`.
 
 ### [Analyze and Fix Topology](voronoi_cartogram/topology.ipynb)
 Detect satellite cells in grouped datasets with `plot_topology()`, and repair them post-hoc with `repair_topology()` or automatically via `TopologyRepair` in `VoronoiOptions`.

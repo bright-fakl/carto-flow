@@ -323,6 +323,33 @@ cartogram = create_flow_cartogram(states, "Population", projection=None)
 **If you change nothing:** results for data that is not equal-area differ from 2.x, with a warning, and distances in
 options (buffers, tolerances) are in meters. See [Cartograms for global data](how-to/global-data.md).
 
+## Scaling of separate landmasses
+
+`MorphOptions.prescale_components` is replaced by `component_scaling`.
+
+| 2.x | 3.0 |
+|---|---|
+| `prescale_components=True` | `component_scaling="prescale"` |
+| `prescale_components=False` | `component_scaling="none"` |
+| not set | not set (`None`), which behaves as `"none"` |
+
+```python
+# 2.x
+options = flow.MorphOptions(prescale_components=True)
+```
+
+```python
+# 3.0
+from carto_flow.flow_cartogram import MorphOptions
+
+options = MorphOptions(component_scaling="prescale")
+```
+
+`VoronoiOptions.prescale_components` keeps its name.
+
+**If you change nothing:** `MorphOptions(prescale_components=...)` raises `TypeError`, `copy_with(prescale_components=...)`
+raises `ValueError`, and assigning the attribute raises `AttributeError`.
+
 ## Removed deprecated names
 
 | 2.x | 3.0 |
@@ -399,7 +426,8 @@ with tempfile.TemporaryDirectory() as folder:
 6. Replace `GridMetrics` and `MosaicMetrics` with `TileMetrics`, and remove imports of `SymbolShape`, `SymbolOrientation`,
    `HungarianOptions`.
 7. Rename `CirclePacking*` to `Packing*` and `layout="topology"` to `layout="packing"`.
-8. Replace `find_adjacent_pairs` with `find_bordering_pairs`, and the deprecated flow-cartogram names with their replacements.
-9. Check code that uses `pre_scale`, `packing` or an adjacency matrix: corner contacts no longer make neighbors.
-10. Check code that uses the adjacency of a tiling: it is a sparse array.
-11. Recompute stored symbol cartograms; do not reuse tile indices of 2.x.
+8. Replace `MorphOptions(prescale_components=True)` with `component_scaling="prescale"`.
+9. Replace `find_adjacent_pairs` with `find_bordering_pairs`, and the deprecated flow-cartogram names with their replacements.
+10. Check code that uses `pre_scale`, `packing` or an adjacency matrix: corner contacts no longer make neighbors.
+11. Check code that uses the adjacency of a tiling: it is a sparse array.
+12. Recompute stored symbol cartograms; do not reuse tile indices of 2.x.

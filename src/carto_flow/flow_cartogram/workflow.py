@@ -37,6 +37,7 @@ from typing import Any, Literal, cast
 import numpy as np
 import pyproj
 
+from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, reject_points_with_value
 from .algorithm import morph_geometries
@@ -400,9 +401,14 @@ class CartogramWorkflow:
                 5,
             )
 
+        # the landmasses are those of the input: a morphed map can have other ones
+        labels = None
+        if effective_options.component_scaling == "flow":
+            labels = compute_polygon_components(self._results[0].best.geometry)[0]  # type: ignore[union-attr, arg-type]
+
         result = morph_geometries(
             geometries=latest.geometry,  # type: ignore[union-attr]
-            _labels=next((r.components for r in reversed(self._results) if r.components is not None), None),
+            _labels=labels,
             values=values,
             target_density=target_density,
             landmarks=latest.landmarks,  # type: ignore[union-attr]

@@ -16,7 +16,7 @@ from carto_flow.flow_cartogram import (
     create_flow_cartogram,
     morph_geometries,
 )
-from carto_flow.flow_cartogram.anisotropy import BoundaryDecay
+from carto_flow.flow_cartogram.anisotropy import BoundaryDecay, VelocityModulator
 from carto_flow.flow_cartogram.component_flow import (
     ComponentFlow,
     blend_width,
@@ -214,6 +214,26 @@ def test_the_result_holds_the_component_of_every_polygon(tmp_path):
     np.testing.assert_array_equal(type(result).load(tmp_path / "result.json").components, result.components)
 
 
+@pytest.mark.parametrize(
+    "option", [{"Dx": 2.0}, {"anisotropy": BoundaryDecay(decay_length=1.0)}, {"density_mod": DensityBorderExtension()}]
+)
+def test_flow_works_with_the_modifiers(option):
+    assert _morph(**option).status.name == "CONVERGED"
+
+
+class _Still(VelocityModulator):
+    def __call__(self, vx, vy, grid, mask):
+        return np.zeros_like(vx), np.zeros_like(vy)
+
+
+def test_anisotropy_does_not_modulate_the_scaling_of_the_landmasses():
+    # one region per landmass: the scaling alone reaches the targets when the flow is stopped
+    geometries = [MAP[0], MAP[2], MAP[3]]
+    values = [10.0, 60.0, 5.0]
+    assert _morph(geometries, values, anisotropy=_Still()).status.name == "CONVERGED"
+    assert _morph(geometries, values, scaling="none", anisotropy=_Still()).status.name != "CONVERGED"
+
+
 def test_flow_of_one_component_is_the_plain_morph():
     values = [1.0, 3.0]
     flow, plain = _morph(MAP[:2], values), _morph(MAP[:2], values, scaling="none")
@@ -287,9 +307,6 @@ def test_invalid_flow_options(options):
     ("options", "named"),
     [
         ({"domain": "sphere"}, "sphere"),
-        ({"Dx": 2.0}, "Dx/Dy"),
-        ({"anisotropy": BoundaryDecay(decay_length=1.0)}, "anisotropy"),
-        ({"density_mod": DensityBorderExtension()}, "density_mod"),
     ],
 )
 def test_flow_rejects_what_it_does_not_support(options, named):

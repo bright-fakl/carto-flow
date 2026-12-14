@@ -23,7 +23,7 @@ Examples
 
 import time
 import warnings
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import shapely
@@ -62,6 +62,10 @@ from .stepsize import DEAD_BAND_FRACTION, StepController
 from .validity import ValidatedWindows, ValidityMethod
 from .validity_quadtree import QuadtreeWindows
 from .velocity import VelocityComputerFFTW
+
+if TYPE_CHECKING:
+    from .grid import Grid
+    from .timings import Benchmark
 
 __all__ = [
     "morph_geometries",
@@ -229,6 +233,112 @@ def _normalize_coordinates(coords, format_type=None):
         return coords_array.reshape(-1, 2).copy()
     else:
         raise ValueError(f"Unknown displacement_coords_format: {format_type}")
+
+
+# ============================================================================
+# Steps of the morph loop
+# ============================================================================
+
+
+def _solver_input(
+    flat_geoms,
+    values,
+    grid: "Grid",
+    unscaled_target_density: float,
+    target_density: float,
+    options: MorphOptions,
+    parallel_density: bool,
+    n_density: int,
+    timings: "Benchmark | None",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Input of the velocity solver for the current geometries.
+
+    Returns the density on the grid, in values per display area and after the density modulation of the options, and the
+    mask of the grid cells inside the geometries.
+    """
+    if timings is not None:
+        t0 = time.perf_counter()
+    if isinstance(flat_geoms, SphereRings):
+        rho, geom_mask = flat_geoms.density(values, unscaled_target_density, grid)
+    else:
+        # Reconstruct Shapely geometries from the current displaced coordinates.
+        # from_ragged_array rebuilds all geometries in a single C-level call
+        # (~1 ms) vs the Python-loop reconstruct_geometries (~13 ms). Offsets
+        # (topology) were computed once in unpack_geometries and remain valid
+        # because morphing changes coordinate values only (validated windows
+        # insert vertices and update them).
+        current_geoms = list(
+            shapely.from_ragged_array(
+                flat_geoms.ragged_geometry_type,
+                flat_geoms.coords,
+                flat_geoms.ragged_offsets,
+            )
+        )
+
+        rho, geom_mask = compute_density_field_from_geometries(
+            current_geoms,
+            values,
+            grid,
+            unscaled_target_density,
+            return_geometry_mask=True,
+            use_parallel=parallel_density,
+            n_jobs=n_density,
+            rasterization=options.density_rasterization,
+        )
+    if timings is not None:
+        timings.density_s += time.perf_counter() - t0
+        timings.density_calls += 1
+    rho /= options.area_scale  # convert to display units (values / display-area)
+
+    # Optional density modulation (e.g., border extension)
+    if isinstance(options.density_mod, DensityModulator):
+        rho = options.density_mod(rho, grid, geom_mask, target_density)
+    return rho, geom_mask
+
+
+def _velocity_field(
+    velocity_computer: VelocityComputerFFTW | SphereVelocityComputer,
+    rho: np.ndarray,
+    geom_mask: np.ndarray,
+    grid: "Grid",
+    vmax_initial: float | None,
+    options: MorphOptions,
+    timings: "Benchmark | None",
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Velocity field that moves the geometries, from the solver input.
+
+    The field's largest velocity is its value relative to that of the first field of the run, ``vmax_initial`` (None for
+    the first field). Returns the field and ``vmax_initial``.
+    """
+    # Baseline velocity field
+    if timings is not None:
+        t0 = time.perf_counter()
+    vx, vy = velocity_computer.compute(rho)
+    if timings is not None:
+        timings.velocity_s += time.perf_counter() - t0
+
+    # Normalize for stability
+    vmax = max_velocity_magnitude(vx, vy)
+    if vmax > 1e-12:
+        vx /= vmax
+        vy /= vmax
+
+    if vmax_initial is None:
+        vmax_initial = vmax
+
+    vmax_scale = vmax / vmax_initial if vmax_initial > 1e-12 else 1.0
+
+    # Optional velocity modulation + re-normalize
+    if options.anisotropy is not None:
+        vx, vy = options.anisotropy(vx, vy, grid, geom_mask)
+        vmax = max_velocity_magnitude(vx, vy)
+        if vmax > 1e-12:
+            vx /= vmax
+            vy /= vmax
+
+    vx *= vmax_scale
+    vy *= vmax_scale
+    return vx, vy, vmax_initial
 
 
 # ============================================================================
@@ -575,6 +685,7 @@ def morph_geometries(
     # (below 1 means converged). Its state is kept to restore it if the run
     # ends without converging.
     since_recompute = 0  # iterations since the velocity field was recomputed
+    vmax_initial: float | None = None  # largest velocity of the first field
     rose = False  # the score rose in the last iteration (see recompute_on_rise)
     prev_score = np.inf
     best_score = np.inf
@@ -624,86 +735,35 @@ def morph_geometries(
         # 1. Compute density field
         if should_recompute(step, since_recompute, rose, options.recompute_every, options.recompute_on_rise):
             since_recompute = 0
-            # 1a. Reconstruct Shapely geometries from the current displaced
-            # coordinates and compute the density field.
-            # from_ragged_array rebuilds all geometries in a single C-level
-            # call (~1 ms) vs the Python-loop reconstruct_geometries (~13 ms).
-            # Offsets (topology) were computed once in unpack_geometries and
-            # remain valid because morphing changes coordinate values only
-            # (validated windows insert vertices and update them).
             if windows is not None:
                 best_state = windows.begin_window(flat_geoms, grid, best_state, step)
-            if _pt is not None:
-                _t0 = _time.perf_counter()
-            if sphere_rings is not None:
-                rho, geom_mask = sphere_rings.density(values, unscaled_target_density, grid)
-            else:
-                current_geoms = list(
-                    shapely.from_ragged_array(
-                        flat_geoms.ragged_geometry_type,
-                        flat_geoms.coords,
-                        flat_geoms.ragged_offsets,
-                    )
-                )
 
-                rho, geom_mask = compute_density_field_from_geometries(
-                    current_geoms,
-                    values,
-                    grid,
-                    unscaled_target_density,
-                    return_geometry_mask=True,
-                    use_parallel=_parallel_density,
-                    n_jobs=_ndensity,
-                    rasterization=options.density_rasterization,
-                )
-            if _pt is not None:
-                _pt.density_s += _time.perf_counter() - _t0
-                _pt.density_calls += 1
-            rho /= options.area_scale  # convert to display units (values / display-area)
-
-            # 1b. Optional density modulation (e.g., border extension)
-            if isinstance(options.density_mod, DensityModulator):
-                rho = options.density_mod(rho, grid, geom_mask, target_density)
+            # 1a. Solver input from the current geometries
+            rho, geom_mask = _solver_input(
+                flat_geoms,
+                values,
+                grid,
+                unscaled_target_density,
+                target_density,
+                options,
+                _parallel_density,
+                _ndensity,
+                _pt,
+            )
             if windows is not None:
                 windows.set_density(rho)
 
-            # 1c. Compute baseline velocity field
-            if _pt is not None:
-                _t0 = _time.perf_counter()
-            vx, vy = velocity_computer.compute(rho)
-            if _pt is not None:
-                _pt.velocity_s += _time.perf_counter() - _t0
-
-            # 1d. Normalize for stability
-            vmax = max_velocity_magnitude(vx, vy)
-            if vmax > 1e-12:
-                vx /= vmax
-                vy /= vmax
-
-            if step == 0:
-                vmax_initial = vmax
-
-            vmax_scale = vmax / vmax_initial if vmax_initial > 1e-12 else 1.0
-
-            # 1d. Optional velocity modulation + re-normalize
-            if options.anisotropy is not None:
-                vx, vy = options.anisotropy(vx, vy, grid, geom_mask)
-                vmax = max_velocity_magnitude(vx, vy)
-                if vmax > 1e-12:
-                    vx /= vmax
-                    vy /= vmax
-
-            vx *= vmax_scale
-            vy *= vmax_scale
+            # 1b. Velocity field
+            vx, vy, vmax_initial = _velocity_field(velocity_computer, rho, geom_mask, grid, vmax_initial, options, _pt)
 
             if windows is not None:
                 windows.add_field(vx, vy)
 
-            # 1e. Divergence of the field, for the area scaling of the landmarks
+            # 1c. Divergence of the field, for the area scaling of the landmarks
             if landmark_log_scaling is not None or coords_log_scaling is not None or probe_log_scaling is not None:
                 landmark_div = field_divergence(vx, vy, grid.dx, grid.dy)
 
-            # 1f. Cache internal state if requested
+            # 1d. Cache internal state if requested
             if options.save_internals and internals is not None:
                 snapshot = CartogramInternalsSnapshot(
                     iteration=step + 1,

@@ -1,8 +1,8 @@
 """
 Pre-scaling of connected components on the sphere (``projection="sphere"`` with ``MorphOptions(prescale_components=True)``).
 
-Every group of touching regions is scaled about its center to its target area, in the Lambert azimuthal equal-area
-projection centered on the group. A point at angle ``t`` from the center moves to the angle ``t'`` with
+Every group of touching regions, or every given group of single polygons, is scaled about its center to its target
+area, in the Lambert azimuthal equal-area projection centered on the group. A point at angle ``t`` from the center moves to the angle ``t'`` with
 ``sin(t'/2) = f sin(t/2)`` along the same great circle, which multiplies every area by ``f**2``, so the group has its
 target area exactly. The scaling is applied to the rings of a :class:`SphereRings`.
 """
@@ -16,6 +16,7 @@ import shapely
 from numpy.typing import NDArray
 
 from ..geo_utils.components import periodic_components
+from ..geo_utils.prescale import _share_by_area
 from .sphere import RADIUS
 from .sphere_rings import SphereRings, _ring_areas, _same_turn, _unit
 
@@ -37,11 +38,11 @@ def scale_unit_vectors(points: NDArray, center: NDArray, factor: float) -> NDArr
     return out
 
 
-def _ring_vectors(rings: SphereRings) -> NDArray:
-    """For every region, the integral of the unit vector over the region (area in steradians times the centroid)."""
+def _ring_vectors(rings: SphereRings, ring_unit: NDArray, n_units: int) -> NDArray:
+    """For every unit (region or polygon), the integral of the unit vector over it (area in steradians times centroid)."""
     p = _unit(rings.coords)
     _, turns = _ring_areas(rings.coords[:, 0], rings.coords[:, 1], rings.ring_off, rings.exterior)
-    total = np.zeros((len(rings.geom_off) - 1, 3))
+    total = np.zeros((n_units, 3))
     for r in range(len(rings.ring_off) - 1):
         ring = p[rings.ring_off[r] : rings.ring_off[r + 1]]
         if turns[r] != 0:  # the ring closes along the pole
@@ -52,7 +53,7 @@ def _ring_vectors(rings: SphereRings) -> NDArray:
         norm = np.linalg.norm(cross, axis=1)
         angle = np.arctan2(norm, np.einsum("ij,ij->i", a, b))
         ok = norm > 1e-15
-        total[rings.ring_geom[r]] += 0.5 * (angle[ok, None] * cross[ok] / norm[ok, None]).sum(axis=0)
+        total[ring_unit[r]] += 0.5 * (angle[ok, None] * cross[ok] / norm[ok, None]).sum(axis=0)
     return total
 
 
@@ -63,7 +64,12 @@ def _contains_antipode(geometries: list, center: NDArray) -> bool:
 
 
 def prescale_sphere(
-    rings: SphereRings, geometries: list, values: NDArray, target_density: float
+    rings: SphereRings,
+    geometries: list,
+    values: NDArray,
+    target_density: float,
+    *,
+    polygon_components: list[list[int]] | None = None,
 ) -> list[tuple[list[int], float, NDArray]]:
     """Scale every group of touching regions to its target area on the sphere, in place.
 
@@ -77,13 +83,17 @@ def prescale_sphere(
         Value of every region.
     target_density : float
         Value per unit of area on the sphere.
+    polygon_components : list of list of int, optional
+        Groups of single polygons to scale instead of the groups of touching regions, as indices into
+        ``shapely.get_parts(geometries)``. The value of a region is shared among its polygons by area.
 
     Returns
     -------
     list of (indices, scale factor, center)
         For every group that is scaled, the indices of its regions, the factor of length it is scaled by and the unit
-        vector of its center. Only groups whose target area is smaller than their area are scaled; groups that would
-        grow, and groups whose values are all zero, are left as they are.
+        vector of its center. With *polygon_components*, the indices are polygon indices. Only groups whose target
+        area is smaller than their area are scaled; groups that would grow, and groups whose values are all zero, are
+        left as they are.
 
     Raises
     ------
@@ -91,11 +101,22 @@ def prescale_sphere(
         If a group contains the antipode of its center (it surrounds more than a hemisphere).
     """
     values = np.asarray(values, dtype=float)
-    areas = rings.compute_areas()
-    centers = _ring_vectors(rings)
+    # the units that are grouped and scaled: the regions, or their polygons
+    if polygon_components is None:
+        units, ring_unit, unit_region = geometries, rings.ring_geom, np.arange(len(geometries))
+        areas = rings.compute_areas()
+        groups = periodic_components(geometries, _TURN)
+    else:
+        units, unit_region = shapely.get_parts(np.asarray(geometries, dtype=object), return_index=True)
+        ring_unit = np.repeat(np.arange(len(units)), np.diff(rings.poly_off))
+        ring_areas = _ring_areas(rings.coords[:, 0], rings.coords[:, 1], rings.ring_off, rings.exterior)[0]
+        areas = np.bincount(ring_unit, ring_areas + rings.whole * 4.0 * math.pi * RADIUS**2, minlength=len(units))
+        values = _share_by_area(values, areas, unit_region)
+        groups = polygon_components
+    centers = _ring_vectors(rings, ring_unit, len(units))
     p = _unit(rings.coords)
     scalings = []
-    for group in periodic_components(geometries, _TURN):
+    for group in groups:
         target = float(values[group].sum()) / target_density
         current = float(areas[group].sum())
         if current <= 0 or target <= 0:
@@ -104,30 +125,31 @@ def prescale_sphere(
         if factor > 1.0 - 1e-8:
             continue
         vector = centers[group].sum(axis=0)
+        named = list(dict.fromkeys(int(unit_region[i]) for i in group))[:5]  # regions, for the messages
         if np.linalg.norm(vector) < 1e-9 * current / RADIUS**2:
             raise ValueError(
-                f"projection='sphere': prescale_components cannot scale the regions {group[:5]}: they have no center "
+                f"projection='sphere': prescale_components cannot scale the regions {named}: they have no center "
                 "(they surround the earth evenly)"
             )
         center = vector / np.linalg.norm(vector)
-        if _contains_antipode([geometries[i] for i in group], center):
+        if _contains_antipode([units[i] for i in group], center):
             raise ValueError(
-                f"projection='sphere': prescale_components cannot scale the regions {group[:5]}: the group contains the "
+                f"projection='sphere': prescale_components cannot scale the regions {named}: the group contains the "
                 "antipode of its center, so it surrounds more than a hemisphere"
             )
         scalings.append((list(group), factor, center))
 
     if scalings:
-        _apply(rings, scalings, p)
+        _apply(rings, scalings, p, ring_unit)
     return scalings
 
 
-def _apply(rings: SphereRings, scalings: list, p: NDArray) -> None:
+def _apply(rings: SphereRings, scalings: list, p: NDArray, ring_unit: NDArray) -> None:
     new_rings = []
-    scaling_of_region = {i: s for s, (group, _, _) in enumerate(scalings) for i in group}
+    scaling_of_unit = {i: s for s, (group, _, _) in enumerate(scalings) for i in group}
     for r in range(len(rings.ring_off) - 1):
         a, b = rings.ring_off[r], rings.ring_off[r + 1]
-        found = scaling_of_region.get(int(rings.ring_geom[r]))
+        found = scaling_of_unit.get(int(ring_unit[r]))
         if found is None:
             new_rings.append(rings.coords[a:b])
             continue
@@ -152,7 +174,8 @@ def prescale_points(xy: NDArray, geometries: list, scalings: list) -> NDArray:
     xy : array of shape (n, 2)
         Points (landmark vertices, displacement coordinates) in the plane; ``x`` may continue beyond the edges.
     geometries : list
-        The regions before the pre-scaling, as polygons in the plane.
+        The regions before the pre-scaling, as polygons in the plane, that the scalings index: for scalings of
+        ``polygon_components``, the polygons ``shapely.get_parts(geometries)``.
     scalings : list
         The result of :func:`prescale_sphere`.
 

@@ -242,7 +242,7 @@ class MorphOptions:
       linked; every other separate polygon is a landmass of its own. Input with one landmass is morphed as with
       ``"none"``. See ``component_strength``, ``component_blend_width`` and ``component_reach``. Each iteration that
       recomputes the velocity field costs more than without component scaling. Not supported: ``projection="sphere"``,
-      ladders of grids, ``Dx``/``Dy``, ``anisotropy``, ``density_mod`` and ``validity="repair-quadtree"``.
+      ladders of grids, ``Dx``/``Dy``, ``anisotropy`` and ``density_mod``.
 
     With ``projection="sphere"`` and ``"prescale"`` only the groups that must shrink are scaled, each about its center in the equal-area
     projection centered on the group; a group that must grow is left as it is, because it would overlap its neighbors.

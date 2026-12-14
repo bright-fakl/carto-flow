@@ -134,8 +134,7 @@ The breaking changes below make the next release 3.0.0. The
   border with another and does not lie close to a polygon of its own region is a landmass of its own; input with one
   landmass is morphed as before. `component_strength`, `component_blend_width` and `component_reach` set how much of a
   size change the scaling carries out and how far it reaches. For planar maps on a single grid: with
-  `projection="sphere"`, a ladder of grids, `Dx`/`Dy`, `anisotropy`, `density_mod` or `validity="repair-quadtree"` it
-  raises `ValueError`. It takes
+  `projection="sphere"`, a ladder of grids, `Dx`/`Dy`, `anisotropy` or `density_mod` it raises `ValueError`. It takes
   more time than the plain morph. After a `premorph` with `"flow"`, `create_voronoi_cartogram` skips its own
   pre-scaling.
 - **A warning when pre-scaling makes components overlap.** Components are scaled without regard to each other.

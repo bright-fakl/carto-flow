@@ -111,7 +111,7 @@ Limits:
 - A landmass that is thin or crowded from the inside stays so; the scaling acts between landmasses, not within one. Where one landmass holds almost all regions (counties), the result changes little.
 - Small separate pieces far from the rest stay about where they are while the mainland grows.
 - With cells larger than the blend width, the result depends on the grid through the minimum width.
-- It is not available with `projection="sphere"`, a ladder of grids, `Dx`/`Dy`, `anisotropy`, `density_mod` or `validity="repair-quadtree"`.
+- It is not available with `projection="sphere"`, a ladder of grids, `Dx`/`Dy`, `anisotropy` or `density_mod`.
 - An iteration that recomputes the field costs more, especially for detailed outlines.
 
 ### Per-Iteration Steps
@@ -263,7 +263,7 @@ The morph moves the vertices and draws a straight line (a chord) between their n
 
 - `"check"` (default): the validity is only checked. At the end of the run the returned best iterate is tested, the invalid regions are listed in `Cartogram.invalid_regions` and the run warns. The geometry is not changed and no vertex is inserted.
 - `"repair-crossings"`: a crossing test and a local repair (validated windows). Every `validity_repair_every` windows the crossing segments are split and the new vertices are moved along their flow paths. `validity_memory_mb` bounds the memory of the stored velocity fields, and the number of inserted vertices is capped.
-- `"repair-quadtree"`: quadtree windows. A graded quadtree is built from the density, its leaves are triangulated, and the mesh is kept across windows while it stays usable. Vertices are inserted where the region boundaries cross an edge of the triangulation, and only the nodes of the mesh are advected, so the vertices move with a piecewise-affine map under which segments cannot cross as long as no triangle inverts.
+- `"repair-quadtree"`: quadtree windows. A graded quadtree is built from the density (with `component_scaling="flow"`, from the density of the total motion: the solver input plus the divergence of the component scaling's field), its leaves are triangulated, and the mesh is kept across windows while it stays usable. Vertices are inserted where the region boundaries cross an edge of the triangulation, and only the nodes of the mesh are advected, so the vertices move with a piecewise-affine map under which segments cannot cross as long as no triangle inverts.
 
 The methods, their diagrams, the memory budget, the vertex lineage and the animation of outputs with inserted vertices are described in [Output Validity](flow-cartogram-validity.md).
 

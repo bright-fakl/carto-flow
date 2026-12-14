@@ -874,8 +874,6 @@ class MorphOptions:
             "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
             "anisotropy": self.anisotropy is not None,
             "density_mod": self.density_mod is not None,
-            # its mesh is refined by the density, so it does not follow the field of the component scaling
-            "validity='repair-quadtree'": self.validity == VALIDITY_REPAIR_QUADTREE,
         }
         return [name for name, present in unsupported.items() if present and self.component_scaling == "flow"]
 

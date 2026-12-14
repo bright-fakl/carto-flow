@@ -314,23 +314,26 @@ def _velocity_field(
     scaling: ComponentFlow | None,
     current_geoms: list | None,
     target_density: float,
-) -> tuple[np.ndarray, np.ndarray, float]:
+) -> tuple[np.ndarray, np.ndarray, float, np.ndarray]:
     """Velocity field that moves the geometries, from the solver input.
 
     With component scaling, its field for the current geometries is added to the solver's.
 
     The field's largest velocity is its value relative to that of the first field of the run, ``vmax_initial`` (None for
-    the first field). Returns the field and ``vmax_initial``.
+    the first field). Returns the field, ``vmax_initial`` and the density of the total motion: the solver input plus the
+    divergence of the component scaling's field, which is what a mesh that follows the field is refined by.
     """
     # Baseline velocity field
     if timings is not None:
         t0 = time.perf_counter()
     vx, vy = velocity_computer.compute(rho)
+    total = rho
     if scaling is not None and current_geoms is not None:
         # the solver's divergence is that of the density, target_density times the logarithmic rate of area change
         sx, sy = scaling.velocity(current_geoms, grid)
         vx += target_density * sx
         vy += target_density * sy
+        total = rho + target_density * (np.gradient(sx, grid.dx, axis=1) + np.gradient(sy, grid.dy, axis=0))
     if timings is not None:
         timings.velocity_s += time.perf_counter() - t0
 
@@ -355,7 +358,7 @@ def _velocity_field(
 
     vx *= vmax_scale
     vy *= vmax_scale
-    return vx, vy, vmax_initial
+    return vx, vy, vmax_initial, total
 
 
 # ============================================================================
@@ -780,11 +783,8 @@ def morph_geometries(
                 _pt,
                 scaling,
             )
-            if windows is not None:
-                windows.set_density(rho)
-
             # 1b. Velocity field
-            vx, vy, vmax_initial = _velocity_field(
+            vx, vy, vmax_initial, mesh_density = _velocity_field(
                 velocity_computer,
                 rho,
                 geom_mask,
@@ -798,6 +798,7 @@ def morph_geometries(
             )
 
             if windows is not None:
+                windows.set_density(mesh_density)
                 windows.add_field(vx, vy)
 
             # 1c. Divergence of the field, for the area scaling of the landmarks

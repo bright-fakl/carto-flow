@@ -169,6 +169,17 @@ def test_flow_reaches_the_targets_and_keeps_the_shapes_of_the_components():
     assert third.area / third.minimum_rotated_rectangle.area > 0.95
 
 
+def test_flow_with_repair_quadtree_resizes_single_region_components():
+    # a component of one region has a flat solver input, so only the outlines refine the mesh there
+    geometries = [shapely.segmentize(g, 0.25) for g in (box(0, 0, 4, 4), box(4, 0, 8, 4), box(30, 0, 34, 4))]
+    options = MorphOptions(component_scaling="flow", validity="repair-quadtree", grid=128, show_progress=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = morph_geometries(geometries, np.array([1.0, 1.0, 8.0]), options=options)
+    assert result.status.name == "CONVERGED"
+    assert all(g.is_valid for g in result.get_geometry())
+
+
 def test_flow_of_one_component_is_the_plain_morph():
     values = [1.0, 3.0]
     flow, plain = _morph(MAP[:2], values), _morph(MAP[:2], values, scaling="none")
@@ -247,7 +258,6 @@ def test_invalid_flow_options(options):
         ({"Dx": 2.0}, "Dx/Dy"),
         ({"anisotropy": BoundaryDecay(decay_length=1.0)}, "anisotropy"),
         ({"density_mod": DensityBorderExtension()}, "density_mod"),
-        ({"validity": "repair-quadtree"}, "repair-quadtree"),
     ],
 )
 def test_flow_rejects_what_it_does_not_support(options, named):

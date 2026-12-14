@@ -232,6 +232,7 @@ class SymbolCartogram:
         center: float | None = None,
         categorical: bool | None = None,
         style: Any = None,
+        projection: Any = "auto",
     ) -> SymbolsPlotResult:
         """Plot the symbol cartogram with per-symbol visual styling.
 
@@ -387,6 +388,10 @@ class SymbolCartogram:
         style : PlotStyle or str, optional
             Style of the plot (default: the style of the block or session, else ``"default"``).
 
+        projection : "auto", None or CRS, optional
+            Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or
+            Equal Earth for symbols on the sphere. None is the coordinate system of the input.
+
         Returns
         -------
         SymbolsPlotResult
@@ -436,8 +441,10 @@ class SymbolCartogram:
         """
         from .visualization import plot_symbols
 
+        shown, source_gdf = self._view(projection, source_gdf)
+
         return plot_symbols(
-            self,
+            shown,
             ax=ax,
             figsize=figsize,
             source_gdf=source_gdf,
@@ -482,6 +489,55 @@ class SymbolCartogram:
             style=style,
         )
 
+    @property
+    def projection(self) -> Any:
+        """What the symbols were placed in: ``"sphere"``, a CRS, or None for data without a coordinate system.
+
+        :attr:`symbols` is in these coordinates (longitude and latitude on the sphere).
+        """
+        if self.layout_result is not None and self.layout_result.projection == "sphere":
+            return "sphere"
+        return self.symbols.crs
+
+    def _in_input_crs(self, frame: Any) -> Any:
+        """A frame in the coordinates of :attr:`symbols`, in the coordinate system of the input."""
+        import pyproj
+
+        from ..geo_utils.projection import Resolution
+
+        if self.layout_result is None or self.layout_result.input_crs is None or frame.crs is None:
+            return frame
+        resolution = Resolution(self.projection == "sphere", frame.crs, pyproj.CRS(self.layout_result.input_crs))
+        if resolution.sphere:  # longitude and latitude
+            input_crs = pyproj.CRS(self.layout_result.input_crs)
+            return frame if input_crs.is_geographic else frame.to_crs(input_crs)
+        return frame.set_geometry(resolution.backward(frame.geometry), crs=resolution.input_crs)
+
+    def _view(self, projection: Any, source_gdf: Any) -> tuple[SymbolCartogram, Any]:
+        """This cartogram and *source_gdf* in the coordinates of a plot."""
+        import dataclasses
+
+        import pyproj
+
+        from ..geo_utils.view import view_crs, view_frame, view_geometries
+
+        crs = self.symbols.crs
+        if crs is None:
+            return self, source_gdf
+        input_crs = None if self.layout_result is None else self.layout_result.input_crs
+        view = view_crs(projection, self.projection, crs if input_crs is None else pyproj.CRS(input_crs))
+        if view is None or view == crs:
+            return self, source_gdf
+        symbols = view_frame(self.symbols, view)
+        if "_symbol_x" in symbols.columns:
+            import shapely
+
+            centers = shapely.points(symbols[["_symbol_x", "_symbol_y"]].to_numpy(dtype=float))
+            xy = shapely.get_coordinates(view_geometries(centers, crs, view))
+            symbols["_symbol_x"], symbols["_symbol_y"] = xy[:, 0], xy[:, 1]
+        shown = dataclasses.replace(self, symbols=symbols, _source_gdf=view_frame(self._source_gdf, view))
+        return shown, view_frame(source_gdf, view)
+
     def to_geodataframe(
         self,
         source_gdf: gpd.GeoDataFrame | None = None,
@@ -504,7 +560,7 @@ class SymbolCartogram:
         Returns
         -------
         gpd.GeoDataFrame
-            Symbol geometries with original data columns.
+            Symbol geometries with original data columns, in the coordinate system of the input.
 
         """
         import geopandas as gpd
@@ -540,7 +596,7 @@ class SymbolCartogram:
                         if col != valid_source.geometry.name:
                             row[col] = src_row[col]
                 rows.append(row)
-            return gpd.GeoDataFrame(rows, crs=self.symbols.crs)
+            return self._in_input_crs(gpd.GeoDataFrame(rows, crs=self.symbols.crs))
 
         # level == "tile" (default)
         # Use provided source_gdf or fall back to stored reference
@@ -548,7 +604,7 @@ class SymbolCartogram:
 
         if gdf is None:
             # No source reference, return symbols as-is
-            return self.symbols.copy()
+            return self._in_input_crs(self.symbols.copy())
 
         # Get valid rows from source
         valid_source = gdf.loc[self._valid_mask].copy() if self._valid_mask is not None else gdf.copy()
@@ -568,7 +624,7 @@ class SymbolCartogram:
             if col in self.symbols.columns:
                 result[col] = self.symbols[col].values
 
-        return result.reset_index(drop=True)
+        return self._in_input_crs(result.reset_index(drop=True))
 
     def to_geojson(
         self,

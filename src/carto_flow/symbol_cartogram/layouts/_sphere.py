@@ -24,7 +24,6 @@ from ...flow_cartogram.sphere import RADIUS, plane_crs, to_plane
 from ...geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert, _unit_vectors
 from ..adjacency import compute_adjacency
 from ..options import AdjacencyMode
-from .base import Layout, check_sphere_support
 from .data_prep import LayoutData, _collapse
 
 _WGS84 = pyproj.CRS.from_epsg(4326)
@@ -35,13 +34,15 @@ MIN_MEAN_LENGTH = 0.1
 _LARGEST = RADIUS * np.sqrt(2.0)
 
 
-def check_request(layout: Layout, projection: str, pre_scale: bool) -> None:
-    """Raise unless the symbols of *layout* can be placed in *projection* with these arguments."""
-    if projection != "sphere":
-        raise ValueError(f"projection must be None or 'sphere', got {projection!r}")
-    check_sphere_support(layout)
-    if pre_scale:
-        raise ValueError("projection='sphere' does not support pre_scale")
+def unsupported_options(layout: Any, pre_scale: bool, save_history: bool) -> list[str]:
+    """Names of the arguments and options of a layout that its sphere mode does not support."""
+    options = getattr(layout, "_options", None)
+    names = ["pre_scale"] if pre_scale else []
+    if getattr(options, "shape", None) == "square":
+        names.append("shape='square'")
+    if save_history and type(layout).__name__ == "CentroidLayout":
+        names.append("save_history")
+    return names
 
 
 def to_sphere_input(gdf: Any) -> Any:

@@ -221,6 +221,8 @@ ALLOWED = {
         "title",
     },
     "symbol_cartogram": {
+        # coordinates of the axes
+        "projection",
         # style and the role of the data
         "categorical",
         "center",

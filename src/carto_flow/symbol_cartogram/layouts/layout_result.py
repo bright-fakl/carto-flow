@@ -199,6 +199,8 @@ class LayoutResult:
     source_indices: NDArray[np.intp] | None = None
     group_ids: NDArray[np.intp] | None = None
     projection: str | None = None
+    #: Coordinate system (WKT) of the input, when the layout was not computed in it; None otherwise.
+    input_crs: str | None = None
 
     def symbol_of(self, i: int) -> Symbol:
         """Shape of the tile or place of symbol *i*: ``canonical_symbol`` unless the shapes differ per symbol."""
@@ -322,6 +324,8 @@ class LayoutResult:
         }
         if self.projection is not None:
             data["projection"] = self.projection
+        if self.input_crs is not None:
+            data["input_crs"] = self.input_crs
         return data
 
     @classmethod
@@ -426,6 +430,7 @@ class LayoutResult:
             canonical_symbol=canonical_symbol,
             transforms=transforms,
             projection=data.get("projection"),
+            input_crs=data.get("input_crs"),
             base_size=data["base_size"],
             positions=positions,
             sizes=sizes,

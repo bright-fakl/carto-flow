@@ -73,6 +73,7 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
     column.  Invalid morphed rings are repaired with ``make_valid``, keeping
     only the polygonal parts.  With *prescale* (``VoronoiOptions.prescale_components``) the morph pre-scales the connected
     components of the regions, unless ``premorph`` is a ``MorphOptions`` that sets ``component_scaling`` itself.
+    With ``component_scaling="flow"`` the morph sizes the components, and Voronoi's own pre-scaling is skipped.
     """
     import shapely
 
@@ -372,7 +373,9 @@ def create_voronoi_cartogram(
     _mean = areas.mean()
     initial_cv: float = float(np.std(areas) / _mean) if _mean > 0 else 0.0
 
-    if options.prescale_components:
+    # after a "flow" pre-morph the components already have their sizes
+    sized = morph_result is not None and morph_result.options.component_scaling == "flow"
+    if options.prescale_components and not sized:
         from carto_flow.geo_utils.prescale import prescale_connected_components
 
         w_for_prescale = weights_arr if weights_arr is not None else np.ones(len(geometries), dtype=np.float64)

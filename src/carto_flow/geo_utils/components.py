@@ -33,8 +33,6 @@ __all__ = [
 
 #: Polygons of one region are linked when the gap between them is below this times ``sqrt(total land area)``.
 _LINK_GAP = 0.04
-#: A set of polygons with less area than the square of this times ``sqrt(total land area)`` is not a component.
-_SMALL_WIDTH = 0.773 * 0.02
 
 
 # ---------------------------------------------------------------------------
@@ -195,8 +193,8 @@ def compute_polygon_components(
     2. Polygons of one region are linked when the gap between them is below ``0.04 sqrt(A)``, the shortest gaps
        first and in chains. Linking never merges two landmasses, where a landmass is here a set of polygons with
        more than one region or with the largest polygon of a region.
-    3. A set of polygons of one region that is left without the region's largest polygon, and has less area than
-       ``(0.773 * 0.02)**2 A``, belongs to the component of that largest polygon.
+
+    A polygon that neither rule joins to others is a component of its own, however small it is.
 
     Parameters
     ----------
@@ -252,13 +250,6 @@ def compute_polygon_components(
             parent[a] = b
             if a in fixed:
                 fixed.add(b)
-
-    loose = [
-        members for members in _union_find(n, [(i, find(i), 0.0) for i in range(n)]) if find(members[0]) not in fixed
-    ]
-    for members in loose:  # rule 3
-        if area[members].sum() < (_SMALL_WIDTH * scale) ** 2:
-            parent[find(members[0])] = find(largest[region[members[0]]])
 
     components = _union_find(n, [(i, find(i), 0.0) for i in range(n)])
     labels = np.empty(n, dtype=np.int32)

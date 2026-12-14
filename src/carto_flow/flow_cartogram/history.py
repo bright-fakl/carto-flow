@@ -84,7 +84,7 @@ class CartogramInternalsSnapshot(BaseSnapshot):
     iteration : int
         The iteration number this snapshot represents.
     rho : Optional[np.ndarray]
-        Density field array.
+        Density field array: the value of each region over its current area.
     vx : Optional[np.ndarray]
         X-component of the effective velocity field used for displacement
         (after any anisotropy modulation and smoothing).
@@ -95,6 +95,12 @@ class CartogramInternalsSnapshot(BaseSnapshot):
         Geometry index mask where:
         - -1 = outside all geometries
         - k = inside geometry k (0 <= k < number of geometries)
+    rho_flow : Optional[np.ndarray]
+        With ``component_scaling="flow"``: the density that the flow solver works on, which leaves out the size changes
+        that the component scaling carries out. None otherwise, where the solver works on ``rho``.
+    vx_scaling, vy_scaling : Optional[np.ndarray]
+        With ``component_scaling="flow"``: the part of ``vx`` and ``vy`` that the component scaling contributes; the
+        flow's part is ``vx - vx_scaling`` and ``vy - vy_scaling``. None otherwise.
     """
 
     iteration: int
@@ -102,6 +108,9 @@ class CartogramInternalsSnapshot(BaseSnapshot):
     vx: np.ndarray | None = None
     vy: np.ndarray | None = None
     geometry_mask: np.ndarray | None = None
+    rho_flow: np.ndarray | None = None
+    vx_scaling: np.ndarray | None = None
+    vy_scaling: np.ndarray | None = None
 
     def __repr__(self) -> str:
         """Concise string representation for terminal display."""
@@ -112,6 +121,9 @@ class CartogramInternalsSnapshot(BaseSnapshot):
             fields.append(f"vx={self.vx.shape}")
         if self.vy is not None:
             fields.append(f"vy={self.vy.shape}")
+        for name in ("rho_flow", "vx_scaling", "vy_scaling"):
+            if (value := getattr(self, name)) is not None:
+                fields.append(f"{name}={value.shape}")
 
         fields_str = ", ".join(fields) if fields else "no_fields"
         return f"CartogramInternalsSnapshot(iter={self.iteration}, {fields_str})"

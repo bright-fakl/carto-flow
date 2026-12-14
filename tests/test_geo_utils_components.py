@@ -22,8 +22,7 @@ def _sets(*groups):
     return {frozenset(group) for group in groups}
 
 
-# The mainland is 1000 x 1000, so a polygon is linked below a gap of about 40, and a set of polygons of less than
-# about 240 area units (15.5 squared) stays with the largest polygon.
+# The mainland is 1000 x 1000, so a polygon is linked below a gap of about 40.
 MAINLAND = box(0, 0, 1000, 1000)
 
 
@@ -52,17 +51,11 @@ def test_linking_never_merges_two_landmasses():
     assert groups == _sets([(0, 0), (1, 0)], [(0, 1), (1, 1), (0, 2)])  # the island joins the nearer one
 
 
-def test_a_small_leftover_set_stays_with_the_largest_polygon():
-    small = box(3000, 0, 3010, 10)  # area 100
-    large = box(5000, 0, 5020, 20)  # area 400
-    regions = [MultiPolygon([MAINLAND, small, large])]
-    assert _groups(regions) == _sets([(0, 0), (0, 1)], [(0, 2)])
-
-
-def test_the_area_of_a_linked_leftover_set_counts_as_a_whole():
-    pair = [box(3000, 0, 3012, 12), box(3020, 0, 3032, 12)]  # 144 each, 288 together
-    regions = [MultiPolygon([MAINLAND, *pair])]
-    assert _groups(regions) == _sets([(0, 0)], [(0, 1), (0, 2)])
+def test_a_separate_polygon_is_a_component_however_small():
+    islet = box(3000, 0, 3001, 1)
+    large = box(5000, 0, 5020, 20)
+    regions = [MultiPolygon([MAINLAND, islet, large])]
+    assert _groups(regions) == _sets([(0, 0)], [(0, 1)], [(0, 2)])
 
 
 def test_a_small_region_of_its_own_is_a_component():

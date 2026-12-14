@@ -236,13 +236,31 @@ class MorphOptions:
       morph then redistributes area within each component. The landmarks are scaled with the component that
       contains them; the displacement coordinates are only with ``prescale_coords``. Components are
       scaled without regard to each other; a ``UserWarning`` is issued when the scaling makes them overlap.
+    - ``"flow"``: the landmasses grow and shrink as whole shapes during the morph, and the flow moves area only between
+      the regions within a landmass. Landmarks and displacement coordinates are carried by the combined motion. A
+      landmass is a set of polygons that share borders, with the polygons of a region that lie close to each other
+      linked; every other separate polygon is a landmass of its own. Input with one landmass is morphed as with
+      ``"none"``. See ``component_strength``, ``component_blend_width`` and ``component_reach``. Each iteration that
+      recomputes the velocity field costs more than without component scaling. Not supported: ``projection="sphere"``,
+      ladders of grids, ``Dx``/``Dy``, ``anisotropy`` and ``density_mod``.
 
-    With ``projection="sphere"`` only the groups that must shrink are scaled, each about its center in the equal-area
+    With ``projection="sphere"`` and ``"prescale"`` only the groups that must shrink are scaled, each about its center in the equal-area
     projection centered on the group; a group that must grow is left as it is, because it would overlap its neighbors.
 
     None (default) means unset, which behaves as ``"none"``; ``create_voronoi_cartogram(premorph=...)`` then uses
     ``"prescale"`` when ``VoronoiOptions.prescale_components`` is True. An explicit value is used as given.
     """
+    component_strength: float = 1.0
+    """With ``component_scaling="flow"``: the fraction, 0 to 1, of a landmass's change of size that is carried out by
+    scaling the landmass as a whole. The flow between its regions carries out the rest."""
+    component_blend_width: float | None = None
+    """With ``component_scaling="flow"``: the distance, in the units of the coordinates of the computation, over which
+    the motion of a landmass fades away from its land. None (default): ``0.773 * 0.02 * sqrt(total land area)``. A width
+    below 1.5 grid cells, which the grid does not resolve, is raised to 1.5 cells, so the default result depends on the
+    grid when the cells are large."""
+    component_reach: float | None = None
+    """With ``component_scaling="flow"``: the distance, in the units of the coordinates of the computation, over which
+    landmasses affect each other's motion. None (default): ``0.163 * sqrt(total land area)``."""
     prescale_coords: bool = False
     """Also scale the displacement coordinates with the component that contains them when ``component_scaling`` is "prescale".
 
@@ -420,7 +438,8 @@ class MorphOptions:
       is tested as well. Regions that remain invalid, such as zero-width features of the input, are listed in
       ``Cartogram.invalid_regions``.
     - ``"repair-quadtree"``: quadtree windows, after Miaji et al., arXiv:2511.08121. At every recompute of the velocity field a graded quadtree is built from the
-      density and its leaves are triangulated. Vertices are inserted where the region boundaries cross an edge of
+      density (with ``component_scaling="flow"``, from the density of the total motion: the solver input plus the
+      divergence of the component scaling's field) and its leaves are triangulated. Vertices are inserted where the region boundaries cross an edge of
       the triangulation, so that every segment lies inside one triangle. During the window only the nodes of the
       mesh are advected through the field, and the vertices move with the piecewise-affine map of the triangles, so
       segments cannot cross as long as no triangle inverts. A leaf whose triangles invert is repaired. The mesh is
@@ -661,6 +680,9 @@ class MorphOptions:
             "progress_message",
             "benchmark",
             "component_scaling",
+            "component_strength",
+            "component_blend_width",
+            "component_reach",
             "prescale_coords",
             "adaptive_dt",
             "stall_patience",
@@ -806,8 +828,16 @@ class MorphOptions:
         # Outer-boundary distortion reduction options
         elif field_name == "adaptive_dt" and not isinstance(value, bool):
             return "adaptive_dt must be a boolean"
-        elif field_name == "component_scaling" and value not in (None, "none", "prescale"):
-            return 'component_scaling must be "none", "prescale" or None'
+        elif field_name == "component_scaling" and value not in (None, "none", "prescale", "flow"):
+            return 'component_scaling must be "none", "prescale", "flow" or None'
+        elif field_name == "component_strength":
+            if not isinstance(value, int | float) or isinstance(value, bool) or not 0 <= value <= 1:
+                return "component_strength must be a number from 0 to 1"
+        elif field_name in ("component_blend_width", "component_reach"):
+            if value is not None and (
+                not isinstance(value, int | float) or isinstance(value, bool) or not 0 < value < float("inf")
+            ):
+                return f"{field_name} must be a positive number or None"
         elif field_name == "prescale_coords" and not isinstance(value, bool):
             return "prescale_coords must be a boolean"
 
@@ -835,6 +865,19 @@ class MorphOptions:
         }
         return [name for name, present in unsupported.items() if present]
 
+    def _unsupported_with_flow(self) -> list[str]:
+        """Names of the given options that ``component_scaling="flow"``, if set, does not support."""
+        from .grid import LadderSpec
+
+        unsupported = {
+            "projection='sphere'": self.domain == "sphere",
+            "a ladder of grids": isinstance(self.grid, (str, LadderSpec)),
+            "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
+            "anisotropy": self.anisotropy is not None,
+            "density_mod": self.density_mod is not None,
+        }
+        return [name for name, present in unsupported.items() if present and self.component_scaling == "flow"]
+
     def _validate_consistency(self) -> list[str]:
         """Validate logical consistency between related fields."""
         errors = []
@@ -849,6 +892,9 @@ class MorphOptions:
 
         if self.domain == "sphere" and (named := self._unsupported_on_sphere()):
             errors.append(f"projection='sphere' does not support: {', '.join(named)}")
+
+        if named := self._unsupported_with_flow():
+            errors.append(f"component_scaling='flow' does not support: {', '.join(named)}")
 
         return errors
 

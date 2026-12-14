@@ -10,6 +10,8 @@ ComponentFlow
 
 Functions
 ---------
+component_flow
+    The component scaling of a morph, or None when the geometries are one component.
 blend_width
     Distance over which the velocity of a component fades away from its land.
 component_reach
@@ -19,7 +21,6 @@ component_reach
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
 
 import numpy as np
 import shapely
@@ -27,10 +28,11 @@ from numpy.typing import NDArray
 from scipy.ndimage import maximum_filter
 from scipy.spatial import cKDTree
 
+from ..geo_utils.components import compute_polygon_components
 from .density import compute_density_field_from_geometries
 from .grid import Grid
 
-__all__ = ["ComponentFlow", "blend_width", "component_reach"]
+__all__ = ["ComponentFlow", "blend_width", "component_flow", "component_reach"]
 
 #: Blend width, as a fraction of ``sqrt(total land area)``, and the smallest width in grid cells.
 _BLEND_WIDTH = 0.773 * 0.02
@@ -43,14 +45,48 @@ _SPACING = 1 / 6
 _CUT = 5.0
 
 
-def blend_width(total_area: float, grid: Grid) -> float:
-    """``0.773 * 0.02 * sqrt(total_area)``, and at least 1.5 grid cells."""
-    return max(_BLEND_WIDTH * float(np.sqrt(total_area)), _BLEND_CELLS * max(grid.dx, grid.dy))
+def blend_width(total_area: float, grid: Grid, width: float | None = None) -> float:
+    """*width*, by default ``0.773 * 0.02 * sqrt(total_area)``, and at least 1.5 grid cells."""
+    if width is None:
+        width = _BLEND_WIDTH * float(np.sqrt(total_area))
+    return max(width, _BLEND_CELLS * max(grid.dx, grid.dy))
 
 
 def component_reach(total_area: float) -> float:
     """``0.163 * sqrt(total_area)``."""
     return _REACH * float(np.sqrt(total_area))
+
+
+def component_flow(
+    geometries: list,
+    target_areas: NDArray,
+    grid: Grid,
+    *,
+    strength: float = 1.0,
+    width: float | None = None,
+    reach: float | None = None,
+) -> ComponentFlow | None:
+    """The component scaling of a morph of *geometries*, or None when fewer than two components have an area.
+
+    The components are those of :func:`~carto_flow.geo_utils.components.compute_polygon_components`. *width* and
+    *reach* default to :func:`blend_width` and :func:`component_reach` of the total area of the geometries. The other
+    parameters are those of :class:`ComponentFlow`.
+    """
+    labels, _ = compute_polygon_components(geometries)
+    areas = shapely.area(shapely.get_parts(np.asarray(geometries, dtype=object)))
+    component_areas = np.bincount(labels, weights=areas)
+    if np.count_nonzero(component_areas) < 2:
+        return None
+    total = float(areas.sum())
+    return ComponentFlow(
+        labels,
+        target_areas,
+        width=blend_width(total, grid, width),
+        reach=component_reach(total) if reach is None else reach,
+        strength=strength,
+        # a line or a point drawn as a polygon stays unscaled, also after the flow has given it an area
+        sized=component_areas > 1e-6 * grid.dx * grid.dy,
+    )
 
 
 @dataclass(frozen=True)
@@ -87,27 +123,25 @@ class ComponentFlow:
         Blend width, see :func:`blend_width`.
     reach : float
         Distance over which components affect each other's motion, see :func:`component_reach`.
-    form : {"log", "ratio"}
-        Solver input of a region, with ``s`` its share, the size change of its component: ``"log"``,
-        ``log(target / area) - s``, and 0 for a target of 0; ``"ratio"``, ``target / area / exp(s) - 1``.
     strength : float, default 1.0
         Fraction, 0 to 1, of the size change of a component that its scaling carries out. The solver input keeps the
         rest.
+    sized : np.ndarray of bool, shape (n_components,), optional
+        The components that are scaled, by default all. The flow alone sizes the others, as in the plain morph.
     """
 
     labels: NDArray
     target_areas: NDArray
     width: float
     reach: float
-    form: Literal["log", "ratio"]
     strength: float = 1.0
-
-    def __post_init__(self) -> None:
-        if self.form not in ("log", "ratio"):
-            raise ValueError(f'form must be "log" or "ratio", got {self.form!r}')
+    sized: NDArray | None = None
 
     def solver_input(self, geometries: list) -> NDArray:
-        """Input of the velocity solver per region, dimensionless, for a background of 0."""
+        """Input of the velocity solver per region, ``target / area / exp(share) - 1``, dimensionless, for a background
+        of 0. The share is the size change that the component scaling carries out, ``strength`` times the mean of the
+        size changes of the components of the region's polygons, weighted by their areas.
+        """
         state = self._state(geometries)
         region = shapely.get_parts(np.asarray(geometries, dtype=object), return_index=True)[1]
         share = self.strength * np.bincount(
@@ -115,10 +149,7 @@ class ComponentFlow:
             weights=state.share_of_region * state.size_change[self.labels],
             minlength=len(state.areas),
         )
-        ratio = self.target_areas / np.maximum(state.areas, self._tiny_area)
-        if self.form == "ratio":
-            return ratio * np.exp(-share) - 1.0
-        return np.where(self.target_areas > 0, np.log(np.where(ratio > 0, ratio, 1.0)) - share, 0.0)
+        return self.target_areas / np.maximum(state.areas, self.tiny_area) * np.exp(-share) - 1.0
 
     def velocity(self, geometries: list, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
         """Velocity field ``(vx, vy)`` on the grid: the scaling and the motion of every component, blended.
@@ -146,7 +177,7 @@ class ComponentFlow:
         return _blend(parts, state.part_areas, labels, around, rates, centers, shifts, grid, self.width)
 
     @property
-    def _tiny_area(self) -> float:
+    def tiny_area(self) -> float:
         """Smallest area in a ratio, so that collapsed polygons give finite results."""
         return 1e-12 * self.width**2
 
@@ -157,9 +188,11 @@ class ComponentFlow:
         part_areas = shapely.area(parts)
         share_of_region = part_areas / np.maximum(areas, 1e-300)[region]
         n = int(self.labels.max()) + 1
-        current = np.maximum(np.bincount(self.labels, weights=part_areas, minlength=n), self._tiny_area)
+        current = np.maximum(np.bincount(self.labels, weights=part_areas, minlength=n), self.tiny_area)
         target = np.bincount(self.labels, weights=share_of_region * self.target_areas[region], minlength=n)
-        size_change = np.log(np.maximum(target, self._tiny_area) / current)
+        # a component without area has no size to change: the flow treats it as in the plain morph
+        sized = current > self.tiny_area if self.sized is None else self.sized & (current > self.tiny_area)
+        size_change = np.where(sized, np.log(np.maximum(target, self.tiny_area) / current), 0.0)
         return _State(parts, part_areas, areas, share_of_region, current, size_change)
 
 
@@ -272,7 +305,10 @@ def _blend(
     number = compute_density_field_from_geometries(list(parts), (labels + 1) * part_areas, grid, 0.0)
     land = np.where(cover > 0.5, np.rint(number / np.maximum(cover, 1e-9)), 0).astype(int)
     vx, vy, total = np.zeros(shape), np.zeros(shape), np.zeros(shape)
+    component_areas = np.bincount(labels, weights=part_areas, minlength=len(points))
     for k, outline in enumerate(points):
+        if not component_areas[k] > 0:  # collapsed to a point: nothing to move, and no hold on the land around it
+            continue
         lower, upper = outline.min(0) - reach, outline.max(0) + reach
         i0, i1 = np.searchsorted(x, [lower[0], upper[0]])
         j0, j1 = np.searchsorted(y, [lower[1], upper[1]])

@@ -421,6 +421,8 @@ def morph_geometries(
     coords=None,
     options: MorphOptions | None = None,
     probes=None,
+    *,
+    _labels: np.ndarray | None = None,
 ) -> Cartogram:
     """
     Core morphing algorithm working with shapely geometries.
@@ -593,7 +595,8 @@ def morph_geometries(
     scaling = None
     components = None
     if options.component_scaling == "flow":
-        components, _ = compute_polygon_components(geometries)
+        # a morphed map can have landmasses that touch: a run that continues another keeps the components of its input
+        components = compute_polygon_components(geometries)[0] if _labels is None else _labels
         scaling = component_flow(
             geometries,
             np.maximum(target_areas, error_eps),  # floored like the errors: a finite size change for a value of 0

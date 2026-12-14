@@ -1,9 +1,7 @@
-"""Connected-component detection and uniform pre-scaling of geometry groups.
+"""Uniform pre-scaling of geometry groups.
 
 Functions
 ---------
-compute_connected_components
-    Detect connected components among geometries (Union-Find over adjacency).
 prescale_connected_components
     Uniformly scale each component to its target total area.
 prescale_scalings, scale_points
@@ -14,11 +12,10 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections import defaultdict
 
 import numpy as np
 
-from .adjacency import contact_tolerance, find_bordering_pairs
+from .components import components_from_adjacency, compute_connected_components
 
 __all__ = [
     "components_from_adjacency",
@@ -28,111 +25,8 @@ __all__ = [
     "scale_points",
 ]
 
-
-# ---------------------------------------------------------------------------
-# Internal Union-Find
-# ---------------------------------------------------------------------------
-
-
-def _union_find(n: int, pairs: list[tuple[int, int, float]]) -> list[list[int]]:
-    parent = list(range(n))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    for i, j, _ in pairs:
-        pi, pj = find(i), find(j)
-        if pi != pj:
-            parent[pi] = pj
-
-    groups: dict[int, list[int]] = defaultdict(list)
-    for i in range(n):
-        groups[find(i)].append(i)
-    return list(groups.values())
-
-
-# ---------------------------------------------------------------------------
-# Internal: component detection from adjacency matrix
-# ---------------------------------------------------------------------------
-
-
-def components_from_adjacency(adj: np.ndarray) -> tuple[np.ndarray, list[list[int]]]:
-    """Derive connected components from a dense adjacency matrix.
-
-    Uses the existing Union-Find; no geometry operations required.
-
-    Parameters
-    ----------
-    adj : np.ndarray, shape (n, n)
-        Dense adjacency matrix; a nonzero entry above the diagonal marks an
-        edge between the corresponding pair of nodes.
-
-    Returns
-    -------
-    component_labels : np.ndarray, shape (n,)
-        Zero-based component index for each node.
-    components : list of list of int
-        Each inner list contains the node indices of one component.
-    """
-    rows, cols = np.where(np.triu(adj, k=1) > 0)
-    pairs = [(int(r), int(c), 1.0) for r, c in zip(rows, cols, strict=False)]
-    groups = _union_find(adj.shape[0], pairs)
-    labels = np.empty(adj.shape[0], dtype=np.int32)
-    for comp_idx, indices in enumerate(groups):
-        for g_idx in indices:
-            labels[g_idx] = comp_idx
-    return labels, groups
-
-
 # Backwards-compatible alias for the pre-public name.
 _components_from_adjacency = components_from_adjacency
-
-
-# ---------------------------------------------------------------------------
-# Public: component detection
-# ---------------------------------------------------------------------------
-
-
-def compute_connected_components(
-    geometries: list,
-    distance_tolerance: float | None = None,
-) -> tuple[np.ndarray, list[list[int]]]:
-    """Detect connected components among geometries.
-
-    Two geometries belong to the same component when their boundaries run
-    alongside each other within *distance_tolerance* for more than
-    *distance_tolerance*.
-
-    Parameters
-    ----------
-    geometries : list of shapely.Geometry
-        Input polygon geometries.
-    distance_tolerance : float or None
-        Buffer and minimum border length, in coordinate units, passed to
-        :func:`~carto_flow.geo_utils.adjacency.find_bordering_pairs`.
-        ``None`` = :func:`~carto_flow.geo_utils.adjacency.contact_tolerance`.
-
-    Returns
-    -------
-    component_labels : np.ndarray, shape (n,)
-        Zero-based component index for each geometry.
-    components : list of list of int
-        Each inner list contains the geometry indices of one component.
-    """
-    n = len(geometries)
-    tolerance = contact_tolerance(geometries) if distance_tolerance is None else distance_tolerance
-    pairs = find_bordering_pairs(geometries, buffer=tolerance, min_length=tolerance)
-    groups = _union_find(n, pairs)
-
-    component_labels = np.empty(n, dtype=np.int32)
-    for comp_idx, indices in enumerate(groups):
-        for g_idx in indices:
-            component_labels[g_idx] = comp_idx
-
-    return component_labels, groups
 
 
 # ---------------------------------------------------------------------------

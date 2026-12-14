@@ -241,8 +241,8 @@ class MorphOptions:
       landmass is a set of polygons that share borders, with the polygons of a region that lie close to each other
       linked; every other separate polygon is a landmass of its own. Input with one landmass is morphed as with
       ``"none"``. See ``component_strength``, ``component_blend_width`` and ``component_reach``. Each iteration that
-      recomputes the velocity field costs more than without component scaling. Not supported: ``projection="sphere"``,
-      ladders of grids, ``Dx``/``Dy``, ``anisotropy`` and ``density_mod``.
+      recomputes the velocity field costs more than without component scaling. In a ladder of grids every level uses
+      it. Not supported: ``projection="sphere"``, ``Dx``/``Dy``, ``anisotropy`` and ``density_mod``.
 
     With ``projection="sphere"`` and ``"prescale"`` only the groups that must shrink are scaled, each about its center in the equal-area
     projection centered on the group; a group that must grow is left as it is, because it would overlap its neighbors.
@@ -867,11 +867,8 @@ class MorphOptions:
 
     def _unsupported_with_flow(self) -> list[str]:
         """Names of the given options that ``component_scaling="flow"``, if set, does not support."""
-        from .grid import LadderSpec
-
         unsupported = {
             "projection='sphere'": self.domain == "sphere",
-            "a ladder of grids": isinstance(self.grid, (str, LadderSpec)),
             "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
             "anisotropy": self.anisotropy is not None,
             "density_mod": self.density_mod is not None,

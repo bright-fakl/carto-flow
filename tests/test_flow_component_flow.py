@@ -287,8 +287,6 @@ def test_invalid_flow_options(options):
     ("options", "named"),
     [
         ({"domain": "sphere"}, "sphere"),
-        ({"grid": "auto"}, "ladder"),
-        ({"grid": LadderSpec(min_resolution=32, levels=2)}, "ladder"),
         ({"Dx": 2.0}, "Dx/Dy"),
         ({"anisotropy": BoundaryDecay(decay_length=1.0)}, "anisotropy"),
         ({"density_mod": DensityBorderExtension()}, "density_mod"),
@@ -314,11 +312,23 @@ def test_flow_rejects_the_sphere_from_the_cartogram_function():
         create_flow_cartogram(gdf, "v", projection="sphere", options=MorphOptions(component_scaling="flow"))
 
 
-def test_flow_rejects_a_ladder_of_a_workflow():
-    workflow = CartogramWorkflow(_gdf(), "v", projection=None)
-    options = MorphOptions(component_scaling="flow", show_progress=False)
-    with pytest.raises(ValueError, match="ladder"):
-        workflow.morph_multiresolution(min_resolution=32, levels=2, options=options)
+@pytest.mark.parametrize("grid", ["auto", LadderSpec(min_resolution=32, levels=3)])
+def test_flow_runs_a_ladder_of_grids(grid):
+    options = MorphOptions(component_scaling="flow", grid=grid, show_progress=False)
+    result = create_flow_cartogram(_gdf(), "v", options=options)
+    assert result.status.name == "CONVERGED"
+    np.testing.assert_array_equal(result.components, [0, 0, 1, 2])
+
+
+def test_later_runs_keep_the_components_of_the_input():
+    # the two landmasses touch after the first run: a new detection would join them
+    gdf = gpd.GeoDataFrame({"v": [10.0, 30.0]}, geometry=[box(0, 0, 4, 4), box(4.5, 0, 8.5, 4)], crs="EPSG:3857")
+    workflow = CartogramWorkflow(gdf, "v", projection=None)
+    options = MorphOptions(component_scaling="flow", grid=64, show_progress=False, n_iter=3)
+    first = workflow.morph(options)
+    second = workflow.morph(options)
+    np.testing.assert_array_equal(first.components, [0, 1])
+    np.testing.assert_array_equal(second.components, [0, 1])
 
 
 @pytest.mark.parametrize("scaling", ["flow", "none"])

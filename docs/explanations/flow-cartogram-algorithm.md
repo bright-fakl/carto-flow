@@ -115,7 +115,7 @@ Limits:
 - A landmass that is thin or crowded from the inside stays so; the scaling acts between landmasses, not within one. Where one landmass holds almost all regions (counties), the result changes little.
 - Small separate pieces far from the rest stay about where they are while the mainland grows.
 - With cells larger than the blend width, the result depends on the grid through the minimum width.
-- It is not available with `projection="sphere"`, a ladder of grids, `Dx`/`Dy`, `anisotropy` or `density_mod`.
+- It is not available with `projection="sphere"`, `Dx`/`Dy`, `anisotropy` or `density_mod`.
 - An iteration that recomputes the field costs more, especially for detailed outlines.
 
 ### Per-Iteration Steps

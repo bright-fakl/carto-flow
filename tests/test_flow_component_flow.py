@@ -337,14 +337,14 @@ def test_flow_runs_a_ladder_of_grids(grid):
     np.testing.assert_array_equal(result.components, [0, 0, 1, 2])
 
 
-def test_later_runs_keep_the_components_of_the_input():
-    # the two landmasses touch after the first run: a new detection would join them
+@pytest.mark.parametrize("first", ["flow", "none"])
+def test_later_runs_keep_the_components_of_the_input(first):
     gdf = gpd.GeoDataFrame({"v": [10.0, 30.0]}, geometry=[box(0, 0, 4, 4), box(4.5, 0, 8.5, 4)], crs="EPSG:3857")
     workflow = CartogramWorkflow(gdf, "v", projection=None)
-    options = MorphOptions(component_scaling="flow", grid=64, show_progress=False, n_iter=3)
-    first = workflow.morph(options)
-    second = workflow.morph(options)
-    np.testing.assert_array_equal(first.components, [0, 1])
+    workflow.morph(MorphOptions(component_scaling=first, grid=64, show_progress=False, n_iter=3))
+    # as if the first run had closed the gap: a detection on its result would join the two
+    workflow.last.best.geometry = [box(0, 0, 4, 4), box(4, 0, 8, 4)]
+    second = workflow.morph(MorphOptions(component_scaling="flow", grid=64, show_progress=False, n_iter=3))
     np.testing.assert_array_equal(second.components, [0, 1])
 
 

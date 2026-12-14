@@ -605,7 +605,7 @@ def morph_geometries(
     scaling = None
     components = None
     if options.component_scaling == "flow":
-        # a morphed map can have landmasses that touch: a run that continues another keeps the components of its input
+        # a run of a workflow that continues another is given the components of the workflow's input
         components = compute_polygon_components(geometries)[0] if _labels is None else _labels
         scaling = component_flow(
             geometries,

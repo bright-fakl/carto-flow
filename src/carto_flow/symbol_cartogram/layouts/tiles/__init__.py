@@ -31,10 +31,11 @@ Vocabulary used in the code:
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import warnings
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 import numpy as np
 import shapely
@@ -42,10 +43,14 @@ from numpy.typing import NDArray
 from scipy.optimize import linear_sum_assignment
 from shapely.geometry import Polygon
 
+from ....geo_utils.sphere import _Inverse
 from ..base import Layout, _apply_kwargs_to_options, _orient_tiling, _validate_lattice_options
 from ..data_prep import LayoutData
 from ..layout_result import AlgorithmMetrics, LayoutResult, TileLayoutResult
 from ._output import _build_geodataframes, _build_transforms
+
+if TYPE_CHECKING:
+    from ...tiling import TilingResult
 
 __all__ = ["TileLayout", "TileLayoutOptions", "TileMetrics"]
 
@@ -207,6 +212,29 @@ class TileLayoutOptions:
             raise ValueError(f"spacing must be between 0 and 1, got {self.spacing}")
 
 
+def _on_the_map(tiling: TilingResult, crs: Any) -> TilingResult:
+    """The lattice without the tiles that reach beyond the area that the projection *crs* covers.
+
+    A map of the whole earth has an outline, and a lattice over the bounding box of the data reaches beyond it. A
+    point out there has no longitude and latitude. Other input is returned unchanged.
+    """
+    if crs is None or not crs.is_projected:
+        return tiling
+    coordinates, tile = shapely.get_coordinates(np.asarray(tiling.polygons, dtype=object), return_index=True)
+    covered = _Inverse(crs).covers(coordinates)
+    if covered.all():
+        return tiling
+    keep = np.setdiff1d(np.arange(len(tiling.polygons)), tile[~covered])
+    vertex = tiling.vertex_adjacency
+    return dataclasses.replace(
+        tiling,
+        polygons=[tiling.polygons[i] for i in keep],
+        transforms=[tiling.transforms[i] for i in keep],
+        adjacency=tiling.adjacency[keep][:, keep],
+        vertex_adjacency=None if vertex is None else vertex[keep][:, keep],
+    )
+
+
 def _part_key(part: shapely.Geometry) -> tuple[float, float, float]:
     """Sort key of a part: largest first, ties by position."""
     c = part.centroid
@@ -360,7 +388,9 @@ class TileLayout(Layout):
     lattice tiles, and with ``tile_count`` or ``group_by`` with the square of
     the number of usable tiles; the layout warns when those dense matrices are
     estimated to exceed 2 GB. The result does not depend on the order of the
-    input rows. The lattice window follows the geometries. The symbols of the
+    input rows. The lattice window follows the geometries; with data in a
+    projected coordinate system, only tiles within the area that the projection
+    covers are used. The symbols of the
     result follow the order of the input rows, the tiles of one region
     follow each other in tile order; ``group_index`` is the ``group_by`` group,
     or with ``tile_count`` the region.
@@ -509,6 +539,7 @@ class TileLayout(Layout):
                 f"(at most {_MAX_LATTICE} are supported); use a larger tile_scale"
             )
         tiling_result = tiling_obj.generate(bounds=(minx, miny, maxx, maxy), tile_size=tile_size)
+        tiling_result = _on_the_map(tiling_result, source_gdf.crs)
         centers = np.asarray(tiling_result.centers, dtype=float)
         n_lattice = len(centers)
         if n_lattice < n:

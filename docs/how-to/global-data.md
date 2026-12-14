@@ -20,8 +20,11 @@ With `"auto"`:
 - data without a coordinate system, and data in a projection that is equal-area over the data, is computed as given;
 - other data that fits in a circle of radius 80 degrees on the earth (a country, a continent) is projected to a Lambert
   azimuthal equal-area projection centered on it;
-- larger data uses the sphere. If the cartogram type does not support an argument or option on the sphere, it is
-  computed in the Equal Earth projection (`EPSG:8857`) with a warning that names the argument.
+- larger data uses the sphere.
+
+The choice depends on the data alone. Where it is not the coordinates as given, a warning says what was chosen. If the
+sphere method does not support an argument or option of the call, the call raises an error that names it: leave it out,
+or choose the coordinates with `projection=`.
 
 The results are in the coordinate system of the input, and the `projection` attribute of a result (for the dataframes
 of `partition_geometries` and `generate_dot_density`, `attrs["projection"]`) records what was used: a coordinate

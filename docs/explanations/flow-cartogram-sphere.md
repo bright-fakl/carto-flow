@@ -99,8 +99,8 @@ are not supported.
 `projection="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a
 `Grid` object, a grid margin or squareness, an odd number of cells around the equator, `Dx`/`Dy`, `anisotropy`,
 `density_mod`, `validity` repairs, `landmark_probes`, `density_rasterization="center"` and `get_landmarks(uniform=True)` /
-`get_coords(uniform=True)`. With `"auto"`, the grid and option cases lead to the Equal Earth projection and a warning
-instead. The projection is set when a `CartogramWorkflow` is created and cannot change between passes; a workflow that
+`get_coords(uniform=True)`. With `"auto"`, the grid and option cases raise the same error for data that `"auto"` computes on
+the sphere. The projection is set when a `CartogramWorkflow` is created and cannot change between passes; a workflow that
 computes on the sphere raises an error for an option or a ladder that the sphere does not support. A hole that comes to
 enclose both poles raises an error.
 

@@ -246,8 +246,8 @@ def create_voronoi_cartogram(
         :class:`~carto_flow.voronoi_cartogram.sphere.SphereBackend` sets up the method. The sphere does not support
         ``group_by``, ``premorph``, ``landmarks``, another backend, a boundary other than ``"union"``, ``"bbox"`` or a
         polygon, or the options ``record_history``, ``record_cells``, ``fix_topology``, ``prescale_components`` and
-        ``simplify_tol``: with ``"auto"`` such a call is computed in the Equal Earth projection, with a warning, and
-        with ``"sphere"`` it raises an error.
+        ``simplify_tol``: with ``"auto"`` and with ``"sphere"`` such a call raises an error. ``"auto"`` chooses from the
+        data alone and warns about its choice where that is not the coordinates as given.
 
         :meth:`~VoronoiCartogram.to_geodataframe`, ``to_geojson`` and ``landmarks`` are in the coordinate system of the
         input. ``cells``, ``positions`` and the distances in *options* are in the coordinates of the computation

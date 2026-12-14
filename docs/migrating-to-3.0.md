@@ -309,7 +309,9 @@ long as the minimum can fall on the other side of the threshold. `mean_region_di
 `generate_dot_density` and `compact_coverage` have the new argument `projection=`, with the default `"auto"`. Data that
 is not in an equal-area projection, such as longitude and latitude or Web Mercator, is now projected before the
 computation (or computed on the sphere), and the results are converted back to the coordinate system of the input.
-Data in an equal-area projection, and data without a coordinate system, is computed as given.
+Data in an equal-area projection, and data without a coordinate system, is computed as given. A warning says what
+`"auto"` chose where that is not the coordinates as given; passing `projection=` avoids it. For data of the whole earth,
+an option that the sphere method does not support, such as a ladder of grids, raises an error.
 
 ```python
 from carto_flow.flow_cartogram import create_flow_cartogram
@@ -318,7 +320,7 @@ from carto_flow.flow_cartogram import create_flow_cartogram
 cartogram = create_flow_cartogram(states, "Population", projection=None)
 ```
 
-**If you change nothing:** results for data that is not equal-area differ from 2.x, without a warning, and distances in
+**If you change nothing:** results for data that is not equal-area differ from 2.x, with a warning, and distances in
 options (buffers, tolerances) are in meters. See [Cartograms for global data](how-to/global-data.md).
 
 ## Removed deprecated names

@@ -123,12 +123,10 @@ longitudes in [-180, 180]. This form plots correctly on a flat map and is the fo
 
 These apply to planar computations of the whole earth:
 
-- **Results in another coordinate system must stay inside the projection.** A cartogram can move vertices, and place
-  symbols, beyond the outline of the map. Such a point has no longitude and latitude, so where the input is in another
-  coordinate system than the computation, converting the result raises a `ValueError` that names the regions. Give the
-  input in the projection of the computation, for example `gdf.to_crs("EPSG:8857")`: the results then stay in it. Where
-  the method has one, `projection="sphere"` avoids the outline altogether. Tile layouts have none, and `"auto"`
-  computes them in Equal Earth, so a tile layout of a world map in longitude and latitude can raise this error.
+- **The result must stay inside the projection.** A cartogram can move vertices, and place symbols, beyond the outline
+  of the map, where there is no place on the earth. The cartogram function then warns, and converting the result to
+  another coordinate system raises a `ValueError` that names the regions. Where the method has one,
+  `projection="sphere"` avoids the outline altogether.
 - **The antimeridian is not one line.** The west and east edges of a world map are unrelated map edges: regions on
   opposite edges are not neighbors, and a contiguous cartogram moves the two sides of longitude 180 independently, so
   that they no longer meet after the conversion.

@@ -179,6 +179,7 @@ def create_symbol_cartogram(
     ... )
 
     """
+    from ..geo_utils.projection import warn_off_the_map
     from .styling import Styling as StylingClass
 
     # Create layout
@@ -212,6 +213,7 @@ def create_symbol_cartogram(
     cartogram = styling.apply(layout_result)
     # Store source_gdf reference for attribute merging
     cartogram._source_gdf = gdf
+    warn_off_the_map(cartogram.symbols.geometry, cartogram.symbols.crs)
     return cartogram
 
 

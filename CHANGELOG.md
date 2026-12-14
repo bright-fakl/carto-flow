@@ -665,10 +665,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
-- **Results that reach beyond the outline of a map.** With input in another coordinate system than the computation,
-  shapes outside the outline cannot be converted back. The error of the conversion now says to give the input in the
-  projection of the computation or to use `projection="sphere"`. Vertices that lie outside only by rounding, such as those of an unmoved world map at
-  longitude 180, are converted.
+- **Results that reach beyond the outline of a map.** A planar computation can place shapes outside the outline of a
+  world map, where there is no place on the earth. The flow, Voronoi, symbol, noncontiguous and compaction functions
+  now warn when a result has such shapes, whatever the coordinate system of the input, and the error of converting
+  them to another coordinate system names `projection="sphere"`. Vertices that lie outside only by rounding, such as
+  those of an unmoved world map at longitude 180, are converted.
 - `SymbolCartogram.save()` and `load()` work with datetime, date and timedelta columns and with datetime, period and
   tuple (`MultiIndex`) index labels, which raised an error. The index level names are kept.
 - `from carto_flow.symbol_cartogram import *` works: `FlowDensityHistory`, `FlowDensityMetrics`, `PackingHistory` and

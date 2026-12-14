@@ -285,7 +285,7 @@ def test_symbols_of_the_world_use_the_sphere_or_the_fallback():
         tiles = create_symbol_cartogram(world, "pop_est", layout="tiles", show_progress=False)
     assert tiles.projection.to_epsg() == 8857
     # tiles beyond the outline of the Equal Earth map have no longitude and latitude
-    with pytest.raises(ValueError, match="Convert the input first"):
+    with pytest.raises(ValueError, match=r"projection=.sphere."):
         tiles.to_geodataframe()
 
 

@@ -1,15 +1,19 @@
-"""Component scaling of the flow morph on the sphere (not yet used by the morph)."""
+"""Component scaling of the flow morph on the sphere."""
 
+import geopandas as gpd
 import numpy as np
 import pytest
+import shapely
 from shapely.geometry import MultiPolygon, box
 
+from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, MorphStatus, create_flow_cartogram
 from carto_flow.flow_cartogram import sphere_component_flow as sphere_component_flow_module
 from carto_flow.flow_cartogram.component_flow import ComponentFlow
 from carto_flow.flow_cartogram.grid import Grid
 from carto_flow.flow_cartogram.sphere import RADIUS, sphere_grid
 from carto_flow.flow_cartogram.sphere_component_flow import (
     SphereComponentFlow,
+    carry_components,
     sphere_component_flow,
     sphere_polygon_components,
 )
@@ -132,3 +136,50 @@ def test_components_of_the_polygons_and_one_component():
     rings = SphereRings([islands, _cap(10, 0, 20, 10)])
     assert sphere_polygon_components(rings).tolist() == [0, 1, 0]
     assert sphere_component_flow(SphereRings([_cap(0, 0, 10, 10)]), np.array([1.0]), sphere_grid(64)) is None
+
+
+def _world():
+    """Two touching regions, one of them with an island, and a region far away, in longitude and latitude."""
+    geometries = [
+        box(0, 0, 10, 10).segmentize(1),
+        MultiPolygon([box(10, 0, 20, 10).segmentize(1), box(40, 0, 43, 3).segmentize(0.5)]),
+        box(-60, 0, -50, 10).segmentize(1),
+    ]
+    return gpd.GeoDataFrame({"v": [1.0, 6.0, 3.0]}, geometry=geometries, crs="EPSG:4326")
+
+
+def _options(**kwargs):
+    return MorphOptions(component_scaling="flow", grid=128, show_progress=False, **kwargs)
+
+
+def test_the_morph_on_the_sphere_reaches_the_targets():
+    cartogram = create_flow_cartogram(_world(), "v", projection="sphere", options=_options(save_internals=True))
+    assert cartogram.status == MorphStatus.CONVERGED
+    assert cartogram.components.tolist() == [0, 0, 1, 2]
+    assert shapely.is_valid(np.array(list(cartogram.get_geometry()), dtype=object)).all()
+    first = cartogram.internals.snapshots[0]
+    assert first.rho_flow is not None and first.vx_scaling is not None
+    assert first.rho.max() > first.rho.min()
+
+
+def test_landmarks_stay_with_their_regions_on_the_sphere():
+    gdf = _world()
+    landmarks = gpd.GeoDataFrame(geometry=list(gdf.geometry.representative_point()), crs="EPSG:4326")
+    cartogram = create_flow_cartogram(gdf, "v", projection="sphere", landmarks=landmarks, options=_options())
+    for point, region in zip(cartogram.get_landmarks(), cartogram.get_geometry(), strict=True):
+        assert region.buffer(1e4).contains(point)
+
+
+def test_a_later_run_of_a_workflow_uses_the_landmasses_of_the_input():
+    workflow = CartogramWorkflow(_world(), "v", projection="sphere", options=_options(n_iter=20))
+    workflow.morph()
+    assert workflow.morph().components.tolist() == [0, 0, 1, 2]
+
+
+def test_components_are_carried_to_split_and_dropped_polygons():
+    labels = np.array([0, 1, 2, 3])
+    two = MultiPolygon([_cap(0, 0, 4, 4), _cap(20, 0, 24, 4)])
+    before = SphereRings([two, two])
+    split = MultiPolygon([_cap(0, 0, 2, 4), _cap(2.5, 0, 4, 4), _cap(20, 0, 24, 4)])
+    after = SphereRings([split, _cap(19, 0, 23, 4)])
+    assert carry_components(labels, before, after).tolist() == [0, 0, 1, 3]

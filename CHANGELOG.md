@@ -136,8 +136,8 @@ The breaking changes below make the next release 3.0.0. The
   while the map is morphed, and the flow moves area only between the regions within a landmass. A polygon that shares no
   border with another and does not lie close to a polygon of its own region is a landmass of its own; input with one
   landmass is morphed as before. `component_strength`, `component_blend_width` and `component_reach` set how much of a
-  size change the scaling carries out and how far it reaches. For planar maps, on one grid or a ladder of grids: with
-  `projection="sphere"` it raises `ValueError`. `Dx`/`Dy` and `anisotropy` shape the flow between the regions, not the
+  size change the scaling carries out and how far it reaches. In the plane on one grid or a ladder of grids, and with
+  `projection="sphere"`. `Dx`/`Dy` and `anisotropy` shape the flow between the regions, not the
   scaling. It takes
   more time than the plain morph. With `save_internals`, `rho` is the
   density of the regions, `rho_flow` the density the flow solver works on, and `vx_scaling` and `vy_scaling` the

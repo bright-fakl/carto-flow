@@ -110,7 +110,8 @@ class Cartogram:
         With ``component_scaling="flow"``, the landmass of every polygon of the input, numbered from 0, in the order of
         ``shapely.get_parts`` of the input geometries (None otherwise). The polygons of the returned geometries are in
         the same order. The region of each polygon is the second array of
-        ``shapely.get_parts(geometries, return_index=True)``.
+        ``shapely.get_parts(geometries, return_index=True)``. On the sphere the returned geometries can split a
+        polygon or drop a collapsed one.
     landmark_area_scaling : np.ndarray or None
         Property. With landmarks, the area scaling of the flow along the path of every landmark vertex (the
         exponential of the integral of the divergence of the velocity field along the path) for the returned

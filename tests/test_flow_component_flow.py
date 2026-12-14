@@ -319,30 +319,8 @@ def test_invalid_flow_options(options):
         MorphOptions(**options)
 
 
-@pytest.mark.parametrize(
-    ("options", "named"),
-    [
-        ({"domain": "sphere"}, "sphere"),
-    ],
-)
-def test_flow_rejects_what_it_does_not_support(options, named):
-    with pytest.raises(ValueError, match=rf"component_scaling='flow'.*{named}|{named}.*flow"):
-        MorphOptions(component_scaling="flow", **options)
-    # also when the combination is assigned after construction
-    changed = MorphOptions(component_scaling="flow")
-    with pytest.raises(ValueError, match=named):
-        for name, value in options.items():
-            setattr(changed, name, value)
-
-
 def _gdf(crs="EPSG:3857"):
     return gpd.GeoDataFrame({"v": POPULATION}, geometry=list(MAP), crs=crs)
-
-
-def test_flow_rejects_the_sphere_from_the_cartogram_function():
-    gdf = gpd.GeoDataFrame({"v": POPULATION}, geometry=list(MAP), crs="EPSG:4326")
-    with pytest.raises(ValueError, match="flow"):
-        create_flow_cartogram(gdf, "v", projection="sphere", options=MorphOptions(component_scaling="flow"))
 
 
 @pytest.mark.parametrize("grid", ["auto", LadderSpec(min_resolution=32, levels=3)])

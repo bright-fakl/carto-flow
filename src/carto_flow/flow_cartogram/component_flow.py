@@ -1,0 +1,297 @@
+"""Component scaling of the flow morph, in the plane.
+
+Each component, a set of polygons such as a landmass, grows or shrinks about its center and moves as a whole, and the flow
+is left to move area between the regions within a component.
+
+Classes
+-------
+ComponentFlow
+    Solver input and velocity field of the component scaling for the current geometries.
+
+Functions
+---------
+blend_width
+    Distance over which the velocity of a component fades away from its land.
+component_reach
+    Distance over which components affect each other's motion.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+import shapely
+from numpy.typing import NDArray
+from scipy.ndimage import maximum_filter
+from scipy.spatial import cKDTree
+
+from .density import compute_density_field_from_geometries
+from .grid import Grid
+
+__all__ = ["ComponentFlow", "blend_width", "component_reach"]
+
+#: Blend width, as a fraction of ``sqrt(total land area)``, and the smallest width in grid cells.
+_BLEND_WIDTH = 0.773 * 0.02
+_BLEND_CELLS = 1.5
+#: Reach, as a fraction of ``sqrt(total land area)``.
+_REACH = 0.163
+#: Spacing of the points along the outlines, as a fraction of the blend width.
+_SPACING = 1 / 6
+#: The velocity of a component is dropped beyond this many blend widths from its outline.
+_CUT = 5.0
+
+
+def blend_width(total_area: float, grid: Grid) -> float:
+    """``0.773 * 0.02 * sqrt(total_area)``, and at least 1.5 grid cells."""
+    return max(_BLEND_WIDTH * float(np.sqrt(total_area)), _BLEND_CELLS * max(grid.dx, grid.dy))
+
+
+def component_reach(total_area: float) -> float:
+    """``0.163 * sqrt(total_area)``."""
+    return _REACH * float(np.sqrt(total_area))
+
+
+@dataclass(frozen=True)
+class _State:
+    """The geometries of one iteration, by polygon and by component."""
+
+    parts: NDArray  # the polygons of all regions
+    part_areas: NDArray
+    areas: NDArray  # per region
+    share_of_region: NDArray  # per polygon, its fraction of the area of its region
+    component_areas: NDArray
+    size_change: NDArray  # per component, log(target area / current area)
+
+
+@dataclass(frozen=True)
+class ComponentFlow:
+    """Solver input and velocity field of the component scaling.
+
+    The geometries passed to the methods are the regions in their current state, with the same polygons in the same
+    order as ``shapely.get_parts`` of the input. A component's target area is the sum over its polygons of the target
+    area of the region, divided among the region's polygons in proportion to their current areas.
+
+    The velocity fields are in the units of the solver's field for the same input: their divergence is the logarithmic
+    rate of area change.
+
+    Parameters
+    ----------
+    labels : np.ndarray, shape (n_polygons,)
+        Component of each polygon, numbered from 0 without gaps, as returned by
+        :func:`~carto_flow.geo_utils.components.compute_polygon_components`.
+    target_areas : np.ndarray, shape (n_regions,)
+        Target area of each region. Zero is allowed.
+    width : float
+        Blend width, see :func:`blend_width`.
+    reach : float
+        Distance over which components affect each other's motion, see :func:`component_reach`.
+    form : {"log", "ratio"}
+        Solver input of a region, with ``s`` its share, the size change of its component: ``"log"``,
+        ``log(target / area) - s``, and 0 for a target of 0; ``"ratio"``, ``target / area / exp(s) - 1``.
+    strength : float, default 1.0
+        Fraction, 0 to 1, of the size change of a component that its scaling carries out. The solver input keeps the
+        rest.
+    """
+
+    labels: NDArray
+    target_areas: NDArray
+    width: float
+    reach: float
+    form: Literal["log", "ratio"]
+    strength: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.form not in ("log", "ratio"):
+            raise ValueError(f'form must be "log" or "ratio", got {self.form!r}')
+
+    def solver_input(self, geometries: list) -> NDArray:
+        """Input of the velocity solver per region, dimensionless, for a background of 0."""
+        state = self._state(geometries)
+        region = shapely.get_parts(np.asarray(geometries, dtype=object), return_index=True)[1]
+        share = self.strength * np.bincount(
+            region,
+            weights=state.share_of_region * state.size_change[self.labels],
+            minlength=len(state.areas),
+        )
+        ratio = self.target_areas / np.maximum(state.areas, self._tiny_area)
+        if self.form == "ratio":
+            return ratio * np.exp(-share) - 1.0
+        return np.where(self.target_areas > 0, np.log(np.where(ratio > 0, ratio, 1.0)) - share, 0.0)
+
+    def velocity(self, geometries: list, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
+        """Velocity field ``(vx, vy)`` on the grid: the scaling and the motion of every component, blended.
+
+        A component with center ``c``, size change ``d = log(target area / area)`` and shift ``t`` has the velocity
+        ``0.5 * strength * d * (x - c) + t``. It counts fully on the component's own land and with the weight
+        ``exp(-(distance / width)**2)`` elsewhere. The field is the weighted sum, divided by the sum of the weights or
+        by 0.5, whichever is larger.
+        """
+        state = self._state(geometries)
+        parts, labels = state.parts, self.labels
+        n = len(state.component_areas)
+        centroids = shapely.get_coordinates(shapely.centroid(parts))
+        centers = (
+            np.column_stack([
+                np.bincount(labels, weights=state.part_areas * centroids[:, j], minlength=n) for j in (0, 1)
+            ])
+            / state.component_areas[:, None]
+        )
+        rates = 0.5 * self.strength * state.size_change
+        coasts = _coast_points(parts, labels, n, self.width * _SPACING, self.width * 1e-8)
+        shifts = _fit_shifts(coasts, centers, state.component_areas, rates, self.reach, self.width)
+        outlines = [_outline_points(part, self.width * _SPACING) for part in parts]
+        around = [np.concatenate([outlines[i] for i in np.flatnonzero(labels == k)]) for k in range(n)]
+        return _blend(parts, state.part_areas, labels, around, rates, centers, shifts, grid, self.width)
+
+    @property
+    def _tiny_area(self) -> float:
+        """Smallest area in a ratio, so that collapsed polygons give finite results."""
+        return 1e-12 * self.width**2
+
+    def _state(self, geometries: list) -> _State:
+        regions = np.asarray(geometries, dtype=object)
+        parts, region = shapely.get_parts(regions, return_index=True)
+        areas = shapely.area(regions)
+        part_areas = shapely.area(parts)
+        share_of_region = part_areas / np.maximum(areas, 1e-300)[region]
+        n = int(self.labels.max()) + 1
+        current = np.maximum(np.bincount(self.labels, weights=part_areas, minlength=n), self._tiny_area)
+        target = np.bincount(self.labels, weights=share_of_region * self.target_areas[region], minlength=n)
+        size_change = np.log(np.maximum(target, self._tiny_area) / current)
+        return _State(parts, part_areas, areas, share_of_region, current, size_change)
+
+
+def _outline_points(polygon: shapely.Geometry, spacing: float) -> NDArray:
+    """Points along every ring of a polygon, evenly spaced, at most *spacing* apart, at least 8 per ring."""
+    points = []
+    for ring in shapely.get_rings(polygon):
+        xy = shapely.get_coordinates(ring)
+        length = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])
+        count = max(int(np.ceil(length[-1] / spacing)), 8)
+        at = np.linspace(0.0, length[-1], count, endpoint=False)
+        points.append(np.column_stack([np.interp(at, length, xy[:, 0]), np.interp(at, length, xy[:, 1])]))
+    return np.concatenate(points) if points else shapely.get_coordinates(polygon)
+
+
+def _coast_points(parts: NDArray, labels: NDArray, n: int, spacing: float, tolerance: float) -> list[NDArray]:
+    """Points at equal distances along the coast of each component: the ring edges that only one polygon has.
+
+    Vertices closer than about *tolerance* are the same vertex. A component without coast gets all its vertices.
+    """
+    rings, part_of = shapely.get_rings(parts, return_index=True)
+    xy, ring_of = shapely.get_coordinates(rings, return_index=True)
+    start = np.flatnonzero(ring_of[:-1] == ring_of[1:])  # the first vertex of every edge
+    vertex = np.unique(np.round(xy / tolerance), axis=0, return_inverse=True)[1].ravel()
+    ends = np.sort(np.column_stack([vertex[start], vertex[start + 1]]), axis=1)
+    _, edge, times = np.unique(ends, axis=0, return_inverse=True, return_counts=True)
+    start = start[times[edge.ravel()] == 1]
+    component = labels[part_of[ring_of[start]]]
+    coasts = []
+    for k in range(n):
+        first = start[component == k]
+        a, b = xy[first], xy[first + 1]
+        length = np.hypot(*(b - a).T)
+        total = length.sum()
+        if not total > 0:
+            coasts.append(shapely.get_coordinates(parts[labels == k]))
+            continue
+        count = max(int(np.ceil(total / spacing)), 8)
+        at = (np.arange(count) + 0.5) * total / count
+        end = np.cumsum(length)
+        j = np.minimum(np.searchsorted(end, at), len(end) - 1)
+        fraction = 1 - (end[j] - at) / np.maximum(length[j], 1e-300)
+        coasts.append(a[j] + (b[j] - a[j]) * fraction[:, None])
+    return coasts
+
+
+def _fit_shifts(
+    coasts: list[NDArray],
+    centers: NDArray,
+    areas: NDArray,
+    rates: NDArray,
+    reach: float,
+    width: float,
+) -> NDArray:
+    """One shift per component, from one linear least-squares problem.
+
+    Between a coast point ``q`` of component a and the nearest coast point ``p`` of component b the water should stretch
+    at the area-weighted mean rate ``r`` of the two, ``v_b(p) - v_a(q) = r (p - q)``. The misfit counts per unit of gap,
+    fades with ``exp(-(gap / reach)**2)``, and weighs small components less against large ones. Each component is also
+    held in place, as strongly as a coast one reach away would hold it.
+    """
+    n = len(coasts)
+    trees = [cKDTree(x) for x in coasts]
+    low, high = np.array([x.min(0) for x in coasts]), np.array([x.max(0) for x in coasts])
+    matrix, rhs = np.zeros((n, n)), np.zeros((n, 2))
+    for a in range(n):
+        for b in range(n):
+            apart = np.maximum(0, np.maximum(low[a] - high[b], low[b] - high[a]))
+            if a == b or np.linalg.norm(apart) > 3 * reach:
+                continue
+            gap, nearest = trees[b].query(coasts[a], distance_upper_bound=3 * reach)
+            hit = np.isfinite(gap)
+            if not hit.any():
+                continue
+            q, p, gap = coasts[a][hit], coasts[b][nearest[hit]], gap[hit]
+            weight = np.exp(-((gap / reach) ** 2)) / (gap + width) ** 2 / len(coasts[a])
+            weight *= areas[a] * areas[b] / (areas[a] + areas[b])
+            rate = (areas[a] * rates[a] + areas[b] * rates[b]) / (areas[a] + areas[b])
+            misfit = rates[b] * (p - centers[b]) - rates[a] * (q - centers[a]) - rate * (p - q)
+            total, weighted = weight.sum(), (weight[:, None] * misfit).sum(0)
+            matrix[a, a] += total
+            matrix[b, b] += total
+            matrix[a, b] -= total
+            matrix[b, a] -= total
+            rhs[b] -= weighted
+            rhs[a] += weighted
+    diagonal = np.diag_indices(n)
+    matrix[diagonal] += areas * np.exp(-1) / (reach + width) ** 2
+    matrix[diagonal] += 1e-9 * max(np.trace(matrix) / n, 1e-300)  # a component collapsed to nothing has no equations
+    return np.linalg.solve(matrix, rhs)
+
+
+def _blend(
+    parts: NDArray,
+    part_areas: NDArray,
+    labels: NDArray,
+    points: list[NDArray],
+    rates: NDArray,
+    centers: NDArray,
+    shifts: NDArray,
+    grid: Grid,
+    width: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Weighted sum of the velocities ``rate (x - center) + shift`` of the components on the grid."""
+    shape = grid.X.shape
+    x, y = grid.x_coords, grid.y_coords
+    reach = _CUT * width
+    # Components do not touch, so two rasterizations give every land cell its component.
+    cover = compute_density_field_from_geometries(list(parts), part_areas, grid, 0.0)
+    number = compute_density_field_from_geometries(list(parts), (labels + 1) * part_areas, grid, 0.0)
+    land = np.where(cover > 0.5, np.rint(number / np.maximum(cover, 1e-9)), 0).astype(int)
+    vx, vy, total = np.zeros(shape), np.zeros(shape), np.zeros(shape)
+    for k, outline in enumerate(points):
+        lower, upper = outline.min(0) - reach, outline.max(0) + reach
+        i0, i1 = np.searchsorted(x, [lower[0], upper[0]])
+        j0, j1 = np.searchsorted(y, [lower[1], upper[1]])
+        if i1 <= i0 or j1 <= j0:
+            continue
+        window = (slice(j0, j1), slice(i0, i1))
+        own = land[window] == k + 1
+        weight = own.astype(float)
+        # only the cells near a cell with an outline point can be within reach
+        seen = np.zeros(own.shape, bool)
+        column = np.clip(np.rint((outline[:, 0] - x[i0]) / grid.dx).astype(int), 0, i1 - i0 - 1)
+        row = np.clip(np.rint((outline[:, 1] - y[j0]) / grid.dy).astype(int), 0, j1 - j0 - 1)
+        seen[row, column] = True
+        near = maximum_filter(seen, size=(2 * int(reach / grid.dy) + 5, 2 * int(reach / grid.dx) + 5))
+        jj, ii = np.nonzero(~own & near)
+        distance = cKDTree(outline).query(np.column_stack([x[i0 + ii], y[j0 + jj]]), distance_upper_bound=reach)[0]
+        weight[jj, ii] = np.where(distance < reach, np.exp(-((distance / width) ** 2)), 0.0)
+        vx[window] += weight * (rates[k] * (x[i0:i1][None, :] - centers[k, 0]) + shifts[k, 0])
+        vy[window] += weight * (rates[k] * (y[j0:j1][:, None] - centers[k, 1]) + shifts[k, 1])
+        total[window] += weight
+    total = np.maximum(total, 0.5)
+    return vx / total, vy / total

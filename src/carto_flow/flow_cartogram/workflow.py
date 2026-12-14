@@ -408,9 +408,9 @@ class CartogramWorkflow:
         if effective_options.component_scaling == "flow":
             first = self._results[0].best.geometry  # type: ignore[union-attr]
             if self._domain == "sphere":
-                before = SphereRings(list(first))
-                after = SphereRings(list(latest.geometry))  # type: ignore[union-attr, arg-type]
-                labels = carry_components(sphere_polygon_components(before), before, after)
+                input_rings = SphereRings(first)
+                latest_rings = SphereRings(latest.geometry)  # type: ignore[union-attr]
+                labels = carry_components(sphere_polygon_components(input_rings), input_rings, latest_rings)
             else:
                 labels = compute_polygon_components(first)[0]  # type: ignore[arg-type]
 

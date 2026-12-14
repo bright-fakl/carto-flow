@@ -894,7 +894,7 @@ def morph_geometries(
                         sphere_rings.density(values, unscaled_target_density, grid)[0]
                         if sphere_rings is not None
                         else compute_density_field_from_geometries(
-                            current_geoms,  # type: ignore[arg-type]
+                            current_geoms,
                             values,
                             grid,
                             unscaled_target_density,

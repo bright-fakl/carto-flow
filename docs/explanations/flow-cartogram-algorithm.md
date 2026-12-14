@@ -108,6 +108,8 @@ The blended field is added to the solver's field; normalization, step and conver
 
 With `save_internals`, each snapshot holds `rho`, the density of the regions; `rho_flow`, the density the flow solver works on; the velocity field `vx`, `vy` that moves the geometries; and `vx_scaling`, `vy_scaling`, the part of it that the landmass scaling contributes.
 
+The result's `components` gives the landmass of every polygon, in the order of `shapely.get_parts` of the input.
+
 Limits:
 
 - A landmass that is thin or crowded from the inside stays so; the scaling acts between landmasses, not within one. Where one landmass holds almost all regions (counties), the result changes little.

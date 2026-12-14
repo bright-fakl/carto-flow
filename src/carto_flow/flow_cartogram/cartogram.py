@@ -106,6 +106,11 @@ class Cartogram:
         :meth:`lift_coordinates` lifts the coordinates of an earlier state to the vertices of the returned geometries,
         :meth:`lift_geometries` does the same for geometries. Landmarks, probes and ``coords`` are separate point sets
         and are not affected.
+    components : np.ndarray or None
+        With ``component_scaling="flow"``, the landmass of every polygon of the input, numbered from 0, in the order of
+        ``shapely.get_parts`` of the input geometries (None otherwise). The polygons of the returned geometries are in
+        the same order. The region of each polygon is the second array of
+        ``shapely.get_parts(geometries, return_index=True)``.
     landmark_area_scaling : np.ndarray or None
         Property. With landmarks, the area scaling of the flow along the path of every landmark vertex (the
         exponential of the integral of the divergence of the velocity field along the path) for the returned
@@ -137,6 +142,7 @@ class Cartogram:
     invalid_regions: tuple[int, ...] = ()
     n_unresolved: int = 0
     vertex_lineage: Optional["VertexLineage"] = None
+    components: np.ndarray | None = None
     _resolution: "Resolution | None" = field(default=None, repr=False)
 
     # Source references for GeoDataFrame reconstruction (not shown in repr)

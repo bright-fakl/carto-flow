@@ -204,6 +204,16 @@ def test_flow_leaves_a_line_drawn_as_a_polygon_to_the_flow():
     assert result.status.name == "CONVERGED"
 
 
+def test_the_result_holds_the_component_of_every_polygon(tmp_path):
+    two_parts = MultiPolygon([MAP[2], MAP[3]])
+    result = _morph([*MAP[:2], two_parts], POPULATION[:3])
+    np.testing.assert_array_equal(result.components, [0, 0, 1, 2])
+    np.testing.assert_array_equal(_morph(MAP[:2], POPULATION[:2]).components, [0, 0])
+    assert _morph(scaling="none").components is None
+    result.save(tmp_path / "result.json")
+    np.testing.assert_array_equal(type(result).load(tmp_path / "result.json").components, result.components)
+
+
 def test_flow_of_one_component_is_the_plain_morph():
     values = [1.0, 3.0]
     flow, plain = _morph(MAP[:2], values), _morph(MAP[:2], values, scaling="none")

@@ -65,14 +65,17 @@ def component_flow(
     strength: float = 1.0,
     width: float | None = None,
     reach: float | None = None,
+    labels: NDArray | None = None,
 ) -> ComponentFlow | None:
     """The component scaling of a morph of *geometries*, or None when fewer than two components have an area.
 
-    The components are those of :func:`~carto_flow.geo_utils.components.compute_polygon_components`. *width* and
+    The components are *labels*, by default those of
+    :func:`~carto_flow.geo_utils.components.compute_polygon_components`. *width* and
     *reach* default to :func:`blend_width` and :func:`component_reach` of the total area of the geometries. The other
     parameters are those of :class:`ComponentFlow`.
     """
-    labels, _ = compute_polygon_components(geometries)
+    if labels is None:
+        labels, _ = compute_polygon_components(geometries)
     areas = shapely.area(shapely.get_parts(np.asarray(geometries, dtype=object)))
     component_areas = np.bincount(labels, weights=areas)
     if np.count_nonzero(component_areas) < 2:

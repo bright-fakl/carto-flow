@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 import shapely
@@ -849,3 +851,23 @@ class TestMorph:
         assert len(rebuilt[0].interiors) == 1
         assert len(rebuilt[1].geoms) == 2
         assert result.vertex_lineage.n_vertices == n_vertices_of(rebuilt)
+
+
+@pytest.mark.parametrize("grid", [32, 64])
+def test_points_move_with_the_mesh_like_the_vertices(grid):
+    geometries = [shapely.segmentize(g, 0.5) for g in (box(0, 0, 4, 4), box(4, 0, 8, 4), box(4, 4, 8, 8))]
+    vertices = shapely.get_coordinates(geometries)
+    options = MorphOptions(validity="repair-quadtree", grid=grid, show_progress=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        result = morph_geometries(
+            geometries,
+            np.array([60.0, 10.0, 20.0]),
+            landmarks=[Point(*xy) for xy in vertices],
+            coords=vertices,
+            options=options,
+        )
+    out = shapely.get_coordinates(list(result.best.geometry))
+    for points in (shapely.get_coordinates(list(result.best.landmarks)), result.best.coords):
+        distance = np.sqrt(((points[:, None, :] - out[None, :, :]) ** 2).sum(axis=2)).min(axis=1)
+        assert distance.max() < 1e-9

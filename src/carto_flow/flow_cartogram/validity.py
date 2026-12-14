@@ -374,8 +374,9 @@ class ValidityMethod:
         """Start of a window, before the density is computed; returns the best state."""
         return best_state
 
-    def set_density(self, rho: np.ndarray) -> None:
-        """The density the field of the window is computed from."""
+    def set_density(self, rho: np.ndarray, points: np.ndarray | None = None) -> None:
+        """The density the field of the window is computed from, and the current positions of the points that move
+        with the geometries (landmarks, probes, displacement coordinates)."""
 
     def add_field(self, vx: np.ndarray, vy: np.ndarray) -> None:
         """The field of the window that :meth:`begin_window` opened."""
@@ -386,6 +387,10 @@ class ValidityMethod:
     def displace(self, grid: Grid, vx: np.ndarray, vy: np.ndarray, dt: float) -> np.ndarray:
         """New geometry coordinates after one step with the field (when :attr:`displaces_geometry`)."""
         raise NotImplementedError
+
+    def displaced_points(self, fallback: np.ndarray) -> np.ndarray:
+        """New positions of the points after :meth:`displace`; *fallback* holds those the velocity field gives."""
+        return fallback
 
     def mark_best(self) -> None:
         """The state after the last step is the best iterate."""

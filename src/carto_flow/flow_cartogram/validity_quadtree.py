@@ -298,6 +298,9 @@ class QuadtreeWindows(ValidityMethod):
         self._area0 = np.empty(0)
         self._tri = np.empty((0, 3), np.int32)
         self._bary = np.empty((0, 3))
+        self._point_tri = np.empty((0, 3), np.int32)
+        self._point_bary = np.empty((0, 3))
+        self._point_inside: np.ndarray = np.empty(0, np.bool_)
         self._dirty = False
         self._best: tuple[np.ndarray, int] | None = None
         self.n_rebuilds = 0
@@ -321,11 +324,23 @@ class QuadtreeWindows(ValidityMethod):
         self._iteration = iteration
         return best_state
 
-    def set_density(self, rho: np.ndarray) -> None:
+    def set_density(self, rho: np.ndarray, points: np.ndarray | None = None) -> None:
         """Build the mesh of the window from the density, unless the mesh of the last window can be kept."""
         if self._mesh is not None and not self._dirty and self._min_area_ratio() >= self.settings.area_ratio:
             return
         self._rebuild(rho)
+        if points is not None and len(points):
+            mesh, grid = _required(self._mesh), _required(self._grid)
+            low = np.array([grid.x_coords[0] - grid.dx / 2, grid.y_coords[0] - grid.dy / 2])
+            high = np.array([grid.x_coords[-1] + grid.dx / 2, grid.y_coords[-1] + grid.dy / 2])
+            self._point_inside = np.asarray(((points >= low) & (points <= high)).all(axis=1))
+            self._point_tri, self._point_bary = mesh.locate(points)
+
+    def displaced_points(self, fallback: np.ndarray) -> np.ndarray:
+        """The points moved by the map of the mesh, like the vertices; a point outside the grid keeps *fallback*."""
+        out = fallback.copy()
+        out[self._point_inside] = apply_map(self._point_tri, self._point_bary, self._nodes)[self._point_inside]
+        return out
 
     def displace(self, grid: Grid, vx: np.ndarray, vy: np.ndarray, dt: float) -> np.ndarray:
         """Advect the nodes of the mesh one step and return the new coordinates of the vertices."""

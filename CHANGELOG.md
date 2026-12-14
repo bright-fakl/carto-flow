@@ -680,6 +680,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Landmarks and displacement coordinates with `validity="repair-quadtree"`.** The regions moved with the adaptive
+  mesh while landmarks, probes and displacement coordinates moved with the velocity field, so on a coarse grid they ended
+  outside their regions. They now move with the mesh.
+
 - **Tile layouts stay inside the map.** With data in a projected coordinate system, tiles are only placed within the
   area that the projection covers. A tile layout of the world could put tiles beyond the outline of the Equal Earth
   map, which have no longitude and latitude. Layouts whose lattice lies within that area are unchanged.

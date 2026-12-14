@@ -37,6 +37,7 @@ from ..geo_utils.geometry import (
 from ..geo_utils.projection import Resolution
 from ..geo_utils.validity import collapsed_indices, invalid_indices
 from .cartogram import Cartogram
+from .component_flow import ComponentFlow, component_flow
 from .density import DensityModulator, compute_density_field_from_geometries
 from .displacement import (
     accumulate_log_area_scaling,
@@ -250,14 +251,17 @@ def _solver_input(
     parallel_density: bool,
     n_density: int,
     timings: "Benchmark | None",
-) -> tuple[np.ndarray, np.ndarray]:
+    scaling: ComponentFlow | None,
+) -> tuple[np.ndarray, np.ndarray, list | None]:
     """Input of the velocity solver for the current geometries.
 
-    Returns the density on the grid, in values per display area and after the density modulation of the options, and the
-    mask of the grid cells inside the geometries.
+    Returns the density on the grid, in values per display area and after the density modulation of the options, the
+    mask of the grid cells inside the geometries, and the current geometries (None on the sphere). With component
+    scaling, the density is that of its solver input, ``target_density * (1 + input)`` in every region.
     """
     if timings is not None:
         t0 = time.perf_counter()
+    current_geoms = None
     if isinstance(flat_geoms, SphereRings):
         rho, geom_mask = flat_geoms.density(values, unscaled_target_density, grid)
     else:
@@ -274,6 +278,9 @@ def _solver_input(
                 flat_geoms.ragged_offsets,
             )
         )
+        if scaling is not None:
+            areas = shapely.area(np.array(current_geoms, dtype=object))
+            values = (1.0 + scaling.solver_input(current_geoms)) * areas * unscaled_target_density
 
         rho, geom_mask = compute_density_field_from_geometries(
             current_geoms,
@@ -293,7 +300,7 @@ def _solver_input(
     # Optional density modulation (e.g., border extension)
     if isinstance(options.density_mod, DensityModulator):
         rho = options.density_mod(rho, grid, geom_mask, target_density)
-    return rho, geom_mask
+    return rho, geom_mask, current_geoms
 
 
 def _velocity_field(
@@ -304,8 +311,13 @@ def _velocity_field(
     vmax_initial: float | None,
     options: MorphOptions,
     timings: "Benchmark | None",
+    scaling: ComponentFlow | None,
+    current_geoms: list | None,
+    target_density: float,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Velocity field that moves the geometries, from the solver input.
+
+    With component scaling, its field for the current geometries is added to the solver's.
 
     The field's largest velocity is its value relative to that of the first field of the run, ``vmax_initial`` (None for
     the first field). Returns the field and ``vmax_initial``.
@@ -314,6 +326,11 @@ def _velocity_field(
     if timings is not None:
         t0 = time.perf_counter()
     vx, vy = velocity_computer.compute(rho)
+    if scaling is not None and current_geoms is not None:
+        # the solver's divergence is that of the density, target_density times the logarithmic rate of area change
+        sx, sy = scaling.velocity(current_geoms, grid)
+        vx += target_density * sx
+        vy += target_density * sy
     if timings is not None:
         timings.velocity_s += time.perf_counter() - t0
 
@@ -532,6 +549,18 @@ def morph_geometries(
     # Resolve grid using options
     grid = options.get_grid(options._calculate_bounds_from_geometries(geometries))
 
+    # COMPONENT SCALING (remove this block, component_flow.py and the uses of `scaling` to disable)
+    scaling = None
+    if options.component_scaling == "flow":
+        scaling = component_flow(
+            geometries,
+            np.maximum(target_areas, error_eps),  # floored like the errors: a finite size change for a value of 0
+            grid,
+            strength=options.component_strength,
+            width=options.component_blend_width,
+            reach=options.component_reach,
+        )
+
     # Validity method (validity="repair-crossings" or "repair-quadtree"; remove this and the calls of `windows` below to disable)
     windows: ValidityMethod | None = None
     if options.validity == VALIDITY_REPAIR_CROSSINGS:
@@ -739,7 +768,7 @@ def morph_geometries(
                 best_state = windows.begin_window(flat_geoms, grid, best_state, step)
 
             # 1a. Solver input from the current geometries
-            rho, geom_mask = _solver_input(
+            rho, geom_mask, current_geoms = _solver_input(
                 flat_geoms,
                 values,
                 grid,
@@ -749,12 +778,24 @@ def morph_geometries(
                 _parallel_density,
                 _ndensity,
                 _pt,
+                scaling,
             )
             if windows is not None:
                 windows.set_density(rho)
 
             # 1b. Velocity field
-            vx, vy, vmax_initial = _velocity_field(velocity_computer, rho, geom_mask, grid, vmax_initial, options, _pt)
+            vx, vy, vmax_initial = _velocity_field(
+                velocity_computer,
+                rho,
+                geom_mask,
+                grid,
+                vmax_initial,
+                options,
+                _pt,
+                scaling,
+                current_geoms,
+                target_density,
+            )
 
             if windows is not None:
                 windows.add_field(vx, vy)

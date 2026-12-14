@@ -524,6 +524,9 @@ class CartogramWorkflow:
                 raise ValueError(f"Options length ({len(options)}) must match levels ({levels})")
             options_list = [copy.deepcopy(opt) for opt in options]
 
+        if any(opt.component_scaling == "flow" for opt in options_list):  # type: ignore[union-attr]
+            raise ValueError("component_scaling='flow' does not support: a ladder of grids")
+
         remaining: int | None = None if isinstance(options, list) else options_list[0].n_iter  # type: ignore[union-attr]
         for level, (grid, level_options) in enumerate(zip(grids, options_list, strict=False)):
             if remaining is not None:

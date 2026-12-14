@@ -1,17 +1,34 @@
-"""Tests for the component scaling of carto_flow.flow_cartogram.component_flow."""
+"""Tests for the component scaling of carto_flow.flow_cartogram.component_flow, and ``component_scaling="flow"``."""
 
+import warnings
+
+import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import MultiPolygon, box
+from shapely.geometry import MultiPolygon, Point, box
 
-from carto_flow.flow_cartogram import MorphOptions
-from carto_flow.flow_cartogram.component_flow import ComponentFlow, blend_width, component_reach
+from carto_flow.flow_cartogram import (
+    CartogramWorkflow,
+    DensityBorderExtension,
+    LadderSpec,
+    MorphOptions,
+    create_flow_cartogram,
+    morph_geometries,
+)
+from carto_flow.flow_cartogram.anisotropy import BoundaryDecay
+from carto_flow.flow_cartogram.component_flow import (
+    ComponentFlow,
+    blend_width,
+    component_flow,
+    component_reach,
+)
 from carto_flow.flow_cartogram.density import compute_density_field_from_geometries
 from carto_flow.geo_utils.components import compute_polygon_components
+from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
 
-def _setup(geometries, values, *, form="log", strength=1.0, size=64):
+def _setup(geometries, values, *, strength=1.0, size=64):
     geometries = [shapely.segmentize(g, 0.25) for g in geometries]
     options = MorphOptions(grid=size)
     grid = options.get_grid(options._calculate_bounds_from_geometries(geometries))
@@ -23,7 +40,6 @@ def _setup(geometries, values, *, form="log", strength=1.0, size=64):
         values * total / values.sum(),
         width=blend_width(total, grid),
         reach=component_reach(total),
-        form=form,
         strength=strength,
     )
     return geometries, grid, flow
@@ -55,18 +71,16 @@ FIELD_HALF = np.array([
     [0.0000422540, -0.0002991252],
 ])
 INPUT = {
-    ("log", 1.0): [-1.2368896193, 0.5233711828, 0.0, 0.0],
-    ("log", 0.5): [-1.2044235471, 0.5558372551, 0.3303119944, -0.4744069618],
-    ("ratio", 1.0): [-0.7097142857, 0.6877076412, 0.0, 0.0],
-    ("ratio", 0.5): [-0.7001351924, 0.7434000444, 0.3914021705, -0.3777460326],
+    1.0: [-0.7097142857, 0.6877076412, 0.0, 0.0],
+    0.5: [-0.7001351924, 0.7434000444, 0.3914021705, -0.3777460326],
 }
 
 
-@pytest.mark.parametrize(("form", "strength"), list(INPUT))
-def test_reproduces_the_prototype(form, strength):
-    geometries, grid, flow = _setup(GEOMETRIES, VALUES, form=form, strength=strength)
+@pytest.mark.parametrize("strength", list(INPUT))
+def test_reproduces_the_prototype(strength):
+    geometries, grid, flow = _setup(GEOMETRIES, VALUES, strength=strength)
     assert flow.labels.tolist() == [0, 0, 0, 1, 2]
-    np.testing.assert_allclose(flow.solver_input(geometries), INPUT[form, strength], atol=1e-9)
+    np.testing.assert_allclose(flow.solver_input(geometries), INPUT[strength], atol=1e-9)
     vx, vy = flow.velocity(geometries, grid)
     expected = FIELD if strength == 1.0 else FIELD_HALF
     np.testing.assert_allclose(np.column_stack([vx[NODES], vy[NODES]]), expected, atol=1e-9)
@@ -74,7 +88,7 @@ def test_reproduces_the_prototype(form, strength):
 
 def test_one_component_scales_about_its_center():
     geometries, grid, flow = _setup([box(0, 0, 4, 4)], [1.0])
-    target = ComponentFlow(flow.labels, flow.target_areas * 2, flow.width, flow.reach, "log")
+    target = ComponentFlow(flow.labels, flow.target_areas * 2, flow.width, flow.reach)
     vx, vy = target.velocity(geometries, grid)
     inside = (np.abs(grid.X - 2) < 1.5) & (np.abs(grid.Y - 2) < 1.5)
     np.testing.assert_allclose(vx[inside], 0.5 * np.log(2) * (grid.X[inside] - 2), atol=1e-12)
@@ -84,7 +98,7 @@ def test_one_component_scales_about_its_center():
 
 def test_growing_components_move_apart():
     geometries, grid, flow = _setup([box(0, 0, 4, 4), box(5, 0, 9, 4)], [1.0, 1.0])
-    target = ComponentFlow(flow.labels, flow.target_areas * 2, flow.width, reach=10.0, form="log")
+    target = ComponentFlow(flow.labels, flow.target_areas * 2, flow.width, reach=10.0)
     vx, _ = target.velocity(geometries, grid)
     scaling = 0.5 * np.log(2)
     left = (np.abs(grid.X - 2) < 1.5) & (np.abs(grid.Y - 2) < 1.5)
@@ -93,13 +107,12 @@ def test_growing_components_move_apart():
     assert shift.mean() < -scaling  # the left square moves left, about half of the 9 units of water growth
 
 
-@pytest.mark.parametrize("form", ["log", "ratio"])
-def test_zero_targets_and_collapsed_polygons_give_finite_results(form):
-    geometries, grid, flow = _setup([box(0, 0, 4, 4), box(6, 0, 10, 4), box(12, 0, 16, 4)], [1.0, 0.0, 1.0], form=form)
+def test_zero_targets_and_collapsed_polygons_give_finite_results():
+    geometries, grid, flow = _setup([box(0, 0, 4, 4), box(6, 0, 10, 4), box(12, 0, 16, 4)], [1.0, 0.0, 1.0])
     geometries[2] = shapely.transform(geometries[2], lambda c: np.column_stack([c[:, 0], np.zeros(len(c))]))
     source = flow.solver_input(geometries)
     assert np.isfinite(source).all()
-    assert source[1] == (0.0 if form == "log" else -1.0)
+    assert source[1] == -1.0
     areas = shapely.area(np.array(geometries, dtype=object))
     assert np.isfinite(compute_density_field_from_geometries(geometries, source * areas, grid, 0.0)).all()
     assert all(np.isfinite(v).all() for v in flow.velocity(geometries, grid))
@@ -123,6 +136,155 @@ def test_blend_width_and_reach():
     assert component_reach(1e8) == pytest.approx(1630)
 
 
-def test_unknown_form():
-    with pytest.raises(ValueError, match="form"):
-        ComponentFlow(np.array([0]), np.array([1.0]), 1.0, 1.0, form="linear")
+# --- component_scaling="flow" in the morph ---------------------------------------------------------------------------
+
+# two landmasses, one of two regions, and a small third one
+MAP = [box(0, 0, 4, 4), box(4, 0, 8, 4), box(11, 0, 15, 4), box(17, 1, 18, 2)]
+POPULATION = [10.0, 30.0, 60.0, 5.0]
+
+
+def _morph(geometries=MAP, values=POPULATION, *, scaling="flow", **options):
+    geometries = [shapely.segmentize(g, 0.25) if g.area > 0 else g for g in geometries]
+    kwargs = {}
+    for name in ("landmarks", "coords"):
+        if name in options:
+            kwargs[name] = options.pop(name)
+    options = {"grid": 128, "show_progress": False, "component_scaling": scaling, **options}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        return morph_geometries(geometries, np.asarray(values, float), options=MorphOptions(**options), **kwargs)
+
+
+def _areas(result):
+    return shapely.area(np.array(list(result.best.geometry), dtype=object))
+
+
+def test_flow_reaches_the_targets_and_keeps_the_shapes_of_the_components():
+    result = _morph()
+    assert result.status.name == "CONVERGED"
+    total = shapely.area(np.array(MAP)).sum()
+    np.testing.assert_allclose(_areas(result), total * np.array(POPULATION) / sum(POPULATION), rtol=0.11)
+    # a landmass of one region grows as a whole: it stays about a square
+    third = result.best.geometry[2]
+    assert third.area / third.minimum_rotated_rectangle.area > 0.95
+
+
+def test_flow_of_one_component_is_the_plain_morph():
+    values = [1.0, 3.0]
+    flow, plain = _morph(MAP[:2], values), _morph(MAP[:2], values, scaling="none")
+    assert flow.niterations == plain.niterations
+    for a, b in zip(flow.best.geometry, plain.best.geometry, strict=True):
+        # the same code runs; the FFT plans and parallel kernels differ between runs in the last digit
+        np.testing.assert_allclose(shapely.get_coordinates(a), shapely.get_coordinates(b), rtol=0, atol=1e-12)
+    grid = flow.grid
+    assert component_flow(MAP[:2], np.ones(2), grid) is None
+    assert component_flow(MAP, np.ones(4), grid) is not None
+
+
+def test_flow_with_a_value_of_zero_gives_finite_results():
+    result = _morph(values=[10.0, 0.0, 60.0, 0.0])
+    assert np.isfinite(shapely.get_coordinates(np.array(list(result.best.geometry), dtype=object))).all()
+    assert np.isfinite(result.get_errors().max_error_pct)
+
+
+def test_flow_with_a_region_collapsed_to_a_point():
+    collapsed = shapely.Polygon([(20.0, 2.0)] * 4)
+    result = _morph([*MAP, collapsed], [*POPULATION, 0.0])
+    assert np.isfinite(shapely.get_coordinates(np.array(list(result.best.geometry), dtype=object))).all()
+    assert result.status.name == "CONVERGED"
+
+
+def test_flow_moves_landmarks_and_coords_with_the_field():
+    corners = np.array([[11.0, 0.0], [15.0, 4.0]])  # two vertices of the third region
+    result = _morph(landmarks=[Point(xy) for xy in corners], coords=corners)
+    outline = result.best.geometry[2].exterior
+    for point, xy in zip(result.best.landmarks, result.best.coords, strict=True):
+        assert outline.distance(point) < 1e-6
+        np.testing.assert_allclose(xy, point.coords[0])
+    assert np.hypot(*(result.best.coords - corners).T).min() > 0.1
+
+
+def test_flow_strength_width_and_reach_change_the_result():
+    default = _areas(_morph(n_iter=3))
+    for option in ({"component_strength": 0.5}, {"component_blend_width": 2.0}, {"component_reach": 0.1}):
+        assert not np.allclose(_areas(_morph(n_iter=3, **option)), default, rtol=1e-6), option
+
+
+def test_blend_width_below_the_grid_is_raised():
+    grid = MorphOptions(grid=64).get_grid((0, 0, 100, 100))
+    assert blend_width(1e4, grid, 1e-9) == 1.5 * max(grid.dx, grid.dy)
+    assert blend_width(1e4, grid, 30.0) == 30.0
+
+
+def test_flow_records_the_density_of_its_solver_input():
+    result = _morph(n_iter=1, save_internals=True)
+    rho = result.internals[0].rho
+    assert rho.min() >= -1e-12
+    assert np.isclose(np.median(rho), result.target_density)  # the water
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"component_strength": 1.5},
+        {"component_strength": None},
+        {"component_blend_width": 0.0},
+        {"component_reach": -1.0},
+        {"component_reach": float("inf")},
+    ],
+)
+def test_invalid_flow_options(options):
+    with pytest.raises(ValueError, match=next(iter(options))):
+        MorphOptions(**options)
+
+
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        ({"domain": "sphere"}, "sphere"),
+        ({"grid": "auto"}, "ladder"),
+        ({"grid": LadderSpec(min_resolution=32, levels=2)}, "ladder"),
+        ({"Dx": 2.0}, "Dx/Dy"),
+        ({"anisotropy": BoundaryDecay(decay_length=1.0)}, "anisotropy"),
+        ({"density_mod": DensityBorderExtension()}, "density_mod"),
+        ({"validity": "repair-quadtree"}, "repair-quadtree"),
+    ],
+)
+def test_flow_rejects_what_it_does_not_support(options, named):
+    with pytest.raises(ValueError, match=rf"component_scaling='flow'.*{named}|{named}.*flow"):
+        MorphOptions(component_scaling="flow", **options)
+    # also when the combination is assigned after construction
+    changed = MorphOptions(component_scaling="flow")
+    with pytest.raises(ValueError, match=named):
+        for name, value in options.items():
+            setattr(changed, name, value)
+
+
+def _gdf(crs="EPSG:3857"):
+    return gpd.GeoDataFrame({"v": POPULATION}, geometry=list(MAP), crs=crs)
+
+
+def test_flow_rejects_the_sphere_from_the_cartogram_function():
+    gdf = gpd.GeoDataFrame({"v": POPULATION}, geometry=list(MAP), crs="EPSG:4326")
+    with pytest.raises(ValueError, match="flow"):
+        create_flow_cartogram(gdf, "v", projection="sphere", options=MorphOptions(component_scaling="flow"))
+
+
+def test_flow_rejects_a_ladder_of_a_workflow():
+    workflow = CartogramWorkflow(_gdf(), "v", projection=None)
+    options = MorphOptions(component_scaling="flow", show_progress=False)
+    with pytest.raises(ValueError, match="ladder"):
+        workflow.morph_multiresolution(min_resolution=32, levels=2, options=options)
+
+
+@pytest.mark.parametrize("scaling", ["flow", "none"])
+def test_voronoi_does_not_prescale_after_a_flow_premorph(monkeypatch, scaling):
+    calls = []
+    monkeypatch.setattr(
+        "carto_flow.geo_utils.prescale.prescale_connected_components", lambda g, *a, **k: calls.append(1) or g
+    )
+    premorph = MorphOptions(grid=64, n_iter=5, show_progress=False, component_scaling=scaling)
+    create_voronoi_cartogram(
+        _gdf(), weights="v", premorph=premorph, options=VoronoiOptions(n_iter=1, prescale_components=True)
+    )
+    assert len(calls) == (scaling == "none")

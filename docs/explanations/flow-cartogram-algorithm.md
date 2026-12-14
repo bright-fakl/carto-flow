@@ -87,6 +87,33 @@ flowchart LR
 2. Build a `Grid` covering the input bounds (with optional margin).
 3. Optionally pre-scale connected components (`component_scaling="prescale"`): each group of geometrically adjacent polygons is uniformly scaled to its target combined area before morphing begins. This reduces over-deformation of outer polygons. Components are scaled without regard to each other, and a warning is issued when that makes them overlap, because a morph of overlapping regions may not converge. See [Reduce Boundary Distortion](../how-to/reduce-boundary-distortion.ipynb).
 
+### Component scaling during the morph
+
+With `component_scaling="flow"` the separate landmasses change size during the morph instead of before it.
+
+**Components** are taken from the single polygons, so a region can belong to more than one. With $A$ the total land area:
+
+1. Polygons that share a border are one landmass.
+2. Polygons of one region are linked when the gap between them is below $0.04\sqrt{A}$, also in chains. Linking never merges two landmasses.
+3. Every other polygon is a component of its own, however small.
+
+With one component the morph is the same as with `"none"`. Otherwise, in every iteration that recomputes the velocity field:
+
+- **Size change.** Component $k$ has $d_k = \log(A_k^* / A_k)$, its target area over its current area. A region's target area is divided among its polygons in proportion to their current areas, and it is raised to `error_floor` times the mean target area.
+- **Solver input.** The density of region $i$ is $\rho^* \left(a_i^* / a_i \cdot e^{-s_i}\right)$, where $s_i$ is `component_strength` times $d_k$ of its component (the area-weighted mean over the components of its polygons). The flow solver runs on it, with $\rho^*$ outside the regions, so it only carries out what the scaling leaves over.
+- **Scaling and motion.** Each component grows about its center by $s_k$ and is shifted as a whole. The shifts of all components come from one least-squares problem: the water between facing coasts should stretch at the area-weighted mean rate of the two components. Coast pairs count less the farther apart they are (`component_reach`, default $0.163\sqrt{A}$), and each component is held loosely in place.
+- **Blend.** On the grid a component's motion applies fully on its own land and fades with distance elsewhere (`component_blend_width`, default $0.773 \cdot 0.02\sqrt{A}$, at least 1.5 grid cells).
+
+The blended field is added to the solver's field; normalization, step and convergence test are those of the plain morph. Landmarks and displacement coordinates are carried by the combined field.
+
+Limits:
+
+- A landmass that is thin or crowded from the inside stays so; the scaling acts between landmasses, not within one. Where one landmass holds almost all regions (counties), the result changes little.
+- Small separate pieces far from the rest stay about where they are while the mainland grows.
+- With cells larger than the blend width, the result depends on the grid through the minimum width.
+- It is not available with `projection="sphere"`, a ladder of grids, `Dx`/`Dy`, `anisotropy`, `density_mod` or `validity="repair-quadtree"`.
+- An iteration that recomputes the field costs more, especially for detailed outlines.
+
 ### Per-Iteration Steps
 
 #### 1. Density Field
@@ -270,7 +297,10 @@ The methods, their diagrams, the memory budget, the vertex lineage and the anima
 | `anisotropy` | `None` | `VelocityModulator` applied after the FFT solve |
 | `density_mod` | `None` | `DensityModulator` applied after rasterization |
 | `area_scale` | 1.0 | Multiplier applied to polygon areas before density computation |
-| `component_scaling` | `None` (`"none"`) | `"prescale"` pre-scales connected components to their target areas; the landmarks are scaled with their component (the displacement coordinates with `prescale_coords`). `create_voronoi_cartogram(premorph=...)` sets it from `VoronoiOptions.prescale_components` when it is None |
+| `component_scaling` | `None` (`"none"`) | `"prescale"` pre-scales connected components to their target areas; the landmarks are scaled with their component (the displacement coordinates with `prescale_coords`). `"flow"` scales the components during the morph (see [Component scaling during the morph](#component-scaling-during-the-morph)). `create_voronoi_cartogram(premorph=...)` sets it from `VoronoiOptions.prescale_components` when it is None |
+| `component_strength` | 1.0 | With `"flow"`: fraction of a component's size change that the scaling carries out |
+| `component_blend_width` | `None` | With `"flow"`: distance over which a component's motion fades away from its land, in map units |
+| `component_reach` | `None` | With `"flow"`: distance over which components affect each other's motion, in map units |
 | `prescale_coords` | `False` | Scale the displacement coordinates with their component when `component_scaling` is `"prescale"` |
 | `save_internals` | `False` | Save density/velocity grids in `Cartogram.internals` |
 
@@ -290,7 +320,7 @@ All three converge on the bundled states and congressional districts. None conve
 
 **Periodic boundary conditions.** The FFT solver assumes periodic boundary conditions. This means the velocity field wraps at grid edges, which can produce artifacts if input geometries are close to the grid boundary. Mitigate by setting `grid_margin` to add sufficient padding (default 0.5 = 50% of the bounding box on each side).
 
-**Outer-boundary distortion.** Exterior cells are assigned mean density, creating a sharp density step at the boundary of the data region. Outer polygons tend to expand more than expected. This is partly mitigated by `component_scaling="prescale"` and by density modulators such as `DensityBorderExtension`.
+**Outer-boundary distortion.** Exterior cells are assigned mean density, creating a sharp density step at the boundary of the data region. Outer polygons tend to expand more than expected. This is partly mitigated by `component_scaling="prescale"` or `"flow"` and by density modulators such as `DensityBorderExtension`.
 
 **Grid resolution trade-off.** Higher grid resolution produces a smoother, more accurate velocity field but increases computation time. The density field is only as detailed as the grid; very thin or small polygons may not rasterize correctly at low resolution.
 

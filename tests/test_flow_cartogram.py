@@ -96,11 +96,11 @@ class TestFlowCartogram:
 
 
 class TestComponentScalingOption:
-    @pytest.mark.parametrize("value", [None, "none", "prescale"])
+    @pytest.mark.parametrize("value", [None, "none", "prescale", "flow"])
     def test_accepted_values(self, value):
         assert MorphOptions(component_scaling=value).component_scaling == value
 
-    @pytest.mark.parametrize("value", ["flow", True, False])
+    @pytest.mark.parametrize("value", ["both", True, False])
     def test_other_values_are_rejected(self, value):
         with pytest.raises(ValueError, match="component_scaling"):
             MorphOptions(component_scaling=value)

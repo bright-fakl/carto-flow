@@ -103,7 +103,8 @@ class VoronoiOptions:
         components (e.g. Alaska, Hawaii) start at very different sizes relative
         to their weights.  With ``premorph``, the flow-cartogram morph pre-scales its
         components too, unless the ``MorphOptions`` given as ``premorph`` sets
-        ``component_scaling`` itself.
+        ``component_scaling`` itself. After a ``premorph`` with ``component_scaling="flow"`` the components already have
+        their sizes and are not scaled again.
     fix_topology : int, TopologyRepair, or None
         Periodic topology permutation pipeline.  With ``weights`` it makes the run much slower and can
         move generators away from their weighted positions, so it suits unweighted runs.

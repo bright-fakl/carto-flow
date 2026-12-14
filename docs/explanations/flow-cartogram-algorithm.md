@@ -106,6 +106,8 @@ With one component the morph is the same as with `"none"`. Otherwise, in every i
 
 The blended field is added to the solver's field; normalization, step and convergence test are those of the plain morph. Landmarks and displacement coordinates are carried by the combined field.
 
+With `save_internals`, each snapshot holds `rho`, the density of the regions; `rho_flow`, the density the flow solver works on; the velocity field `vx`, `vy` that moves the geometries; and `vx_scaling`, `vy_scaling`, the part of it that the landmass scaling contributes.
+
 Limits:
 
 - A landmass that is thin or crowded from the inside stays so; the scaling acts between landmasses, not within one. Where one landmass holds almost all regions (counties), the result changes little.

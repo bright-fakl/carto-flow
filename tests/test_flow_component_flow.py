@@ -24,6 +24,7 @@ from carto_flow.flow_cartogram.component_flow import (
     component_reach,
 )
 from carto_flow.flow_cartogram.density import compute_density_field_from_geometries
+from carto_flow.flow_cartogram.velocity import VelocityComputerFFTW
 from carto_flow.geo_utils.components import compute_polygon_components
 from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
@@ -178,6 +179,22 @@ def test_flow_with_repair_quadtree_resizes_single_region_components():
         result = morph_geometries(geometries, np.array([1.0, 1.0, 8.0]), options=options)
     assert result.status.name == "CONVERGED"
     assert all(g.is_valid for g in result.get_geometry())
+
+
+def test_internals_of_flow_hold_the_density_and_both_parts_of_the_field():
+    flow = _morph(MAP, VALUES, save_internals=True).internals.snapshots[0]
+    plain = _morph(MAP, VALUES, scaling="none", save_internals=True).internals.snapshots[0]
+    np.testing.assert_allclose(flow.rho, plain.rho)  # the same geometries at the first iteration
+    assert not np.allclose(flow.rho_flow, flow.rho)
+    assert plain.rho_flow is None and plain.vx_scaling is None
+    # what remains of the field is the solver's field for rho_flow, up to the normalization
+    options = MorphOptions(grid=128)
+    grid = options.get_grid(options._calculate_bounds_from_geometries(MAP))
+    ux, uy = VelocityComputerFFTW(grid).compute(flow.rho_flow)
+    rest = np.concatenate([flow.vx - flow.vx_scaling, flow.vy - flow.vy_scaling])
+    solver = np.concatenate([ux, uy])
+    factor = np.sum(rest * solver) / np.sum(solver**2)
+    np.testing.assert_allclose(rest, factor * solver, atol=1e-9 * np.abs(rest).max())
 
 
 def test_flow_of_one_component_is_the_plain_morph():

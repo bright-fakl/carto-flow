@@ -314,26 +314,31 @@ def _velocity_field(
     scaling: ComponentFlow | None,
     current_geoms: list | None,
     target_density: float,
-) -> tuple[np.ndarray, np.ndarray, float, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, float, np.ndarray, tuple[np.ndarray, np.ndarray] | None]:
     """Velocity field that moves the geometries, from the solver input.
 
     With component scaling, its field for the current geometries is added to the solver's.
 
     The field's largest velocity is its value relative to that of the first field of the run, ``vmax_initial`` (None for
-    the first field). Returns the field, ``vmax_initial`` and the density of the total motion: the solver input plus the
-    divergence of the component scaling's field, which is what a mesh that follows the field is refined by.
+    the first field). Returns the field, ``vmax_initial``, the density of the total motion (the solver input plus the
+    divergence of the component scaling's field, which is what a mesh that follows the field is refined by) and the part
+    of the field that the component scaling contributes (None without it).
     """
     # Baseline velocity field
     if timings is not None:
         t0 = time.perf_counter()
     vx, vy = velocity_computer.compute(rho)
     total = rho
+    scaling_field = None
     if scaling is not None and current_geoms is not None:
         # the solver's divergence is that of the density, target_density times the logarithmic rate of area change
         sx, sy = scaling.velocity(current_geoms, grid)
-        vx += target_density * sx
-        vy += target_density * sy
-        total = rho + target_density * (np.gradient(sx, grid.dx, axis=1) + np.gradient(sy, grid.dy, axis=0))
+        sx *= target_density
+        sy *= target_density
+        vx += sx
+        vy += sy
+        scaling_field = (sx, sy)
+        total = rho + np.gradient(sx, grid.dx, axis=1) + np.gradient(sy, grid.dy, axis=0)
     if timings is not None:
         timings.velocity_s += time.perf_counter() - t0
 
@@ -358,7 +363,11 @@ def _velocity_field(
 
     vx *= vmax_scale
     vy *= vmax_scale
-    return vx, vy, vmax_initial, total
+    if scaling_field is not None:  # normalized like the whole field
+        factor = (1.0 / vmax if vmax > 1e-12 else 1.0) * vmax_scale
+        sx, sy = scaling_field
+        scaling_field = (sx * factor, sy * factor)
+    return vx, vy, vmax_initial, total, scaling_field
 
 
 # ============================================================================
@@ -784,7 +793,7 @@ def morph_geometries(
                 scaling,
             )
             # 1b. Velocity field
-            vx, vy, vmax_initial, mesh_density = _velocity_field(
+            vx, vy, vmax_initial, mesh_density, scaling_field = _velocity_field(
                 velocity_computer,
                 rho,
                 geom_mask,
@@ -814,6 +823,22 @@ def morph_geometries(
                     vy=vy.copy(),
                     geometry_mask=geom_mask.copy(),
                 )
+                if scaling_field is not None and current_geoms is not None:
+                    # the solver's density is not the density of the regions: rasterize that one too
+                    snapshot.rho_flow = snapshot.rho
+                    snapshot.rho = (
+                        compute_density_field_from_geometries(
+                            current_geoms,
+                            values,
+                            grid,
+                            unscaled_target_density,
+                            use_parallel=_parallel_density,
+                            n_jobs=_ndensity,
+                            rasterization=options.density_rasterization,
+                        )
+                        / options.area_scale
+                    )
+                    snapshot.vx_scaling, snapshot.vy_scaling = scaling_field
                 internals.add_snapshot(snapshot)
 
         # 2. Displace geometries

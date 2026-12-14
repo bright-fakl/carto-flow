@@ -48,7 +48,9 @@ from .history import CartogramSnapshot, History
 from .options import MorphOptions, MorphStatus
 from .resolution import auto_levels, auto_start, check_grid, check_resolution, check_segments
 from .sphere import to_plane
+from .sphere_component_flow import carry_components, sphere_polygon_components
 from .sphere_landmarks import coords_to_plane, landmarks_to_plane
+from .sphere_rings import SphereRings
 
 __all__ = ["CartogramWorkflow"]
 
@@ -404,7 +406,13 @@ class CartogramWorkflow:
         # the landmasses are those of the input: a morphed map can have other ones
         labels = None
         if effective_options.component_scaling == "flow":
-            labels = compute_polygon_components(self._results[0].best.geometry)[0]  # type: ignore[union-attr, arg-type]
+            first = self._results[0].best.geometry  # type: ignore[union-attr]
+            if self._domain == "sphere":
+                input_rings = SphereRings(first)
+                latest_rings = SphereRings(latest.geometry)  # type: ignore[union-attr]
+                labels = carry_components(sphere_polygon_components(input_rings), input_rings, latest_rings)
+            else:
+                labels = compute_polygon_components(first)[0]  # type: ignore[arg-type]
 
         result = morph_geometries(
             geometries=latest.geometry,  # type: ignore[union-attr]

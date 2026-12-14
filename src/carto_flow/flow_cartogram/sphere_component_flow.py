@@ -46,7 +46,7 @@ from .grid import Grid
 from .sphere import RADIUS
 from .sphere_rings import SphereRings, _unit
 
-__all__ = ["SphereComponentFlow", "sphere_component_flow", "sphere_polygon_components"]
+__all__ = ["SphereComponentFlow", "carry_components", "sphere_component_flow", "sphere_polygon_components"]
 
 #: The smallest mean cosine of the angle from the center that the growth of a component is corrected for.
 _MIN_MEAN_COSINE = 0.5
@@ -63,6 +63,28 @@ def sphere_polygon_components(rings: SphereRings) -> NDArray:
     labels = compute_polygon_components(regions, sphere_radius=RADIUS)[0]
     first = np.unique(owner, return_index=True)[1]
     return np.unique(labels[first], return_inverse=True)[1]
+
+
+def carry_components(labels: NDArray, before: SphereRings, after: SphereRings) -> NDArray:
+    """The components of the polygons of *after*, the regions of *before* in a later state, from those of *before*.
+
+    The polygons of a region correspond one to one in order. The geometry of a morph result can split a polygon or drop
+    a collapsed one: a region with another number of polygons takes, for each of them, the component of its polygon in
+    *before* whose center is nearest.
+    """
+    count, new_count = np.diff(before.geom_off), np.diff(after.geom_off)
+    region = np.repeat(np.arange(len(count)), count)
+    out = np.empty(after.geom_off[-1], dtype=labels.dtype)
+    same = count == new_count
+    out[np.repeat(same, new_count)] = labels[same[region]]
+    if not same.all():
+        old = _unit_rows(before.unit_vectors(before.ring_polygon, len(labels)) + 1e-300)
+        new = _unit_rows(after.unit_vectors(after.ring_polygon, len(out)) + 1e-300)
+        for g in np.flatnonzero(~same):
+            mine = slice(before.geom_off[g], before.geom_off[g + 1])
+            theirs = slice(after.geom_off[g], after.geom_off[g + 1])
+            out[theirs] = labels[mine][np.argmax(new[theirs] @ old[mine].T, axis=1)]
+    return out
 
 
 def sphere_component_flow(

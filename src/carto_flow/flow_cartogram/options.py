@@ -243,7 +243,7 @@ class MorphOptions:
       ``"none"``. See ``component_strength``, ``component_blend_width`` and ``component_reach``. Each iteration that
       recomputes the velocity field costs more than without component scaling. In a ladder of grids every level uses
       it. ``Dx``/``Dy`` and ``anisotropy`` shape the flow between the regions, not the scaling of the landmasses;
-      ``density_mod`` modulates the density the flow solver works on. Not supported: ``projection="sphere"``.
+      ``density_mod`` modulates the density the flow solver works on.
 
     With ``projection="sphere"`` and ``"prescale"`` only the groups that must shrink are scaled, each about its center in the equal-area
     projection centered on the group; a group that must grow is left as it is, because it would overlap its neighbors.
@@ -866,13 +866,6 @@ class MorphOptions:
         }
         return [name for name, present in unsupported.items() if present]
 
-    def _unsupported_with_flow(self) -> list[str]:
-        """Names of the given options that ``component_scaling="flow"``, if set, does not support."""
-        unsupported = {
-            "projection='sphere'": self.domain == "sphere",
-        }
-        return [name for name, present in unsupported.items() if present and self.component_scaling == "flow"]
-
     def _validate_consistency(self) -> list[str]:
         """Validate logical consistency between related fields."""
         errors = []
@@ -887,9 +880,6 @@ class MorphOptions:
 
         if self.domain == "sphere" and (named := self._unsupported_on_sphere()):
             errors.append(f"projection='sphere' does not support: {', '.join(named)}")
-
-        if named := self._unsupported_with_flow():
-            errors.append(f"component_scaling='flow' does not support: {', '.join(named)}")
 
         return errors
 

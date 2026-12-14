@@ -57,6 +57,7 @@ from .history import (
 from .options import VALIDITY_REPAIR_CROSSINGS, VALIDITY_REPAIR_QUADTREE, MorphOptions, MorphStatus
 from .recompute import score_rose, should_recompute
 from .sphere import SphereVelocityComputer
+from .sphere_component_flow import sphere_component_flow, sphere_polygon_components
 from .sphere_landmarks import SphereLandmarks, move_points
 from .sphere_rings import SphereRings
 from .stall import StallMonitor, cycle_length, region_size
@@ -284,6 +285,9 @@ def _solver_input(
         t0 = time.perf_counter()
     current_geoms = None
     if isinstance(flat_geoms, SphereRings):
+        if scaling is not None:
+            areas = np.maximum(flat_geoms.compute_areas(), scaling.tiny_area)
+            values = (1.0 + scaling.solver_input(flat_geoms)) * areas * unscaled_target_density
         rho, geom_mask = flat_geoms.density(values, unscaled_target_density, grid)
     else:
         # Reconstruct Shapely geometries from the current displaced coordinates.
@@ -333,7 +337,7 @@ def _velocity_field(
     options: MorphOptions,
     timings: "Benchmark | None",
     scaling: ComponentFlow | None,
-    current_geoms: list | None,
+    current_geoms: list | SphereRings | None,
     target_density: float,
 ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray, tuple[np.ndarray, np.ndarray] | None]:
     """Velocity field that moves the geometries, from the solver input.
@@ -369,7 +373,8 @@ def _velocity_field(
         vx += sx
         vy += sy
         scaling_field = (sx, sy)
-        total = rho + np.gradient(sx, grid.dx, axis=1) + np.gradient(sy, grid.dy, axis=0)
+        if not isinstance(current_geoms, SphereRings):  # no mesh follows the field on the sphere
+            total = rho + np.gradient(sx, grid.dx, axis=1) + np.gradient(sy, grid.dy, axis=0)
     if timings is not None:
         timings.velocity_s += time.perf_counter() - t0
 
@@ -616,9 +621,14 @@ def morph_geometries(
     components = None
     if options.component_scaling == "flow":
         # a run of a workflow that continues another is given the components of the workflow's input
-        components = compute_polygon_components(geometries)[0] if _labels is None else _labels
-        scaling = component_flow(
-            geometries,
+        components = _labels
+        if components is None and sphere_rings is not None:
+            components = sphere_polygon_components(sphere_rings)
+        elif components is None:
+            components = compute_polygon_components(geometries)[0]
+        build: Any = component_flow if sphere_rings is None else sphere_component_flow
+        scaling = build(
+            geometries if sphere_rings is None else sphere_rings,
             np.maximum(target_areas, error_eps),  # floored like the errors: a finite size change for a value of 0
             grid,
             strength=options.component_strength,
@@ -856,7 +866,7 @@ def morph_geometries(
                 options,
                 _pt,
                 scaling,
-                current_geoms,
+                sphere_rings if sphere_rings is not None else current_geoms,
                 target_density,
             )
 
@@ -877,11 +887,13 @@ def morph_geometries(
                     vy=vy.copy(),
                     geometry_mask=geom_mask.copy(),
                 )
-                if scaling_field is not None and current_geoms is not None:
+                if scaling_field is not None:
                     # the solver's density is not the density of the regions: rasterize that one too
                     snapshot.rho_flow = snapshot.rho
-                    snapshot.rho = (
-                        compute_density_field_from_geometries(
+                    regions = (
+                        sphere_rings.density(values, unscaled_target_density, grid)[0]
+                        if sphere_rings is not None
+                        else compute_density_field_from_geometries(
                             current_geoms,
                             values,
                             grid,
@@ -890,8 +902,8 @@ def morph_geometries(
                             n_jobs=_ndensity,
                             rasterization=options.density_rasterization,
                         )
-                        / options.area_scale
                     )
+                    snapshot.rho = regions / options.area_scale
                     snapshot.vx_scaling, snapshot.vy_scaling = scaling_field
                 internals.add_snapshot(snapshot)
 

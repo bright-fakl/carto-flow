@@ -174,8 +174,9 @@ def compact_coverage(
         the same factor. A polygon that touches no other and is smaller than 1 % of its region is left as it is.
         Landmasses are compacted independently, so two that are separated by a narrow strait can come to overlap; parts
         of one region that overlap are joined, and the warning on missed areas covers the area lost. The sphere does not
-        support ``landmarks``, a target value of zero or regions collapsed to a point: with ``"auto"`` such data is
-        compacted in the Equal Earth projection, with a warning, and with ``"sphere"`` it raises an error.
+        support ``landmarks``, a target value of zero or regions collapsed to a point: with ``"auto"`` and with
+        ``"sphere"`` such data raises an error. ``"auto"`` chooses the coordinates from the extent and coordinate system
+        of the data and warns about its choice where that is not the coordinates as given.
 
         When the compaction does not run in the coordinates of the input, ``target_areas`` and ``area_error_pct`` of the
         result refer to areas in the projection (square meters).

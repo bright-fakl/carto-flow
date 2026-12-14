@@ -58,14 +58,28 @@ def test_auto_uses_the_sphere_for_wide_data():
     assert resolve_projection(_wide()).sphere
 
 
-def test_fallback_warns_with_the_cause_and_explicit_sphere_raises():
-    with pytest.warns(UserWarning, match="does not support landmarks"):
-        resolution = resolve_projection(_wide(), unsupported=["landmarks"], method="the flow cartogram")
-    assert resolution.crs.to_epsg() == 8857
+@pytest.mark.parametrize("projection", ["auto", "sphere"])
+def test_an_unsupported_argument_raises_for_wide_data(projection):
     with pytest.raises(ValueError, match="does not support landmarks"):
-        resolve_projection(_wide(), "sphere", unsupported=["landmarks"])
+        resolve_projection(_wide(), projection, unsupported=["landmarks"], method="the flow cartogram")
+
+
+def test_auto_falls_back_for_a_method_without_a_sphere():
     with pytest.warns(UserWarning, match="no method for the sphere"):
-        resolve_projection(_wide(), has_sphere=False)
+        resolution = resolve_projection(_wide(), has_sphere=False)
+    assert resolution.crs.to_epsg() == 8857
+
+
+def test_auto_warns_about_a_choice_that_changes_the_coordinates():
+    with pytest.warns(UserWarning, match="computing in a Lambert azimuthal"):
+        resolve_projection(_blocks())
+    with pytest.warns(UserWarning, match="computing on the sphere"):
+        resolve_projection(_wide())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        resolve_projection(_blocks().to_crs("ESRI:54034"))
+        resolve_projection(_blocks(), None)
+        resolve_projection(_blocks(), "ESRI:54034")
 
 
 def test_a_crs_has_to_be_equal_area():
@@ -117,11 +131,8 @@ def test_voronoi_arguments():
     assert shapely.distance(result.landmarks.geometry.iloc[0], marks.geometry.iloc[0]) < 5
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        with pytest.warns(UserWarning, match="does not support group_by"):
-            wide = create_voronoi_cartogram(
-                _wide().assign(g=["a", "a", "b"]), group_by="g", options=VoronoiOptions(n_iter=3)
-            )
-    assert wide.projection.to_epsg() == 8857
+        with pytest.raises(ValueError, match="does not support group_by"):
+            create_voronoi_cartogram(_wide().assign(g=["a", "a", "b"]), group_by="g", options=VoronoiOptions(n_iter=3))
 
 
 def test_flow_landmarks_and_coords_stay_in_the_input_system(tmp_path):
@@ -188,7 +199,7 @@ def test_auto_uses_the_sphere_with_landmarks_coords_and_prescale(crs):
     projection = "auto" if crs == "EPSG:4326" else "sphere"
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        warnings.filterwarnings("ignore", message=".*(segment|stalled|cells).*")
+        warnings.filterwarnings("ignore", message=".*(segment|stalled|cells|projection=).*")
         result = create_flow_cartogram(
             gdf, "v", landmarks=marks, displacement_coords=coords, options=options, projection=projection
         )
@@ -212,11 +223,9 @@ def test_auto_uses_the_sphere_with_landmarks_coords_and_prescale(crs):
 )
 def test_flow_options_that_the_sphere_lacks(options, cause):
     options = MorphOptions(show_progress=False, **options)
-    with pytest.warns(UserWarning, match=cause):
-        result = create_flow_cartogram(_wide(), "v", options=options)
-    assert result.projection.to_epsg() == 8857
-    with pytest.raises(ValueError, match=cause):
-        create_flow_cartogram(_wide(), "v", options=options, projection="sphere")
+    for projection in ("auto", "sphere"):
+        with pytest.raises(ValueError, match=cause):
+            create_flow_cartogram(_wide(), "v", options=options, projection=projection)
 
 
 def test_a_workflow_on_the_sphere_rejects_later_options_that_it_lacks():
@@ -244,6 +253,5 @@ def test_compare_results_measures_in_the_coordinates_of_the_computation(make):
 def test_world_data_can_be_computed_in_an_equal_area_projection():
     # parts split at longitude 180 and tiny parts collapse on the grid that joins them
     world = load_world()
-    with pytest.warns(UserWarning, match="Equal Earth"):
-        result = create_flow_cartogram(world, "pop_est", options=MorphOptions(Dx=1.5, **FAST))
+    result = create_flow_cartogram(world, "pop_est", options=MorphOptions(Dx=1.5, **FAST), projection="EPSG:8857")
     assert result.projection.to_epsg() == 8857

@@ -252,13 +252,30 @@ def resolve_projection(
     lon, lat, radius = _enclosing_cap(np.asarray(lonlat.values, dtype=object))
     if radius <= SPHERE_RADIUS:
         crs = _laea(round(lon, 3), round(lat, 3))
+        _report(
+            f"in a Lambert azimuthal equal-area projection centered on longitude {round(lon, 3)}, latitude "
+            f"{round(lat, 3)}, because the input coordinates are not equal-area",
+            stacklevel + 1,
+        )
         return Resolution(False, crs, input_crs)
-    if not reason:
-        return Resolution(True, None, input_crs)
+    wide = "because the data covers too much of the earth for one local projection"
+    if not has_sphere:
+        _report(f"in the Equal Earth projection (EPSG:8857), {wide} and {reason}", stacklevel + 1)
+        return Resolution(False, pyproj.CRS.from_epsg(8857), input_crs)
+    if reason:
+        raise ValueError(
+            f"projection='auto' computes this data on the sphere, {wide}, but {reason}. Leave that out, or pass "
+            "projection=None (the coordinates as given) or an equal-area coordinate system."
+        )
+    _report(f"on the sphere, {wide}", stacklevel + 1)
+    return Resolution(True, None, input_crs)
+
+
+def _report(choice: str, stacklevel: int) -> None:
+    """Warn about what ``"auto"`` chose, where that is not the coordinates as given."""
     warnings.warn(
-        f"The data covers too much of the earth for one local projection, but {reason}; computing in the Equal Earth "
-        "projection (EPSG:8857) instead.",
+        f"projection='auto': computing {choice}; results are in the coordinate system of the input. Pass projection= "
+        "to choose: an equal-area coordinate system, 'sphere' or None.",
         UserWarning,
         stacklevel=stacklevel,
     )
-    return Resolution(False, pyproj.CRS.from_epsg(8857), input_crs)

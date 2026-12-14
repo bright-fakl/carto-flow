@@ -84,7 +84,8 @@ def create_flow_cartogram(
         on the coordinates as given. The sphere does not support a ladder of grids or a ``Grid`` object, a grid margin
         or squareness, an odd number of grid cells around the equator, ``Dx``/``Dy``, anisotropy, density modulation,
         validity repairs, ``landmark_probes`` or ``density_rasterization="center"``: with ``"auto"`` such a call is
-        computed in the Equal Earth projection, with a warning, and with ``"sphere"`` it raises an error. The results,
+        rejected: with ``"auto"`` and with ``"sphere"`` it raises an error. ``"auto"`` chooses from the data alone and
+        warns about its choice where that is not the coordinates as given. The results,
         landmarks and displacement coordinates are in the coordinate system of the input; distances and areas in
         *options* are in the coordinates of the computation (``result.projection``).
 

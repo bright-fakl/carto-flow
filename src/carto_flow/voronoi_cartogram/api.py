@@ -72,7 +72,7 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
     morphed from a copy of *gdf* with the values in a ``_premorph_weight``
     column.  Invalid morphed rings are repaired with ``make_valid``, keeping
     only the polygonal parts.  With *prescale* (``VoronoiOptions.prescale_components``) the morph pre-scales the connected
-    components of the regions, unless ``premorph`` is a ``MorphOptions`` that sets ``prescale_components`` itself.
+    components of the regions, unless ``premorph`` is a ``MorphOptions`` that sets ``component_scaling`` itself.
     """
     import shapely
 
@@ -82,12 +82,12 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
 
     if premorph is True:
         morph_options = MorphOptions.preset_balanced().copy_with(
-            n_iter=400, show_progress=False, prescale_components=True if prescale else None
+            n_iter=400, show_progress=False, component_scaling="prescale" if prescale else None
         )
     elif isinstance(premorph, MorphOptions):
         morph_options = premorph
-        if prescale and premorph.prescale_components is None:
-            morph_options = premorph.copy_with(prescale_components=True)
+        if prescale and premorph.component_scaling is None:
+            morph_options = premorph.copy_with(component_scaling="prescale")
     else:
         raise TypeError(f"premorph must be None, False, True or a MorphOptions; got {type(premorph).__name__!r}")
     # A region collapsed to a point has no area to size: the morph only moves it, so it goes in with the value 0.
@@ -219,8 +219,8 @@ def create_voronoi_cartogram(
         uses ``MorphOptions.preset_balanced()`` with ``n_iter=400`` and no
         progress output; a ``MorphOptions`` is used as given.  With
         ``options.prescale_components`` the morph also pre-scales the connected
-        components, unless the ``MorphOptions`` sets ``prescale_components``
-        itself (True or False).  With
+        components, unless the ``MorphOptions`` sets ``component_scaling``
+        itself (``"none"`` or ``"prescale"``).  With
         :class:`RasterBackend` and ``generator_anchor=None``, the generators
         are anchored to their morphed starting positions with strength
         ``0.25``, which keeps each region near its morphed location (see

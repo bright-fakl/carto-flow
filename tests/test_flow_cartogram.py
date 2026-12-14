@@ -95,6 +95,25 @@ class TestFlowCartogram:
         assert len(cartogram.get_geometry()) == len(gdf)
 
 
+class TestComponentScalingOption:
+    @pytest.mark.parametrize("value", [None, "none", "prescale"])
+    def test_accepted_values(self, value):
+        assert MorphOptions(component_scaling=value).component_scaling == value
+
+    @pytest.mark.parametrize("value", ["flow", True, False])
+    def test_other_values_are_rejected(self, value):
+        with pytest.raises(ValueError, match="component_scaling"):
+            MorphOptions(component_scaling=value)
+
+    def test_the_replaced_option_raises(self):
+        with pytest.raises(TypeError, match="prescale_components"):
+            MorphOptions(prescale_components=True)
+        with pytest.raises(ValueError, match="prescale_components"):
+            MorphOptions().copy_with(prescale_components=True)
+        with pytest.raises(AttributeError, match="component_scaling"):
+            MorphOptions().prescale_components = True
+
+
 class TestZeroValueGeometry:
     """A zero sizing value must not break convergence for the whole morph."""
 

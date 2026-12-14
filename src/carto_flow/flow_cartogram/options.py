@@ -226,27 +226,24 @@ class MorphOptions:
 
     area_scale: float = 1.0  # Multiplier for area values (e.g., 1e6 to convert m² to km²)
 
-    prescale_components: bool | None = None
-    """Pre-scale each connected component to its target total area before morphing.
+    component_scaling: str | None = None
+    """Scaling of the separate landmasses of the input toward their target areas.
 
-    When True, the algorithm detects groups of adjacent geometries (connected
-    components) and uniformly scales each group so its total area equals the
-    area implied by the global target density. This reduces distortion of the outer boundary
-    during morphing, especially for maps with multiple disconnected regions (e.g.,
-    archipelagos, separate land masses). By pre-scaling components to their target areas,
-    the algorithm can focus on redistributing density within each component rather than
-    applying large global transformations that can excessively distort the outer boundary.
-    The landmarks are scaled with the component that contains them; the displacement coordinates are only with
-    ``prescale_coords``.
+    - ``"none"``: no scaling.
+    - ``"prescale"``: every group of adjacent geometries (connected component) is uniformly scaled so that its total
+      area equals the area implied by the global target density, before the morph starts. This reduces distortion of
+      the outer boundary, especially for maps with disconnected regions (archipelagos, separate land masses): the
+      morph then redistributes area within each component. The landmarks are scaled with the component that
+      contains them; the displacement coordinates are only with ``prescale_coords``.
 
     With ``projection="sphere"`` only the groups that must shrink are scaled, each about its center in the equal-area
     projection centered on the group; a group that must grow is left as it is, because it would overlap its neighbors.
 
-    None (default) means False, and ``create_voronoi_cartogram(premorph=...)`` then follows
-    ``VoronoiOptions.prescale_components``; an explicit True or False is used as given.
+    None (default) means unset, which behaves as ``"none"``; ``create_voronoi_cartogram(premorph=...)`` then uses
+    ``"prescale"`` when ``VoronoiOptions.prescale_components`` is True. An explicit value is used as given.
     """
     prescale_coords: bool = False
-    """Also scale the displacement coordinates with the component that contains them when ``prescale_components`` is on.
+    """Also scale the displacement coordinates with the component that contains them when ``component_scaling`` is "prescale".
 
     The landmarks follow the geometries they refer to, so they are always scaled with them. Displacement coordinates
     are not tied to the geometries: a grid of points that is carried along to show the deformation of the plane may
@@ -602,6 +599,8 @@ class MorphOptions:
 
     def __setattr__(self, name: str, value) -> None:
         """Validate individual fields when assigned directly."""
+        if name == "prescale_components":  # would otherwise be set and never read
+            raise AttributeError('MorphOptions.prescale_components was replaced by component_scaling="prescale"')
         if name == "grid_size" and hasattr(self, "_validation_initialized"):
             # Deprecated alias: assign to grid
             if value is None:
@@ -660,7 +659,7 @@ class MorphOptions:
             "show_progress",
             "progress_message",
             "benchmark",
-            "prescale_components",
+            "component_scaling",
             "prescale_coords",
             "adaptive_dt",
             "stall_patience",
@@ -806,8 +805,8 @@ class MorphOptions:
         # Outer-boundary distortion reduction options
         elif field_name == "adaptive_dt" and not isinstance(value, bool):
             return "adaptive_dt must be a boolean"
-        elif field_name == "prescale_components" and value is not None and not isinstance(value, bool):
-            return "prescale_components must be a boolean or None"
+        elif field_name == "component_scaling" and value not in (None, "none", "prescale"):
+            return 'component_scaling must be "none", "prescale" or None'
         elif field_name == "prescale_coords" and not isinstance(value, bool):
             return "prescale_coords must be a boolean"
 

@@ -22,6 +22,10 @@ The breaking changes below make the next release 3.0.0. The
   A warning says what
   `"auto"` chose where that is not the coordinates as given. Pass `projection=None` to compute on the coordinates as
   given.
+- **`MorphOptions.component_scaling` replaces `prescale_components`.** `component_scaling="prescale"` does what
+  `prescale_components=True` did and `"none"` what `False` did; `None`, the default, is unset and behaves as `"none"`.
+  Passing `prescale_components` to `MorphOptions` raises `TypeError`, and assigning it raises `AttributeError`.
+  `VoronoiOptions.prescale_components` is unchanged.
 - **One rule for regions without area.** A region of value zero is a polygon collapsed to a point (zero area) in the
   output of `create_noncontiguous_cartogram`, `split`, `shrink` and `partition_geometries`; before, it was an empty
   geometry, or 0.1 % of the area for a zero core fraction of `shrink`. A point polygon is valid input with the value
@@ -169,13 +173,13 @@ The breaking changes below make the next release 3.0.0. The
   operator of the sphere on a longitude-latitude grid, and vertices move on the sphere, across longitude 180 and the
   poles: a region on a pole, such as Antarctica, can leave it and grow or shrink like any other region, and a region that
   reaches from one pole to the other can come to enclose both. `grid` is the number of cells around the equator and must
-  be even. `prescale_components=True` shrinks each group of touching regions that has to shrink, such as Antarctica, to
+  be even. `component_scaling="prescale"` shrinks each group of touching regions that has to shrink, such as Antarctica, to
   its target area before the morph, in the equal-area projection centered on the group, so that it does not end as a
   filament.
 - **Landmarks and displacement coordinates on the sphere.** `landmarks=` (points, lines and polygons) and
   `displacement_coords=` (points, grid or mesh) are carried by the flow: every vertex of a point or line moves on the
   sphere by the velocity at its position, across the poles and longitude 180, and a polygon moves like a region.
-  Landmarks move with their group under `prescale_components`, and so do the displacement coordinates with
+  Landmarks move with their group under `component_scaling="prescale"`, and so do the displacement coordinates with
   `prescale_coords=True`. `Cartogram.get_landmarks` and `get_coords` return the coordinate system of the input; in
   longitude and latitude, lines and polygons are split at the antimeridian, points are wrapped to (-180, 180], and the
   grid and mesh formats keep their shape with longitudes that continue from the input. `landmark_probes` and
@@ -521,9 +525,9 @@ The breaking changes below make the next release 3.0.0. The
   `premorph=True` the flow-cartogram morph pre-scales its connected components when the
   Voronoi option is set (on the 52 US regions including Alaska, Hawaii and Puerto Rico
   the morph converges in 58 instead of 168 iterations); a `MorphOptions` given as
-  `premorph` is used as given when it sets `prescale_components`. To tell an explicit
-  setting from the default, `MorphOptions.prescale_components` is now `None` by default,
-  which behaves as `False`.
+  `premorph` is used as given when it sets `component_scaling`. To tell an explicit
+  setting from the default, `MorphOptions.component_scaling` is `None` by default,
+  which behaves as `"none"`.
 - **`n_iter` is the total number of iterations of a ladder of resolutions.** Each level
   may use what the previous levels left, and the ladder stops when the total is used up;
   before, every level could use `n_iter`. A list of `MorphOptions` in
@@ -700,7 +704,7 @@ The breaking changes below make the next release 3.0.0. The
 - **`plot_partitions` drew the complement black when the partitions were colored by a continuous value**
   (`facecolor="area"` or a numeric column): the missing color value of the complement became NaN and
   was colored with the "bad" color of the colormap instead of `complement_facecolor`.
-- **`prescale_components` moves the landmarks with their component.** The pre-scaling
+- **Pre-scaling of the components moves the landmarks with them.** The pre-scaling
   scaled the geometries but left the landmarks where they were, so for a region that was
   scaled down they started outside it (only 39 % of the dots of a shrunken region of a
   two-component test case were inside it at the end). Landmarks are scaled with the

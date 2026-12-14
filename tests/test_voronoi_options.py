@@ -174,32 +174,24 @@ class TestPremorphPrescale:
         result = create_voronoi_cartogram(
             gdf, weights="w", premorph=premorph, options=VoronoiOptions(n_iter=5, prescale_components=prescale)
         )
-        return result.premorph.options.prescale_components
+        return result.premorph.options.component_scaling
 
     def test_default_options_follow_the_voronoi_option(self):
-        assert self._premorph_options(True, True) is True
-        assert not self._premorph_options(True, False)
+        assert self._premorph_options(True, True) == "prescale"
+        assert self._premorph_options(True, False) is None
 
     def test_morph_options_without_the_setting_follow_the_voronoi_option(self):
         from carto_flow.flow_cartogram import MorphOptions
 
         options = MorphOptions(show_progress=False, grid=64, n_iter=20)
-        assert options.prescale_components is None
-        assert self._premorph_options(options, True) is True
-        assert not self._premorph_options(options, False)
+        assert options.component_scaling is None
+        assert self._premorph_options(options, True) == "prescale"
+        assert self._premorph_options(options, False) is None
 
     def test_explicit_setting_of_the_morph_options_is_kept(self):
         from carto_flow.flow_cartogram import MorphOptions
 
-        assert (
-            self._premorph_options(
-                MorphOptions(show_progress=False, grid=64, n_iter=20, prescale_components=False), True
-            )
-            is False
-        )
-        assert (
-            self._premorph_options(
-                MorphOptions(show_progress=False, grid=64, n_iter=20, prescale_components=True), False
-            )
-            is True
-        )
+        options = MorphOptions(show_progress=False, grid=64, n_iter=20, component_scaling="none")
+        assert self._premorph_options(options, True) == "none"
+        options = options.copy_with(component_scaling="prescale")
+        assert self._premorph_options(options, False) == "prescale"

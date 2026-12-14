@@ -44,7 +44,7 @@ The band starts at longitude 180 if no ring of the region crosses it.
 - **Vertices move on the sphere.** Each step moves a vertex along the velocity in three dimensions and puts it back on
   the sphere, so vertices cross longitude 180 and the poles. A region on a pole, such as Antarctica, can leave it, and
   another region then takes its place. The size of a step follows the largest speed on the sphere.
-- **Pre-scaling** (`prescale_components=True`) shrinks every group of touching regions, also across longitude 180, to
+- **Pre-scaling** (`component_scaling="prescale"`) shrinks every group of touching regions, also across longitude 180, to
   its target area before the first step. A group is scaled about its center in the Lambert azimuthal equal-area
   projection centered on the group: a point at angle `t` from the center moves along its great circle to the angle
   `t'` with `sin(t'/2) = f sin(t/2)`, which multiplies every area by `f**2`. The center is the area-weighted centroid

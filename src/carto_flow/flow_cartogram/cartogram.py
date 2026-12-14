@@ -498,7 +498,7 @@ class Cartogram:
         if scaling is None or self._source_gdf is None:
             raise ValueError(
                 "uniform=True needs the area scaling of the points (not defined for displacement coordinates with "
-                "prescale_components unless prescale_coords is set) and the source data of a cartogram created with "
+                "component_scaling='prescale' unless prescale_coords is set) and the source data of a cartogram created with "
                 "create_flow_cartogram or CartogramWorkflow"
             )
         source_regions = np.asarray(self._source_gdf.geometry.values, dtype=object)

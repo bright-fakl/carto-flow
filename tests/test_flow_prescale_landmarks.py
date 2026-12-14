@@ -20,7 +20,7 @@ def _two_far_squares():
 
 
 def _options():
-    return flow.MorphOptions(show_progress=False, grid=128, prescale_components=True, mean_tol=0.005, max_tol=0.01)
+    return flow.MorphOptions(show_progress=False, grid=128, component_scaling="prescale", mean_tol=0.005, max_tol=0.01)
 
 
 def test_landmarks_stay_in_their_region_with_prescale_components():

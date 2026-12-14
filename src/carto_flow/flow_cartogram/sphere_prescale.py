@@ -15,8 +15,7 @@ import numpy as np
 import shapely
 from numpy.typing import NDArray
 
-from ..geo_utils.adjacency import contact_tolerance, find_bordering_pairs
-from ..geo_utils.prescale import _union_find
+from ..geo_utils.components import periodic_components
 from .sphere import RADIUS
 from .sphere_rings import SphereRings, _ring_areas, _same_turn, _unit
 
@@ -57,24 +56,6 @@ def _ring_vectors(rings: SphereRings) -> NDArray:
     return total
 
 
-def _components(geometries: list, n: int) -> list[list[int]]:
-    """Groups of regions that share a border, also across the antimeridian."""
-    tolerance = contact_tolerance(geometries)
-    bounds = shapely.bounds(np.asarray(geometries, dtype=object))
-    # a copy of the regions next to an edge of the plane, moved by one turn to the other edge
-    east = np.flatnonzero(bounds[:, 2] > _TURN / 2.0 - 2.0 * tolerance)
-    west = np.flatnonzero(bounds[:, 0] < -_TURN / 2.0 + 2.0 * tolerance)
-    copies = [
-        shapely.transform(geometries[i], lambda c, s=s: c + np.array([s * _TURN, 0.0]))
-        for s, side in ((-1, east), (1, west))
-        for i in side
-    ]
-    owner = np.concatenate([np.arange(n), east, west])
-    pairs = find_bordering_pairs(list(geometries) + copies, buffer=tolerance, min_length=tolerance)
-    links = {(min(owner[i], owner[j]), max(owner[i], owner[j])) for i, j, _ in pairs if owner[i] != owner[j]}
-    return _union_find(n, [(int(i), int(j), 0.0) for i, j in sorted(links)])
-
-
 def _contains_antipode(geometries: list, center: NDArray) -> bool:
     x, y = RADIUS * math.atan2(-center[1], -center[0]), -RADIUS * center[2]
     points = shapely.points([(x + turn * _TURN, y) for turn in (-1, 0, 1)])
@@ -109,13 +90,12 @@ def prescale_sphere(
     ValueError
         If a group contains the antipode of its center (it surrounds more than a hemisphere).
     """
-    n = len(geometries)
     values = np.asarray(values, dtype=float)
     areas = rings.compute_areas()
     centers = _ring_vectors(rings)
     p = _unit(rings.coords)
     scalings = []
-    for group in _components(geometries, n):
+    for group in periodic_components(geometries, _TURN):
         target = float(values[group].sum()) / target_density
         current = float(areas[group].sum())
         if current <= 0 or target <= 0:

@@ -112,6 +112,7 @@ See Also
 
 # Import and re-export main functions and classes from geometry module
 from .adjacency import contact_tolerance, find_bordering_pairs, mean_region_diameter
+from .components import components_from_adjacency, compute_connected_components
 from .contiguity import (
     repair_adjacency,
     repair_compactness,
@@ -133,11 +134,7 @@ from .geometry import (
     unpack_geometries,
     unpack_geometry,
 )
-from .prescale import (
-    components_from_adjacency,
-    compute_connected_components,
-    prescale_connected_components,
-)
+from .prescale import prescale_connected_components
 from .simplification import densify_coverage, simplify_coverage
 from .sphere import (
     AreaCheck,

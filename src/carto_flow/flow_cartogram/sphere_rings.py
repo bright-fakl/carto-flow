@@ -502,8 +502,34 @@ class SphereRings:
 
     def compute_areas(self, use_parallel: bool = False, use_cache: bool = True) -> NDArray:
         """Area of every region on the sphere."""
-        ring = self._ring_area + self.whole * _SPHERE
-        return np.bincount(self.ring_geom, ring, minlength=len(self.geom_off) - 1)
+        return self.unit_areas(self.ring_geom, len(self.geom_off) - 1)
+
+    @property
+    def ring_polygon(self) -> NDArray:
+        """Polygon of every ring, numbered over all regions as by ``shapely.get_parts``."""
+        return np.repeat(np.arange(len(self.poly_off) - 1), np.diff(self.poly_off))
+
+    def unit_areas(self, ring_unit: NDArray, n_units: int) -> NDArray:
+        """Area on the sphere of every unit, a set of rings such as a region (``ring_geom``) or a polygon."""
+        return np.bincount(ring_unit, self._ring_area + self.whole * _SPHERE, minlength=n_units)
+
+    def unit_vectors(self, ring_unit: NDArray, n_units: int) -> NDArray:
+        """For every unit, the integral of the unit vector over it (area in steradians times centroid)."""
+        p = _unit(self.coords)
+        _, turns = _ring_areas(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
+        total = np.zeros((n_units, 3))
+        for r in range(len(self.ring_off) - 1):
+            ring = p[self.ring_off[r] : self.ring_off[r + 1]]
+            if turns[r] != 0:  # the ring closes along the pole
+                pole = np.sign(turns[r]) * (1.0 if self.exterior[r] else -1.0)
+                ring = np.vstack([ring, [0.0, 0.0, pole]])
+            a, b = ring, np.roll(ring, -1, axis=0)
+            cross = np.cross(a, b)
+            norm = np.linalg.norm(cross, axis=1)
+            angle = np.arctan2(norm, np.einsum("ij,ij->i", a, b))
+            ok = norm > 1e-15
+            total[ring_unit[r]] += 0.5 * (angle[ok, None] * cross[ok] / norm[ok, None]).sum(axis=0)
+        return total
 
     def longest_edge(self) -> float:
         """Length of the longest edge on the sphere, along the chord."""

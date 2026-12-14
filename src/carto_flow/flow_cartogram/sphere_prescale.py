@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 from ..geo_utils.components import periodic_components
 from ..geo_utils.prescale import _share_by_area, _warn_component_overlap
 from .sphere import RADIUS
-from .sphere_rings import SphereRings, _ring_areas, _same_turn, _unit
+from .sphere_rings import SphereRings, _same_turn, _unit
 
 __all__ = ["prescale_points", "prescale_sphere", "scale_unit_vectors"]
 
@@ -36,25 +36,6 @@ def scale_unit_vectors(points: NDArray, center: NDArray, factor: float) -> NDArr
     out = np.cos(new)[:, None] * center + np.sin(new)[:, None] * direction
     out[sine == 0] = np.where((along[sine == 0] > 0)[:, None], center, -center)  # the center, or its antipode
     return out
-
-
-def _ring_vectors(rings: SphereRings, ring_unit: NDArray, n_units: int) -> NDArray:
-    """For every unit (region or polygon), the integral of the unit vector over it (area in steradians times centroid)."""
-    p = _unit(rings.coords)
-    _, turns = _ring_areas(rings.coords[:, 0], rings.coords[:, 1], rings.ring_off, rings.exterior)
-    total = np.zeros((n_units, 3))
-    for r in range(len(rings.ring_off) - 1):
-        ring = p[rings.ring_off[r] : rings.ring_off[r + 1]]
-        if turns[r] != 0:  # the ring closes along the pole
-            pole = np.sign(turns[r]) * (1.0 if rings.exterior[r] else -1.0)
-            ring = np.vstack([ring, [0.0, 0.0, pole]])
-        a, b = ring, np.roll(ring, -1, axis=0)
-        cross = np.cross(a, b)
-        norm = np.linalg.norm(cross, axis=1)
-        angle = np.arctan2(norm, np.einsum("ij,ij->i", a, b))
-        ok = norm > 1e-15
-        total[ring_unit[r]] += 0.5 * (angle[ok, None] * cross[ok] / norm[ok, None]).sum(axis=0)
-    return total
 
 
 def _contains_antipode(geometries: list, center: NDArray) -> bool:
@@ -111,12 +92,11 @@ def prescale_sphere(
         groups = periodic_components(geometries, _TURN)
     else:
         units, unit_region = shapely.get_parts(np.asarray(geometries, dtype=object), return_index=True)
-        ring_unit = np.repeat(np.arange(len(units)), np.diff(rings.poly_off))
-        ring_areas = _ring_areas(rings.coords[:, 0], rings.coords[:, 1], rings.ring_off, rings.exterior)[0]
-        areas = np.bincount(ring_unit, ring_areas + rings.whole * 4.0 * math.pi * RADIUS**2, minlength=len(units))
+        ring_unit = rings.ring_polygon
+        areas = rings.unit_areas(ring_unit, len(units))
         values = _share_by_area(values, areas, unit_region)
         groups = polygon_components
-    centers = _ring_vectors(rings, ring_unit, len(units))
+    centers = rings.unit_vectors(ring_unit, len(units))
     p = _unit(rings.coords)
     scalings = []
     for group in groups:

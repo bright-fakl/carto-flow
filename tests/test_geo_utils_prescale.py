@@ -2,12 +2,15 @@
 
 import numpy as np
 import pytest
-from shapely.geometry import Point, Polygon, box
+import shapely
+from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from carto_flow.geo_utils.prescale import (
     components_from_adjacency,
     compute_connected_components,
     prescale_connected_components,
+    prescale_scalings,
+    scale_points,
 )
 
 
@@ -158,3 +161,45 @@ def test_point_geometry_rejected_with_actionable_error():
     geometries = [box(0, 0, 1, 1), Point(2, 2)]
     with pytest.raises(ValueError, match="Point geometries are not supported"):
         unpack_geometries(geometries)
+
+
+def _regions_with_islands():
+    # region 0: a square and a small island away from it; region 1: the square next to region 0's square
+    geometries = [MultiPolygon([box(0, 0, 1, 1), box(5, 0, 5.5, 0.5)]), box(1, 0, 2, 1)]
+    values = np.array([10.0, 30.0])
+    return geometries, values
+
+
+def test_polygon_components_of_whole_regions_scale_like_components():
+    geometries, values = _regions_with_islands()
+    by_region = prescale_connected_components(geometries, values, 10.0, components=[[0], [1]])
+    by_polygon = prescale_connected_components(geometries, values, 10.0, polygon_components=[[0, 1], [2]])
+    assert [g.geom_type for g in by_polygon] == ["MultiPolygon", "Polygon"]
+    for a, b in zip(by_region, by_polygon, strict=True):
+        np.testing.assert_allclose(shapely.get_coordinates(a), shapely.get_coordinates(b))
+
+
+def test_polygon_components_share_the_value_of_a_region_by_area():
+    geometries, values = _regions_with_islands()
+    groups = [[0, 2], [1]]  # the two squares, and the island on its own
+    scaled = prescale_connected_components(geometries, values, 10.0, polygon_components=groups)
+
+    island_value = 10.0 * 0.25 / 1.25
+    np.testing.assert_allclose(shapely.get_parts(scaled[0])[1].area, island_value / 10.0)
+    np.testing.assert_allclose(shapely.get_parts(scaled[0])[0].area + scaled[1].area, (40.0 - island_value) / 10.0)
+    assert [g.geom_type for g in scaled] == ["MultiPolygon", "Polygon"]
+
+
+def test_scale_points_moves_points_with_their_polygon():
+    geometries, values = _regions_with_islands()
+    groups = [[0, 2], [1]]
+    polygons = list(shapely.get_parts(np.asarray(geometries, dtype=object)))
+    scalings = prescale_scalings(geometries, values, 10.0, polygon_components=groups)
+    assert [indices for indices, _, _ in scalings] == groups
+    scaled = shapely.get_parts(prescale_connected_components(geometries, values, 10.0, polygon_components=groups))
+
+    corners = np.array([polygon.bounds[2:] for polygon in polygons])
+    moved, _ = scale_points(corners, polygons, scalings)
+    # the upper right corner is shared by the two squares, so it follows the first of them
+    np.testing.assert_allclose(moved[1], scaled[1].bounds[2:])
+    np.testing.assert_allclose(moved[2], scaled[2].bounds[2:])

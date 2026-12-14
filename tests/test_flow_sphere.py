@@ -468,6 +468,55 @@ def test_prescale_scales_regions_across_longitude_180_as_one_group():
     assert border[0] == border[1]  # the vertices on the two sides of longitude 180 are the same
 
 
+def _island_regions():
+    """A region with a mainland and an island across longitude 180, and a second region far away that grows."""
+    split = shapely.MultiPolygon([box(150, 0, 170, 20), box(-175, 0, -170, 5)])
+    geometry = shapely.segmentize([split, box(0, 0, 40, 30)], 2)
+    return gpd.GeoDataFrame({"value": [1.0, 100.0]}, geometry=geometry, crs="EPSG:4326")
+
+
+def test_prescale_of_polygon_groups_of_whole_regions_matches_the_region_groups():
+    from carto_flow.flow_cartogram.sphere_prescale import prescale_sphere
+
+    plane = list(to_plane(_island_regions()).geometry)
+    values = np.array([1.0, 100.0])
+    by_region, by_polygon = SphereRings(plane), SphereRings(plane)
+    density = values.sum() / by_region.compute_areas().sum()
+    first = prescale_sphere(by_region, plane, values, density)
+    second = prescale_sphere(by_polygon, plane, values, density, polygon_components=[[0], [1], [2]])
+    assert [group for group, _, _ in first] == [[0]]
+    assert [group for group, _, _ in second] == [[0], [1]]  # each polygon about its own center
+    np.testing.assert_allclose(by_polygon.compute_areas(), by_region.compute_areas(), rtol=1e-3)
+
+    again = SphereRings(plane)
+    joined = prescale_sphere(again, plane, values, density, polygon_components=[[0, 1], [2]])
+    assert [group for group, _, _ in joined] == [[0, 1]]
+    np.testing.assert_allclose(again.coords, by_region.coords, atol=1e-6)
+
+
+def test_prescale_of_polygon_groups_scales_each_polygon_about_its_center_and_moves_points():
+    from carto_flow.flow_cartogram.sphere_prescale import prescale_points, prescale_sphere
+
+    plane = list(to_plane(_island_regions()).geometry)
+    polygons = list(shapely.get_parts(np.asarray(plane, dtype=object)))
+    values = np.array([1.0, 100.0])
+    rings = SphereRings(plane)
+    density = values.sum() / rings.compute_areas().sum()
+    before = SphereRings(polygons).compute_areas()
+    scalings = prescale_sphere(rings, plane, values, density, polygon_components=[[0], [1], [2]])
+
+    after = SphereRings(list(shapely.get_parts(np.asarray(rings.geometries(), dtype=object)))).compute_areas()
+    share = before[:2] / before[:2].sum()
+    np.testing.assert_allclose(after[:2], share * values[0] / density, rtol=1e-3)
+    np.testing.assert_allclose(after[2], before[2], rtol=1e-12)
+
+    centers = shapely.get_coordinates(shapely.centroid(np.asarray(polygons, dtype=object)))
+    moved = prescale_points(centers, polygons, scalings)
+    new = shapely.get_parts(np.asarray(rings.geometries(), dtype=object))
+    assert all(polygon.contains(shapely.Point(xy)) for polygon, xy in zip(new, moved, strict=True))
+    assert np.linalg.norm(moved[1] - centers[1]) < 1e5  # the island stays about where it is
+
+
 def test_prescale_raises_when_a_group_has_no_center():
     band = box(-180, -30, 180, 30)
     gdf = gpd.GeoDataFrame(

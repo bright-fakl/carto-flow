@@ -26,6 +26,9 @@ The breaking changes below make the next release 3.0.0. The
   `prescale_components=True` did and `"none"` what `False` did; `None`, the default, is unset and behaves as `"none"`.
   Passing `prescale_components` to `MorphOptions` raises `TypeError`, and assigning it raises `AttributeError`.
   `VoronoiOptions.prescale_components` is unchanged.
+- **`morph_geometries` and the flow cartogram raise for input without a cartogram.** Values that are all zero raise
+  `ValueError` (the morph ended without a result before). `morph_geometries` also raises for a null or empty geometry
+  and for a region collapsed to a point with a value other than zero, as `create_flow_cartogram` does.
 - **One rule for regions without area.** A region of value zero is a polygon collapsed to a point (zero area) in the
   output of `create_noncontiguous_cartogram`, `split`, `shrink` and `partition_geometries`; before, it was an empty
   geometry, or 0.1 % of the area for a zero core fraction of `shrink`. A point polygon is valid input with the value

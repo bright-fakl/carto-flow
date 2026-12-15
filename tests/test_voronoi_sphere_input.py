@@ -103,3 +103,12 @@ def test_a_belt_has_no_hemisphere_with_most_of_its_area():
     )
     with pytest.raises(ValueError, match="no cell can hold more than"):
         create_voronoi_cartogram(halves, weights="w", projection="sphere", boundary="union", validate=False)
+
+
+def test_groups_of_cells_without_a_shared_boundary_on_the_land_are_solved():
+    """The land between some of the twelve most populous countries holds no region, so the cells form two groups."""
+    world = load_world()
+    twelve = world.sort_values("pop_est", ascending=False).iloc[:12].reset_index(drop=True)
+    result = create_voronoi_cartogram(twelve, weights="pop_est", projection="sphere", boundary="union", validate=False)
+    assert result.metrics["mean_area_error_pct"] < 1.0
+    assert np.abs(result.area_errors).max() < 2.0

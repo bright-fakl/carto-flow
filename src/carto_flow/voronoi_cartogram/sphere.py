@@ -16,6 +16,8 @@ from typing import Any
 import numpy as np
 import shapely
 from numpy.typing import NDArray
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, QhullError
 from shapely.geometry import Point, Polygon, box
 
@@ -313,26 +315,36 @@ def _solve_exact(
     for _ in range(_EXACT_ITERATIONS):
         if np.abs(share / target - 1.0).max() <= tolerance:
             break
+        # Offsets only move area between cells that share a boundary on the land. Cells that have none with the rest,
+        # such as a whole island or a group of countries between which lies land that is not in the regions, keep their
+        # total area: they are pushed together until a boundary reaches the other land.
+        adjacent = jacobian != 0
+        _, group = connected_components(csr_matrix(adjacent | adjacent.T), directed=False)
+        deficit = np.bincount(group, weights=target - share)
+        stuck = (np.abs(deficit) > tolerance * np.bincount(group, weights=target))[group]
+        pushed = np.where(stuck, np.sign(deficit)[group] * push, 0.0)
+        push = np.where(stuck, np.minimum(push * 2.0, 0.2), 1e-4)
         # a regularized Newton step on the errors relative to the targets; cells without a common boundary on the
         # land make the Jacobian singular
         scaled = jacobian / np.sqrt(target)[:, None]
         matrix = scaled.T @ scaled
-        matrix += 1e-8 * np.diag(np.diag(matrix) + 1.0)
-        step = np.linalg.lstsq(matrix, scaled.T @ ((target - share) / np.sqrt(target)), rcond=None)[0]
-        step /= max(1.0, float(np.abs(step).max()) / 0.2)
-        # a cell without a boundary on the land, such as a whole island, has no derivative: it is pushed until a
-        # boundary reaches the land
-        alone = (np.diag(jacobian) == 0) & (np.abs(share / target - 1.0) > tolerance)
-        step[alone] = np.sign(target - share)[alone] * push[alone]
-        push = np.where(alone, np.minimum(push * 2.0, 0.2), 1e-4)
+        gradient = scaled.T @ ((target - share) / np.sqrt(target))
         error = _residual(share, target)
-        for _ in range(12):  # shorten the step until no cell disappears and the error falls
+        for attempt in range(12):
+            # the step is shortened, and the regularization raised, until no cell disappears and the error falls; the
+            # Jacobian is approximate, so the Newton direction may not be one in which the error falls
+            damped = matrix + 1e-8 * 10.0**attempt * np.diag(np.diag(matrix) + 1.0)
+            step = np.linalg.lstsq(damped, gradient, rcond=None)[0]
+            step /= max(1.0, float(np.abs(step).max()) / 0.2)
+            step = step + pushed / 2.0**attempt
             trial = offsets + step - (offsets + step).mean()
             new = evaluate(trial)
-            if ((new[1] > 0) | (share == 0)).all() and _residual(new[1], target) <= error:
+            # while groups are pushed together the error may rise, as land changes hands for the first time
+            if ((new[1] > 0) | (share == 0)).all() and _residual(new[1], target) <= error * (
+                1.5 if stuck.any() else 1.0
+            ):
                 offsets, (cells, share, jacobian) = trial, new
                 break
-            step = step / 2.0
         else:
             break
     return cells, share

@@ -20,7 +20,7 @@ import pyproj
 import shapely
 from numpy.typing import NDArray
 
-from ...flow_cartogram.sphere import RADIUS, plane_crs, to_plane
+from ...geo_utils.plane import RADIUS, plane_crs, to_plane
 from ...geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert, _unit_vectors
 from ..adjacency import compute_adjacency
 from ..options import AdjacencyMode

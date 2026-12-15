@@ -680,6 +680,14 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Borders after the conversion to longitude and latitude.** `to_lonlat`, results computed on the sphere and compaction
+  added vertices to a shared border at slightly different places from its two sides, so that neighboring regions no
+  longer matched. The vertices are now the same from both sides.
+- **A hole around a pole** was lost by `to_lonlat(split=False)`.
+- **`compact_coverage` with data on a spherical earth model** (such as `+proj=longlat +R=6371000`) raised an error about
+  the ellipsoid.
+- **`equal_area_crs`** returns projections with names instead of `unknown`, and raises a `ValueError` for
+  `kind="laea"` with data that reaches farther than 150 degrees from its center.
 - **Coasts across narrow water with `component_scaling="flow"`.** A landmass closer than the blend width pulled on its
   neighbor's coast, which could draw the coast out into a thread. Every landmass but the nearest now counts less by the
   square of the ratio of the distances.

@@ -63,7 +63,7 @@ def view_geometries(geometries: Any, source: Any, view: Any, densify: bool = Tru
     if isinstance(source, str):  # PLANE
         if not densify:
             return _plane_vertices(array, view)
-        from carto_flow.flow_cartogram.sphere import from_plane
+        from .plane import from_plane
 
         array, source = np.asarray(from_plane(array), dtype=object), pyproj.CRS.from_epsg(4326)
     series = gpd.GeoSeries(array, crs=source)
@@ -108,7 +108,7 @@ def view_frame(frame: Any, view: Any, columns: tuple[str, ...] | None = None) ->
 
 
 def _is_plane(crs: Any) -> bool:
-    from carto_flow.flow_cartogram.sphere import plane_crs
+    from .plane import plane_crs
 
     return bool(crs == plane_crs())
 
@@ -152,7 +152,7 @@ def _plane_vertices(geometries: NDArray, view: Any) -> NDArray:
     The structure of the geometries is kept. In Equal Earth, a vertex that has moved past longitude 180 stays next to
     its neighbors, outside the outline of the map.
     """
-    from carto_flow.flow_cartogram.sphere import plane_crs
+    from .plane import plane_crs
 
     to_geographic = pyproj.Transformer.from_crs(plane_crs(), 4326, always_xy=True)
     project = pyproj.Transformer.from_crs(4326, view, always_xy=True)

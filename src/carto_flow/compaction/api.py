@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import shapely
 
-from ..flow_cartogram.sphere import to_plane
+from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.sphere import to_lonlat
 from ..geo_utils.validity import check_input, check_landmarks, collapsed_indices, reject_points_with_value

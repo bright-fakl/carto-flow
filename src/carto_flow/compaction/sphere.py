@@ -17,8 +17,9 @@ from numpy.typing import NDArray
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
+from ..geo_utils.densify import segmentize_exact_array
 from ..geo_utils.local import _forward, _inverse
-from ..geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert
+from ..geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert, ellipsoid_parameters
 from .engine import compact
 
 #: A polygon that touches no other and is smaller than this share of its region is left as it is.
@@ -64,8 +65,7 @@ def compact_landmasses(
     errors : array
         Relative deviation of every row from its target area.
     """
-    ellipsoid = lonlat.crs.ellipsoid
-    shape = f"+a={ellipsoid.semi_major_metre!r} +rf={ellipsoid.inverse_flattening!r}"
+    shape = ellipsoid_parameters(lonlat.crs)
     parts, region = shapely.get_parts(np.asarray(lonlat.geometry.values, dtype=object), return_index=True)
     label = _landmasses(parts)
     sizes = shapely.area(parts) * np.cos(np.radians(shapely.get_y(shapely.centroid(parts))))
@@ -119,7 +119,7 @@ def compact_landmasses(
         np.bincount(rows, weights=shapely.area(np.asarray(results, dtype=object)), minlength=n) / wanted - 1
     )
     back = [
-        _convert(shapely.segmentize(geometry, DEFAULT_DENSIFY), _inverse(projection), split=True)
+        _convert(segmentize_exact_array([geometry], DEFAULT_DENSIFY)[0], _inverse(projection), split=True)
         for geometry, (_, projection, _) in zip(results, pieces, strict=True)
     ]
     out = []

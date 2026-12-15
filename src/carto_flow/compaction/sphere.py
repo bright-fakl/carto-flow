@@ -19,7 +19,14 @@ from scipy.sparse.csgraph import connected_components
 
 from ..geo_utils.densify import segmentize_exact_array
 from ..geo_utils.local import _forward, _inverse
-from ..geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert, ellipsoid_parameters
+from ..geo_utils.sphere import (
+    DEFAULT_DENSIFY,
+    _central_point,
+    _convert,
+    _ellipsoid_area,
+    ellipsoid_parameters,
+    geodesic_area,
+)
 from .engine import compact
 
 #: A polygon that touches no other and is smaller than this share of its region is left as it is.
@@ -69,6 +76,14 @@ def compact_landmasses(
     parts, region = shapely.get_parts(np.asarray(lonlat.geometry.values, dtype=object), return_index=True)
     label = _landmasses(parts)
     sizes = shapely.area(parts) * np.cos(np.radians(shapely.get_y(shapely.centroid(parts))))
+    areas_on_earth = np.bincount(label, weights=geodesic_area(parts, lonlat.crs))
+    for landmass in np.flatnonzero(areas_on_earth > _ellipsoid_area(lonlat.crs.get_geod()) / 2.0):
+        rows = lonlat.index[np.unique(region[label == landmass])].tolist()
+        raise ValueError(
+            f"projection='sphere': the touching regions of rows {rows[:10]!r} cover more than half of the earth, which "
+            "no projection centered on them can hold. Project the data first, for example with "
+            "gdf.to_crs(equal_area_crs()), and compact it in that plane."
+        )
     n = len(lonlat)
 
     # project every landmass; a piece is what one region has on one landmass

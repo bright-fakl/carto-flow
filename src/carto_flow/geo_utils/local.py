@@ -18,7 +18,7 @@ import shapely
 from numpy.typing import NDArray
 from shapely.geometry.base import BaseGeometry
 
-from .sphere import DEFAULT_DENSIFY, _convert, ellipsoid_parameters, to_lonlat
+from .sphere import DEFAULT_DENSIFY, _check_hemisphere, _convert, ellipsoid_parameters, to_lonlat
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -54,6 +54,7 @@ class LocalProjections:
             raise ValueError("projection='sphere' needs input with a coordinate system")
         self.source = to_lonlat(gdf) if crs.is_projected else gdf
         self._crs = self.source.crs
+        _check_hemisphere(self.source)
         self._shape = ellipsoid_parameters(self._crs)
 
         self._projections: list[pyproj.Proj | None] = []

@@ -35,6 +35,8 @@ _WGS84 = "EPSG:4326"
 _STEP = np.radians(0.5)
 #: Iterations of the area solve on the exact cell polygons.
 _EXACT_ITERATIONS = 200
+# the exact solve stops when the error has not fallen by a percent in this many iterations
+_STALL_ITERATIONS = 20
 _CHUNK = 20_000
 #: Steps of the area solve on the grid points in each iteration.
 _SAMPLE_STEPS = 20
@@ -323,32 +325,33 @@ def _solve_exact(
         offsets = np.zeros_like(offsets)
         cells, share, jacobian = evaluate(offsets)
     push: NDArray = np.full(len(target), 1e-4)
+    history: list[float] = []
     for _ in range(_EXACT_ITERATIONS):
         if np.abs(share / target - 1.0).max() <= tolerance:
+            break
+        history.append(_residual(share, target))
+        if len(history) > _STALL_ITERATIONS and history[-1] > 0.99 * history[-1 - _STALL_ITERATIONS]:
             break
         # a regularized Newton step on the errors relative to the targets; cells without a common boundary on the
         # land make the Jacobian singular
         scaled = jacobian / np.sqrt(target)[:, None]
         matrix = scaled.T @ scaled
-        gradient = scaled.T @ ((target - share) / np.sqrt(target))
+        matrix += 1e-8 * np.diag(np.diag(matrix) + 1.0)
+        step = np.linalg.lstsq(matrix, scaled.T @ ((target - share) / np.sqrt(target)), rcond=None)[0]
+        step /= max(1.0, float(np.abs(step).max()) / 0.2)
         # a cell without a boundary on the land, such as a whole island, has no derivative: it is pushed until a
         # boundary reaches the land
         alone = (np.diag(jacobian) == 0) & (np.abs(share / target - 1.0) > tolerance)
-        pushed = np.where(alone, np.sign(target - share) * push, 0.0)
+        step[alone] = np.sign(target - share)[alone] * push[alone]
         push = np.where(alone, np.minimum(push * 2.0, 0.2), 1e-4)
         error = _residual(share, target)
-        for attempt in range(12):
-            # the step is shortened, and the regularization raised, until no cell disappears and the error falls; the
-            # Jacobian is approximate, so the Newton direction may not be one in which the error falls
-            damped = matrix + 1e-8 * 10.0**attempt * np.diag(np.diag(matrix) + 1.0)
-            step = np.linalg.lstsq(damped, gradient, rcond=None)[0]
-            step /= max(1.0, float(np.abs(step).max()) / 0.2)
-            step[alone] = pushed[alone] / 2.0**attempt
+        for _ in range(12):  # shorten the step until no cell disappears and the error falls
             trial = offsets + step - (offsets + step).mean()
             new = evaluate(trial)
             if ((new[1] > 0) | (share == 0)).all() and _residual(new[1], target) <= error:
                 offsets, (cells, share, jacobian) = trial, new
                 break
+            step = step / 2.0
         else:
             break
     return cells, share, _groups(jacobian)

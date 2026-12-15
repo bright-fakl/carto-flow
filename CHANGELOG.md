@@ -698,8 +698,9 @@ The breaking changes below make the next release 3.0.0. The
   not touch, and the weights of a part differ from its share of the area, some cells take land across the water and may
   hold land on another continent. A warning before the run now gives the share of the land that changes hands, and
   suggests adding the regions between the parts, morphing first, or a boundary in one piece such as `boundary="bbox"`.
-  A result that does not converge because its cells fall into groups with no shared boundary on the land says so. A
-  rejected solver step raises its damping.
+  A result that does not converge because its cells fall into groups with no shared boundary on the land says so. The
+  exact area solve stops when its error no longer falls, instead of after 200 iterations: a result that does not
+  converge takes seconds instead of minutes.
 - **Regions that cover more than half of the earth** with `projection="sphere"`. `geodesic_area` returned the area of
   the rest of the earth, with a negative sign for holes. Noncontiguous and partition cartograms and dot density drew such
   a region at a wrong size, and compaction failed with an `IndexError`; all four now raise an error that names the

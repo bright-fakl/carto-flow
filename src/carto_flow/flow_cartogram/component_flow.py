@@ -182,8 +182,9 @@ class ComponentFlow:
         rates = 0.5 * self.strength * state.size_change
         coasts = _coast_points(parts, labels, n, self.width * _SPACING, self.width * 1e-8)
         shifts = _fit_shifts(coasts, centers, state.component_areas, rates, self.reach, self.width)
-        outlines = [_outline_points(part, self.width * _SPACING) for part in parts]
-        around = [np.concatenate([outlines[i] for i in np.flatnonzero(labels == k)]) for k in range(n)]
+        points, part = _outline_points(parts, self.width * _SPACING)
+        order = np.argsort(labels[part], kind="stable")
+        around = np.split(points[order], np.cumsum(np.bincount(labels[part], minlength=n))[:-1])
         return _blend(parts, state.part_areas, labels, around, rates, centers, shifts, grid, self.width)
 
     @property
@@ -211,16 +212,26 @@ class ComponentFlow:
         return _State(parts, region, part_areas, areas, share_of_region, current, size_change)
 
 
-def _outline_points(polygon: shapely.Geometry, spacing: float) -> NDArray:
-    """Points along every ring of a polygon, evenly spaced, at most *spacing* apart, at least 8 per ring."""
-    points = []
-    for ring in shapely.get_rings(polygon):
-        xy = shapely.get_coordinates(ring)
-        length = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])
-        count = max(int(np.ceil(length[-1] / spacing)), 8)
-        at = np.linspace(0.0, length[-1], count, endpoint=False)
-        points.append(np.column_stack([np.interp(at, length, xy[:, 0]), np.interp(at, length, xy[:, 1])]))
-    return np.concatenate(points) if points else shapely.get_coordinates(polygon)
+def _outline_points(polygons: NDArray, spacing: float) -> tuple[NDArray, NDArray]:
+    """Points along every ring of the polygons, evenly spaced, at most *spacing* apart, at least 8 per ring, and the
+    polygon of every point.
+    """
+    rings, polygon_of_ring = shapely.get_rings(polygons, return_index=True)
+    xy, ring_of = shapely.get_coordinates(rings, return_index=True)
+    step = np.hypot(*np.diff(xy, axis=0).T)
+    step[ring_of[1:] != ring_of[:-1]] = 0.0  # the rings lie end to end on one axis of length
+    along = np.concatenate([[0.0], np.cumsum(step)])
+    size = np.bincount(ring_of, minlength=len(rings))
+    first = np.concatenate([[0], np.cumsum(size)])[:-1]
+    length = along[first + size - 1] - along[first]
+    count = np.maximum(np.ceil(length / spacing).astype(np.int64), 8)
+    ring = np.repeat(np.arange(len(rings)), count)
+    number = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
+    at = along[first][ring] + number * (length / count)[ring]
+    # the last vertex at or before each position, within its ring
+    j = np.minimum(np.searchsorted(along, at, side="right") - 1, (first + size - 2)[ring])
+    fraction = (at - along[j]) / np.maximum(along[j + 1] - along[j], 1e-300)
+    return xy[j] + (xy[j + 1] - xy[j]) * fraction[:, None], polygon_of_ring[ring]
 
 
 def _coast_points(parts: NDArray, labels: NDArray, n: int, spacing: float, tolerance: float) -> list[NDArray]:
@@ -247,10 +258,16 @@ def _unshared(points: NDArray, start: NDArray, end: NDArray, tolerance: float) -
     """Which of the edges between ``points[start]`` and ``points[end]`` occur only once. Points closer than about
     *tolerance* are the same point.
     """
-    vertex = np.unique(np.round(points / tolerance), axis=0, return_inverse=True)[1].ravel()
-    ends = np.sort(np.column_stack([vertex[start], vertex[end]]), axis=1)
-    _, edge, times = np.unique(ends, axis=0, return_inverse=True, return_counts=True)
-    return times[edge.ravel()] == 1
+    rounded = np.round(points / tolerance)
+    order = np.lexsort(rounded.T)
+    new = np.concatenate([[False], (rounded[order[1:]] != rounded[order[:-1]]).any(axis=1)])
+    vertex = np.empty(len(points), np.int64)
+    vertex[order] = np.cumsum(new)
+    a, b = vertex[start], vertex[end]
+    _, edge, times = np.unique(
+        np.minimum(a, b) * len(points) + np.maximum(a, b), return_inverse=True, return_counts=True
+    )
+    return times[edge] == 1
 
 
 def _along_edges(a: NDArray, b: NDArray, spacing: float, at_least: int = 8) -> NDArray:

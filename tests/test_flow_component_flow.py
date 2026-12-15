@@ -20,6 +20,7 @@ from carto_flow.flow_cartogram import component_flow as component_flow_module
 from carto_flow.flow_cartogram.anisotropy import BoundaryDecay, VelocityModulator
 from carto_flow.flow_cartogram.component_flow import (
     ComponentFlow,
+    _outline_points,
     blend_width,
     component_flow,
     component_reach,
@@ -353,3 +354,15 @@ def test_voronoi_does_not_prescale_after_a_flow_premorph(monkeypatch, scaling):
         _gdf(), weights="v", premorph=premorph, options=VoronoiOptions(n_iter=1, prescale_components=True)
     )
     assert len(calls) == (scaling == "none")
+
+
+def test_outline_points_lie_evenly_along_every_ring():
+    polygons = np.array([
+        Polygon([(0, 0), (4, 0), (4, 4), (0, 4)], [[(1, 1), (1, 2), (2, 2), (2, 1)]]),
+        box(10, 0, 11, 1),
+    ])
+    points, polygon = _outline_points(polygons, 1.0)
+    assert np.bincount(polygon).tolist() == [16 + 8, 8]  # the outer ring, the hole with at least 8, and the box
+    np.testing.assert_allclose(points[:4], [(0, 0), (1, 0), (2, 0), (3, 0)])
+    np.testing.assert_allclose(points[16:18], [(1, 1), (1, 1.5)])
+    np.testing.assert_allclose(points[24:26], [(11, 0), (11, 0.5)])

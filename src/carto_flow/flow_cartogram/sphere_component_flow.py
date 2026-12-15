@@ -23,6 +23,7 @@ sphere_polygon_components
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 import shapely
@@ -209,12 +210,18 @@ def _arc(chord: NDArray) -> NDArray:
     return 2.0 * RADIUS * np.arcsin(np.clip(chord / 2.0, 0.0, 1.0))
 
 
-def _cross_matrices(u: NDArray) -> NDArray:
-    """Matrices ``M`` with ``M w = w x u``, one per row of *u*."""
-    m = np.zeros((len(u), 3, 3))
-    m[:, 0, 1], m[:, 0, 2], m[:, 1, 2] = u[:, 2], -u[:, 1], u[:, 0]
-    m[:, 1, 0], m[:, 2, 0], m[:, 2, 1] = -u[:, 2], u[:, 1], -u[:, 0]
-    return m
+def _products(weight: NDArray, u: NDArray, v: NDArray) -> NDArray:
+    """The sum of ``weight M(u)' M(v)`` over the rows, with ``M(u) w = w x u``: ``trace(S) I - S`` with
+    ``S = sum of weight v u'``.
+    """
+    s = (weight[:, None] * v).T @ u
+    return np.trace(s) * np.eye(3) - s
+
+
+def _cross_sum(weight: NDArray, u: NDArray, v: NDArray) -> NDArray:
+    """The sum of ``weight u x v`` over the rows."""
+    s = (weight[:, None] * u).T @ v
+    return np.array([s[1, 2] - s[2, 1], s[2, 0] - s[0, 2], s[0, 1] - s[1, 0]])
 
 
 def _scaling(points: NDArray, center: NDArray, rate: float) -> NDArray:
@@ -248,30 +255,70 @@ def _fit_rotations(
                 continue
             if np.linalg.norm(np.maximum(0, np.maximum(low[a] - high[b], low[b] - high[a]))) > limit:
                 continue
-            distance, nearest = trees[b].query(coasts[a], distance_upper_bound=limit)  # type: ignore[union-attr]
+            near = coasts[a]
+            distance, nearest = trees[b].query(near, distance_upper_bound=limit)  # type: ignore[union-attr]
             hit = np.isfinite(distance)
             if not hit.any():
                 continue
-            q, p, gap = coasts[a][hit], coasts[b][nearest[hit]], _arc(distance[hit])
+            q, p, gap = near[hit], coasts[b][nearest[hit]], _arc(distance[hit])
             weight = np.exp(-((gap / reach) ** 2)) / (gap + width) ** 2 / len(coasts[a])
             weight *= areas[a] * areas[b] / (areas[a] + areas[b])
             rate = (areas[a] * rates[a] + areas[b] * rates[b]) / (areas[a] + areas[b])
             misfit = _scaling(p, centers[b], rates[b]) - _scaling(q, centers[a], rates[a]) - RADIUS * rate * (p - q)
-            blocks = ((a, -RADIUS * _cross_matrices(q)), (b, RADIUS * _cross_matrices(p)))
-            for i, left in blocks:
-                rhs[3 * i : 3 * i + 3] -= np.einsum("n,nij,ni->j", weight, left, misfit)
-                for j, right in blocks:
-                    matrix[3 * i : 3 * i + 3, 3 * j : 3 * j + 3] += np.einsum("n,nij,nik->jk", weight, left, right)
+            # the derivative of the misfit with respect to the rotation of a is -R M(q), of b R M(p)
+            rows_a, rows_b = slice(3 * a, 3 * a + 3), slice(3 * b, 3 * b + 3)
+            rhs[rows_a] += RADIUS * _cross_sum(weight, q, misfit)
+            rhs[rows_b] -= RADIUS * _cross_sum(weight, p, misfit)
+            mixed = -(RADIUS**2) * _products(weight, q, p)
+            matrix[rows_a, rows_a] += RADIUS**2 * _products(weight, q, q)
+            matrix[rows_b, rows_b] += RADIUS**2 * _products(weight, p, p)
+            matrix[rows_a, rows_b] += mixed
+            matrix[rows_b, rows_a] += mixed.T
     for k in range(n):
         block = slice(3 * k, 3 * k + 3)
         if present[k]:
-            turn = RADIUS * _cross_matrices(coasts[k])
-            hold = areas[k] * np.exp(-1) / (reach + width) ** 2 / len(coasts[k]) * np.einsum("nij,nik->jk", turn, turn)
+            turn = RADIUS**2 * _products(np.ones(len(coasts[k])), coasts[k], coasts[k])
+            hold = areas[k] * np.exp(-1) / (reach + width) ** 2 / len(coasts[k]) * turn
             spin = 10 * max(np.trace(matrix[block, block]), np.trace(hold)) * np.outer(centers[k], centers[k])
             matrix[block, block] += hold + spin
     # a component collapsed to nothing has no equations
     matrix[np.diag_indices(3 * n)] += 1e-9 * max(np.trace(matrix) / (3 * n), 1e-300)
     return np.linalg.solve(matrix, rhs).reshape(n, 3)
+
+
+#: Cells per side of the blocks that are tested before their cells.
+_BLOCK = 8
+
+
+@dataclass(frozen=True)
+class _Cells:
+    """The cell centers of a grid as unit vectors, and blocks of neighboring cells."""
+
+    nodes: NDArray  # (ny * nx, 3)
+    east: NDArray  # unit vector toward east at every cell, (ny * nx, 3)
+    north: NDArray
+    blocks: NDArray  # the cells of every block, padded with -1
+    centers: NDArray  # of every block
+    radius: float  # the largest distance, on the unit sphere, of a cell from the center of its block
+
+
+@lru_cache(maxsize=2)
+def _cells(nx: int, ny: int) -> _Cells:
+    lon = -np.pi + (np.arange(nx) + 0.5) * 2 * np.pi / nx
+    lat = -np.pi / 2 + (np.arange(ny) + 0.5) * np.pi / ny
+    lo, la = (x.ravel() for x in np.meshgrid(lon, lat))
+    nodes = np.column_stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
+    east = np.column_stack([-np.sin(lo), np.cos(lo), np.zeros_like(lo)])
+    north = np.column_stack([-np.sin(la) * np.cos(lo), -np.sin(la) * np.sin(lo), np.cos(la)])
+    across, down = -(-nx // _BLOCK), -(-ny // _BLOCK)
+    j, i = np.meshgrid(np.arange(down * _BLOCK), np.arange(across * _BLOCK), indexing="ij")
+    table = np.where((j < ny) & (i < nx), j * nx + i, -1)
+    blocks = table.reshape(down, _BLOCK, across, _BLOCK).swapaxes(1, 2).reshape(down * across, _BLOCK * _BLOCK)
+    inside = blocks >= 0
+    members = np.where(inside[:, :, None], nodes[blocks], 0.0)
+    centers = _unit_rows(members.sum(1))
+    radius = np.where(inside, np.linalg.norm(members - centers[:, None, :], axis=2), 0.0).max()
+    return _Cells(nodes, east, north, blocks, centers, float(radius))
 
 
 def _blend(
@@ -287,12 +334,12 @@ def _blend(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Weighted sum of the velocities of the components at the cell centers, as ``(east, north)``."""
     ny, nx = grid.sy, grid.sx
-    lon = -np.pi + (np.arange(nx) + 0.5) * 2 * np.pi / nx
-    lat = -np.pi / 2 + (np.arange(ny) + 0.5) * np.pi / ny
-    lo, la = np.meshgrid(lon, lat)
-    nodes = np.column_stack([(np.cos(la) * np.cos(lo)).ravel(), (np.cos(la) * np.sin(lo)).ravel(), np.sin(la).ravel()])
-    cells = rings.polygon_cells(grid).ravel()
-    land = np.where(cells >= 0, labels[np.maximum(cells, 0)], -1)
+    cells = _cells(nx, ny)
+    nodes = cells.nodes
+    polygon = rings.polygon_cells(grid).ravel()
+    land = np.where(polygon >= 0, labels[np.maximum(polygon, 0)], -1)
+    order = np.argsort(land, kind="stable")  # the cells by the component they are land of
+    ends = np.searchsorted(land[order], np.arange(len(outlines) + 1))
     reach = _CUT * width
     limit = _chord(reach)
     nearest = np.full(nx * ny, np.inf)  # distance to the land of the nearest component
@@ -301,16 +348,17 @@ def _blend(
     for k, outline in enumerate(outlines):
         if not component_areas[k] > 0:  # collapsed to a point: nothing to move, and no hold on the land around it
             continue
-        lower, upper = outline.min(0) - limit, outline.max(0) + limit
-        # the rows of the grid at these heights, then the cells of those rows in the box
-        j0, j1 = np.searchsorted(np.sin(lat), [lower[2], upper[2]])
-        rows = slice(j0 * nx, j1 * nx)
-        inside = ((nodes[rows] >= lower) & (nodes[rows] <= upper)).all(1)
-        own_cells = land[rows] == k
-        at = j0 * nx + np.flatnonzero(inside & ~own_cells)
-        distance = _arc(cKDTree(outline).query(nodes[at], distance_upper_bound=limit)[0])
+        tree = cKDTree(outline)
+        # the blocks in the box around the outline, of them those near enough, then their cells
+        lower, upper = outline.min(0) - limit - cells.radius, outline.max(0) + limit + cells.radius
+        near = np.flatnonzero(((cells.centers >= lower) & (cells.centers <= upper)).all(1))
+        far = tree.query(cells.centers[near], distance_upper_bound=limit + cells.radius)[0]
+        at = cells.blocks[near[np.isfinite(far)]].ravel()
+        at = at[at >= 0]
+        at = at[land[at] != k]
+        distance = _arc(tree.query(nodes[at], distance_upper_bound=limit)[0])
         close = distance < reach  # no neighbor within the limit gives the largest distance, far beyond the reach
-        own = j0 * nx + np.flatnonzero(own_cells)
+        own = order[ends[k] : ends[k + 1]]
         index = np.concatenate([own, at[close]])
         away = np.concatenate([np.zeros(len(own)), distance[close]])
         nearest[index] = np.minimum(nearest[index], away)
@@ -325,7 +373,6 @@ def _blend(
         velocity[index] += weight[:, None] * own_velocity
         total[index] += weight
     velocity /= np.maximum(total, 0.5)[:, None]
-    lo, la = lo.ravel(), la.ravel()
-    east = -np.sin(lo) * velocity[:, 0] + np.cos(lo) * velocity[:, 1]
-    north = -np.sin(la) * (np.cos(lo) * velocity[:, 0] + np.sin(lo) * velocity[:, 1]) + np.cos(la) * velocity[:, 2]
+    east = (velocity * cells.east).sum(1)
+    north = (velocity * cells.north).sum(1)
     return east.reshape(ny, nx), north.reshape(ny, nx)

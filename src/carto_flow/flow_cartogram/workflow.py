@@ -38,6 +38,7 @@ import numpy as np
 import pyproj
 
 from ..geo_utils.components import compute_polygon_components
+from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, reject_points_with_value
 from .algorithm import morph_geometries
@@ -47,7 +48,6 @@ from .grid import Grid, LadderSpec, build_multilevel_grids
 from .history import CartogramSnapshot, History
 from .options import MorphOptions, MorphStatus
 from .resolution import auto_levels, auto_start, check_grid, check_resolution, check_segments
-from .sphere import to_plane
 from .sphere_component_flow import carry_components, sphere_polygon_components
 from .sphere_landmarks import coords_to_plane, landmarks_to_plane
 from .sphere_rings import SphereRings

@@ -116,8 +116,7 @@ from .geo_utils import (
 # ============================================================================
 # Globe views
 # ============================================================================
-from .globe import plot_globe
-from .globe_html import to_globe_html
+from .globe import plot_globe, to_globe_html
 
 # ============================================================================
 # Proportional Cartogram Partitioning

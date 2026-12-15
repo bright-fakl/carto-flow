@@ -5,8 +5,8 @@ import numpy as np
 import shapely
 from shapely.geometry import MultiPolygon, box
 
-from carto_flow.flow_cartogram.sphere import RADIUS, to_plane
 from carto_flow.geo_utils.components import compute_polygon_components
+from carto_flow.geo_utils.plane import RADIUS, to_plane
 
 
 def _groups(geometries, **kwargs):

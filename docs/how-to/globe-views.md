@@ -21,7 +21,7 @@ plot_globe(cartogram, "pop_est", view=(20, 10))
 
 ## A globe that turns
 
-[`to_globe_html`][carto_flow.globe_html.to_globe_html] makes one HTML file with a globe that turns by dragging, zooms with
+[`to_globe_html`][carto_flow.globe.to_globe_html] makes one HTML file with a globe that turns by dragging, zooms with
 the wheel and shows the values of a region on pointing at it. A notebook shows it inline.
 
 ```python

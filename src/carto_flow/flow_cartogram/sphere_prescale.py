@@ -16,8 +16,8 @@ import shapely
 from numpy.typing import NDArray
 
 from ..geo_utils.components import periodic_components
+from ..geo_utils.plane import RADIUS
 from ..geo_utils.prescale import _share_by_area, _warn_component_overlap
-from .sphere import RADIUS
 from .sphere_rings import SphereRings, _same_turn, _unit
 
 __all__ = ["prescale_points", "prescale_sphere", "scale_unit_vectors"]

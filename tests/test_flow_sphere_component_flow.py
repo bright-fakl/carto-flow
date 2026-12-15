@@ -8,9 +8,9 @@ from shapely.geometry import MultiPolygon, box
 
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, MorphStatus, create_flow_cartogram
 from carto_flow.flow_cartogram import sphere_component_flow as sphere_component_flow_module
+from carto_flow.flow_cartogram._sphere import sphere_grid
 from carto_flow.flow_cartogram.component_flow import ComponentFlow
 from carto_flow.flow_cartogram.grid import Grid
-from carto_flow.flow_cartogram.sphere import RADIUS, sphere_grid
 from carto_flow.flow_cartogram.sphere_component_flow import (
     SphereComponentFlow,
     carry_components,
@@ -18,6 +18,7 @@ from carto_flow.flow_cartogram.sphere_component_flow import (
     sphere_polygon_components,
 )
 from carto_flow.flow_cartogram.sphere_rings import SphereRings
+from carto_flow.geo_utils.plane import RADIUS
 
 DEGREE = RADIUS * np.pi / 180
 

@@ -16,9 +16,10 @@ from carto_flow.flow_cartogram import (
     MorphOptionsValidationError,
     create_flow_cartogram,
 )
+from carto_flow.flow_cartogram._sphere import SphereVelocityComputer, sphere_grid
 from carto_flow.flow_cartogram.grid import GridSpec, LadderSpec
-from carto_flow.flow_cartogram.sphere import RADIUS, SphereVelocityComputer, from_plane, sphere_grid, to_plane
 from carto_flow.flow_cartogram.sphere_rings import SphereRings, _ring_areas
+from carto_flow.geo_utils.plane import RADIUS, from_plane, to_plane
 from carto_flow.geo_utils.sphere import _ring, _wrap, geodesic_area
 
 OPTIONS = {"grid": 128, "show_progress": False}

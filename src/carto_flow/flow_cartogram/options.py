@@ -512,7 +512,7 @@ class MorphOptions:
         from .grid import Grid
 
         if self.domain == "sphere":
-            from .sphere import sphere_grid
+            from ._sphere import sphere_grid
 
             return sphere_grid(self.grid)  # type: ignore[arg-type]
         if isinstance(self.grid, Grid):

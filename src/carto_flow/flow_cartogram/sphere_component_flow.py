@@ -31,6 +31,7 @@ from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 
 from ..geo_utils.components import compute_polygon_components
+from ..geo_utils.plane import RADIUS
 from .component_flow import (
     _CUT,
     _FIT_SPACING,
@@ -45,7 +46,6 @@ from .component_flow import (
 )
 from .component_kernels import sphere_distances, sphere_pair
 from .grid import Grid
-from .sphere import RADIUS
 from .sphere_rings import SphereRings, _unit
 
 __all__ = ["SphereComponentFlow", "carry_components", "sphere_component_flow", "sphere_polygon_components"]

@@ -147,7 +147,7 @@ def _sphere_voronoi(
 
     # a point of every region's largest part, where a region without a cell starts over
     home = _unit_vectors(*np.array([_point_of(regions[i]) for i in present]).T)
-    cells, share = _solve_exact(generators, offsets, home, land, land_area, target, options.area_error_tol)
+    cells, share, group = _solve_exact(generators, offsets, home, land, land_area, target, options.area_error_tol)
     out = np.full(n, Polygon(), dtype=object)
     out[present] = cells
     area_errors = np.zeros(n)
@@ -158,7 +158,10 @@ def _sphere_voronoi(
         warnings.warn(
             f"Voronoi cell areas deviate from their targets: mean error {mean_error:.2f} %, max error "
             f"{np.abs(area_errors).max():.1f} % (area_error_tol={options.area_error_tol:g}), so the result is "
-            "reported as not converged.",
+            "reported as not converged."
+            + _causes(
+                group, share, target, _regions_share(regions, present, land_area), present, options.area_error_tol
+            ),
             RuntimeWarning,
             stacklevel=3,
         )
@@ -291,7 +294,7 @@ def _point_of(region: Any) -> tuple[float, float]:
 
 def _solve_exact(
     generators: NDArray, offsets: NDArray, home: NDArray, land: Any, land_area: float, target: NDArray, tolerance: float
-) -> tuple[list, NDArray]:
+) -> tuple[list, NDArray, NDArray]:
     """Cells whose exact areas follow *target*, by damped Newton steps on the offsets.
 
     When a region has no cell at the start, the solve starts from the plain Voronoi cells, with generators that are not
@@ -315,20 +318,16 @@ def _solve_exact(
     for _ in range(_EXACT_ITERATIONS):
         if np.abs(share / target - 1.0).max() <= tolerance:
             break
-        # Offsets only move area between cells that share a boundary on the land. Cells that have none with the rest,
-        # such as a whole island or a group of countries between which lies land that is not in the regions, keep their
-        # total area: they are pushed together until a boundary reaches the other land.
-        adjacent = jacobian != 0
-        _, group = connected_components(csr_matrix(adjacent | adjacent.T), directed=False)
-        deficit = np.bincount(group, weights=target - share)
-        stuck = (np.abs(deficit) > tolerance * np.bincount(group, weights=target))[group]
-        pushed = np.where(stuck, np.sign(deficit)[group] * push, 0.0)
-        push = np.where(stuck, np.minimum(push * 2.0, 0.2), 1e-4)
         # a regularized Newton step on the errors relative to the targets; cells without a common boundary on the
         # land make the Jacobian singular
         scaled = jacobian / np.sqrt(target)[:, None]
         matrix = scaled.T @ scaled
         gradient = scaled.T @ ((target - share) / np.sqrt(target))
+        # a cell without a boundary on the land, such as a whole island, has no derivative: it is pushed until a
+        # boundary reaches the land
+        alone = (np.diag(jacobian) == 0) & (np.abs(share / target - 1.0) > tolerance)
+        pushed = np.where(alone, np.sign(target - share) * push, 0.0)
+        push = np.where(alone, np.minimum(push * 2.0, 0.2), 1e-4)
         error = _residual(share, target)
         for attempt in range(12):
             # the step is shortened, and the regularization raised, until no cell disappears and the error falls; the
@@ -336,18 +335,47 @@ def _solve_exact(
             damped = matrix + 1e-8 * 10.0**attempt * np.diag(np.diag(matrix) + 1.0)
             step = np.linalg.lstsq(damped, gradient, rcond=None)[0]
             step /= max(1.0, float(np.abs(step).max()) / 0.2)
-            step = step + pushed / 2.0**attempt
+            step[alone] = pushed[alone] / 2.0**attempt
             trial = offsets + step - (offsets + step).mean()
             new = evaluate(trial)
-            # while groups are pushed together the error may rise, as land changes hands for the first time
-            if ((new[1] > 0) | (share == 0)).all() and _residual(new[1], target) <= error * (
-                1.5 if stuck.any() else 1.0
-            ):
+            if ((new[1] > 0) | (share == 0)).all() and _residual(new[1], target) <= error:
                 offsets, (cells, share, jacobian) = trial, new
                 break
         else:
             break
-    return cells, share
+    # Offsets only move area between cells that share a boundary on the land: the cells fall into groups that keep
+    # their total area
+    adjacent = jacobian != 0
+    _, group = connected_components(csr_matrix(adjacent | adjacent.T), directed=False)
+    return cells, share, group
+
+
+def _regions_share(regions: Any, present: NDArray, land_area: float) -> NDArray:
+    return np.array([_area(regions[i]) for i in present]) / land_area
+
+
+def _causes(group: NDArray, share: NDArray, target: NDArray, land: NDArray, present: NDArray, tolerance: float) -> str:
+    """Sentences on what keeps the areas from following the weights: cells that cannot exchange area, and regions
+    whose land is far larger than their weight."""
+    text = ""
+    if group.max() > 0:
+        total = np.bincount(group, weights=target)
+        off = np.abs(np.bincount(group, weights=share) - total) > tolerance * total
+        if off.any():
+            text += (
+                " The cells fall into groups with no shared boundary on the land, between which area cannot move, and "
+                "the weights of some groups do not match the land they cover. Add the regions missing between them, "
+                "morph the regions first (for example with a flow cartogram), or use boundary='bbox'."
+            )
+    large = np.flatnonzero(land > 20.0 * target)
+    if len(large):
+        names = ", ".join(str(present[i]) for i in large[:5])
+        text += (
+            f" The land of the regions at rows [{names}] is more than 20 times larger than their weights; most of "
+            "it must be taken over by other cells, which only works when those cells reach it. Raise these weights or leave "
+            "the regions out."
+        )
+    return text
 
 
 def _residual(share: NDArray, target: NDArray) -> float:

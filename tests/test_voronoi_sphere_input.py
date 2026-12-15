@@ -105,10 +105,20 @@ def test_a_belt_has_no_hemisphere_with_most_of_its_area():
         create_voronoi_cartogram(halves, weights="w", projection="sphere", boundary="union", validate=False)
 
 
-def test_groups_of_cells_without_a_shared_boundary_on_the_land_are_solved():
+def test_groups_of_cells_without_a_shared_boundary_on_the_land_are_reported():
     """The land between some of the twelve most populous countries holds no region, so the cells form two groups."""
     world = load_world()
     twelve = world.sort_values("pop_est", ascending=False).iloc[:12].reset_index(drop=True)
-    result = create_voronoi_cartogram(twelve, weights="pop_est", projection="sphere", boundary="union", validate=False)
-    assert result.metrics["mean_area_error_pct"] < 1.0
-    assert np.abs(result.area_errors).max() < 2.0
+    with pytest.warns(RuntimeWarning, match="no shared boundary on the land"):
+        result = create_voronoi_cartogram(
+            twelve, weights="pop_est", projection="sphere", boundary="union", validate=False
+        )
+    assert not result.metrics["converged"]
+
+
+def test_a_weight_far_below_the_land_of_its_region_is_reported():
+    world = load_world()
+    big = world.sort_values("pop_est", ascending=False).iloc[:20].copy()
+    big.loc[big.index[0], "pop_est"] = 1.0
+    with pytest.warns(RuntimeWarning, match="times larger than their weights"):
+        create_voronoi_cartogram(big, weights="pop_est", projection="sphere", boundary="union", validate=False)

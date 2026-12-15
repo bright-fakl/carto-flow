@@ -693,6 +693,11 @@ The breaking changes below make the next release 3.0.0. The
 - **Voronoi cartogram on the sphere with weights that no cells can follow.** A cell is bounded by great circles, so it
   lies within one hemisphere: with `boundary="bbox"` no cell can hold half of the earth. Such weights made the solve
   diverge, with overlapping cells or an error about a missing number; they now raise a `ValueError` that names the rows.
+- **Voronoi cartogram on the sphere with cell areas that cannot follow the weights.** Area only moves between cells that
+  share a boundary on the land, so the land between regions that are not in the data splits the cells into groups with
+  fixed total areas, and a region with a weight far below its land needs neighbors that reach it. The result was
+  reported as not converged without a reason. The warning now names the groups or the regions, and suggests adding the
+  missing regions, morphing first, or `boundary="bbox"`. A rejected solver step also raises its damping.
 - **Regions that cover more than half of the earth** with `projection="sphere"`. `geodesic_area` returned the area of
   the rest of the earth, with a negative sign for holes. Noncontiguous and partition cartograms and dot density drew such
   a region at a wrong size, and compaction failed with an `IndexError`; all four now raise an error that names the

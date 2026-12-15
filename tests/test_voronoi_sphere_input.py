@@ -117,13 +117,13 @@ def test_land_that_must_change_hands_between_landmasses_is_reported_before_the_r
         )
     messages = [str(c.message) for c in caught]
     assert messages[0].startswith("About ")
-    assert "change hands between landmasses that do not touch" in messages[0]
+    assert "change hands between parts of it that do not touch" in messages[0]
     # the warning for the result refers back to it
     assert not result.metrics["converged"]
     assert any("deviate" in m and "As warned before" in m for m in messages)
 
 
-def test_no_landmass_warning_for_regions_that_touch_or_with_bbox():
+def test_no_warning_for_regions_that_touch_or_with_a_boundary_in_one_piece():
     world = load_world()
     south = world[(world.continent == "South America") & (world.pop_est > 0)].reset_index(drop=True)
     with warnings.catch_warnings():
@@ -131,3 +131,18 @@ def test_no_landmass_warning_for_regions_that_touch_or_with_bbox():
         create_voronoi_cartogram(south, weights="pop_est", projection="sphere", boundary="union", validate=False)
         twelve = world.sort_values("pop_est", ascending=False).iloc[:12].reset_index(drop=True)
         create_voronoi_cartogram(twelve, weights="pop_est", projection="sphere", boundary="bbox", validate=False)
+
+
+def test_a_boundary_in_several_pieces_is_checked_like_the_union():
+    import geopandas as gpd
+    from shapely.geometry import MultiPolygon, box
+
+    squares = gpd.GeoDataFrame({"w": [3.0, 1.0]}, geometry=[box(0, 0, 10, 10), box(30, 0, 40, 10)], crs="EPSG:4326")
+    pieces = MultiPolygon([box(0, 0, 10, 10), box(30, 0, 40, 10)])
+    with pytest.warns(RuntimeWarning, match="25% of the land must change hands"):
+        create_voronoi_cartogram(squares, weights="w", projection="sphere", boundary=pieces, validate=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        create_voronoi_cartogram(
+            squares, weights="w", projection="sphere", boundary=box(-10, -10, 50, 20), validate=False
+        )

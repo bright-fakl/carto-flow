@@ -116,12 +116,10 @@ def _sphere_voronoi(
     offsets: NDArray = np.zeros(len(present))
     land_area = _area(land)
     _check_feasible(samples, target, present, index=lonlat.index)
-    warned = False
-    if isinstance(boundary, str) and boundary == "union":
-        transfer, message = _landmass_transfer(regions[present], present, target)
-        if transfer > _LANDMASS_TRANSFER:
-            warned = True
-            warnings.warn(message, RuntimeWarning, stacklevel=3)
+    transfer, message = _landmass_transfer(regions[present], land, present, target)
+    warned = transfer > _LANDMASS_TRANSFER
+    if warned:
+        warnings.warn(message, RuntimeWarning, stacklevel=3)
 
     errors: list[float] = []
     converged = False
@@ -387,30 +385,36 @@ def _after(group: NDArray, share: NDArray, target: NDArray, tolerance: float, wa
 _LANDMASS_TRANSFER = 0.05
 
 
-def _landmass_transfer(regions: Any, present: NDArray, target: NDArray) -> tuple[float, str]:
-    """The share of the land that must change hands between landmasses, and a warning that says so.
+def _landmass_transfer(regions: Any, land: Any, present: NDArray, target: NDArray) -> tuple[float, str]:
+    """The share of the land that must change hands between its separate parts, and a warning that says so.
 
-    A landmass is a set of regions that touch. Its cells hold as much land as its weight share only if they take land
-    from other landmasses, or give land to them.
+    The cells tile the land. A part of the land, together with the parts and regions it is linked to by a region that
+    meets both, is a landmass. Its cells hold as much land as its weight share only if they take land from other
+    landmasses, or give land to them. The land of one part, such as the whole earth, never does.
     """
-    land = np.array([_area(region) for region in regions])
-    land /= land.sum()
-    first, second = STRtree(regions).query(regions, predicate="intersects")
-    n = len(regions)
-    _, mass = connected_components(csr_matrix((np.ones(len(first)), (first, second)), shape=(n, n)), directed=False)
-    difference = np.bincount(mass, weights=target - land)
-    moved = float(np.abs(difference).sum() / 2.0)
-    largest = int(np.argmax(np.abs(difference)))
-    rows = np.flatnonzero(mass == largest)
-    rows = rows[np.argsort(-land[rows])][:3]
-    message = (
-        f"About {moved:.0%} of the land must change hands between landmasses that do not touch: some cells have to "
-        "take land across the water, so a cell may hold land on another continent. The landmass with the largest "
-        f"difference holds {np.sum(land[mass == largest]):.0%} of the land and {np.sum(target[mass == largest]):.0%} "
-        f"of the weight (largest rows: {', '.join(str(present[r]) for r in rows)}). To avoid this, add the regions between the "
-        "landmasses, morph the regions first (for example with a flow cartogram), or use boundary='bbox'."
+    parts = shapely.get_parts(land)
+    n, m = len(regions), len(parts)
+    area = np.array([_area(part) for part in parts])
+    area /= area.sum()
+    first, second = STRtree(parts).query(regions, predicate="intersects")
+    graph = csr_matrix((np.ones(len(first)), (first, second + n)), shape=(n + m, n + m))
+    _, mass = connected_components(graph, directed=False)
+    difference = np.bincount(mass[:n], weights=target, minlength=mass.max() + 1) - np.bincount(
+        mass[n:], weights=area, minlength=mass.max() + 1
     )
-    return moved, message
+    transfer = float(np.abs(difference).sum() / 2.0)
+    largest = int(np.argmax(np.abs(difference)))
+    inside = np.flatnonzero(mass[:n] == largest)
+    rows = inside[np.argsort(-target[inside])][:3]
+    message = (
+        f"About {transfer:.0%} of the land must change hands between parts of it that do not touch: some cells have to "
+        "take land across the water, so a cell may hold land on another continent. The part with the largest "
+        f"difference holds {np.sum(area[mass[n:] == largest]):.0%} of the land and {np.sum(target[inside]):.0%} of the "
+        f"weight (regions with the largest weights: {', '.join(str(present[r]) for r in rows)}). To avoid this, add the "
+        "regions between the parts, morph the regions first (for example with a flow cartogram), or use a boundary "
+        "in one piece, such as boundary='bbox'."
+    )
+    return transfer, message
 
 
 def _residual(share: NDArray, target: NDArray) -> float:

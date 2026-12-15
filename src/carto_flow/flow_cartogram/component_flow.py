@@ -26,10 +26,10 @@ from typing import Any
 import numpy as np
 import shapely
 from numpy.typing import NDArray
-from scipy.ndimage import maximum_filter
 from scipy.spatial import cKDTree
 
 from ..geo_utils.components import compute_polygon_components
+from .component_kernels import plane_distances, plane_pair
 from .density import compute_density_field_from_geometries
 from .grid import Grid
 
@@ -40,9 +40,9 @@ _BLEND_WIDTH = 0.773 * 0.02
 _BLEND_CELLS = 1.5
 #: Reach, as a fraction of ``sqrt(total land area)``.
 _REACH = 0.163
-#: Spacing of the points along the outlines, as a fraction of the blend width.
-_SPACING = 1 / 6
-#: The velocity of a component is dropped beyond this many blend widths from its outline.
+#: Spacing of the points along the coasts that the fit compares, as a fraction of the blend width.
+_FIT_SPACING = 1 / 2
+#: The velocity of a component is dropped beyond this many blend widths from its coast.
 _CUT = 5.0
 #: A component other than the nearest one counts less by the ratio of the distances to this power, each distance
 #: increased by this fraction of the blend width.
@@ -180,12 +180,10 @@ class ComponentFlow:
             / state.component_areas[:, None]
         )
         rates = 0.5 * self.strength * state.size_change
-        coasts = _coast_points(parts, labels, n, self.width * _SPACING, self.width * 1e-8)
+        edges = _coast_edges(parts, labels, n, self.width * 1e-8)
+        coasts = [_along_edges(a, b, self.width * _FIT_SPACING) for a, b in edges]
         shifts = _fit_shifts(coasts, centers, state.component_areas, rates, self.reach, self.width)
-        points, part = _outline_points(parts, self.width * _SPACING)
-        order = np.argsort(labels[part], kind="stable")
-        around = np.split(points[order], np.cumsum(np.bincount(labels[part], minlength=n))[:-1])
-        return _blend(parts, state.part_areas, labels, around, rates, centers, shifts, grid, self.width)
+        return _blend(parts, state.part_areas, labels, edges, rates, centers, shifts, grid, self.width)
 
     @property
     def tiny_area(self) -> float:
@@ -212,46 +210,22 @@ class ComponentFlow:
         return _State(parts, region, part_areas, areas, share_of_region, current, size_change)
 
 
-def _outline_points(polygons: NDArray, spacing: float) -> tuple[NDArray, NDArray]:
-    """Points along every ring of the polygons, evenly spaced, at most *spacing* apart, at least 8 per ring, and the
-    polygon of every point.
-    """
-    rings, polygon_of_ring = shapely.get_rings(polygons, return_index=True)
-    xy, ring_of = shapely.get_coordinates(rings, return_index=True)
-    step = np.hypot(*np.diff(xy, axis=0).T)
-    step[ring_of[1:] != ring_of[:-1]] = 0.0  # the rings lie end to end on one axis of length
-    along = np.concatenate([[0.0], np.cumsum(step)])
-    size = np.bincount(ring_of, minlength=len(rings))
-    first = np.concatenate([[0], np.cumsum(size)])[:-1]
-    length = along[first + size - 1] - along[first]
-    count = np.maximum(np.ceil(length / spacing).astype(np.int64), 8)
-    ring = np.repeat(np.arange(len(rings)), count)
-    number = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
-    at = along[first][ring] + number * (length / count)[ring]
-    # the last vertex at or before each position, within its ring
-    j = np.minimum(np.searchsorted(along, at, side="right") - 1, (first + size - 2)[ring])
-    fraction = (at - along[j]) / np.maximum(along[j + 1] - along[j], 1e-300)
-    return xy[j] + (xy[j + 1] - xy[j]) * fraction[:, None], polygon_of_ring[ring]
+def _coast_edges(parts: NDArray, labels: NDArray, n: int, tolerance: float) -> list[tuple[NDArray, NDArray]]:
+    """The two ends of every edge of the coast of each component: the ring edges that only one polygon has.
 
-
-def _coast_points(parts: NDArray, labels: NDArray, n: int, spacing: float, tolerance: float) -> list[NDArray]:
-    """Points at equal distances along the coast of each component: the ring edges that only one polygon has.
-
-    Vertices closer than about *tolerance* are the same vertex. A component without coast gets all its vertices.
+    Vertices closer than about *tolerance* are the same vertex. A component without coast gets all its edges.
     """
     rings, part_of = shapely.get_rings(parts, return_index=True)
     xy, ring_of = shapely.get_coordinates(rings, return_index=True)
     start = np.flatnonzero(ring_of[:-1] == ring_of[1:])  # the first vertex of every edge
-    start = start[_unshared(xy, start, start + 1, tolerance)]
+    coast = _unshared(xy, start, start + 1, tolerance)
     component = labels[part_of[ring_of[start]]]
-    coasts = []
+    edges = []
     for k in range(n):
-        first = start[component == k]
-        if np.hypot(*(xy[first + 1] - xy[first]).T).sum() > 0:
-            coasts.append(_along_edges(xy[first], xy[first + 1], spacing))
-        else:
-            coasts.append(shapely.get_coordinates(parts[labels == k]))
-    return coasts
+        mine = component == k
+        first = start[mine & coast] if (mine & coast).any() else start[mine]
+        edges.append((xy[first], xy[first + 1]))
+    return edges
 
 
 def _unshared(points: NDArray, start: NDArray, end: NDArray, tolerance: float) -> NDArray:
@@ -310,12 +284,11 @@ def _fit_shifts(
             hit = np.isfinite(gap)
             if not hit.any():
                 continue
-            q, p, gap = coasts[a][hit], coasts[b][nearest[hit]], gap[hit]
-            weight = np.exp(-((gap / reach) ** 2)) / (gap + width) ** 2 / len(coasts[a])
-            weight *= areas[a] * areas[b] / (areas[a] + areas[b])
+            q, p = coasts[a][hit], coasts[b][nearest[hit]]
             rate = (areas[a] * rates[a] + areas[b] * rates[b]) / (areas[a] + areas[b])
-            misfit = rates[b] * (p - centers[b]) - rates[a] * (q - centers[a]) - rate * (p - q)
-            total, weighted = weight.sum(), (weight[:, None] * misfit).sum(0)
+            total, x, y = plane_pair(q, p, gap[hit], centers[a], centers[b], rates[a], rates[b], rate, reach, width)
+            factor = areas[a] * areas[b] / (areas[a] + areas[b]) / len(coasts[a])
+            total, weighted = total * factor, np.array([x, y]) * factor
             matrix[a, a] += total
             matrix[b, b] += total
             matrix[a, b] -= total
@@ -332,7 +305,7 @@ def _blend(
     parts: NDArray,
     part_areas: NDArray,
     labels: NDArray,
-    points: list[NDArray],
+    edges: list[tuple[NDArray, NDArray]],
     rates: NDArray,
     centers: NDArray,
     shifts: NDArray,
@@ -350,29 +323,20 @@ def _blend(
     vx, vy, total = np.zeros(shape), np.zeros(shape), np.zeros(shape)
     nearest = np.full(shape, np.inf)  # distance to the land of the nearest component
     fields = []
-    component_areas = np.bincount(labels, weights=part_areas, minlength=len(points))
-    for k, outline in enumerate(points):
+    component_areas = np.bincount(labels, weights=part_areas, minlength=len(edges))
+    for k, (a, b) in enumerate(edges):
         if not component_areas[k] > 0:  # collapsed to a point: nothing to move, and no hold on the land around it
             continue
-        lower, upper = outline.min(0) - reach, outline.max(0) + reach
+        lower, upper = np.minimum(a, b).min(0) - reach, np.maximum(a, b).max(0) + reach
         i0, i1 = np.searchsorted(x, [lower[0], upper[0]])
         j0, j1 = np.searchsorted(y, [lower[1], upper[1]])
         if i1 <= i0 or j1 <= j0:
             continue
         window = (slice(j0, j1), slice(i0, i1))
         own = land[window] == k + 1
-        weight = own.astype(float)
-        # only the cells near a cell with an outline point can be within reach
-        seen = np.zeros(own.shape, bool)
-        column = np.clip(np.rint((outline[:, 0] - x[i0]) / grid.dx).astype(int), 0, i1 - i0 - 1)
-        row = np.clip(np.rint((outline[:, 1] - y[j0]) / grid.dy).astype(int), 0, j1 - j0 - 1)
-        seen[row, column] = True
-        near = maximum_filter(seen, size=(2 * int(reach / grid.dy) + 5, 2 * int(reach / grid.dx) + 5))
-        jj, ii = np.nonzero(~own & near)
-        distance = cKDTree(outline).query(np.column_stack([x[i0 + ii], y[j0 + jj]]), distance_upper_bound=reach)[0]
-        weight[jj, ii] = np.where(distance < reach, np.exp(-((distance / width) ** 2)), 0.0)
-        away = np.where(own, 0.0, np.inf)
-        away[jj, ii] = distance  # infinite beyond the reach
+        # distance to the component, infinite beyond the reach
+        away = np.where(own, 0.0, plane_distances(a, b, x[i0:i1], y[j0:j1], reach))
+        weight = np.exp(-((away / width) ** 2))  # 1 on the component's own land
         nearest[window] = np.minimum(nearest[window], away)
         fields.append((k, window, (i0, i1, j0, j1), weight, away))
     soft = _NEAREST_SOFTENING * width

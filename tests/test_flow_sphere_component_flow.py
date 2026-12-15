@@ -183,3 +183,11 @@ def test_components_are_carried_to_split_and_dropped_polygons():
     split = MultiPolygon([_cap(0, 0, 2, 4), _cap(2.5, 0, 4, 4), _cap(20, 0, 24, 4)])
     after = SphereRings([split, _cap(19, 0, 23, 4)])
     assert carry_components(labels, before, after).tolist() == [0, 0, 1, 3]
+
+
+def test_a_cell_shared_by_several_regions_is_land():
+    grid = sphere_grid(360)  # cells of one degree; four regions meet in the middle of one
+    boxes = [_cap(x0, y0, x0 + 3, y0 + 3) for x0 in (7.5, 10.5) for y0 in (7.5, 10.5)]
+    rings = SphereRings(boxes)
+    cells = rings.polygon_cells(grid)
+    assert cells[90 + 10, 180 + 10] >= 0

@@ -603,7 +603,9 @@ class SphereRings:
         return rho, mask
 
     def polygon_cells(self, grid: Grid) -> NDArray:
-        """The polygon that covers most of every grid cell, numbered as by :attr:`ring_polygon`, or -1."""
+        """For every grid cell that polygons cover by half or more, the one that covers most of it, numbered as by
+        :attr:`ring_polygon`; -1 elsewhere.
+        """
         ox, oy, out_off, exterior, poly_off, _, _ = self._closed()
         u = (ox / RADIUS + np.pi) * grid.sx / (2.0 * np.pi)
         v = (np.arcsin(np.clip(oy / RADIUS, -1.0, 1.0)) + 0.5 * np.pi) * grid.sy / np.pi
@@ -612,7 +614,7 @@ class SphereRings:
         mask = np.full(rho.shape, -1, dtype=np.int64)
         density = np.ones(len(poly_off) - 1)
         _exact_fields(u, v, out_off, exterior, poly_off, density, grid.sx, grid.sy, rho, cover, best, mask, True)
-        mask[best < 0.5] = -1
+        mask[cover < 0.5] = -1  # several polygons can share a cell, none of them with half of it
         return mask
 
     def geometries(self) -> list[Any]:

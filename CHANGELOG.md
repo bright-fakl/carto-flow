@@ -688,6 +688,10 @@ The breaking changes below make the next release 3.0.0. The
   the ellipsoid.
 - **`equal_area_crs`** returns projections with names instead of `unknown`, and raises a `ValueError` for
   `kind="laea"` with data that reaches farther than 150 degrees from its center.
+- **Regions that cover more than half of the earth** with `projection="sphere"`. `geodesic_area` returned the area of
+  the rest of the earth, with a negative sign for holes. Noncontiguous and partition cartograms and dot density drew such
+  a region at a wrong size, and compaction failed with an `IndexError`; all four now raise an error that names the
+  region. The error of the tiles layout for too few tiles now suggests a smaller `tile_scale`.
 - **Coasts across narrow water with `component_scaling="flow"`.** A landmass closer than the blend width pulled on its
   neighbor's coast, which could draw the coast out into a thread. Every landmass but the nearest now counts less by the
   square of the ratio of the distances.

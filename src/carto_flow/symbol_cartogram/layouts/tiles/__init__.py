@@ -543,7 +543,10 @@ class TileLayout(Layout):
         centers = np.asarray(tiling_result.centers, dtype=float)
         n_lattice = len(centers)
         if n_lattice < n:
-            raise ValueError(f"The lattice window has {n_lattice} tiles for {n} needed")
+            raise ValueError(
+                f"The lattice window has {n_lattice} tiles for {n} needed. Where the regions fill the map of their "
+                "projection, smaller tiles leave room: use a tile_scale below 1 (an option of TileLayout)."
+            )
         if show_progress:
             print(f"[tiles] lattice: {n_lattice} tiles for {n} needed")
         nbrs = neighbor_lists(tiling_result.adjacency)  # neighbor tiles of every tile

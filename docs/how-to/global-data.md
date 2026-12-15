@@ -106,8 +106,10 @@ cartogram = create_flow_cartogram(world, "pop_est")  # cartogram.projection == "
 - The flow cartogram is described in [Flow Cartogram on the Sphere](../explanations/flow-cartogram-sphere.md).
 - The noncontiguous cartogram, partitions and dot density maps change each region by itself, in a Lambert azimuthal
   equal-area projection centered on the region. A region split at longitude 180 is scaled, partitioned or sampled as
-  one piece. Each region must be smaller than a hemisphere.
-- Compaction compacts each landmass in its own projection.
+  one piece. Each region must cover less than half of the earth; a larger one, such as an ocean, raises a `ValueError`
+  that names it.
+- Compaction compacts each landmass in its own projection. Touching regions that together cover more than half of the
+  earth raise a `ValueError`; compact them in a plane, after `to_crs(equal_area_crs())`.
 - Voronoi cells are computed on the sphere (see [`SphereBackend`][carto_flow.voronoi_cartogram.sphere.SphereBackend]
   for its settings).
 

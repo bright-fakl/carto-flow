@@ -221,6 +221,9 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
 def geodesic_area(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DENSIFY) -> NDArray[np.float64]:
     """Areas on the ellipsoid, in square meters.
 
+    A region may cover more than half of the earth, such as an ocean with holes: the ring as drawn in longitude and
+    latitude says which side of it is meant.
+
     Parameters
     ----------
     data : GeoDataFrame, GeoSeries, geometry or sequence of geometries
@@ -243,15 +246,56 @@ def geodesic_area(data: Any, crs: Any = None, *, densify: float | None = DEFAULT
         geometries = to_lonlat(geometries, crs, densify=densify, split=False)
     geod = crs.get_geod()
 
+    earth = _ellipsoid_area(geod)
+
     def ring_area(ring: Any) -> float:
         lon, lat = shapely.get_coordinates(ring).T
-        return abs(geod.polygon_area_perimeter(lon, lat)[0])
+        # pyproj gives the smaller of the two areas that the ring separates; the ring as drawn in longitude and
+        # latitude says which of the two is meant
+        area = abs(geod.polygon_area_perimeter(lon, lat)[0])
+        return earth - area if _drawn_share(lon, lat) > 0.5 else area
 
     areas = np.zeros(len(geometries))
     for i, geometry in enumerate(geometries):
         for polygon in _polygons(geometry):
             areas[i] += ring_area(polygon.exterior) - sum(ring_area(ring) for ring in polygon.interiors)
     return areas
+
+
+def _ellipsoid_area(geod: pyproj.Geod) -> float:
+    """Surface area of the ellipsoid of *geod* in square meters."""
+    e = np.sqrt(geod.es)
+    stretch = np.arctanh(e) / e if e > 0 else 1.0
+    return float(2.0 * np.pi * geod.a**2 * (1.0 + (1.0 - geod.es) * stretch))
+
+
+def _check_hemisphere(frame: Any) -> None:
+    """Reject regions that cover more than half the earth: no projection centered on them holds them."""
+    areas = geodesic_area(frame)
+    half = _ellipsoid_area(frame.crs.get_geod()) / 2.0
+    large = frame.index[areas > half].tolist()
+    if large:
+        raise ValueError(
+            f"projection='sphere': rows {large[:10]!r} cover more than half of the earth, which no projection centered "
+            "on a region can hold. Split these regions into smaller ones, or compute in a projection of the whole "
+            "earth, for example projection=equal_area_crs()."
+        )
+
+
+def _drawn_share(lon: NDArray, lat: NDArray) -> float:
+    """Share of the sphere inside a ring as drawn in longitude and latitude; 0 for a ring that does not close there.
+
+    An edge that spans more than 180 degrees of longitude goes across the antimeridian, except along a pole, where it
+    closes a region around the pole.
+    """
+    step = np.diff(lon)
+    pole = np.abs(lat) > 90.0 - 1e-9
+    wraps = (np.abs(step) > 180.0) & ~(pole[1:] & pole[:-1])
+    x = lon[0] + np.concatenate([[0.0], np.cumsum(step - np.where(wraps, 360.0 * np.sign(step), 0.0))])
+    if abs(x[-1] - x[0]) > 180.0:
+        return 0.0
+    y = np.sin(np.radians(lat))
+    return float(abs(np.sum(np.diff(np.radians(x)) * (y[1:] + y[:-1]) / 2.0)) / (4.0 * np.pi))
 
 
 @dataclass(frozen=True)

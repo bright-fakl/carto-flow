@@ -11,9 +11,15 @@ the surrounding water. `MorphOptions(component_scaling=...)` selects how the siz
 | `"flow"` | While the flow runs, each landmass grows or shrinks as a whole shape. |
 
 With `"none"`, a coastline that the flow moves a long way can lose its shape: it can be drawn out into a thin thread,
-and some maps never reach their target areas. With `"prescale"`, landmasses are scaled one by one, without regard to
-their neighbors, so a growing landmass can overlap the landmass next to it. With `"flow"`, landmasses grow and move
-together, step by step, and make room for each other.
+and some maps never reach their target areas.
+
+`"prescale"` is fast, but `"flow"` has two advantages over it:
+
+- **Landmasses do not end up on top of each other.** `"prescale"` scales the landmasses one by one, without regard to
+  their neighbors, so a growing landmass can cover the landmass next to it. The morph that follows often cannot undo
+  such an overlap. With `"flow"`, landmasses grow and move together, step by step, and make room for each other.
+- **Landmarks and displacement coordinates stay consistent with the map.** See
+  [Landmarks and displacement coordinates](#landmarks-and-displacement-coordinates).
 
 ## What counts as a landmass
 
@@ -69,11 +75,20 @@ example meters.
 | `component_blend_width` | $0.0155\sqrt{A}$, at least 1.5 grid cells | The distance from a coast over which the movement of a landmass fades into the water. A larger value deforms a wider strip of water. |
 | `component_reach` | $0.163\sqrt{A}$ | The distance over which landmasses influence each other's movement. |
 
-Other options act on only one of the two movements:
+Some options act only on the flow between the regions:
+`Dx`, `Dy`, `anisotropy` and `density_mod` change the flow between the regions. They do not change how landmasses grow
+and move.
 
-- `Dx`, `Dy`, `anisotropy` and `density_mod` change the flow between the regions. They do not change how landmasses grow
-  and move.
-- Landmarks and displacement coordinates are carried by both movements together.
+## Landmarks and displacement coordinates
+
+Landmarks, such as cities or routes, and displacement coordinates, such as a grid that shows the deformation, are
+carried along with the map.
+
+- With `"flow"`, every point moves with the same continuous movement as the geometries, on land and in the water. Lines
+  that cross a coast stay connected.
+- With `"prescale"`, a landmark on land is scaled with its landmass, but a point in the water is not moved by the
+  scaling. A line or a polygon that crosses a coast is therefore broken apart at the coast. Displacement coordinates are
+  not scaled at all, unless `prescale_coords=True`, and then in the same way as landmarks.
 
 ## Ladders of grids and workflows
 

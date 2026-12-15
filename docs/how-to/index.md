@@ -18,6 +18,9 @@ Understand what `CONVERGED`, `COMPLETED`, and `STALLED` status mean, read error 
 ### [Save and Export Results](save-and-export-results.ipynb)
 Save a cartogram to disk and reload it, or export the morphed geometries to a GeoDataFrame / GeoPackage for use in GIS tools.
 
+### [Scale Separate Landmasses](scale-separate-landmasses.ipynb)
+Make continents and islands grow and shrink as whole shapes with `component_scaling="flow"`, and what to try when a map does not converge.
+
 ### [Reduce Boundary Distortion](reduce-boundary-distortion.ipynb)
 Use `component_scaling`, `DensityBorderExtension`, anisotropy fields, and velocity modifiers like `BoundaryDecay` to control distortion at the edges of your cartogram.
 

@@ -228,3 +228,49 @@ def test_vertex_scaling(benchmark, vertex_case, overrides):
 
     benchmark.pedantic(run, setup=_gc_collect, rounds=5, warmup_rounds=_WARMUP_ROUNDS, iterations=1)
     benchmark.extra_info.update(runs[_WARMUP_ROUNDS:].to_dict())
+
+
+# ---------------------------------------------------------------------------
+# Group E: scaling of separate landmasses (component_scaling)
+# ---------------------------------------------------------------------------
+
+# Maps with several landmasses. "plane" is an equal-area projection of the map, "sphere" is the globe.
+_LANDMASS_MAPS = ["world-sphere", "world-plane", "us-plane"]
+_SCALINGS = ["none", "prescale", "flow"]
+_LANDMASS_GRID_SIZES = [256, 512]
+
+
+def _load_landmass_map(name):
+    """The geometries, value column and projection of a benchmark map with several landmasses."""
+    from carto_flow.data import load_us_census, load_world
+
+    if name == "us-plane":  # with Alaska and Hawaii
+        gdf = load_us_census(population=True, contiguous_only=False)
+        return gdf, "Population", "auto"
+    if name == "world-plane":
+        return load_world().to_crs("EPSG:8857"), "pop_est", None
+    return load_world(), "pop_est", "sphere"
+
+
+@pytest.mark.parametrize("grid_size", _LANDMASS_GRID_SIZES)
+@pytest.mark.parametrize("scaling", _SCALINGS)
+@pytest.mark.parametrize("map_name", _LANDMASS_MAPS)
+def test_component_scaling(benchmark, map_name, scaling, grid_size):
+    gdf, column, projection = _load_landmass_map(map_name)
+    # more iterations than the default, so that large maps are not cut off before they reach the tolerance
+    options = MorphOptions(component_scaling=scaling, grid=grid_size, n_iter=1000, show_progress=False)
+
+    def run():
+        return create_flow_cartogram(gdf, column, projection=projection, options=options)
+
+    result = benchmark.pedantic(run, setup=_gc_collect, rounds=3, warmup_rounds=_WARMUP_ROUNDS, iterations=1)
+    errors = result.get_errors()
+    benchmark.extra_info.update(
+        map=map_name,
+        scaling=scaling,
+        grid_size=grid_size,
+        niterations=result.niterations,
+        status=result.status.name,
+        mean_error_pct=round(errors.mean_error_pct, 2),
+        max_error_pct=round(errors.max_error_pct, 2),
+    )

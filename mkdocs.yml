@@ -24,6 +24,7 @@ nav:
     - Flow Cartogram:
       - Diagnose and Improve Convergence: how-to/diagnose-convergence.ipynb
       - Save and Export Results: how-to/save-and-export-results.ipynb
+      - Scale Separate Landmasses: how-to/scale-separate-landmasses.ipynb
       - Cartograms for Global Data: how-to/global-data.md
       - Draw Cartograms on a Globe: how-to/globe-views.md
       - Reduce Boundary Distortion: how-to/reduce-boundary-distortion.ipynb
@@ -140,6 +141,7 @@ nav:
         - Algorithm: explanations/flow-cartogram-algorithm.md
         - Output Validity: explanations/flow-cartogram-validity.md
         - On the Sphere: explanations/flow-cartogram-sphere.md
+        - Scaling of Separate Landmasses: explanations/flow-cartogram-component-scaling.md
         - History and Snapshot System: explanations/flow-cartogram-history.md
         - Workflow System: explanations/flow-cartogram-workflow.md
     - Proportional Cartogram:

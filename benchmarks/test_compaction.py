@@ -55,8 +55,9 @@ def test_compaction_runtime(benchmark, request, dataset, settings):
 
 # Target numbers of regions of the nested sets of districts (fixture district_subsets).
 _REGION_TARGETS = [50, 100, 200, 432]
-# Simplification tolerances (meters) of the US states; the number of vertices grows as the tolerance gets smaller.
-_SIMPLIFY = [10000, 5000, 2000, 500]
+# US states with different numbers of vertices, all from the data shipped with the package: ("simplify", tolerance)
+# removes vertices, ("segmentize", length) adds vertices so that no edge is longer than the length (both in meters).
+_VERTEX_CASES = [("simplify", 10_000), ("simplify", 5_000), ("simplify", 2_000), ("segmentize", 2_000)]
 
 
 @pytest.mark.parametrize("target", _REGION_TARGETS)
@@ -67,9 +68,14 @@ def test_compaction_regions_runtime(benchmark, district_subsets, target):
     benchmark.extra_info.update(n_vertices=int(shapely.get_num_coordinates(gdf.geometry.values).sum()))
 
 
-@pytest.mark.parametrize("tolerance", _SIMPLIFY)
-def test_compaction_vertices_runtime(benchmark, tolerance):
-    """Default parameters on the US states simplified at several tolerances: runtime against the number of vertices."""
-    gdf = load_us_census(population=True, contiguous_only=True, simplify=tolerance)
+@pytest.mark.parametrize("case", _VERTEX_CASES, ids=lambda case: f"{case[0]}-{case[1]}")
+def test_compaction_vertices_runtime(benchmark, case):
+    """Default parameters on the US states with several numbers of vertices: runtime against the number of vertices."""
+    method, length = case
+    if method == "simplify":
+        gdf = load_us_census(population=True, contiguous_only=True, simplify=length)
+    else:
+        gdf = load_us_census(population=True, contiguous_only=True)
+        gdf["geometry"] = shapely.segmentize(gdf.geometry.values, length)
     _run(benchmark, gdf, "default", _ROUNDS, _WARMUP_ROUNDS)
     benchmark.extra_info.update(n_vertices=int(shapely.get_num_coordinates(gdf.geometry.values).sum()))

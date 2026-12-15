@@ -478,6 +478,28 @@ class _Inverse:
         return np.hypot(x - xy[:, 0], y - xy[:, 1]) <= self._tolerance
 
 
+def _join(geometry: BaseGeometry | None) -> BaseGeometry | None:
+    """*geometry* with the polygons that share an edge made one."""
+    if geometry is None or geometry.is_empty or not isinstance(geometry, MultiPolygon):
+        return geometry
+    return shapely.union_all(geometry.geoms)
+
+
+def wrap_longitudes(data: Any) -> Any:
+    """*data* in longitude and latitude with longitudes in [-180, 180].
+
+    Polygons are cut at longitude 180 when they reach beyond it, so that longitudes given from 0 to 360 give the same
+    regions as longitudes from -180 to 180. Data within [-180, 180] is returned as it is.
+    """
+    low, _, high, _ = data.total_bounds
+    if low >= -180.0 and high <= 180.0:
+        return data
+    out = data.copy()
+    # parts that met at longitude 0 or 360 in the input are parts of one polygon again
+    out["geometry"] = [_join(_convert(g, lambda c: c, True)) for g in data.geometry.values]
+    return out
+
+
 def _polygons(geometry: BaseGeometry | None) -> list[Polygon]:
     """The polygons of a geometry."""
     if geometry is None or geometry.is_empty:

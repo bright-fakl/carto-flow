@@ -688,6 +688,11 @@ The breaking changes below make the next release 3.0.0. The
   the ellipsoid.
 - **`equal_area_crs`** returns projections with names instead of `unknown`, and raises a `ValueError` for
   `kind="laea"` with data that reaches farther than 150 degrees from its center.
+- **Voronoi cartogram on the sphere with longitudes from 0 to 360.** The cells were computed for half of the regions
+  only, with a mean area error of 32 % instead of 0.2 %. The longitudes are now wrapped to -180 to 180.
+- **Voronoi cartogram on the sphere with weights that no cells can follow.** A cell is bounded by great circles, so it
+  lies within one hemisphere: with `boundary="bbox"` no cell can hold half of the earth. Such weights made the solve
+  diverge, with overlapping cells or an error about a missing number; they now raise a `ValueError` that names the rows.
 - **Regions that cover more than half of the earth** with `projection="sphere"`. `geodesic_area` returned the area of
   the rest of the earth, with a negative sign for holes. Noncontiguous and partition cartograms and dot density drew such
   a region at a wrong size, and compaction failed with an `IndexError`; all four now raise an error that names the

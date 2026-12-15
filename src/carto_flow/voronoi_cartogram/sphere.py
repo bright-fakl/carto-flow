@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, QhullError
+from shapely import STRtree
 from shapely.geometry import Point, Polygon, box
 
 from ..geo_utils.plane import RADIUS, to_plane
@@ -115,6 +116,12 @@ def _sphere_voronoi(
     offsets: NDArray = np.zeros(len(present))
     land_area = _area(land)
     _check_feasible(samples, target, present, index=lonlat.index)
+    warned = False
+    if isinstance(boundary, str) and boundary == "union":
+        transfer, message = _landmass_transfer(regions[present], present, target)
+        if transfer > _LANDMASS_TRANSFER:
+            warned = True
+            warnings.warn(message, RuntimeWarning, stacklevel=3)
 
     errors: list[float] = []
     converged = False
@@ -158,10 +165,7 @@ def _sphere_voronoi(
         warnings.warn(
             f"Voronoi cell areas deviate from their targets: mean error {mean_error:.2f} %, max error "
             f"{np.abs(area_errors).max():.1f} % (area_error_tol={options.area_error_tol:g}), so the result is "
-            "reported as not converged."
-            + _causes(
-                group, share, target, _regions_share(regions, present, land_area), present, options.area_error_tol
-            ),
+            "reported as not converged." + _after(group, share, target, options.area_error_tol, warned),
             RuntimeWarning,
             stacklevel=3,
         )
@@ -293,7 +297,13 @@ def _point_of(region: Any) -> tuple[float, float]:
 
 
 def _solve_exact(
-    generators: NDArray, offsets: NDArray, home: NDArray, land: Any, land_area: float, target: NDArray, tolerance: float
+    generators: NDArray,
+    offsets: NDArray,
+    home: NDArray,
+    land: Any,
+    land_area: float,
+    target: NDArray,
+    tolerance: float,
 ) -> tuple[list, NDArray, NDArray]:
     """Cells whose exact areas follow *target*, by damped Newton steps on the offsets.
 
@@ -343,39 +353,64 @@ def _solve_exact(
                 break
         else:
             break
-    # Offsets only move area between cells that share a boundary on the land: the cells fall into groups that keep
-    # their total area
+    return cells, share, _groups(jacobian)
+
+
+_GROUPS = (
+    "The cells fall into groups with no shared boundary on the land, between which area cannot move, and the weights "
+    "of some groups do not match the land they cover. Add the regions missing between them, morph the regions first "
+    "(for example with a flow cartogram), or use boundary='bbox'."
+)
+
+
+def _groups(jacobian: NDArray) -> NDArray:
+    """The group of each cell: cells connected by a boundary on the land. Offsets only move area within a group."""
     adjacent = jacobian != 0
-    _, group = connected_components(csr_matrix(adjacent | adjacent.T), directed=False)
-    return cells, share, group
+    return connected_components(csr_matrix(adjacent | adjacent.T), directed=False)[1]
 
 
-def _regions_share(regions: Any, present: NDArray, land_area: float) -> NDArray:
-    return np.array([_area(regions[i]) for i in present]) / land_area
+def _unbalanced(group: NDArray, share: NDArray, target: NDArray, tolerance: float) -> bool:
+    total = np.bincount(group, weights=target)
+    return bool((np.abs(np.bincount(group, weights=share) - total) > tolerance * total).any())
 
 
-def _causes(group: NDArray, share: NDArray, target: NDArray, land: NDArray, present: NDArray, tolerance: float) -> str:
-    """Sentences on what keeps the areas from following the weights: cells that cannot exchange area, and regions
-    whose land is far larger than their weight."""
-    text = ""
-    if group.max() > 0:
-        total = np.bincount(group, weights=target)
-        off = np.abs(np.bincount(group, weights=share) - total) > tolerance * total
-        if off.any():
-            text += (
-                " The cells fall into groups with no shared boundary on the land, between which area cannot move, and "
-                "the weights of some groups do not match the land they cover. Add the regions missing between them, "
-                "morph the regions first (for example with a flow cartogram), or use boundary='bbox'."
-            )
-    large = np.flatnonzero(land > 20.0 * target)
-    if len(large):
-        names = ", ".join(str(present[i]) for i in large[:5])
-        text += (
-            f" The land of the regions at rows [{names}] is more than 20 times larger than their weights; most of "
-            "it must be taken over by other cells, which only works when those cells reach it. Raise these weights or leave "
-            "the regions out."
-        )
-    return text
+def _after(group: NDArray, share: NDArray, target: NDArray, tolerance: float, warned: bool) -> str:
+    """The cause of a result that did not converge: groups of cells between which area cannot move."""
+    if not _unbalanced(group, share, target, tolerance):
+        return ""
+    if warned:
+        return " As warned before, the cells fall into groups with no shared boundary on the land."
+    return " " + _GROUPS
+
+
+# the share of the land that may change hands between landmasses before the run warns
+_LANDMASS_TRANSFER = 0.05
+
+
+def _landmass_transfer(regions: Any, present: NDArray, target: NDArray) -> tuple[float, str]:
+    """The share of the land that must change hands between landmasses, and a warning that says so.
+
+    A landmass is a set of regions that touch. Its cells hold as much land as its weight share only if they take land
+    from other landmasses, or give land to them.
+    """
+    land = np.array([_area(region) for region in regions])
+    land /= land.sum()
+    first, second = STRtree(regions).query(regions, predicate="intersects")
+    n = len(regions)
+    _, mass = connected_components(csr_matrix((np.ones(len(first)), (first, second)), shape=(n, n)), directed=False)
+    difference = np.bincount(mass, weights=target - land)
+    moved = float(np.abs(difference).sum() / 2.0)
+    largest = int(np.argmax(np.abs(difference)))
+    rows = np.flatnonzero(mass == largest)
+    rows = rows[np.argsort(-land[rows])][:3]
+    message = (
+        f"About {moved:.0%} of the land must change hands between landmasses that do not touch: some cells have to "
+        "take land across the water, so a cell may hold land on another continent. The landmass with the largest "
+        f"difference holds {np.sum(land[mass == largest]):.0%} of the land and {np.sum(target[mass == largest]):.0%} "
+        f"of the weight (largest rows: {', '.join(str(present[r]) for r in rows)}). To avoid this, add the regions between the "
+        "landmasses, morph the regions first (for example with a flow cartogram), or use boundary='bbox'."
+    )
+    return moved, message
 
 
 def _residual(share: NDArray, target: NDArray) -> float:

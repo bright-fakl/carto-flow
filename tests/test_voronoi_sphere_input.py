@@ -1,5 +1,6 @@
 """Longitudes from 0 to 360, and weights that no cells on the sphere can follow."""
 
+import warnings
 from itertools import pairwise
 
 import geopandas as gpd
@@ -51,6 +52,7 @@ def test_longitudes_within_180_are_left_alone(countries):
     assert wrap_longitudes(countries) is countries
 
 
+@pytest.mark.filterwarnings("ignore:About:RuntimeWarning")
 def test_voronoi_from_0_to_360_follows_the_weights(countries):
     shifted = countries.copy()
     shifted["geometry"] = _to_360(countries.geometry.values)
@@ -105,20 +107,27 @@ def test_a_belt_has_no_hemisphere_with_most_of_its_area():
         create_voronoi_cartogram(halves, weights="w", projection="sphere", boundary="union", validate=False)
 
 
-def test_groups_of_cells_without_a_shared_boundary_on_the_land_are_reported():
-    """The land between some of the twelve most populous countries holds no region, so the cells form two groups."""
+def test_land_that_must_change_hands_between_landmasses_is_reported_before_the_run():
+    """The twelve most populous countries form separate landmasses whose weights do not match their land."""
     world = load_world()
     twelve = world.sort_values("pop_est", ascending=False).iloc[:12].reset_index(drop=True)
-    with pytest.warns(RuntimeWarning, match="no shared boundary on the land"):
+    with pytest.warns(RuntimeWarning) as caught:
         result = create_voronoi_cartogram(
             twelve, weights="pop_est", projection="sphere", boundary="union", validate=False
         )
+    messages = [str(c.message) for c in caught]
+    assert messages[0].startswith("About ")
+    assert "change hands between landmasses that do not touch" in messages[0]
+    # the warning for the result refers back to it
     assert not result.metrics["converged"]
+    assert any("deviate" in m and "As warned before" in m for m in messages)
 
 
-def test_a_weight_far_below_the_land_of_its_region_is_reported():
+def test_no_landmass_warning_for_regions_that_touch_or_with_bbox():
     world = load_world()
-    big = world.sort_values("pop_est", ascending=False).iloc[:20].copy()
-    big.loc[big.index[0], "pop_est"] = 1.0
-    with pytest.warns(RuntimeWarning, match="times larger than their weights"):
-        create_voronoi_cartogram(big, weights="pop_est", projection="sphere", boundary="union", validate=False)
+    south = world[(world.continent == "South America") & (world.pop_est > 0)].reset_index(drop=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        create_voronoi_cartogram(south, weights="pop_est", projection="sphere", boundary="union", validate=False)
+        twelve = world.sort_values("pop_est", ascending=False).iloc[:12].reset_index(drop=True)
+        create_voronoi_cartogram(twelve, weights="pop_est", projection="sphere", boundary="bbox", validate=False)

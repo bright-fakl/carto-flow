@@ -17,8 +17,8 @@ import numpy as np
 import shapely
 from numpy.typing import NDArray
 
+from ..geo_utils.plane import _WGS84, from_plane, lonlat_to_plane, plane_crs, plane_to_lonlat
 from ..geo_utils.sphere import _SEAM_SNAP, DEFAULT_DENSIFY, to_lonlat
-from .sphere import _WGS84, from_plane, lonlat_to_plane, plane_crs, plane_to_lonlat
 from .sphere_rings import SphereRings, _move
 
 if TYPE_CHECKING:

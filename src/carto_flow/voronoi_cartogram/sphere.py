@@ -19,7 +19,7 @@ from numpy.typing import NDArray
 from scipy.spatial import ConvexHull, QhullError
 from shapely.geometry import Point, Polygon, box
 
-from ..flow_cartogram.sphere import RADIUS, to_plane
+from ..geo_utils.plane import RADIUS, to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat
 from ..geo_utils.validity import check_input, point_polygon
 from .options import VoronoiOptions

@@ -20,6 +20,8 @@ from numpy.typing import ArrayLike, NDArray
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 
+from .densify import segmentize_exact_array
+
 __all__ = [
     "AreaCheck",
     "area_distortion",
@@ -34,6 +36,9 @@ DEFAULT_DENSIFY = 25_000.0
 
 # Longitudes this close to the antimeridian (degrees) are moved onto it, to avoid slivers when splitting.
 _SEAM_SNAP = 1e-9
+
+# Data that reaches farther than this from its center (degrees) gets no azimuthal projection centered on it.
+_LARGEST_LAEA = 150.0
 
 
 def equal_area_crs(
@@ -58,6 +63,11 @@ def equal_area_crs(
     Returns
     -------
     pyproj.CRS
+
+    Raises
+    ------
+    ValueError
+        If ``data`` reaches farther than 150 degrees from its center, as data of the whole earth does.
     """
     if data is not None:
         if kind != "laea" or lon_0 != 0 or lat_0 != 0:
@@ -65,21 +75,51 @@ def equal_area_crs(
         if getattr(data, "crs", None) is None:
             raise ValueError("data needs a coordinate system")
         lonlat = to_lonlat(data) if data.crs.is_projected else data
-        lon_0, lat_0 = (round(value, 3) for value in _central_point(np.asarray(lonlat.geometry, dtype=object)))
+        geometries = np.asarray(lonlat.geometry, dtype=object)
+        lon_0, lat_0 = (round(value, 3) for value in _central_point(geometries))
+        reach = _farthest_angle(geometries, lon_0, lat_0)
+        if reach > _LARGEST_LAEA:
+            raise ValueError(
+                f"data reaches {reach:.0f} degrees from its center, so it covers most of the earth, and a Lambert "
+                "azimuthal projection centered on it stretches the far side without limit. Use kind='cylindrical' for "
+                "the whole earth."
+            )
     if kind == "cylindrical":
         if lat_0 != 0:
             raise ValueError("lat_0 applies to kind='laea' only")
         projection = f"+proj=cea +lon_0={float(lon_0)}"
+        name = f"Lambert cylindrical equal-area, central meridian {float(lon_0):g}"
     elif kind == "laea":
         projection = f"+proj=laea +lat_0={float(lat_0)} +lon_0={float(lon_0)}"
+        name = f"Lambert azimuthal equal-area centered on longitude {float(lon_0):g}, latitude {float(lat_0):g}"
     else:
         raise ValueError(f"kind must be 'cylindrical' or 'laea', got {kind!r}")
-    return pyproj.CRS.from_proj4(f"{projection} +ellps=WGS84 +units=m +no_defs")
+    definition = pyproj.CRS.from_proj4(f"{projection} +ellps=WGS84 +units=m +no_defs").to_json_dict()
+    definition["name"] = name
+    return pyproj.CRS.from_json_dict(definition)
+
+
+def ellipsoid_parameters(crs: pyproj.CRS) -> str:
+    """The PROJ parameters of the ellipsoid of *crs*; a sphere has a radius only."""
+    ellipsoid = crs.ellipsoid
+    if ellipsoid is None:
+        raise ValueError(f"{crs.name!r} has no ellipsoid")
+    flattening = ellipsoid.inverse_flattening
+    return f"+a={ellipsoid.semi_major_metre!r}" + (f" +rf={flattening!r}" if flattening else "")
 
 
 def _unit_vectors(lon: NDArray, lat: NDArray) -> NDArray:
     lon, lat = np.radians(lon), np.radians(lat)
     return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+
+def _farthest_angle(geometries: NDArray, lon_0: float, lat_0: float) -> float:
+    """Largest angle in degrees between a vertex, in longitude and latitude, and the point ``(lon_0, lat_0)``."""
+    lon, lat = shapely.get_coordinates(geometries).T
+    if not len(lon):
+        return 0.0
+    center = _unit_vectors(np.array([lon_0]), np.array([lat_0]))[0]
+    return float(np.degrees(np.arccos(np.clip(_unit_vectors(lon, lat) @ center, -1.0, 1.0).min())))
 
 
 def _central_point(geometries: NDArray) -> tuple[float, float]:
@@ -142,7 +182,7 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
         # A polygon collapsed to a point (a region of value zero) has no edges to add vertices to.
         edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
         geometries = geometries.copy()
-        geometries[edges] = shapely.segmentize(geometries[edges], densify / crs.axis_info[0].unit_conversion_factor)
+        geometries[edges] = segmentize_exact_array(geometries[edges], densify / crs.axis_info[0].unit_conversion_factor)
     # GeoDataFrame and GeoSeries rows are named by their index label, other input by position.
     labels = list(source.index) if hasattr(source, "crs") else list(range(len(geometries)))
     result = np.empty(len(geometries), dtype=object)
@@ -428,6 +468,16 @@ def _convert_polygon(polygon: Polygon, inverse: Callable[[NDArray], NDArray], sp
         hole[:, 0] += 360.0 * np.round((middle - hole[:, 0].mean()) / 360.0)
 
     crosses = any((np.abs(ring[:, 0]) > 180.0).any() for ring in [exterior, *holes])
+    around = [np.ptp(hole[:, 0]) >= 360.0 - 1e-6 for hole in holes]
+    if not split and any(around):
+        # A hole around a pole runs through all longitudes, like the exterior, so the two cannot be rings of one
+        # polygon: subtract it, with its copies one turn to either side, which cover the longitudes of the exterior.
+        cut = [
+            shapely.make_valid(Polygon(hole + np.array([turn, 0.0])))
+            for hole, winds in zip(holes, around, strict=True)
+            for turn in ((-360.0, 0.0, 360.0) if winds else (0.0,))
+        ]
+        return _polygons(shapely.difference(shapely.make_valid(Polygon(exterior)), shapely.union_all(cut)))
     if not (split and crosses):
         out = Polygon(exterior, holes)
         return [out] if out.is_valid else _polygons(shapely.make_valid(out))

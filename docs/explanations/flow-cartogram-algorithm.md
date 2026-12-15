@@ -89,36 +89,11 @@ flowchart LR
 
 ### Component scaling during the morph
 
-With `component_scaling="flow"` the separate landmasses change size during the morph instead of before it.
-
-**Components** are taken from the single polygons, so a region can belong to more than one. With $A$ the total land area:
-
-1. Polygons that share a border are one landmass.
-2. Polygons of one region are linked when the gap between them is below $0.04\sqrt{A}$, also in chains. Linking never merges two landmasses.
-3. Every other polygon is a component of its own, however small.
-
-With one component the morph is the same as with `"none"`. Otherwise, in every iteration that recomputes the velocity field:
-
-- **Size change.** Component $k$ has $d_k = \log(A_k^* / A_k)$, its target area over its current area. A region's target area is divided among its polygons in proportion to their current areas, and it is raised to `error_floor` times the mean target area.
-- **Solver input.** The density of region $i$ is $\rho^* \left(a_i^* / a_i \cdot e^{-s_i}\right)$, where $s_i$ is `component_strength` times $d_k$ of its component (the area-weighted mean over the components of its polygons). The flow solver runs on it, with $\rho^*$ outside the regions, so it only carries out what the scaling leaves over.
-- **Scaling and motion.** Each component grows about its center by $s_k$ and is shifted as a whole. The shifts of all components come from one least-squares problem: the water between facing coasts should stretch at the area-weighted mean rate of the two components. Coast pairs count less the farther apart they are (`component_reach`, default $0.163\sqrt{A}$), and each component is held loosely in place.
-- **Blend.** On the grid a component's motion applies fully on its own land and fades with distance elsewhere (`component_blend_width`, default $0.773 \cdot 0.02\sqrt{A}$, at least 1.5 grid cells). Where another component is nearer, it fades further, by the square of the ratio of the two distances, so that a coast across narrow water moves with its own landmass.
-
-The blended field is added to the solver's field; normalization, step and convergence test are those of the plain morph. Landmarks and displacement coordinates are carried by the combined field.
-
-With `save_internals`, each snapshot holds `rho`, the density of the regions; `rho_flow`, the density the flow solver works on; the velocity field `vx`, `vy` that moves the geometries; and `vx_scaling`, `vy_scaling`, the part of it that the landmass scaling contributes.
-
-The result's `components` gives the landmass of every polygon, in the order of `shapely.get_parts` of the input.
-
-With `projection="sphere"`, a component grows from its center along great circles, stretching equally in all directions, by the factor that makes its area change at the rate $s_k$; it moves by a rotation of the sphere instead of a shift; and gaps and distances are great-circle distances. See [Flow Cartogram on the Sphere](flow-cartogram-sphere.md).
-
-Limits:
-
-- A landmass that is thin or crowded from the inside stays so; the scaling acts between landmasses, not within one. Where one landmass holds almost all regions (counties), the result changes little.
-- Small separate pieces far from the rest stay about where they are while the mainland grows.
-- With cells larger than the blend width, the result depends on the grid through the minimum width.
-- `Dx`/`Dy` and `anisotropy` shape the flow between the regions, not the scaling of the landmasses.
-- An iteration that recomputes the field costs more, especially for detailed outlines.
+With `component_scaling="flow"`, each separate landmass grows or shrinks as a whole shape while the morph runs. The flow
+solver then only moves area between the regions within a landmass. In every iteration, the velocity that grows and moves
+the landmasses is added to the velocity of the flow solver. Normalization, step size and convergence test are the same as
+with `"none"`. [Scaling of Separate Landmasses](flow-cartogram-component-scaling.md) describes what counts as a
+landmass, how the landmasses move, the settings and the limits.
 
 ### Per-Iteration Steps
 

@@ -13,6 +13,11 @@ The iterative density-equalizing algorithm: mathematical foundation, FFT-based v
 
 The contiguous cartogram of the whole earth: a periodic equal-area plane and a velocity solved on the sphere.
 
+### [Scaling of Separate Landmasses](flow-cartogram-component-scaling.md)
+
+How the flow cartogram changes the size of landmasses that are separated by water: what counts as a landmass, how
+landmasses grow and move, the settings and the limits.
+
 ### [History and Snapshot System](flow-cartogram-history.md)
 Dual-mode iteration tracking: lightweight `ConvergenceHistory` for scalar metrics at every iteration, and `History` snapshots for full geometry state at selected iterations. Covers `CartogramSnapshot`, `CartogramInternalsSnapshot`, and the `BaseSnapshot` interface.
 

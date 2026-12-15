@@ -54,10 +54,10 @@ The band starts at longitude 180 if no ring of the region crosses it.
   or has no center raises an error. Landmarks move with their group, and so do displacement coordinates with
   `prescale_coords=True`.
 - **Component scaling** (`component_scaling="flow"`) grows and shrinks the landmasses as whole shapes during the morph,
-  also landmasses that grow. A landmass's center is the area-weighted centroid direction of its polygons. It grows along
-  the great circles through the center with the velocity `R r sin(t)` at the angle `t`, which stretches equally in all
-  directions, with `r` set so that its area changes at the wanted rate, and it moves by a rotation of the sphere. The
-  [algorithm page](flow-cartogram-algorithm.md#component-scaling-during-the-morph) describes the rest.
+  also landmasses that grow. The center of a landmass is the area-weighted centroid direction of its polygons. A landmass
+  grows along the great circles through its center, equally in all directions, so that its area changes at the wanted
+  rate, and it moves by a rotation of the sphere. See
+  [Scaling of Separate Landmasses](flow-cartogram-component-scaling.md).
 - **The result does not depend on where the poles are.** Rotating the input on the sphere, computing the cartogram and
   rotating it back gives the same borders within a fraction of a grid cell.
 

@@ -9,10 +9,10 @@ import shapely
 from shapely.geometry import MultiPolygon, box
 
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
-from carto_flow.flow_cartogram.sphere import to_plane
 from carto_flow.flow_cartogram.sphere_prescale import prescale_sphere
 from carto_flow.flow_cartogram.sphere_rings import SphereRings
 from carto_flow.geo_utils import prescale_connected_components
+from carto_flow.geo_utils.plane import to_plane
 from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
 MESSAGE = "Pre-scaling makes components overlap"

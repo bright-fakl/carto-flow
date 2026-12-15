@@ -29,8 +29,8 @@ import numpy as np
 import shapely
 
 from .._plot_params import deprecated_params
+from ..geo_utils.plane import from_plane, to_plane
 from ..geo_utils.validity import invalid_indices, repair_polygons
-from .sphere import from_plane, to_plane
 
 if TYPE_CHECKING:
     from pathlib import Path

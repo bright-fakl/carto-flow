@@ -19,9 +19,9 @@ import shapely
 from numba import njit
 from numpy.typing import NDArray
 
+from ..geo_utils.plane import RADIUS
 from .density import _exact_fields
 from .grid import Grid
-from .sphere import RADIUS
 
 __all__ = ["SphereRings"]
 
@@ -376,7 +376,7 @@ def _polygons(geometry: Any) -> list[shapely.Polygon]:
 class SphereRings:
     """The regions of a sphere morph as rings in the plane, with their areas, density and moves on the sphere.
 
-    It takes geometries in the plane (from :func:`~carto_flow.flow_cartogram.sphere.to_plane` or a result) and holds
+    It takes geometries in the plane (from :func:`~carto_flow.geo_utils.plane.to_plane` or a result) and holds
     their coordinates in ``coords``, which the morph updates.
     """
 

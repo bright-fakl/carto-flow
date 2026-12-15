@@ -14,20 +14,11 @@ import scipy.fft
 from numba import njit
 from numpy.typing import NDArray
 
-from ..geo_utils.plane import RADIUS, from_plane, lonlat_to_plane, plane_crs, plane_to_lonlat, to_plane
+from ..geo_utils.plane import RADIUS
 from .displacement import max_velocity_magnitude
 from .grid import Grid, GridSpec
 
-__all__ = [
-    "RADIUS",
-    "SphereVelocityComputer",
-    "from_plane",
-    "lonlat_to_plane",
-    "plane_crs",
-    "plane_to_lonlat",
-    "sphere_grid",
-    "to_plane",
-]
+__all__ = ["SphereVelocityComputer", "sphere_grid"]
 
 
 def sphere_grid(size: int | tuple[int | None, int | None] | GridSpec | None) -> Grid:

@@ -2,7 +2,7 @@
 Landmarks of the flow cartogram on the sphere (``projection="sphere"``).
 
 Landmarks are points, lines and polygons that the flow carries along with the regions. In the plane of the sphere
-(see :mod:`.sphere`) every vertex of a point or line moves on its own by the velocity at its position, as the vertices
+(see :mod:`._sphere`) every vertex of a point or line moves on its own by the velocity at its position, as the vertices
 of the regions do (:func:`.sphere_rings._move`), so a vertex that leaves a pole or crosses longitude 180 keeps its
 neighbors. Polygons are carried as the regions are, with :class:`.sphere_rings.SphereRings`, so a polygon around a pole
 stays closed along it. The edges are straight in the plane.

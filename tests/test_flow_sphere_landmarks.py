@@ -11,8 +11,8 @@ from shapely.geometry import LineString, Point, Polygon, box
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, create_flow_cartogram
 from carto_flow.flow_cartogram.serialization import load_workflow, save_workflow
-from carto_flow.flow_cartogram.sphere import RADIUS, lonlat_to_plane, plane_to_lonlat, to_plane
 from carto_flow.flow_cartogram.sphere_landmarks import landmarks_from_plane, landmarks_to_plane
+from carto_flow.geo_utils.plane import RADIUS, lonlat_to_plane, plane_to_lonlat, to_plane
 
 OPTIONS = {"grid": 128, "show_progress": False}
 COLUMNS = 32  # grid columns of a longitude shift that is a symmetry of the solver

@@ -37,6 +37,7 @@ from ..geo_utils.geometry import (
 )
 from ..geo_utils.projection import Resolution
 from ..geo_utils.validity import collapsed_indices, invalid_indices
+from ._sphere import SphereVelocityComputer
 from .cartogram import Cartogram
 from .component_flow import ComponentFlow, component_flow
 from .density import DensityModulator, compute_density_field_from_geometries
@@ -56,7 +57,6 @@ from .history import (
 )
 from .options import VALIDITY_REPAIR_CROSSINGS, VALIDITY_REPAIR_QUADTREE, MorphOptions, MorphStatus
 from .recompute import score_rose, should_recompute
-from .sphere import SphereVelocityComputer
 from .sphere_component_flow import sphere_component_flow, sphere_polygon_components
 from .sphere_landmarks import SphereLandmarks, move_points
 from .sphere_rings import SphereRings

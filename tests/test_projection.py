@@ -13,8 +13,8 @@ from carto_flow import compact_coverage
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import Cartogram, CartogramWorkflow, MorphOptions, create_flow_cartogram
 from carto_flow.flow_cartogram.comparison import compare_results
-from carto_flow.flow_cartogram.sphere import RADIUS
 from carto_flow.geo_utils import equal_area_crs, geodesic_area, to_lonlat
+from carto_flow.geo_utils.plane import RADIUS
 from carto_flow.geo_utils.projection import resolve_projection
 from carto_flow.geo_utils.validity import check_input
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram

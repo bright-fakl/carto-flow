@@ -701,6 +701,9 @@ The breaking changes below make the next release 3.0.0. The
   A result that does not converge because its cells fall into groups with no shared boundary on the land says so. The
   exact area solve stops when its error no longer falls, instead of after 200 iterations: a result that does not
   converge takes seconds instead of minutes.
+- **Run time of the Voronoi cartogram on the sphere.** The sample areas, the cell polygons and their derivatives are
+  computed in compiled loops, and a cell is intersected only with the parts of the land it can meet. The world takes
+  about 3 times less time with `boundary="union"` and 6 times less with `boundary="bbox"`; the cells are unchanged.
 - **Regions that cover more than half of the earth** with `projection="sphere"`. `geodesic_area` returned the area of
   the rest of the earth, with a negative sign for holes. Noncontiguous and partition cartograms and dot density drew such
   a region at a wrong size, and compaction failed with an `IndexError`; all four now raise an error that names the

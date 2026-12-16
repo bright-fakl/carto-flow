@@ -411,6 +411,32 @@ def _velocity_field(
 # ============================================================================
 
 
+def _warn_landmarks_outside(landmarks: Any, geometries: list, sphere: bool) -> None:
+    """Warn for landmarks with a vertex outside every geometry, which the pre-scaling does not move."""
+    xy, owner = shapely.get_coordinates(np.asarray(landmarks, dtype=object), return_index=True)
+    if not len(xy):
+        return
+    turns: tuple[float, ...] = (0.0,)
+    if sphere:  # regions next to an edge of the plane continue beyond it
+        from .sphere_prescale import _TURN
+
+        xy[:, 0] -= _TURN * np.round(xy[:, 0] / _TURN)
+        turns = (0.0, -_TURN, _TURN)
+    tree = shapely.STRtree(np.asarray(geometries, dtype=object))
+    inside = np.zeros(len(xy), dtype=bool)
+    for turn in turns:
+        inside[tree.query(shapely.points(xy[:, 0] + turn, xy[:, 1]), predicate="intersects")[0]] = True
+    n = len(np.unique(owner[~inside]))
+    if n:
+        warnings.warn(
+            f"{n} of {len(landmarks)} landmarks lie partly or entirely outside every geometry. "
+            "component_scaling='prescale' moves only the points inside a geometry, so these landmarks do not follow "
+            "the scaling of their landmass. Use component_scaling='flow' for landmarks in water.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def _point_sets(landmarks, probe_xy: np.ndarray | None, flat_coords: np.ndarray | None) -> list[np.ndarray]:
     """Coordinates of the landmarks, the probes and the displacement coordinates, empty where there are none."""
     none = np.empty((0, 2))
@@ -735,6 +761,8 @@ def morph_geometries(
         from ..geo_utils.prescale import scale_points
 
         if flat_landmarks_geoms is not None:
+            if prescaling[1]:
+                _warn_landmarks_outside(landmarks, prescaling[0], sphere=False)
             flat_landmarks_geoms.coords, landmark_log_scaling = scale_points(flat_landmarks_geoms.coords, *prescaling)
         if probe_xy is not None:
             probe_xy, probe_log_scaling = scale_points(probe_xy, *prescaling)
@@ -751,6 +779,7 @@ def morph_geometries(
             return prescale_points(xy, *sphere_prescaling)
 
         if flat_landmarks_geoms is not None:
+            _warn_landmarks_outside(landmarks, sphere_prescaling[0], sphere=True)
             flat_landmarks_geoms.prescale(move)
         if flat_coords is not None and options.prescale_coords:
             flat_coords[:] = move(flat_coords)

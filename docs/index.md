@@ -18,7 +18,7 @@ Carto-flow provides tools to transform geographic data into meaningful cartograp
 - **Compaction**: Make the regions of a map or cartogram rounder while each keeps its area
 - **Dot density cartograms**: Visualize data through randomly distributed points
 
-The library uses advanced diffusion-based algorithms for smooth morphing, force-based simulation for optimal symbol placement, and provides plot styles that set the look of every plot and animation in one place, and tools for multi-resolution processing and batch operations.
+The library uses density-equalizing flow algorithms for smooth morphing, force-based simulation for optimal symbol placement, and provides plot styles that set the look of every plot and animation in one place, and tools for multi-resolution processing and batch operations.
 
 ![Example Flow Cartogram showing population distribution](./generated/gallery/images/mkd_glr_plot_flow_cartogram_001.png)
 

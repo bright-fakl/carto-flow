@@ -17,7 +17,7 @@ A Python library for creating cartograms from geographic data.
 
 carto-flow transforms geographic vector data into cartograms — maps where region sizes or symbols are scaled to represent a data variable such as population, GDP, or election results. It supports five kinds of cartograms:
 
-- **Flow cartograms** — regions are continuously deformed so their areas are proportional to a variable, while preserving shape and topology as much as possible (diffusion-based algorithm).
+- **Flow cartograms** — regions are continuously deformed so their areas are proportional to a variable, while preserving shape and topology as much as possible (density-equalizing flow).
 - **Symbol cartograms** — regions are replaced by proportional symbols (circles, squares, hexagons, or custom isohedral tiles) arranged by a force-based layout or on a tile lattice.
 - **Voronoi cartograms** — each region is a cell of a Voronoi tessellation, relaxed so that the cell areas are proportional to a variable (Lloyd relaxation), optionally starting from a flow cartogram.
 - **Non-contiguous cartograms** — each region keeps its shape and is scaled about its own center to an area proportional to a variable.

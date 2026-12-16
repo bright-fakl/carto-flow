@@ -2,7 +2,7 @@
 Flow Cartogram Animation
 ========================
 
-Animates the diffusion algorithm snapshots using `animate_morph_history`.
+Animates the flow algorithm snapshots using `animate_morph_history`.
 """
 
 # %%

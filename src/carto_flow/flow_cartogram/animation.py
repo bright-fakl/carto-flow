@@ -137,9 +137,10 @@ def _interpolate_rings_to_path(rings_a: list[np.ndarray], rings_b: list[np.ndarr
     if len(rings_a) != len(rings_b) or any(a.shape != b.shape for a, b in zip(rings_a, rings_b, strict=True)):
         raise ValueError(
             "Linear interpolation needs keyframes with the same vertices, but the keyframes have different "
-            "numbers of vertices or rings (a flow cartogram with validity='repair-crossings' inserts vertices). Give the "
-            "keyframes equal vertex sets with carto_flow.flow_cartogram.align_vertices, or lift the geometries of "
-            "one cartogram with Cartogram.lift_geometries; interpolation='nearest' needs neither."
+            "numbers of vertices or rings. Use interpolation='nearest', which works with any keyframes. "
+            "Vertices differ for a flow cartogram on the sphere with a region that starts or stops going around a "
+            "pole, and for a flow cartogram with validity='repair-crossings', which inserts vertices; for the latter, "
+            "carto_flow.flow_cartogram.align_vertices or Cartogram.lift_geometries give equal vertex sets."
         )
     return _rings_to_mpl_path([a * (1.0 - t) + b * t for a, b in zip(rings_a, rings_b, strict=False)])
 

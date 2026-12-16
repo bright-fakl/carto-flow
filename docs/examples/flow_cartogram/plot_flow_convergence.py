@@ -2,7 +2,7 @@
 Flow Cartogram Convergence
 ==========================
 
-Plots the convergence of the diffusion algorithm using `plot_convergence`.
+Plots the convergence of the flow algorithm using `plot_convergence`.
 """
 
 # %%

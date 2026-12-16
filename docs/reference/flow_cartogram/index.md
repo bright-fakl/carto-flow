@@ -4,7 +4,7 @@ Cartogram generation with flow-based morphing.
 
 ## Overview
 
-The flow_cartogram module generates flow-based contiguous cartograms where polygon areas are deformed to be proportional to a data variable (e.g., population, GDP). It uses a diffusion-based algorithm that preserves topology while smoothly transforming geometries.
+The flow_cartogram module generates flow-based contiguous cartograms where polygon areas are deformed to be proportional to a data variable (e.g., population, GDP). It uses a density-equalizing flow algorithm that preserves topology while smoothly transforming geometries.
 
 **Core Algorithm**: Iteratively computes density → velocity → displacement fields until regions reach target areas.
 

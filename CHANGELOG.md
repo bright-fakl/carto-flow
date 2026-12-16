@@ -680,6 +680,7 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `component_scaling="prescale"` warns for landmarks outside every geometry, which the pre-scaling does not move.
 - **Borders after the conversion to longitude and latitude.** `to_lonlat`, results computed on the sphere and compaction
   added vertices to a shared border at slightly different places from its two sides, so that neighboring regions no
   longer matched. The vertices are now the same from both sides.

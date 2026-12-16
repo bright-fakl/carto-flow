@@ -1,7 +1,10 @@
 """The pre-scaling moves the landmarks and the displacement coordinates with their component."""
 
+import warnings
+
 import geopandas as gpd
 import numpy as np
+import pytest
 import shapely
 from shapely.geometry import box
 
@@ -67,3 +70,31 @@ def test_scale_points_scales_like_the_geometries():
     np.testing.assert_allclose(moved[2], scaled[1].bounds[:2])
     np.testing.assert_allclose(moved[3], points[3])  # outside every geometry
     np.testing.assert_allclose(log_scaling, [np.log(scaled[0].area / 4)] * 2 + [np.log(scaled[1].area / 4), 0.0])
+
+
+@pytest.mark.parametrize("domain", ["plane", "sphere"])
+@pytest.mark.parametrize(
+    ("landmark", "warns"),
+    [
+        (shapely.Point(5, 5), False),
+        (shapely.Point(15, 5), True),
+        (shapely.LineString([(5, 5), (15, 5)]), True),
+    ],
+)
+def test_prescale_warns_for_landmarks_outside_every_geometry(domain, landmark, warns):
+    crs = 4326 if domain == "sphere" else 6933
+    scale = 1 if domain == "sphere" else 1e5
+    regions = [shapely.box(0, 0, 10, 10), shapely.box(20, 0, 30, 10)]
+    regions = [shapely.transform(g, lambda xy: xy * scale) for g in regions]
+    gdf = gpd.GeoDataFrame({"v": [1.0, 4.0]}, geometry=shapely.segmentize(regions, scale), crs=crs)
+    landmarks = gpd.GeoDataFrame(geometry=[shapely.transform(landmark, lambda xy: xy * scale)], crs=crs)
+    grid = {"grid": 64} if domain == "plane" else {}
+    projection = {"projection": "sphere"} if domain == "sphere" else {}
+    options = flow.MorphOptions(component_scaling="prescale", n_iter=2, show_progress=False, **grid)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        flow.create_flow_cartogram(gdf, "v", landmarks=landmarks, options=options, **projection)
+    messages = [str(w.message) for w in caught if "outside every geometry" in str(w.message)]
+    assert len(messages) == int(warns)
+    if warns:
+        assert messages[0].startswith("1 of 1 landmarks")

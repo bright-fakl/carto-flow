@@ -2,7 +2,7 @@
 Core cartogram generation algorithms for flow-based shape deformation.
 
 This module provides algorithms for creating contiguous cartograms where region
-areas are proportional to a data variable. It uses a diffusion-based flow
+areas are proportional to a data variable. It uses a density-equalizing flow
 algorithm that smoothly deforms geometries while preserving topology and
 spatial relationships.
 

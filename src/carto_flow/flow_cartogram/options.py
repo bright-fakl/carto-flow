@@ -234,7 +234,8 @@ class MorphOptions:
       area equals the area implied by the global target density, before the morph starts. This reduces distortion of
       the outer boundary, especially for maps with disconnected regions (archipelagos, separate land masses): the
       morph then redistributes area within each component. The landmarks are scaled with the component that
-      contains them; the displacement coordinates are only with ``prescale_coords``. Components are
+      contains them; the displacement coordinates are only with ``prescale_coords``. A landmark outside every
+      geometry (for example in water) is not moved, with a ``UserWarning``; ``"flow"`` moves it. Components are
       scaled without regard to each other; a ``UserWarning`` is issued when the scaling makes them overlap.
     - ``"flow"``: the landmasses grow and shrink as whole shapes during the morph, and the flow moves area only between
       the regions within a landmass. Landmarks and displacement coordinates are carried by the combined motion. A

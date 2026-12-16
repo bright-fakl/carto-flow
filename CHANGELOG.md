@@ -700,7 +700,8 @@ The breaking changes below make the next release 3.0.0. The
   suggests adding the regions between the parts, morphing first, or a boundary in one piece such as `boundary="bbox"`.
   A result that does not converge because its cells fall into groups with no shared boundary on the land says so. The
   exact area solve stops when its error no longer falls, instead of after 200 iterations: a result that does not
-  converge takes seconds instead of minutes.
+  converge takes seconds instead of minutes. `SphereBackend(stall_iterations=...)` sets after how many
+  iterations, or turns this off with `None`.
 - **Run time of the Voronoi cartogram on the sphere.** The sample areas, the cell polygons and their derivatives are
   computed in compiled loops, and a cell is intersected only with the parts of the land it can meet. The world takes
   about 3 times less time with `boundary="union"` and 6 times less with `boundary="bbox"`; the cells are unchanged.

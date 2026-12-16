@@ -161,3 +161,32 @@ def test_cell_areas_follow_the_weights_on_the_ellipsoid():
     assert errors.mean() < 0.15
     # the reported errors are those on the ellipsoid
     assert np.abs(result.area_errors).mean() == pytest.approx(errors.mean(), abs=0.03)
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+@pytest.mark.parametrize("stall", [None, 3])
+def test_stall_iterations_is_passed_to_the_solve(monkeypatch, stall):
+    from carto_flow.voronoi_cartogram import SphereBackend
+    from carto_flow.voronoi_cartogram import sphere as module
+
+    seen = []
+    solve = module._solve_exact
+
+    def record(*args):
+        seen.append(args[-1])
+        return solve(*args)
+
+    monkeypatch.setattr(module, "_solve_exact", record)
+    world = load_world()
+    ten = world.sort_values("pop_est", ascending=False).iloc[:10].reset_index(drop=True)
+    create_voronoi_cartogram(ten, weights="pop_est", backend=SphereBackend(stall_iterations=stall), validate=False)
+    assert seen
+    assert set(seen) == {stall}
+
+
+@pytest.mark.parametrize("stall", [0, -1, 2.5])
+def test_stall_iterations_must_be_a_positive_whole_number(stall):
+    from carto_flow.voronoi_cartogram import SphereBackend
+
+    with pytest.raises(ValueError, match="stall_iterations"):
+        SphereBackend(stall_iterations=stall)

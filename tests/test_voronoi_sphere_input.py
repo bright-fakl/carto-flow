@@ -1,5 +1,6 @@
 """Longitudes from 0 to 360, and weights that no cells on the sphere can follow."""
 
+import warnings
 from itertools import pairwise
 
 import geopandas as gpd
@@ -51,6 +52,7 @@ def test_longitudes_within_180_are_left_alone(countries):
     assert wrap_longitudes(countries) is countries
 
 
+@pytest.mark.filterwarnings("ignore:About:RuntimeWarning")
 def test_voronoi_from_0_to_360_follows_the_weights(countries):
     shifted = countries.copy()
     shifted["geometry"] = _to_360(countries.geometry.values)
@@ -103,3 +105,44 @@ def test_a_belt_has_no_hemisphere_with_most_of_its_area():
     )
     with pytest.raises(ValueError, match="no cell can hold more than"):
         create_voronoi_cartogram(halves, weights="w", projection="sphere", boundary="union", validate=False)
+
+
+def test_land_that_must_change_hands_between_landmasses_is_reported_before_the_run():
+    """The twelve most populous countries form separate landmasses whose weights do not match their land."""
+    world = load_world()
+    twelve = world.sort_values("pop_est", ascending=False).iloc[:12].reset_index(drop=True)
+    with pytest.warns(RuntimeWarning) as caught:
+        result = create_voronoi_cartogram(
+            twelve, weights="pop_est", projection="sphere", boundary="union", validate=False
+        )
+    messages = [str(c.message) for c in caught]
+    assert messages[0].startswith("About ")
+    assert "change hands between parts of it that do not touch" in messages[0]
+    # the warning for the result refers back to it
+    assert not result.metrics["converged"]
+    assert any("deviate" in m and "As warned before" in m for m in messages)
+
+
+def test_no_warning_for_regions_that_touch_or_with_a_boundary_in_one_piece():
+    world = load_world()
+    south = world[(world.continent == "South America") & (world.pop_est > 0)].reset_index(drop=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        create_voronoi_cartogram(south, weights="pop_est", projection="sphere", boundary="union", validate=False)
+        twelve = world.sort_values("pop_est", ascending=False).iloc[:12].reset_index(drop=True)
+        create_voronoi_cartogram(twelve, weights="pop_est", projection="sphere", boundary="bbox", validate=False)
+
+
+def test_a_boundary_in_several_pieces_is_checked_like_the_union():
+    import geopandas as gpd
+    from shapely.geometry import MultiPolygon, box
+
+    squares = gpd.GeoDataFrame({"w": [3.0, 1.0]}, geometry=[box(0, 0, 10, 10), box(30, 0, 40, 10)], crs="EPSG:4326")
+    pieces = MultiPolygon([box(0, 0, 10, 10), box(30, 0, 40, 10)])
+    with pytest.warns(RuntimeWarning, match="25% of the land must change hands"):
+        create_voronoi_cartogram(squares, weights="w", projection="sphere", boundary=pieces, validate=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        create_voronoi_cartogram(
+            squares, weights="w", projection="sphere", boundary=box(-10, -10, 50, 20), validate=False
+        )

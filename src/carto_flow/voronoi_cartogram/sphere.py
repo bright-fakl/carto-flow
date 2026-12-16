@@ -16,7 +16,10 @@ from typing import Any
 import numpy as np
 import shapely
 from numpy.typing import NDArray
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, QhullError
+from shapely import STRtree
 from shapely.geometry import Point, Polygon, box
 
 from ..geo_utils.plane import RADIUS, to_plane
@@ -32,6 +35,8 @@ _WGS84 = "EPSG:4326"
 _STEP = np.radians(0.5)
 #: Iterations of the area solve on the exact cell polygons.
 _EXACT_ITERATIONS = 200
+# the exact solve stops when the error has not fallen by a percent in this many iterations
+_STALL_ITERATIONS = 20
 _CHUNK = 20_000
 #: Steps of the area solve on the grid points in each iteration.
 _SAMPLE_STEPS = 20
@@ -113,6 +118,10 @@ def _sphere_voronoi(
     offsets: NDArray = np.zeros(len(present))
     land_area = _area(land)
     _check_feasible(samples, target, present, index=lonlat.index)
+    transfer, message = _landmass_transfer(regions[present], land, present, target)
+    warned = transfer > _LANDMASS_TRANSFER
+    if warned:
+        warnings.warn(message, RuntimeWarning, stacklevel=3)
 
     errors: list[float] = []
     converged = False
@@ -145,7 +154,7 @@ def _sphere_voronoi(
 
     # a point of every region's largest part, where a region without a cell starts over
     home = _unit_vectors(*np.array([_point_of(regions[i]) for i in present]).T)
-    cells, share = _solve_exact(generators, offsets, home, land, land_area, target, options.area_error_tol)
+    cells, share, group = _solve_exact(generators, offsets, home, land, land_area, target, options.area_error_tol)
     out = np.full(n, Polygon(), dtype=object)
     out[present] = cells
     area_errors = np.zeros(n)
@@ -156,7 +165,7 @@ def _sphere_voronoi(
         warnings.warn(
             f"Voronoi cell areas deviate from their targets: mean error {mean_error:.2f} %, max error "
             f"{np.abs(area_errors).max():.1f} % (area_error_tol={options.area_error_tol:g}), so the result is "
-            "reported as not converged.",
+            "reported as not converged." + _after(group, share, target, options.area_error_tol, warned),
             RuntimeWarning,
             stacklevel=3,
         )
@@ -288,8 +297,14 @@ def _point_of(region: Any) -> tuple[float, float]:
 
 
 def _solve_exact(
-    generators: NDArray, offsets: NDArray, home: NDArray, land: Any, land_area: float, target: NDArray, tolerance: float
-) -> tuple[list, NDArray]:
+    generators: NDArray,
+    offsets: NDArray,
+    home: NDArray,
+    land: Any,
+    land_area: float,
+    target: NDArray,
+    tolerance: float,
+) -> tuple[list, NDArray, NDArray]:
     """Cells whose exact areas follow *target*, by damped Newton steps on the offsets.
 
     When a region has no cell at the start, the solve starts from the plain Voronoi cells, with generators that are not
@@ -310,8 +325,12 @@ def _solve_exact(
         offsets = np.zeros_like(offsets)
         cells, share, jacobian = evaluate(offsets)
     push: NDArray = np.full(len(target), 1e-4)
+    history: list[float] = []
     for _ in range(_EXACT_ITERATIONS):
         if np.abs(share / target - 1.0).max() <= tolerance:
+            break
+        history.append(_residual(share, target))
+        if len(history) > _STALL_ITERATIONS and history[-1] > 0.99 * history[-1 - _STALL_ITERATIONS]:
             break
         # a regularized Newton step on the errors relative to the targets; cells without a common boundary on the
         # land make the Jacobian singular
@@ -335,7 +354,70 @@ def _solve_exact(
             step = step / 2.0
         else:
             break
-    return cells, share
+    return cells, share, _groups(jacobian)
+
+
+_GROUPS = (
+    "The cells fall into groups with no shared boundary on the land, between which area cannot move, and the weights "
+    "of some groups do not match the land they cover. Add the regions missing between them, morph the regions first "
+    "(for example with a flow cartogram), or use boundary='bbox'."
+)
+
+
+def _groups(jacobian: NDArray) -> NDArray:
+    """The group of each cell: cells connected by a boundary on the land. Offsets only move area within a group."""
+    adjacent = jacobian != 0
+    return connected_components(csr_matrix(adjacent | adjacent.T), directed=False)[1]
+
+
+def _unbalanced(group: NDArray, share: NDArray, target: NDArray, tolerance: float) -> bool:
+    total = np.bincount(group, weights=target)
+    return bool((np.abs(np.bincount(group, weights=share) - total) > tolerance * total).any())
+
+
+def _after(group: NDArray, share: NDArray, target: NDArray, tolerance: float, warned: bool) -> str:
+    """The cause of a result that did not converge: groups of cells between which area cannot move."""
+    if not _unbalanced(group, share, target, tolerance):
+        return ""
+    if warned:
+        return " As warned before, the cells fall into groups with no shared boundary on the land."
+    return " " + _GROUPS
+
+
+# the share of the land that may change hands between landmasses before the run warns
+_LANDMASS_TRANSFER = 0.05
+
+
+def _landmass_transfer(regions: Any, land: Any, present: NDArray, target: NDArray) -> tuple[float, str]:
+    """The share of the land that must change hands between its separate parts, and a warning that says so.
+
+    The cells tile the land. A part of the land, together with the parts and regions it is linked to by a region that
+    meets both, is a landmass. Its cells hold as much land as its weight share only if they take land from other
+    landmasses, or give land to them. The land of one part, such as the whole earth, never does.
+    """
+    parts = shapely.get_parts(land)
+    n, m = len(regions), len(parts)
+    area = np.array([_area(part) for part in parts])
+    area /= area.sum()
+    first, second = STRtree(parts).query(regions, predicate="intersects")
+    graph = csr_matrix((np.ones(len(first)), (first, second + n)), shape=(n + m, n + m))
+    _, mass = connected_components(graph, directed=False)
+    difference = np.bincount(mass[:n], weights=target, minlength=mass.max() + 1) - np.bincount(
+        mass[n:], weights=area, minlength=mass.max() + 1
+    )
+    transfer = float(np.abs(difference).sum() / 2.0)
+    largest = int(np.argmax(np.abs(difference)))
+    inside = np.flatnonzero(mass[:n] == largest)
+    rows = inside[np.argsort(-target[inside])][:3]
+    message = (
+        f"About {transfer:.0%} of the land must change hands between parts of it that do not touch: some cells have to "
+        "take land across the water, so a cell may hold land on another continent. The part with the largest "
+        f"difference holds {np.sum(area[mass[n:] == largest]):.0%} of the land and {np.sum(target[inside]):.0%} of the "
+        f"weight (regions with the largest weights: {', '.join(str(present[r]) for r in rows)}). To avoid this, add the "
+        "regions between the parts, morph the regions first (for example with a flow cartogram), or use a boundary "
+        "in one piece, such as boundary='bbox'."
+    )
+    return transfer, message
 
 
 def _residual(share: NDArray, target: NDArray) -> float:

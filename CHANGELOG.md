@@ -704,6 +704,9 @@ The breaking changes below make the next release 3.0.0. The
 - **Run time of the Voronoi cartogram on the sphere.** The sample areas, the cell polygons and their derivatives are
   computed in compiled loops, and a cell is intersected only with the parts of the land it can meet. The world takes
   about 3 times less time with `boundary="union"` and 6 times less with `boundary="bbox"`; the cells are unchanged.
+- **Cell areas of the Voronoi cartogram on the sphere** were measured as on a sphere with the latitudes of the
+  ellipsoid, which left them some tenths of a percent off. A converged result is now refined with the areas of the
+  authalic sphere, and `area_errors` are the errors on the ellipsoid.
 - **Regions that cover more than half of the earth** with `projection="sphere"`. `geodesic_area` returned the area of
   the rest of the earth, with a negative sign for holes. Noncontiguous and partition cartograms and dot density drew such
   a region at a wrong size, and compaction failed with an `IndexError`; all four now raise an error that names the

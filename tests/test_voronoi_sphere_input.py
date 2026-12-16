@@ -146,3 +146,18 @@ def test_a_boundary_in_several_pieces_is_checked_like_the_union():
         create_voronoi_cartogram(
             squares, weights="w", projection="sphere", boundary=box(-10, -10, 50, 20), validate=False
         )
+
+
+@pytest.mark.filterwarnings("ignore:About:RuntimeWarning")
+def test_cell_areas_follow_the_weights_on_the_ellipsoid():
+    from carto_flow.geo_utils.sphere import geodesic_area
+
+    world = load_world()
+    ten = world.sort_values("pop_est", ascending=False).iloc[:10].reset_index(drop=True)
+    result = create_voronoi_cartogram(ten, weights="pop_est", projection="sphere", boundary="union", validate=False)
+    cells = shapely.segmentize(np.asarray(result.cells, dtype=object), 0.1)
+    areas = np.array([geodesic_area(list(shapely.get_parts(cell))).sum() for cell in cells])
+    errors = 100.0 * np.abs(areas / areas.sum() / (ten.pop_est / ten.pop_est.sum()).to_numpy() - 1.0)
+    assert errors.mean() < 0.15
+    # the reported errors are those on the ellipsoid
+    assert np.abs(result.area_errors).mean() == pytest.approx(errors.mean(), abs=0.03)

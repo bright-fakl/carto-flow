@@ -10,6 +10,7 @@ relaxation), and the factors are adjusted until the cell areas follow the weight
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,7 +23,7 @@ from scipy.spatial import ConvexHull, QhullError
 from shapely import STRtree
 from shapely.geometry import Point, Polygon, box
 
-from ..geo_utils.plane import RADIUS, to_plane
+from ..geo_utils.plane import RADIUS, lonlat_to_plane, to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, point_polygon
 from . import _sphere_kernels as kernels
@@ -155,7 +156,21 @@ def _sphere_voronoi(
 
     # a point of every region's largest part, where a region without a cell starts over
     home = _unit_vectors(*np.array([_point_of(regions[i]) for i in present]).T)
-    cells, share, group = _solve_exact(generators, offsets, home, land, land_area, target, options.area_error_tol)
+    tolerance = options.area_error_tol
+    offsets, cells, share, group = _solve_exact(generators, offsets, home, land, _area, target, tolerance)
+    # The solve treats latitudes as those of a sphere, which leaves areas off by some tenths of a percent on the
+    # ellipsoid. A solution is refined with the areas of the authalic sphere; the solve itself is sensitive to the
+    # measure, so it does not start with them.
+    unrefined = np.array([_ellipsoid_area(cell) for cell in cells]) / _ellipsoid_area(land)
+    if np.abs(share / target - 1.0).mean() <= tolerance:
+        _, refined_cells, refined, refined_group = _solve_exact(
+            generators, offsets, home, land, _ellipsoid_area, target, tolerance / 4
+        )
+        # the steps weigh the cells by their size, so a small cell can get worse
+        before, after = np.abs(unrefined / target - 1.0), np.abs(refined / target - 1.0)
+        if after.mean() < before.mean() and after.max() <= max(before.max(), tolerance):
+            cells, unrefined, group = refined_cells, refined, refined_group
+    share = unrefined
     out = np.full(n, Polygon(), dtype=object)
     out[present] = cells
     area_errors = np.zeros(n)
@@ -195,6 +210,16 @@ def _sphere_voronoi(
         area_errors=area_errors,
         _weighted=weights is not None,
     )
+
+
+def _ellipsoid_area(geometry: Any) -> float:
+    """Area on the authalic sphere, in steradians, of a geometry in geodetic longitude and latitude."""
+
+    def equal_area(coordinates: NDArray) -> NDArray:
+        y = lonlat_to_plane(np.column_stack([np.zeros(len(coordinates)), coordinates[:, 1]]))[:, 1]
+        return np.column_stack([np.radians(coordinates[:, 0]), y / RADIUS])
+
+    return float(shapely.area(shapely.transform(shapely.segmentize(geometry, 0.5), equal_area)))
 
 
 class _Offsets:
@@ -301,19 +326,21 @@ def _solve_exact(
     offsets: NDArray,
     home: NDArray,
     land: Any,
-    land_area: float,
+    area: Callable[[Any], float],
     target: NDArray,
     tolerance: float,
-) -> tuple[list, NDArray, NDArray]:
-    """Cells whose exact areas follow *target*, by damped Newton steps on the offsets.
+) -> tuple[NDArray, list, NDArray, NDArray]:
+    """Offsets and cells whose exact areas, measured by *area*, follow *target*, by damped Newton steps on the offsets.
 
     When a region has no cell at the start, the solve starts from the plain Voronoi cells, with generators that are not
     on the land moved to *home*; *generators* is changed in place.
     """
 
+    land_area = area(land)
+
     def evaluate(offsets: NDArray) -> tuple[list, NDArray, NDArray]:
         cells, jacobian = _cells(generators, offsets, land)
-        return cells, np.array([_area(cell) for cell in cells]) / land_area, jacobian / land_area
+        return cells, np.array([area(cell) for cell in cells]) / land_area, jacobian / land_area
 
     cells, share, jacobian = evaluate(offsets)
     if (share == 0).any():
@@ -354,7 +381,7 @@ def _solve_exact(
             step = step / 2.0
         else:
             break
-    return cells, share, _groups(jacobian)
+    return offsets, cells, share, _groups(jacobian)
 
 
 _GROUPS = (

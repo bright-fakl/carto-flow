@@ -205,6 +205,8 @@ class CartogramWorkflow:
             if landmarks is not None:
                 if landmarks.crs is None:
                     landmarks = landmarks.set_crs(self._resolution.input_crs)
+                if not hasattr(landmarks, "columns"):  # a GeoSeries
+                    landmarks = landmarks.to_frame("geometry")
                 landmarks = landmarks_to_plane(landmarks)
         elif self._resolution.reprojected:
             gdf = self._resolution.forward(gdf)

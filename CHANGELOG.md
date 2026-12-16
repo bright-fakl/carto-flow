@@ -680,6 +680,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `Cartogram.save` stores the landmarks and the displacement coordinates; they were missing after `Cartogram.load`.
+  `get_landmarks(uniform=True)` and `get_coords(uniform=True)` work on a loaded cartogram. Files saved before load as
+  they did.
+- Landmarks given as a `GeoSeries` work with `projection="sphere"` (the call raised `KeyError`).
 - `component_scaling="prescale"` warns for landmarks outside every geometry, which the pre-scaling does not move.
 - **Borders after the conversion to longitude and latitude.** `to_lonlat`, results computed on the sphere and compaction
   added vertices to a shared border at slightly different places from its two sides, so that neighboring regions no

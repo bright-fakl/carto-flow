@@ -25,6 +25,7 @@ from shapely.geometry import Point, Polygon, box
 from ..geo_utils.plane import RADIUS, to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, point_polygon
+from . import _sphere_kernels as kernels
 from .options import VoronoiOptions
 from .result import VoronoiCartogram
 
@@ -267,8 +268,7 @@ def _samples(land: Any, rows: int) -> NDArray:
 
 
 def _owners(samples: NDArray, generators: NDArray, offsets: NDArray) -> NDArray:
-    scaled = (generators * np.exp(offsets / 2.0)[:, None]).T
-    return np.concatenate([np.argmax(samples[i : i + _CHUNK] @ scaled, axis=1) for i in range(0, len(samples), _CHUNK)])
+    return kernels.owners(samples, generators * np.exp(offsets / 2.0)[:, None])
 
 
 def _neighbors(points: NDArray) -> list:
@@ -428,99 +428,31 @@ def _cells(generators: NDArray, offsets: NDArray, land: Any) -> tuple[list, NDAr
     """The cells on the land, and the derivative of their areas with respect to half the offsets."""
     jacobian = np.zeros((len(generators), len(generators)))
     points = generators * np.exp(offsets / 2.0)[:, None]
+    parts = shapely.get_parts(land)
+    tree = STRtree(parts) if len(parts) > 1 else None
     out = []
-    for i, near in enumerate(_neighbors(points)):
-        if near is None:
+    for i, neighbors in enumerate(_neighbors(points)):
+        if neighbors is None:
             out.append(Polygon())
             continue
-        near = np.asarray(near, dtype=int)
+        near = np.asarray(neighbors, dtype=np.int64)
         normals = points[i] - points[near]
-        pieces = []
         # the sphere in eight triangles, each clipped by the half spaces of the cell
-        for east in (-180.0, -90.0, 0.0, 90.0):
-            for pole in (-1.0, 1.0):
-                corners = _unit_vectors(np.array([east, east + 90.0]), np.zeros(2))
-                piece = [*corners, np.array([0.0, 0.0, pole])]
-                for normal in normals:
-                    piece = _clip(piece, normal)
-                    if len(piece) < 3:
-                        break
-                if len(piece) >= 3:
-                    pieces.append(_to_polygon(piece, east + 45.0))
-                    _add_boundaries(jacobian, piece, i, near, normals, generators, land)
+        corners, counts = kernels.clip_cell(normals)
+        pieces = [
+            shapely.make_valid(shapely.polygons(kernels.ring(corners[k, : counts[k]], 90.0 * (k // 2) - 135.0, _STEP)))
+            for k in np.flatnonzero(counts >= 3)
+        ]
+        edges, neighbor, length = kernels.shared_edges(corners, counts, _normalize(normals), _STEP)
+        if len(edges):
+            lat = np.degrees(np.arcsin(np.clip(edges[:, 2], -1.0, 1.0)))
+            inside = shapely.contains_xy(land, np.degrees(np.arctan2(edges[:, 1], edges[:, 0])), lat)
+            kernels.add_boundaries(jacobian, i, near, generators, edges, neighbor, length, inside)
         cell = shapely.union_all(pieces, grid_size=1e-9)
-        out.append(_polygons(shapely.intersection(cell, land)))
+        # the parts of the land that the cell can meet; the others only slow down the intersection
+        near_land = land if tree is None else shapely.multipolygons(parts[np.sort(tree.query(cell))])
+        out.append(_polygons(shapely.intersection(cell, near_land)))
     return out, jacobian
-
-
-def _add_boundaries(
-    jacobian: NDArray, piece: list, i: int, near: NDArray, normals: NDArray, generators: NDArray, land: Any
-) -> None:
-    """Add the edges that a piece of cell *i* shares with a neighbor, as far as they run over the land."""
-    vertices = np.array(piece)
-    unit = _normalize(normals)
-    on = np.abs(vertices @ unit.T) < 1e-9
-    for k in range(len(vertices)):
-        shared = np.flatnonzero(on[k] & on[(k + 1) % len(vertices)])
-        if not len(shared):
-            continue
-        j = near[shared[0]]
-        a, b = vertices[k], vertices[(k + 1) % len(vertices)]
-        angle = float(np.arccos(np.clip(a @ b, -1.0, 1.0)))
-        count = int(angle / _STEP) + 1
-        t = ((np.arange(count) + 0.5) / count)[:, None]
-        middle = _normalize((1 - t) * a + t * b)
-        lat = np.degrees(np.arcsin(np.clip(middle[:, 2], -1.0, 1.0)))
-        inside = shapely.contains_xy(land, np.degrees(np.arctan2(middle[:, 1], middle[:, 0])), lat)
-        if not inside.any():
-            continue
-        middle = middle[inside]
-        # gradient on the sphere of the difference of the two scores
-        gradient = 0.0
-        for index, sign in ((i, 1.0), (j, -1.0)):
-            cosine = np.maximum(middle @ generators[index], 1e-3)[:, None]
-            gradient = gradient + sign * (generators[index] - cosine * middle) / cosine
-        weight = float(np.sum(angle / count / np.maximum(np.linalg.norm(gradient, axis=1), 1e-9)))
-        jacobian[i, i] += weight
-        jacobian[i, j] -= weight
-
-
-def _clip(polygon: list, normal: NDArray) -> list:
-    side = np.array(polygon) @ normal
-    if (side >= 0).all():
-        return polygon
-    out = []
-    for k, (a, b) in enumerate(zip(polygon, polygon[1:] + polygon[:1], strict=True)):
-        da, db = side[k], side[(k + 1) % len(polygon)]
-        if da >= 0:
-            out.append(a)
-        if (da >= 0) != (db >= 0):
-            x = a + da / (da - db) * (b - a)
-            out.append(x / np.linalg.norm(x))
-    return out
-
-
-def _to_polygon(vertices: list, middle: float) -> Polygon:
-    """A spherical polygon inside one eighth of the sphere, with great-circle edges, in longitude and latitude."""
-    points = []
-    for a, b in zip(vertices, vertices[1:] + vertices[:1], strict=True):
-        angle = np.arccos(np.clip(a @ b, -1.0, 1.0))
-        t = np.linspace(0.0, 1.0, int(angle / _STEP) + 2)[:-1, None]
-        points.append((1 - t) * a + t * b)
-    xyz = _normalize(np.vstack(points))
-    lon = np.degrees(np.arctan2(xyz[:, 1], xyz[:, 0]))
-    lon = middle + (lon - middle + 180.0) % 360.0 - 180.0
-    lat = np.degrees(np.arcsin(np.clip(xyz[:, 2], -1.0, 1.0)))
-    ring: list[tuple[float, float]] = []
-    pole = np.abs(xyz[:, 2]) > 1.0 - 1e-12
-    count = len(xyz)
-    for k in range(count):
-        if pole[k]:  # a pole is a whole edge in longitude and latitude
-            ring.append((float(lon[k - 1]), float(np.copysign(90.0, xyz[k, 2]))))
-            ring.append((float(lon[(k + 1) % count]), float(np.copysign(90.0, xyz[k, 2]))))
-        else:
-            ring.append((float(lon[k]), float(lat[k])))
-    return shapely.make_valid(Polygon(ring))
 
 
 def _polygons(geometry: Any) -> Any:

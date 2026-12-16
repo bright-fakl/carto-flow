@@ -37,8 +37,6 @@ _WGS84 = "EPSG:4326"
 _STEP = np.radians(0.5)
 #: Iterations of the area solve on the exact cell polygons.
 _EXACT_ITERATIONS = 200
-# the exact solve stops when the error has not fallen by a percent in this many iterations
-_STALL_ITERATIONS = 20
 _CHUNK = 20_000
 #: Steps of the area solve on the grid points in each iteration.
 _SAMPLE_STEPS = 20
@@ -62,13 +60,21 @@ class SphereBackend:
     ----------
     resolution : int, default 400
         Rows of the grid of points that measures the areas during the relaxation, over the extent of the boundary.
+    stall_iterations : int or None, default 20
+        The solve for the cell areas stops when its error has not fallen by 1 % in this many iterations. A larger
+        number gives a slowly converging solve more time; ``None`` runs the solve until no step reduces the error or
+        its 200 iterations are used.
     """
 
     resolution: int = 400
+    stall_iterations: int | None = 20
 
     def __post_init__(self) -> None:
         if not (isinstance(self.resolution, int) and self.resolution >= 10):
             raise ValueError(f"resolution must be a whole number of 10 or more, got {self.resolution}")
+        stall = self.stall_iterations
+        if stall is not None and not (isinstance(stall, int) and stall >= 1):
+            raise ValueError(f"stall_iterations must be a whole number of 1 or more, or None, got {stall}")
 
 
 def _sphere_voronoi(
@@ -157,14 +163,16 @@ def _sphere_voronoi(
     # a point of every region's largest part, where a region without a cell starts over
     home = _unit_vectors(*np.array([_point_of(regions[i]) for i in present]).T)
     tolerance = options.area_error_tol
-    offsets, cells, share, group = _solve_exact(generators, offsets, home, land, _area, target, tolerance)
+    offsets, cells, share, group = _solve_exact(
+        generators, offsets, home, land, _area, target, tolerance, backend.stall_iterations
+    )
     # The solve treats latitudes as those of a sphere, which leaves areas off by some tenths of a percent on the
     # ellipsoid. A solution is refined with the areas of the authalic sphere; the solve itself is sensitive to the
     # measure, so it does not start with them.
     unrefined = np.array([_ellipsoid_area(cell) for cell in cells]) / _ellipsoid_area(land)
     if np.abs(share / target - 1.0).mean() <= tolerance:
         _, refined_cells, refined, refined_group = _solve_exact(
-            generators, offsets, home, land, _ellipsoid_area, target, tolerance / 4
+            generators, offsets, home, land, _ellipsoid_area, target, tolerance / 4, backend.stall_iterations
         )
         # the steps weigh the cells by their size, so a small cell can get worse
         before, after = np.abs(unrefined / target - 1.0), np.abs(refined / target - 1.0)
@@ -329,6 +337,7 @@ def _solve_exact(
     area: Callable[[Any], float],
     target: NDArray,
     tolerance: float,
+    stall: int | None,
 ) -> tuple[NDArray, list, NDArray, NDArray]:
     """Offsets and cells whose exact areas, measured by *area*, follow *target*, by damped Newton steps on the offsets.
 
@@ -357,7 +366,7 @@ def _solve_exact(
         if np.abs(share / target - 1.0).max() <= tolerance:
             break
         history.append(_residual(share, target))
-        if len(history) > _STALL_ITERATIONS and history[-1] > 0.99 * history[-1 - _STALL_ITERATIONS]:
+        if stall is not None and len(history) > stall and history[-1] > 0.99 * history[-1 - stall]:
             break
         # a regularized Newton step on the errors relative to the targets; cells without a common boundary on the
         # land make the Jacobian singular

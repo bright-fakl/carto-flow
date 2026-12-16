@@ -1,6 +1,6 @@
 import pytest
 
-from carto_flow.data import load_us_census
+from carto_flow.data import load_us_census, load_world
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 
 
@@ -19,6 +19,13 @@ def us_congressional_districts_gdf():
     realistic high-geometry-count dataset.
     """
     return load_us_census(level="congressional_district", population=True, contiguous_only=True, simplify=1000)
+
+
+@pytest.fixture(scope="session")
+def world_gdf():
+    """Countries of the world with a population, in longitude and latitude, for the benchmarks on the sphere."""
+    world = load_world()
+    return world[world["pop_est"] > 0].reset_index(drop=True)
 
 
 # Target numbers of regions of the nested sets of congressional districts.

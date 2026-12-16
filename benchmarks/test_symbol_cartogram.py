@@ -85,3 +85,12 @@ def test_symbol_tile_count_runtime(benchmark, us_states_gdf, layout, total):
     gdf = us_states_gdf.copy()
     gdf["tiles"] = np.maximum(1, np.round(gdf["Population"] / gdf["Population"].sum() * total)).astype(int)
     _run(benchmark, gdf, layout, None, tile_count="tiles", rounds=3 if total < 1000 else 1)
+
+
+@pytest.mark.parametrize("layout", ["centroid", "packing"])
+def test_symbol_sphere_runtime(benchmark, world_gdf, layout):
+    def run():
+        return create_symbol_cartogram(world_gdf, "pop_est", layout=layout, projection="sphere")
+
+    benchmark.pedantic(run, setup=_gc_collect, rounds=3, warmup_rounds=1, iterations=1)
+    benchmark.extra_info.update(n_regions=len(world_gdf), n_symbols=len(world_gdf))

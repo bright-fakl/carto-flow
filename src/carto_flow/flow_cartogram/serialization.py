@@ -55,10 +55,12 @@ def save_cartogram(
 ) -> None:
     """Save a Cartogram to JSON format.
 
-    Saves geometries, source data, error metrics, convergence history and, for
-    ``validity="repair-crossings"`` or ``"repair-quadtree"``, the vertex lineage
-    so the Cartogram can be fully restored with load_cartogram() /
-    Cartogram.load().
+    Saves the returned state: geometries, source data, landmarks, displacement
+    coordinates, what ``get_landmarks(uniform=True)`` and ``get_coords(uniform=True)``
+    need, error metrics, the convergence history and, for
+    ``validity="repair-crossings"`` or ``"repair-quadtree"``, the vertex lineage.
+    Other snapshots are not saved. Geometries, landmarks and coordinates are stored
+    in the coordinates of the computation, together with the projection.
 
     Parameters
     ----------
@@ -106,6 +108,9 @@ def save_cartogram(
         data["latest_geometries"] = [geom.__geo_interface__ for geom in latest.geometry]
         if latest.density is not None:
             data["density"] = latest.density.tolist()
+
+    if latest is not None:
+        data.update(_points_data(cartogram, latest))
 
     # Error metrics — scalars + per-geometry arrays
     errors = cartogram.get_errors()
@@ -162,8 +167,9 @@ def load_cartogram(path: str | Path) -> "Cartogram":
     """Load a Cartogram from JSON format.
 
     Restores a Cartogram saved by save_cartogram() / Cartogram.save(),
-    including morphed geometries, source GeoDataFrame, error metrics,
-    and convergence history.
+    including morphed geometries, source GeoDataFrame, landmarks, displacement
+    coordinates, error metrics, and convergence history. A file written by a
+    version that did not save landmarks or coordinates loads without them.
 
     Parameters
     ----------
@@ -224,6 +230,12 @@ def load_cartogram(path: str | Path) -> "Cartogram":
         geometry=morphed_geoms,
         errors=errors,
         density=density,
+        landmarks=_geometries_from(data.get("landmarks")),
+        coords=_coords_from(data.get("coords")),
+        landmark_area_scaling=_array_from(data.get("landmark_area_scaling")),
+        coords_area_scaling=_array_from(data.get("coords_area_scaling")),
+        probe_positions=_array_from(data.get("probe_positions")),
+        probe_area_scaling=_array_from(data.get("probe_area_scaling")),
     )
     history: History[CartogramSnapshot] = History(best_iteration=snapshot.iteration)
     history.add_snapshot(snapshot)
@@ -279,11 +291,84 @@ def load_cartogram(path: str | Path) -> "Cartogram":
         target_density=data.get("target_density"),
         grid=grid,
         _source_gdf=source_gdf,
+        _source_landmarks_gdf=_landmark_frame_from(data.get("source_landmarks")),
+        _source_coords=_coords_from(data.get("source_coords")),
+        _probe_region=_array_from(data.get("probe_region")),
         _value_column=data.get("value_column"),
         vertex_lineage=vertex_lineage,
         components=np.array(data["components"], dtype=np.int32) if "components" in data else None,
         _resolution=_resolution_from(data.get("projection")),
     )
+
+
+def _points_data(cartogram: "Cartogram", snapshot: Any) -> dict:
+    """The landmarks, displacement coordinates and probes of a cartogram as JSON values; absent ones are left out."""
+    data: dict = {}
+    if snapshot.landmarks is not None:
+        data["landmarks"] = _geometries_data(snapshot.landmarks)
+    source = cartogram._source_landmarks_gdf
+    if source is not None:
+        data["source_landmarks"] = {
+            "crs": None if source.crs is None else source.crs.to_wkt(),
+            "geometries": _geometries_data(source),
+        }
+    for key, coords in (("coords", snapshot.coords), ("source_coords", cartogram._source_coords)):
+        if coords is not None:
+            data[key] = _coords_data(coords)
+    arrays = {
+        "landmark_area_scaling": snapshot.landmark_area_scaling,
+        "coords_area_scaling": snapshot.coords_area_scaling,
+        "probe_positions": snapshot.probe_positions,
+        "probe_area_scaling": snapshot.probe_area_scaling,
+        "probe_region": cartogram._probe_region,
+    }
+    data.update({key: value.tolist() for key, value in arrays.items() if value is not None})
+    return data
+
+
+def _geometries_data(geometries: Any) -> list:
+    if hasattr(geometries, "geometry"):
+        geometries = geometries.geometry.values
+    return [None if g is None else g.__geo_interface__ for g in geometries]
+
+
+def _geometries_from(data: list | None) -> list | None:
+    from shapely.geometry import shape
+
+    return None if data is None else [None if g is None else shape(g) for g in data]
+
+
+def _landmark_frame_from(data: dict | None) -> Any:
+    if data is None:
+        return None
+    import geopandas as gpd
+
+    return gpd.GeoDataFrame(geometry=_geometries_from(data["geometries"]), crs=data["crs"])
+
+
+def _coords_data(coords: Any) -> dict:
+    from .algorithm import _detect_coordinate_format, _normalize_coordinates
+
+    fmt, size = _detect_coordinate_format(coords)
+    return {"format": fmt, "size": size, "xy": _normalize_coordinates(coords, fmt).tolist()}
+
+
+def _coords_from(data: dict | None) -> Any:
+    if data is None:
+        return None
+    import numpy as np
+
+    from .algorithm import _convert_coords_to_input_format
+
+    size = data["size"]
+    size = tuple(tuple(s) for s in size) if data["format"] == "grid" else tuple(size)
+    return _convert_coords_to_input_format(np.array(data["xy"], dtype=float).reshape(-1, 2), data["format"], size)
+
+
+def _array_from(data: list | None) -> Any:
+    import numpy as np
+
+    return None if data is None else np.array(data)
 
 
 def _resolution_data(resolution: Resolution | None) -> dict | None:

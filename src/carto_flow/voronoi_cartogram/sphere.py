@@ -20,7 +20,7 @@ from scipy.spatial import ConvexHull, QhullError
 from shapely.geometry import Point, Polygon, box
 
 from ..geo_utils.plane import RADIUS, to_plane
-from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat
+from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, point_polygon
 from .options import VoronoiOptions
 from .result import VoronoiCartogram
@@ -46,6 +46,10 @@ class SphereBackend:
     ``boundary="bbox"`` they cover the whole earth; a polygon in longitude and latitude clips to that polygon.
     ``group_by``, ``premorph``, ``landmarks`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology``,
     ``prescale_components`` and ``simplify_tol`` are not supported. ``options.tol`` is a distance in meters.
+
+    Longitudes may be given from -180 to 180 or from 0 to 360. A cell is bounded by great circles, so it lies within one
+    hemisphere and cannot hold more than the share of the area of the boundary that a hemisphere holds. With
+    ``boundary="bbox"`` that is half of the earth, and a weight that asks for more raises a ``ValueError``.
 
     Parameters
     ----------
@@ -79,7 +83,7 @@ def _sphere_voronoi(
         raise ValueError("projection='sphere' needs input with a coordinate system")
     if validate:
         check_input(to_plane(gdf), weights, coverage=True, zero="ok")
-    lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf.to_crs(_WGS84)
+    lonlat = to_lonlat(gdf) if gdf.crs.is_projected else wrap_longitudes(gdf.to_crs(_WGS84))
     n = len(lonlat)
 
     if weights is None:
@@ -108,6 +112,7 @@ def _sphere_voronoi(
     generators = _normalize(generators + 1e-6 * np.random.default_rng(0).standard_normal(generators.shape))
     offsets: NDArray = np.zeros(len(present))
     land_area = _area(land)
+    _check_feasible(samples, target, present, index=lonlat.index)
 
     errors: list[float] = []
     converged = False
@@ -197,6 +202,30 @@ class _Offsets:
         self.previous = error
         offsets = offsets + np.sign(error) * self.steps
         return offsets - offsets.mean()
+
+
+def _check_feasible(samples: NDArray, target: NDArray, present: NDArray, index: Any) -> None:
+    """Reject weights that no cells of this method can follow.
+
+    The cells are bounded by great circles, so a cell lies within one hemisphere and holds at most the share of the
+    land that the best hemisphere holds: half where the cells cover the whole earth.
+    """
+    # directions spread over the sphere, by the golden angle
+    k = np.arange(2000)
+    z = 1.0 - 2.0 * (k + 0.5) / len(k)
+    angle = k * np.pi * (3.0 - np.sqrt(5.0))
+    directions = np.column_stack([np.sqrt(1.0 - z**2) * np.cos(angle), np.sqrt(1.0 - z**2) * np.sin(angle), z])
+    inside = sum(np.sum(samples[i : i + _CHUNK] @ directions.T > 0.0, axis=0) for i in range(0, len(samples), _CHUNK))
+    most = float(inside.max()) / len(samples)
+    large = np.flatnonzero(target > most + 0.01)
+    if len(large):
+        rows = [index[present[i]] for i in large]
+        shares = ", ".join(f"{target[i]:.0%}" for i in large)
+        raise ValueError(
+            f"projection='sphere': the cells are bounded by great circles, so no cell can hold more than {most:.0%} of "
+            f"the area they cover, but the weights give rows {rows!r} {shares}. Lower these weights"
+            + (", or clip the cells to the regions with boundary='union'." if most <= 0.51 else ".")
+        )
 
 
 def _normalize(vectors: NDArray) -> NDArray:

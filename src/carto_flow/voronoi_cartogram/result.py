@@ -441,6 +441,105 @@ class VoronoiCartogram:
     _source_landmarks: gpd.GeoDataFrame | None = field(default=None, repr=False)
     _resolution: Resolution | None = field(default=None, repr=False)
 
+    def save(self, path: str | Path) -> None:
+        """Save the cartogram to a JSON file that :meth:`load` restores.
+
+        The file holds the cells, positions, area errors, metrics, options, the source data, landmarks, the recorded
+        history and, after a run with ``premorph``, the flow cartogram as :meth:`Cartogram.save
+        <carto_flow.flow_cartogram.Cartogram.save>` stores it. The diagnostic arrays of the solver
+        (:attr:`boundary_debug`, :attr:`geodesic_debug`) are not saved.
+
+        Parameters
+        ----------
+        path : str or Path
+            Output file path (typically with the extension .json).
+        """
+        import dataclasses
+
+        from carto_flow import _result_io as io
+        from carto_flow.flow_cartogram.serialization import _cartogram_data, _resolution_data
+
+        history = None
+        if self.history is not None:
+            history = [
+                {
+                    "iteration": int(s.iteration),
+                    "positions": np.asarray(s.positions).tolist(),
+                    "area_cv": float(s.area_cv),
+                    "cells": None if s.cells is None else io.geometries_data(s.cells),
+                }
+                for s in self.history.snapshots
+            ]
+        io.write(
+            path,
+            "VoronoiCartogram",
+            {
+                "positions": np.asarray(self.positions).tolist(),
+                "cells": io.geometries_data(self.cells),
+                "metrics": {k: (x.item() if hasattr(x, "item") else x) for k, x in self.metrics.items()},
+                "options": dataclasses.asdict(self.options),
+                "source": io.frame_data(self._source_gdf),
+                "convergence_history": [float(x) for x in self.convergence_history],
+                "history": history,
+                "area_errors": None if self.area_errors is None else np.asarray(self.area_errors).tolist(),
+                "weighted": bool(self._weighted),
+                "premorph": None if self.premorph is None else _cartogram_data(self.premorph),
+                "landmarks": io.frame_data(self.landmarks),
+                "source_landmarks": io.frame_data(self._source_landmarks),
+                "projection": _resolution_data(self._resolution),
+            },
+        )
+
+    @classmethod
+    def load(cls, path: str | Path) -> VoronoiCartogram:
+        """Load a cartogram saved with :meth:`save`.
+
+        Parameters
+        ----------
+        path : str or Path
+            Path of the saved file.
+
+        Returns
+        -------
+        VoronoiCartogram
+        """
+        import warnings
+
+        from carto_flow import _result_io as io
+        from carto_flow.flow_cartogram.serialization import _cartogram_from, _resolution_from
+
+        from .history import VoronoiSnapshot
+        from .options import TopologyRepair, VoronoiOptions
+
+        data = io.read(path, "VoronoiCartogram")
+        saved = data["options"]
+        if isinstance(saved.get("fix_topology"), dict):
+            saved["fix_topology"] = TopologyRepair(**saved["fix_topology"])
+        with warnings.catch_warnings():  # a deprecated option was warned about when the cartogram was computed
+            warnings.simplefilter("ignore", DeprecationWarning)
+            options = VoronoiOptions(**saved)
+        history: History | None = None
+        if data["history"] is not None:
+            history = History()
+            for s in data["history"]:
+                cells = None if s["cells"] is None else io.geometries_from(s["cells"])
+                history.add_snapshot(VoronoiSnapshot(s["iteration"], np.array(s["positions"]), s["area_cv"], cells))
+        return cls(
+            positions=np.array(data["positions"], dtype=float).reshape(-1, 2),
+            cells=io.geometries_from(data["cells"]),
+            metrics=data["metrics"],
+            options=options,
+            _source_gdf=io.frame_from(data["source"]),
+            convergence_history=data["convergence_history"],
+            history=history,
+            area_errors=None if data["area_errors"] is None else np.array(data["area_errors"], dtype=float),
+            _weighted=data["weighted"],
+            premorph=None if data["premorph"] is None else _cartogram_from(data["premorph"]),
+            landmarks=io.frame_from(data["landmarks"]),
+            _source_landmarks=io.frame_from(data["source_landmarks"]),
+            _resolution=_resolution_from(data["projection"]),
+        )
+
     def _view(self, projection: Any) -> tuple[Any, Any]:
         """The coordinate systems of the computed coordinates and of a plot (None to draw them unchanged)."""
         from carto_flow.geo_utils.view import view_crs

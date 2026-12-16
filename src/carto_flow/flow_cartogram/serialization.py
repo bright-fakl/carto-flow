@@ -72,8 +72,12 @@ def save_cartogram(
     >>> save_cartogram(cartogram, 'result.json')
     >>> loaded = load_cartogram('result.json')
     """
-    path = Path(path)
+    with open(Path(path), "w") as f:
+        json.dump(_cartogram_data(cartogram), f, indent=2)
 
+
+def _cartogram_data(cartogram: "Cartogram") -> dict:
+    """The JSON values of a saved Cartogram."""
     data: dict = {
         "status": cartogram.status.value if hasattr(cartogram.status, "value") else str(cartogram.status),
         "niterations": cartogram.niterations,
@@ -132,6 +136,7 @@ def save_cartogram(
         if src.crs is not None:
             data["crs"] = src.crs.to_string()
         data["index"] = list(src.index)
+        data["index_names"] = list(src.index.names)
         non_geom_cols = [c for c in src.columns if c != src.geometry.name]
         data["source_columns"] = non_geom_cols
         # Convert column values to Python scalars for JSON serialization
@@ -154,8 +159,7 @@ def save_cartogram(
             "max_errors_pct": cartogram.convergence.max_errors_pct.tolist(),
         }
 
-    with open(path, "w") as f:
-        json.dump(data, f, indent=2)
+    return data
 
 
 def load_cartogram(path: str | Path) -> "Cartogram":
@@ -181,6 +185,12 @@ def load_cartogram(path: str | Path) -> "Cartogram":
     ValueError
         If the file was saved without geometries (old metadata-only format).
     """
+    with open(Path(path)) as f:
+        return _cartogram_from(json.load(f))
+
+
+def _cartogram_from(data: dict) -> "Cartogram":
+    """The Cartogram of the JSON values of :func:`_cartogram_data`."""
     import numpy as np
     from shapely.geometry import shape
 
@@ -189,10 +199,6 @@ def load_cartogram(path: str | Path) -> "Cartogram":
     from .grid import Grid
     from .history import CartogramSnapshot, ConvergenceHistory, History
     from .options import MorphStatus
-
-    path = Path(path)
-    with open(path) as f:
-        data = json.load(f)
 
     if "latest_geometries" not in data:
         raise ValueError(
@@ -237,6 +243,8 @@ def load_cartogram(path: str | Path) -> "Cartogram":
         records = data.get("source_records", [{} for _ in src_geoms])
         index = data.get("index", list(range(len(src_geoms))))
         source_gdf = gpd.GeoDataFrame(records, geometry=src_geoms, index=index)
+        if "index_names" in data:
+            source_gdf.index.names = data["index_names"]
         if "crs" in data:
             source_gdf = source_gdf.set_crs(data["crs"])
 

@@ -104,6 +104,64 @@ class NoncontiguousCartogram:
 
         return geodataframe_to_geojson(self.to_geodataframe(), path, to_wgs84)
 
+    def save(self, path: str | Path) -> None:
+        """Save the cartogram to a JSON file that :meth:`load` restores.
+
+        Parameters
+        ----------
+        path : str or Path
+            Output file path (typically with the extension .json).
+        """
+        from .. import _result_io as io
+
+        sphere = isinstance(self.projection, str)
+        io.write(
+            path,
+            "NoncontiguousCartogram",
+            {
+                "geometries": io.frame_data(self.geometries),
+                "source": io.frame_data(self.source),
+                "column": self.column,
+                "reference_density": float(self.reference_density),
+                "scale": np.asarray(self.scale).tolist(),
+                "capped": np.asarray(self.capped).tolist(),
+                "multipart": self.multipart,
+                "projection": self.projection if sphere else io.crs_data(self.projection),
+            },
+        )
+
+    @classmethod
+    def load(cls, path: str | Path) -> NoncontiguousCartogram:
+        """Load a cartogram saved with :meth:`save`.
+
+        Parameters
+        ----------
+        path : str or Path
+            Path of the saved file.
+
+        Returns
+        -------
+        NoncontiguousCartogram
+        """
+        import pyproj
+
+        from .. import _result_io as io
+
+        data = io.read(path, "NoncontiguousCartogram")
+        projection = data["projection"]
+        if projection is not None and projection != "sphere":
+            projection = pyproj.CRS.from_wkt(projection)
+        return cls(
+            geometries=io.frame_from(data["geometries"]),
+            source=io.frame_from(data["source"]),
+            column=data["column"],
+            reference_density=data["reference_density"],
+            scale=np.array(data["scale"], dtype=float),
+            capped=np.array(data["capped"], dtype=bool),
+            multipart=data["multipart"],
+            projection=projection,
+        )
+
     def plot(self, *args: Any, **kwargs: Any) -> NoncontiguousPlotResult:
         """Plot the scaled regions; see :func:`carto_flow.noncontiguous_cartogram.visualization.plot_cartogram`."""
         from .visualization import plot_cartogram

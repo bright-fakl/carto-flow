@@ -132,6 +132,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- `VoronoiCartogram` and `NoncontiguousCartogram` have `save` and `load`. `Cartogram.load` keeps the name of the
+  index.
 - **`MorphOptions(component_scaling="flow")`.** The separate landmasses of the input grow and shrink as whole shapes
   while the map is morphed, and the flow moves area only between the regions within a landmass. A polygon that shares no
   border with another and does not lie close to a polygon of its own region is a landmass of its own; input with one

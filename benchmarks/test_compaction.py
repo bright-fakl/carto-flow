@@ -79,3 +79,16 @@ def test_compaction_vertices_runtime(benchmark, case):
         gdf["geometry"] = shapely.segmentize(gdf.geometry.values, length)
     _run(benchmark, gdf, "default", _ROUNDS, _WARMUP_ROUNDS)
     benchmark.extra_info.update(n_vertices=int(shapely.get_num_coordinates(gdf.geometry.values).sum()))
+
+
+@pytest.mark.parametrize("dataset", ["africa", "world"])
+def test_compaction_sphere_runtime(benchmark, world_gdf, dataset):
+    """Default parameters on the sphere, for one continent and for the world."""
+    gdf = world_gdf if dataset == "world" else world_gdf[world_gdf["continent"] == "Africa"].reset_index(drop=True)
+
+    def run():
+        return compact_coverage(gdf, projection="sphere")
+
+    rounds, warmup_rounds = (1, 0) if dataset == "world" else (_ROUNDS, _WARMUP_ROUNDS)
+    benchmark.pedantic(run, setup=_gc_collect, rounds=rounds, warmup_rounds=warmup_rounds, iterations=1)
+    benchmark.extra_info.update(n_regions=len(gdf))

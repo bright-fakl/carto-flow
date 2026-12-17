@@ -240,7 +240,7 @@ def create_nested_cartogram(
     >>> result = create_nested_cartogram(
     ...     counties,
     ...     steps=[
-    ...         Level("voronoi", by="State Name", size="Population", premorph=True),
+    ...         Level("voronoi", by="State Name", size="Population"),
     ...         Level("voronoi", size="Population"),
     ...     ],
     ... )
@@ -320,7 +320,11 @@ def create_nested_cartogram(
             marks = gpd.GeoDataFrame(geometry=gpd.GeoSeries(shapely.point_on_surface(members), crs=crs))
             weights = None if group_sizes is None else group_sizes.to_numpy()
             result = _voronoi(
-                frame(np.asarray(regions, dtype=object)), outer, weights, landmarks=marks, premorph=outer.premorph
+                frame(np.asarray(regions, dtype=object)),
+                outer,
+                weights,
+                landmarks=marks,
+                premorph=True if outer.premorph is None else outer.premorph,
             )
             groups = np.asarray(result.cells, dtype=object).copy()
             seeds = shapely.get_coordinates(np.asarray(result.landmarks.geometry.values, dtype=object))

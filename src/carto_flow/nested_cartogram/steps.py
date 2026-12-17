@@ -32,7 +32,7 @@ class Level:
     premorph : bool or MorphOptions, optional
         Outer level only. Morph the groups with the flow cartogram before the Voronoi run, as for
         ``create_voronoi_cartogram``. It keeps the groups closer to their positions in the input, in particular when
-        their sizes differ strongly from their areas.
+        their sizes differ strongly from their areas. None is True for a Voronoi level; False turns it off.
     """
 
     method: str

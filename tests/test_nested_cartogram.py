@@ -181,9 +181,12 @@ class TestStages:
 
 
 class TestPremorph:
-    def test_outer_level(self):
-        out = create(levels(premorph=True))
-        assert out.steps[0].result.premorph is not None
+    def test_on_by_default(self, result):
+        assert result.steps[0].result.premorph is not None
+
+    def test_off(self):
+        out = create(levels(premorph=False))
+        assert out.steps[0].result.premorph is None
         assert out.members["area_error_pct"].abs().max() < 5
 
     def test_inner_level_raises(self):

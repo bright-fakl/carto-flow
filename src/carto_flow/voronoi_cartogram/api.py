@@ -113,12 +113,13 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
     return morph, list(geoms)
 
 
-def _not_on_sphere(backend, options, group_by, premorph, landmarks, boundary) -> list[str]:
+def _not_on_sphere(backend, options, group_by, premorph, landmarks, boundary, region_by=None) -> list[str]:
     """Names of the given arguments and options that the method on the sphere does not support."""
     names = [
         name
         for name, given in (
             ("group_by", group_by is not None),
+            ("region_by", region_by is not None),
             ("premorph", premorph not in (None, False)),
             ("landmarks", landmarks is not None),
             (f"{type(backend).__name__}", backend is not None and not isinstance(backend, SphereBackend)),
@@ -135,6 +136,23 @@ def _not_on_sphere(backend, options, group_by, premorph, landmarks, boundary) ->
     return names
 
 
+def _check_regions(gdf, region_by: str, group_by: str | None) -> None:
+    """Raise a ValueError if the region column is missing or has a missing value, or if a region is in two groups."""
+    if region_by not in gdf.columns:
+        raise ValueError(f"region_by column {region_by!r} not found in GeoDataFrame")
+    regions = gdf[region_by]
+    if regions.isna().any():
+        raise ValueError(f"region_by column {region_by!r} has missing values in rows {list(gdf.index[regions.isna()])}")
+    if group_by is not None and group_by in gdf.columns:
+        n_groups = gdf.groupby(region_by, sort=False)[group_by].nunique(dropna=False)
+        split = list(n_groups.index[n_groups > 1])
+        if split:
+            raise ValueError(
+                f"the rows of a region must be in one group, but these regions of {region_by!r} are in several "
+                f"groups of {group_by!r}: {split}"
+            )
+
+
 def create_voronoi_cartogram(
     gdf: gpd.GeoDataFrame,
     *,
@@ -142,6 +160,7 @@ def create_voronoi_cartogram(
     backend: ExactBackend | RasterBackend | SphereBackend | None = None,
     options: VoronoiOptions | None = None,
     group_by: str | None = None,
+    region_by: str | None = None,
     boundary: str | Any = "union",
     premorph: bool | Any = None,
     landmarks: gpd.GeoDataFrame | None = None,
@@ -193,6 +212,18 @@ def create_voronoi_cartogram(
         contiguous region in the Voronoi tessellation.  Topology repair (if
         enabled via ``options.fix_topology``) will use this grouping for stage
         1 (group contiguity).  ``None`` = no contiguity tracking.
+    region_by : str or None
+        Column in *gdf* naming the region of each row, for input in which a region is given as several rows, its
+        pieces (for example one row per landmass of a state), as opposed to *group_by*, where the rows are regions
+        that are grouped. Each row still gets one generator and one cell, sized by its own weight, so the weights
+        divide a region between its pieces. A region is the union of its rows: its cell is the union of their cells
+        and its weight the sum of their weights. The per-row results (``cells``, ``area_errors``,
+        :meth:`~VoronoiCartogram.to_geodataframe`) are unchanged, and
+        :meth:`~VoronoiCartogram.to_regions` returns one row per region with its weight and area error. A landmark
+        goes with the row whose piece contains it. With *group_by*, all rows of a region must be in the same group
+        (a ``ValueError`` names the regions that are not), and the contiguity repair counts the rows of a region as
+        connected to each other, so that a group is contiguous when its regions are. ``None`` = every row is a
+        region of its own.
     boundary : str or shapely Geometry
         Outer clipping boundary for the Voronoi tessellation.  Accepted forms:
 
@@ -246,7 +277,7 @@ def create_voronoi_cartogram(
         projection centered on it, and larger data on the sphere. An equal-area CRS computes in that system, and None
         on the coordinates as given. On the sphere the cells reach across longitude 180 and the poles, and
         :class:`~carto_flow.voronoi_cartogram.sphere.SphereBackend` sets up the method. The sphere does not support
-        ``group_by``, ``premorph``, ``landmarks``, another backend, a boundary other than ``"union"``, ``"bbox"`` or a
+        ``group_by``, ``region_by``, ``premorph``, ``landmarks``, another backend, a boundary other than ``"union"``, ``"bbox"`` or a
         polygon, or the options ``record_history``, ``record_cells``, ``fix_topology``, ``prescale_components`` and
         ``simplify_tol``: with ``"auto"`` and with ``"sphere"`` such a call raises an error. ``"auto"`` chooses from the
         data alone and warns about its choice where that is not the coordinates as given.
@@ -314,7 +345,7 @@ def create_voronoi_cartogram(
     resolution = resolve_projection(
         gdf,
         projection,
-        unsupported=_not_on_sphere(backend, options, group_by, premorph, landmarks, boundary),
+        unsupported=_not_on_sphere(backend, options, group_by, premorph, landmarks, boundary, region_by),
         method="the Voronoi cartogram",
     )
     if resolution.sphere:
@@ -350,6 +381,8 @@ def create_voronoi_cartogram(
 
     if group_by is not None and group_by not in gdf.columns:
         raise ValueError(f"group_by column {group_by!r} not found in GeoDataFrame")
+    if region_by is not None:
+        _check_regions(gdf, region_by, group_by)
     if backend.intra_group_spring is not None and group_by is None:
         warnings.warn(
             "intra_group_spring is set but group_by is None — intra_group_spring will be ignored",
@@ -498,6 +531,7 @@ def create_voronoi_cartogram(
                 orientation=topo.orientation,
                 max_passes=topo.max_passes,
                 geom_positions=positions,
+                regions=None if region_by is None or _groups_array is None else list(gdf[region_by]),
             )
             # Rebuild _cells_list in permuted order for intersection-midpoint relocation.
             _cells_list = [_cells_list[s] for s in _slot_of]
@@ -693,6 +727,13 @@ def create_voronoi_cartogram(
         _weighted=weights is not None,
         premorph=morph_result,
         _resolution=resolution,
+        _regions=None
+        if region_by is None
+        else {
+            "by": region_by,
+            "weights": (np.ones(_n) if _w is None else np.asarray(_w, dtype=float)).tolist(),
+            "target_areas": target_areas.tolist(),
+        },
     )
     if morph_result is not None:
         morph_result._resolution = resolution

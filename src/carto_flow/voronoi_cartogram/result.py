@@ -424,6 +424,8 @@ class VoronoiCartogram:
     landmarks : GeoDataFrame or None
         A copy of the ``landmarks`` argument with each point placed in the cell of its region. The positions are
         approximate.
+
+    With ``region_by``, the rows are pieces of regions: :meth:`to_regions` returns one row per region.
     """
 
     positions: np.ndarray
@@ -440,6 +442,7 @@ class VoronoiCartogram:
     landmarks: gpd.GeoDataFrame | None = field(default=None, repr=False)
     _source_landmarks: gpd.GeoDataFrame | None = field(default=None, repr=False)
     _resolution: Resolution | None = field(default=None, repr=False)
+    _regions: dict[str, Any] | None = field(default=None, repr=False)
 
     def save(self, path: str | Path) -> None:
         """Save the cartogram to a JSON file that :meth:`load` restores.
@@ -487,6 +490,7 @@ class VoronoiCartogram:
                 "landmarks": io.frame_data(self.landmarks),
                 "source_landmarks": io.frame_data(self._source_landmarks),
                 "projection": _resolution_data(self._resolution),
+                "regions": self._regions,
             },
         )
 
@@ -538,6 +542,7 @@ class VoronoiCartogram:
             landmarks=io.frame_from(data["landmarks"]),
             _source_landmarks=io.frame_from(data["source_landmarks"]),
             _resolution=_resolution_from(data["projection"]),
+            _regions=data.get("regions"),
         )
 
     def _view(self, projection: Any) -> tuple[Any, Any]:
@@ -573,6 +578,12 @@ class VoronoiCartogram:
         if frame.crs is None:
             frame = frame.set_crs(resolution.crs)
         return frame.set_geometry(resolution.backward(frame.geometry))
+
+    def _region_labels(self) -> list | None:
+        """The region of every row, or None for a cartogram computed without ``region_by``."""
+        if self._regions is None or self._source_gdf is None:
+            return None
+        return list(self._source_gdf[self._regions["by"]])
 
     def _place_landmarks(self) -> None:
         """Set :attr:`landmarks` from the source landmarks and the present cells."""
@@ -777,7 +788,9 @@ class VoronoiCartogram:
         if group_contiguity and group_by is not None:
             if self._source_gdf is None or group_by not in self._source_gdf.columns:
                 raise RuntimeError(f"group_by column {group_by!r} not found in source GeoDataFrame")
-            _, satellites = _repair_contiguity(cells, list(self._source_gdf[group_by]), max_passes=0)
+            _, satellites = _repair_contiguity(
+                cells, list(self._source_gdf[group_by]), max_passes=0, regions=self._region_labels()
+            )
             # Convert slot indices → GDF index labels
             discontiguous_groups = [(grp_id, [labels[s] for s in slot_indices]) for grp_id, slot_indices in satellites]
 
@@ -988,6 +1001,7 @@ class VoronoiCartogram:
             max_passes=max_passes,
             geom_positions=geom_positions,
             min_shared_length=adj_min_shared_length,
+            regions=None if groups is None else self._region_labels(),
         )
 
         # Apply permutation to cells and positions
@@ -1059,6 +1073,49 @@ class VoronoiCartogram:
         result = result.set_geometry(list(self.cells))
         if self.area_errors is not None:
             result["area_error_pct"] = self.area_errors
+        return self._in_input_crs(result)
+
+    def to_regions(self) -> gpd.GeoDataFrame:
+        """One row per region, for a cartogram computed with ``region_by``.
+
+        The geometry of a region is the union of the cells of its rows. The columns are ``weight`` (the sum of the
+        weights of its rows; the number of rows for a run without weights), ``n_rows``, ``target_area``, ``area`` (both in
+        the coordinates of the computation, see :attr:`projection`) and ``area_error_pct``
+        (``(area / target_area - 1) * 100``, signed). The index holds the region labels.
+
+        Returns
+        -------
+        GeoDataFrame
+            In the coordinate system of the input.
+
+        Raises
+        ------
+        ValueError
+            If the cartogram was computed without ``region_by``.
+        """
+        import geopandas as gpd
+        import pandas as pd
+        import shapely
+
+        info = self._regions
+        if info is None or self._source_gdf is None:
+            raise ValueError("to_regions needs a cartogram computed with region_by")
+        labels = pd.Series(self._source_gdf[info["by"]].to_numpy(), name=info["by"])
+        areas = np.array([c.area for c in self.cells], dtype=float)
+        frame = pd.DataFrame({
+            "weight": np.asarray(info["weights"], dtype=float),
+            "n_rows": 1,
+            "target_area": np.asarray(info["target_areas"], dtype=float),
+            "area": areas,
+        }).groupby(labels, sort=False)
+        table = frame.sum()
+        geometry = pd.Series(list(self.cells)).groupby(labels, sort=False).apply(lambda g: shapely.union_all(list(g)))
+        table["area_error_pct"] = np.where(
+            table["target_area"] > 0,
+            (table["area"] / table["target_area"].where(table["target_area"] > 0) - 1) * 100,
+            0.0,
+        )
+        result = gpd.GeoDataFrame(table, geometry=gpd.GeoSeries(geometry, crs=self._source_gdf.crs))
         return self._in_input_crs(result)
 
     def to_geojson(self, path: str | Path | None = None, to_wgs84: bool = False) -> str | None:

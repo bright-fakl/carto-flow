@@ -282,6 +282,8 @@ def _compose_permutation_without(
     position = {int(old): new for new, old in enumerate(keep)}
     if kwargs.get("geom_positions") is not None:
         kwargs["geom_positions"] = kwargs["geom_positions"][keep]
+    if kwargs.get("regions") is not None:
+        kwargs["regions"] = [kwargs["regions"][i] for i in keep]
     pairs = None
     if adj_pairs is not None:
         pairs = [(position[i], position[j]) for i, j in adj_pairs if i in position and j in position]
@@ -305,6 +307,7 @@ def _compose_topology_permutation(
     max_passes: int = 3,
     geom_positions: np.ndarray | None = None,
     min_shared_length: float | None = None,
+    regions: list | None = None,
 ) -> tuple[np.ndarray, list[str]]:
     """Run topology repair stages and return the composed permutation.
 
@@ -338,6 +341,9 @@ def _compose_topology_permutation(
     geom_positions : np.ndarray of shape (n, 2) or None
         Input geometry centroids (x, y), district-indexed.  Required for
         stage 3; stage 3 is skipped when ``None``.
+    regions : list or None
+        Region label of each district, for districts that are pieces of a region. Stages 1 and 1.5 count the cells of
+        one region as connected to each other. ``None``: every district is a region of its own.
 
     Returns
     -------
@@ -366,7 +372,9 @@ def _compose_topology_permutation(
 
     # Stage 1: group contiguity
     if group_contiguity and groups is not None:
-        _s, _ = _repair_contiguity(cells, groups, max_passes=max_passes, min_shared_length=min_shared_length)
+        _s, _ = _repair_contiguity(
+            cells, groups, max_passes=max_passes, min_shared_length=min_shared_length, regions=regions
+        )
         slot_of = slot_of[_s]
         cells = [cells[s] for s in _s]
         stages_run.append("group_contiguity")
@@ -375,7 +383,9 @@ def _compose_topology_permutation(
     # to reduce inertia without introducing satellites.  Runs on the already-permuted
     # (district-indexed) cells produced by stage 1.
     if compactness and groups is not None:
-        _s = _repair_compactness(cells, groups, max_passes=max_passes, min_shared_length=min_shared_length)
+        _s = _repair_compactness(
+            cells, groups, max_passes=max_passes, min_shared_length=min_shared_length, regions=regions
+        )
         slot_of = slot_of[_s]
         cells = [cells[s] for s in _s]
         stages_run.append("compactness")

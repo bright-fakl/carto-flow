@@ -124,6 +124,24 @@ result = report.cartogram
 print(report.after)
 ```
 
+### Regions Given as Several Rows
+
+`group_by` takes rows that are regions (for example counties) and groups them by a column. `region_by` takes
+rows that are pieces of a region (for example one row per landmass of a state) and names the region of each row by a
+column. Each row keeps its generator, weight and cell; a region's cell is the union of its rows' cells and its weight
+the sum of their weights. `to_regions()` returns one row per region.
+
+```python
+result = vor.create_voronoi_cartogram(
+    pieces, weights="population",
+    region_by="state",
+)
+states = result.to_regions()  # geometry, weight, area and area_error_pct per state
+```
+
+With both arguments, all rows of a region must be in the same group, and the contiguity repair counts the rows of
+a region as connected to each other.
+
 ### Recording History
 
 ```python

@@ -132,6 +132,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`create_voronoi_cartogram(region_by=...)` takes regions given as several rows.** The column names the region of
+  each row, where `group_by` groups rows that are regions. Each row keeps its generator, weight and cell, so the weights
+  divide a region between its pieces (for example one row per landmass of a state). `VoronoiCartogram.to_regions()`
+  returns one row per region: the union of the cells, the summed weight and the area error. With `group_by`, all rows of
+  a region must be in one group, and the contiguity repair counts the rows of a region as connected.
+
 - **Nested cartograms.** `create_nested_cartogram` makes a cartogram of groups, such as states, and inside each group a
   cartogram of its members, such as counties. The levels and the stages `Explode` and `Compact` are given as a list of
   steps; one of the two levels can be left out. This version supports Voronoi levels.

@@ -11,6 +11,43 @@ import numpy as np
 __all__ = ["repair_adjacency", "repair_compactness", "repair_contiguity", "repair_group_assignment"]
 
 
+def _components(
+    slots: list[int],
+    adj: list[set[int]],
+    districts: list[int] | None = None,
+    regions: list | None = None,
+) -> list[list[int]]:
+    """Connected components of ``slots`` in the slot adjacency ``adj``.
+
+    ``districts[k]`` is the district in ``slots[k]``. With ``regions`` (the region of every district), the slots of
+    districts of one region are connected to each other.
+    """
+    slot_set = set(slots)
+    linked: dict[Any, list[int]] = defaultdict(list)
+    region_at: dict[int, Any] = {}
+    if regions is not None and districts is not None:
+        for s, d in zip(slots, districts, strict=True):
+            region_at[s] = regions[d]
+            linked[regions[d]].append(s)
+    visited: set[int] = set()
+    components: list[list[int]] = []
+    for s in slots:
+        if s in visited:
+            continue
+        comp: list[int] = []
+        q: deque[int] = deque([s])
+        visited.add(s)
+        while q:
+            cur = q.popleft()
+            comp.append(cur)
+            for nb in (*adj[cur], *linked[region_at[cur]]) if cur in region_at else adj[cur]:
+                if nb in slot_set and nb not in visited:
+                    visited.add(nb)
+                    q.append(nb)
+        components.append(comp)
+    return components
+
+
 def repair_contiguity(
     cells: list | None,
     groups: list,
@@ -21,6 +58,7 @@ def repair_contiguity(
     min_shared_length: float | None = None,
     adjacency: list[set[int]] | None = None,
     max_candidate_paths: int = 20,
+    regions: list | None = None,
 ) -> tuple[np.ndarray, list[tuple[Any, list[int]]]]:
     """Make each group's cells form a connected subgraph via local swaps.
 
@@ -50,6 +88,10 @@ def repair_contiguity(
         up on a satellite.  Each candidate may be rejected because rerouting
         it would split another group, so a low value can abandon a satellite
         that a slightly longer search would have repaired.  Default 20.
+    regions : list or None
+        Region label of each district. The cells of the districts of one region count as connected to each other,
+        wherever they lie, so that a group is connected when its regions are. All districts of a region must be in
+        one group. ``None``: every cell counts on its own.
 
     Returns
     -------
@@ -82,25 +124,8 @@ def repair_contiguity(
     for d, g in enumerate(groups):
         group_districts[g].append(d)
 
-    def _connected_components(slots: list[int]) -> list[list[int]]:
-        slot_set = set(slots)
-        visited: set[int] = set()
-        components: list[list[int]] = []
-        for s in slots:
-            if s in visited:
-                continue
-            comp: list[int] = []
-            q: deque[int] = deque([s])
-            visited.add(s)
-            while q:
-                cur = q.popleft()
-                comp.append(cur)
-                for nb in adj[cur]:
-                    if nb in slot_set and nb not in visited:
-                        visited.add(nb)
-                        q.append(nb)
-            components.append(comp)
-        return components
+    def _connected_components(slots: list[int], districts: list[int] | None = None) -> list[list[int]]:
+        return _components(slots, adj, districts, regions)
 
     def _enumerate_paths(
         src_slots: set[int],
@@ -164,7 +189,7 @@ def repair_contiguity(
         for dists in group_districts.values():
             if len(dists) < 2:
                 continue
-            comps = _connected_components([slot_of[d] for d in dists])
+            comps = _connected_components([slot_of[d] for d in dists], dists)
             if len(comps) > 1:
                 n_discontig += 1
                 n_satellites += len(comps) - 1
@@ -181,7 +206,7 @@ def repair_contiguity(
                 continue
 
             current_slots = [slot_of[d] for d in dists]
-            comps = _connected_components(current_slots)
+            comps = _connected_components(current_slots, dists)
             if len(comps) == 1:
                 continue
 
@@ -244,10 +269,10 @@ def repair_contiguity(
                         if len(grp_b_dists) < 2:
                             continue
                         current_b_slots = [slot_of[dd] for dd in grp_b_dists]
-                        if len(_connected_components(current_b_slots)) > 1:
+                        if len(_connected_components(current_b_slots, grp_b_dists)) > 1:
                             continue
                         final_b_slots = [affected_final.get(dd, slot_of[dd]) for dd in grp_b_dists]
-                        if len(_connected_components(final_b_slots)) > 1:
+                        if len(_connected_components(final_b_slots, grp_b_dists)) > 1:
                             for k in range(1, n_cand - 1):
                                 if groups[dist_at[candidate[k]]] == grp_b:
                                     bad_slot = candidate[k]
@@ -297,7 +322,7 @@ def repair_contiguity(
                     )
 
                 current_slots = [slot_of[d] for d in dists]
-                comps = _connected_components(current_slots)
+                comps = _connected_components(current_slots, dists)
                 comps.sort(key=lambda c: -len(c))
                 main_slots = set(comps[0])
 
@@ -306,7 +331,7 @@ def repair_contiguity(
             remaining = sum(
                 1
                 for dists in group_districts.values()
-                if len(dists) >= 2 and len(_connected_components([slot_of[d] for d in dists])) > 1
+                if len(dists) >= 2 and len(_connected_components([slot_of[d] for d in dists], dists)) > 1
             )
             print(f"[contiguity]  pass {_pass + 1:2d}  swaps={pass_swaps:<4d}  discontiguous={remaining}")
 
@@ -317,7 +342,7 @@ def repair_contiguity(
         remaining = sum(
             1
             for dists in group_districts.values()
-            if len(dists) >= 2 and len(_connected_components([slot_of[d] for d in dists])) > 1
+            if len(dists) >= 2 and len(_connected_components([slot_of[d] for d in dists], dists)) > 1
         )
         if remaining == 0:
             print(f"[contiguity]  converged after {passes_done} pass{'es' if passes_done != 1 else ''}")
@@ -328,7 +353,7 @@ def repair_contiguity(
     for grp, dists in group_districts.items():
         if len(dists) < 2:
             continue
-        comps = _connected_components([slot_of[d] for d in dists])
+        comps = _connected_components([slot_of[d] for d in dists], dists)
         if len(comps) <= 1:
             continue
         comps.sort(key=lambda c: -len(c))
@@ -518,6 +543,7 @@ def repair_compactness(
     *,
     max_passes: int = 10,
     min_shared_length: float | None = None,
+    regions: list | None = None,
 ) -> np.ndarray:
     """Permute slots to improve spatial compactness of each group.
 
@@ -543,6 +569,8 @@ def repair_compactness(
         Maximum improvement passes (default 10).
     min_shared_length : float or None
         Minimum shared border length for adjacency.
+    regions : list or None
+        Region label of each district, as for :func:`repair_contiguity`: the cells of one region count as connected.
 
     Returns
     -------
@@ -571,39 +599,17 @@ def repair_compactness(
     cell_xy = np.array([[c.centroid.x, c.centroid.y] for c in cells])
     cell_area = np.array([c.area for c in cells], dtype=np.float64)
 
-    def _connected(slots: set[int]) -> bool:
+    def _connected(slots: set[int], region_at: dict[int, Any] | None = None) -> bool:
+        """Whether ``slots`` are connected; ``region_at[s]`` is the region of the district that would be in slot s."""
         if len(slots) <= 1:
             return True
-        start = next(iter(slots))
-        visited = {start}
-        q: deque[int] = deque([start])
-        while q:
-            cur = q.popleft()
-            for nb in adj[cur]:
-                if nb in slots and nb not in visited:
-                    visited.add(nb)
-                    q.append(nb)
-        return len(visited) == len(slots)
+        ordered = list(slots)
+        if region_at is None or regions is None:
+            return len(_components(ordered, adj)) == 1
+        return len(_components(ordered, adj, list(range(len(ordered))), [region_at[s] for s in ordered])) == 1
 
-    def _connected_components(slots: list[int]) -> list[list[int]]:
-        slot_set = set(slots)
-        visited: set[int] = set()
-        components: list[list[int]] = []
-        for s in slots:
-            if s in visited:
-                continue
-            comp: list[int] = []
-            q: deque[int] = deque([s])
-            visited.add(s)
-            while q:
-                cur = q.popleft()
-                comp.append(cur)
-                for nb in adj[cur]:
-                    if nb in slot_set and nb not in visited:
-                        visited.add(nb)
-                        q.append(nb)
-            components.append(comp)
-        return components
+    def _connected_components(slots: list[int], districts: list[int] | None = None) -> list[list[int]]:
+        return _components(slots, adj, districts, regions)
 
     def _enum_paths(
         src_slots: set[int],
@@ -690,9 +696,14 @@ def repair_compactness(
                 if criterion >= 0.0:
                     continue
 
-                if not _connected(g1_rem | {s2}):
+                at1: dict[int, Any] | None = None
+                at2: dict[int, Any] | None = None
+                if regions is not None:
+                    at = {slot_of[d]: regions[d] for d in range(n)}
+                    at1, at2 = {**at, s2: regions[d1]}, {**at, s1: regions[d2]}
+                if not _connected(g1_rem | {s2}, at1):
                     continue
-                if not _connected(g2_rem | {s1}):
+                if not _connected(g2_rem | {s1}, at2):
                     continue
 
                 slot_of[d1], slot_of[d2] = s2, s1
@@ -745,10 +756,10 @@ def repair_compactness(
                     if len(grp_b_dists) < 2:
                         continue
                     cur_slots_b = [slot_of[dd] for dd in grp_b_dists]
-                    if len(_connected_components(cur_slots_b)) > 1:
+                    if len(_connected_components(cur_slots_b, grp_b_dists)) > 1:
                         continue
                     fin_slots_b = [affected_final.get(dd, slot_of[dd]) for dd in grp_b_dists]
-                    if len(_connected_components(fin_slots_b)) > 1:
+                    if len(_connected_components(fin_slots_b, grp_b_dists)) > 1:
                         bad = True
                         break
                 if bad:

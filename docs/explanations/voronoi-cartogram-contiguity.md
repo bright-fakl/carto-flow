@@ -79,6 +79,13 @@ accepted only when it reduces a combined inertia-plus-shared-edge-length metric
 applied again). This stage runs automatically whenever `group_by` is supplied;
 it has no separate flag in `TopologyRepair`.
 
+### Regions Given as Several Rows
+
+With `region_by`, the rows of the input are pieces of a region (for example the two peninsulas of a state), not
+regions. The repair then treats the cells of the pieces of one region as connected to each other, wherever they lie:
+a group is contiguous when its regions are. All pieces of a region must be in one group. Without `region_by` each row
+counts on its own, as described above.
+
 ### Step 5 — Generator Relocation
 
 After permuting slots (which moves group assignments), the generator

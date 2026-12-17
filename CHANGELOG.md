@@ -691,6 +691,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- A weighted `create_voronoi_cartogram` reaches its target areas when the weights differ by orders of magnitude.
+  With the default 30 relaxation steps, some generators ended up with empty power cells, and the offset solve either
+  failed to restore them or, for generators on separate landmasses, could not change their areas. The solve now
+  restarts from offsets that keep every generator inside its own cell, and moves a cell that shares no edge with
+  another inside the boundary on its own. Runs that reached their areas are unchanged.
 - `explode_geodataframe` removes overlaps with `distance=0` (it moved nothing), separates bodies whose centroids
   coincide, such as a region inside another one (they were left in place), and reaches the requested gap for pairs
   that the neighbor search missed. It warns when bodies are still too close at the end.

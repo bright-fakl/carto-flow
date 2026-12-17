@@ -932,6 +932,43 @@ class TestWeightedPowerCells:
         message = next(str(x.message) for x in caught if _GATE_WARNING in str(x.message))
         assert "mean error" in message and "max error" in message and "did not reach" in message
 
+    def test_fit_from_offsets_that_leave_many_cells_empty(self):
+        """Starting offsets under which 27 of 60 cells are empty and areas span four orders of magnitude."""
+        from shapely.geometry import box as _box
+
+        from carto_flow.voronoi_cartogram.fields._power import ClippedPowerDiagram
+
+        rng = np.random.default_rng(190)
+        points = rng.random((60, 2))
+        weights = 10 ** rng.uniform(0.0, 4.0, 60)
+        targets = weights / weights.sum()
+        fit = ClippedPowerDiagram(_box(0, 0, 1, 1)).fit(points, targets, rng.normal(0.0, 0.02, 60))
+        assert fit.converged
+        assert np.abs(fit.areas / targets - 1.0).max() <= 0.01
+
+    def test_fit_gives_an_island_generator_more_area_than_its_island(self):
+        """The island's cell reaches across the water; its area is flat until it does."""
+        from shapely.geometry import box as _box
+        from shapely.ops import unary_union
+
+        from carto_flow.voronoi_cartogram.fields._power import ClippedPowerDiagram
+
+        boundary = unary_union([_box(0, 0, 1, 1), _box(1.3, 0, 1.5, 0.2)])
+        points = np.array([[0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8], [0.5, 0.5], [1.4, 0.1]])
+        targets = np.array([0.16, 0.16, 0.16, 0.16, 0.16, 0.2]) * boundary.area
+        fit = ClippedPowerDiagram(boundary).fit(points, targets, np.zeros(6))
+        assert fit.converged
+        assert np.abs(fit.areas / targets - 1.0).max() <= 0.01
+
+    def test_texas_counties_by_population_with_default_iterations(self):
+        from carto_flow.data import load_us_census
+
+        counties = load_us_census(level="county", population=True)
+        texas = counties[counties["State Name"] == "Texas"].reset_index(drop=True)
+        result = create_voronoi_cartogram(texas, weights="Population", options=VoronoiOptions())
+        assert result.metrics["mean_area_error_pct"] < 1.0
+        assert result.metrics["max_area_error_pct"] < 5.0
+
     @pytest.mark.filterwarnings("ignore:ExactBackend:UserWarning")
     def test_exact_backend_with_weights_not_converged(self):
         gdf, weights = make_grid_gdf(2, 2), np.array([1.0, 1.0, 1.0, 20.0])

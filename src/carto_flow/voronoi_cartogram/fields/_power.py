@@ -22,22 +22,26 @@ import numpy as np
 import shapely as sh
 from scipy.sparse import coo_matrix
 from scipy.sparse import identity as sparse_identity
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import spsolve
 from scipy.spatial import ConvexHull, QhullError
 
 from ._base import _keep_polygonal
 
 
-def nonempty_offsets(points: np.ndarray, offsets: np.ndarray, max_passes: int = 5) -> np.ndarray:
+def nonempty_offsets(points: np.ndarray, offsets: np.ndarray, max_passes: int = 5, margin: float = 0.0) -> np.ndarray:
     """Raise offsets until every generator lies inside its own power cell.
 
     A generator's cell becomes empty once its offset falls far enough below a
-    neighbor's.  ``lambda_i >= max_j(lambda_j - |p_i - p_j|^2)`` keeps ``p_i``
-    inside cell *i*; raising one offset raises other generators' floors, hence
-    the (usually single-pass) repetition.
+    neighbor's.  ``lambda_i >= max_j(lambda_j - (1 - margin) |p_i - p_j|^2)``
+    keeps ``p_i`` inside cell *i*; raising one offset raises other generators'
+    floors, hence the (usually single-pass) repetition.  With ``margin > 0``
+    the generator lies strictly inside, so the cell has positive area; the
+    repetition then reaches a fixed point (a longer chain of raised offsets
+    needs more passes).
     """
     sq = np.einsum("ij,ij->i", points, points)
-    d2 = sq[:, None] + sq[None, :] - 2.0 * (points @ points.T)
+    d2 = (1.0 - margin) * (sq[:, None] + sq[None, :] - 2.0 * (points @ points.T))
     np.fill_diagonal(d2, np.inf)
     for _ in range(max_passes):
         floor = (offsets[None, :] - d2).max(axis=1)
@@ -201,7 +205,9 @@ class ClippedPowerDiagram:
             seen[xy] = k + 1
         return points
 
-    def _newton_step(self, points: np.ndarray, d: _Diagram, residual: np.ndarray) -> np.ndarray:
+    def _newton_step(
+        self, points: np.ndarray, d: _Diagram, residual: np.ndarray, isolated_scale: float = 1.0
+    ) -> np.ndarray:
         n = len(points)
         dist = np.linalg.norm(points[d.edge_i] - points[d.edge_j], axis=1)
         c = d.edge_len / (2.0 * np.maximum(dist, 1e-300))
@@ -210,17 +216,70 @@ class ClippedPowerDiagram:
         vals = np.concatenate([-c, -c, c, c])
         hess = coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr()
         diag = hess.diagonal()
-        # A cell without an edge inside the boundary cannot change its area
-        # by a small offset change; leave its offset alone.
+        # A cell without an edge inside the boundary (e.g. on an island) has
+        # a flat area: a small offset change leaves it unchanged.  Move it by
+        # the offset change that would fix its residual at the typical edge
+        # sensitivity; the damped steps below reject a move that does not help.
         free = diag > 0.0
         step = np.zeros(n)
         if free.any():
+            step[~free] = isolated_scale * residual[~free] / float(np.median(diag[free]))
             h = hess[free][:, free]
+            # Offsets cannot change the total area of a group of cells that
+            # share edges only among themselves, so the part of the residual
+            # that does not sum to zero over the group is left out.
+            rhs = residual[free].copy()
+            n_groups, group = connected_components(h, directed=False)
+            for g in range(n_groups):
+                rhs[group == g] -= rhs[group == g].mean()
             # The Laplacian is singular (a common offset shift changes
             # nothing); a tiny ridge selects one solution.
             ridge = 1e-9 * float(diag[free].mean())
-            step[free] = spsolve((h + ridge * sparse_identity(int(free.sum()))).tocsc(), residual[free])
+            step[free] = spsolve((h + ridge * sparse_identity(int(free.sum()))).tocsc(), rhs)
         return step - step.mean()
+
+    def _solve(
+        self, points: np.ndarray, targets: np.ndarray, lam: np.ndarray, d: _Diagram, rtol: float, max_iter: int
+    ) -> tuple[np.ndarray, _Diagram, bool]:
+        """Damped Newton iteration from ``lam``; returns the offsets, the diagram and whether it converged."""
+        converged = False
+        for _ in range(max_iter + 1):
+            residual = targets - d.areas
+            if np.max(np.abs(residual) / targets) <= rtol:
+                converged = True
+                break
+            if _ == max_iter:
+                break
+            alive = d.areas > 0.0
+            floor = 0.5 * min(float(targets.min()), float(d.areas[alive].min()))
+            norm = float(np.linalg.norm(residual[alive]))
+            accepted = None
+            # An isolated cell's area is flat until its cell reaches other
+            # land, which can take a much larger offset change than the
+            # edge sensitivity suggests: enlarge its step until the damped
+            # step is accepted.
+            for isolated_scale in (1.0, 8.0, 64.0, 512.0):
+                step = self._newton_step(points, d, residual, isolated_scale)
+                # Damped Newton: halve the step until no non-empty cell shrinks
+                # below half of the smallest current or target area and the
+                # residual drops.
+                t = 1.0
+                while t > 1e-4:
+                    trial = self._diagram(points, lam + t * step)
+                    if (
+                        trial.areas[alive].min() > floor
+                        and np.linalg.norm((targets - trial.areas)[alive]) <= (1.0 - t / 2.0) * norm
+                    ):
+                        accepted = trial
+                        break
+                    t *= 0.5
+                if accepted is not None:
+                    break
+            if accepted is None:
+                break
+            lam = lam + t * step
+            d = accepted
+        return lam, d, converged
 
     def fit(
         self,
@@ -260,6 +319,8 @@ class ClippedPowerDiagram:
         # the damped steps below then keep every area positive.
         # A generator just outside the boundary may need a larger margin before
         # its cell reaches into the boundary, hence the growing margin.
+        start = lam.copy()
+        had_empty = bool((d.areas <= 0.0).any())
         margin = 0.01
         for _ in range(12):
             empty = np.where(d.areas <= 0.0)[0]
@@ -270,35 +331,14 @@ class ClippedPowerDiagram:
             lam[empty] = np.maximum(lam[empty], (lam[None, :] - d2).max(axis=1) + margin * d2.min(axis=1))
             d = self._diagram(points, lam)
             margin *= 2.0
-        converged = False
-        for _ in range(max_iter + 1):
-            residual = targets - d.areas
-            if np.max(np.abs(residual) / targets) <= rtol:
-                converged = True
-                break
-            if _ == max_iter:
-                break
-            step = self._newton_step(points, d, residual)
-            # Damped Newton: halve the step until no non-empty cell shrinks
-            # below half of the smallest current or target area and the
-            # residual drops.
-            alive = d.areas > 0.0
-            floor = 0.5 * min(float(targets.min()), float(d.areas[alive].min()))
-            norm = float(np.linalg.norm(residual[alive]))
-            t = 1.0
-            accepted = None
-            while t > 1e-4:
-                trial = self._diagram(points, lam + t * step)
-                if (
-                    trial.areas[alive].min() > floor
-                    and np.linalg.norm((targets - trial.areas)[alive]) <= (1.0 - t / 2.0) * norm
-                ):
-                    accepted = trial
-                    break
-                t *= 0.5
-            if accepted is None:
-                break
-            lam = lam + t * step
-            d = accepted
+        lam, d, converged = self._solve(points, targets, lam, d, rtol, max_iter)
+        if not converged and had_empty:
+            # Raising single offsets pushed other cells out in turn.  Restart
+            # from the least offsets above the starting ones that keep every
+            # generator inside its own cell.
+            lam2 = nonempty_offsets(points, start, max_passes=len(points), margin=0.01)
+            lam2, d2, converged2 = self._solve(points, targets, lam2, self._diagram(points, lam2), rtol, max_iter)
+            if converged2:
+                lam, d, converged = lam2, d2, True
         cells = self._clip(d.raw) if want_cells else np.empty(0, dtype=object)
         return PowerFit(offsets=lam, cells=cells, areas=d.areas, converged=converged)

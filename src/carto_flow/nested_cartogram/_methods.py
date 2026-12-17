@@ -42,30 +42,6 @@ def _points(geometries: np.ndarray) -> np.ndarray:
     return np.where(shapely.is_empty(inside), shapely.centroid(geometries), inside)
 
 
-def _fill(polygons: np.ndarray, shape: Any) -> np.ndarray:
-    """*polygons* made into a partition of *shape*: an overlap goes to the smallest polygon, a gap to the nearest."""
-    clipped = shapely.intersection(shapely.make_valid(polygons), shape)
-    bounds = shapely.bounds(shape)
-    grid = 1e-9 * max(bounds[2] - bounds[0], bounds[3] - bounds[1])
-    lines = shapely.union_all(shapely.boundary(shapely.set_precision(np.append(clipped, shape), grid)), grid_size=grid)
-    faces = shapely.get_parts(shapely.polygonize(list(shapely.get_parts(lines))))
-    inside = shapely.point_on_surface(faces)
-    faces, inside = faces[shapely.contains(shape, inside)], inside[shapely.contains(shape, inside)]
-    area = shapely.area(clipped)
-    tree = shapely.STRtree(clipped)
-    owner = tree.nearest(inside)
-    face_index, containing = tree.query(inside, predicate="within")
-    best = np.full(len(faces), np.inf)
-    for f, c in zip(face_index, containing, strict=True):
-        if area[c] < best[f]:
-            best[f], owner[f] = area[c], c
-    out = np.empty(len(polygons), dtype=object)
-    for k in range(len(polygons)):
-        mine = faces[owner == k]
-        out[k] = shapely.coverage_union_all(mine) if len(mine) else clipped[k]
-    return out
-
-
 def voronoi(gdf: gpd.GeoDataFrame, level: Level, weights: np.ndarray | None, **kwargs: Any) -> Any:
     """A Voronoi cartogram of *gdf* for *level*.
 
@@ -194,7 +170,7 @@ def run_members(
         elif len(rows) == 1:
             members[rows] = shapes[k]
         else:
-            runs[key] = _flow(_frame(_fill(mapped[rows], shapes[k]), crs, _size=size[rows]), level)
+            runs[key] = _flow(_frame(mapped[rows], crs, _size=size[rows]), level)
             members[rows] = runs[key].to_geodataframe(repair=True).geometry.values
     return members, runs
 

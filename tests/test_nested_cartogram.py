@@ -156,8 +156,9 @@ class TestStages:
 
     def test_overlapping_groups_are_separated(self, monkeypatch):
         import carto_flow.nested_cartogram.api as api
+        from carto_flow.nested_cartogram import _methods
 
-        original = api._voronoi
+        original = _methods.voronoi
 
         def grown(gdf, level, weights, **kwargs):
             run = original(gdf, level, weights, **kwargs)
@@ -165,7 +166,7 @@ class TestStages:
                 run.cells = np.array([shapely.affinity.scale(c, 1.3, 1.3) for c in run.cells], dtype=object)
             return run
 
-        monkeypatch.setattr(api, "_voronoi", grown)
+        monkeypatch.setattr(_methods, "voronoi", grown)
         out = create()
         assert isinstance(out.steps[-1].step, Explode)
         assert not api._overlapping(np.asarray(out.groups["group"].geometry.values))
@@ -332,10 +333,23 @@ class TestInvalid:
         [
             ([Compact(0.3)], "one or two levels; steps contains 0"),
             ([*levels(), Level("voronoi")], "one or two levels; steps contains 3"),
-            ([Level("flow", by="group")], "flow level is not supported"),
+            ([Level("treemap", by="group")], "'treemap' is not a group level"),
             ([Level("voronoi"), Level("voronoi")], "names them with by"),
             ([Level("voronoi", by="group"), Level("voronoi", by="group")], "names them with by"),
-            ([Level("flow", by="group"), Level("voronoi")], "flow \\+ voronoi is not supported"),
+            ([Level("voronoi", by="group"), Level("treemap")], "'treemap' is not a member level"),
+            (
+                [Level("circles", by="group"), Compact(0.3), Level("voronoi")],
+                "Compact between the levels needs regions",
+            ),
+            (
+                [Level("voronoi", by="group"), Level("voronoi"), Level("tiles")],
+                "one or two levels",
+            ),
+            (
+                [Level("voronoi", by="group"), Level("tiles"), Compact(0.3)],
+                "Compact after the last level needs regions",
+            ),
+            ([Level("circles", by="group", premorph=True), Level("voronoi")], "premorph are options of the voronoi"),
             ([Level("voronoi", by="state"), Level("voronoi")], "'state' \\(by\\) not found"),
             (levels(outer_size="gdp"), "'gdp' \\(size of the groups\\) not found"),
             (levels(inner_size="gdp"), "'gdp' \\(size of the members\\) not found"),
@@ -379,3 +393,103 @@ class TestInvalid:
     def test_strength(self):
         with pytest.raises(ValueError, match="strength must be"):
             Compact(0)
+
+
+GROUP_TYPES = ["voronoi", "circles", "tiles", "flow"]
+MEMBER_TYPES = ["voronoi", "circles", "tiles", "noncontiguous", "flow"]
+AREA_TYPES = {"voronoi", "flow"}
+
+
+class TestTypes:
+    """Every group type with every member type."""
+
+    @staticmethod
+    def run(group, member, *stages, **member_args):
+        steps = [Level(group, by="group", size="pop"), Level(member, size="pop", **member_args), *stages]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return create_nested_cartogram(members(), steps)
+
+    @pytest.mark.parametrize("member", MEMBER_TYPES)
+    @pytest.mark.parametrize("group", GROUP_TYPES)
+    def test_pair(self, group, member):
+        out = self.run(group, member)
+        assert list(out.members.index) == list(members().index)
+        assert list(out.groups["group"].index) == list("abcd")
+        assert (out.groups["group"].area > 0).all()
+        assert (out.members.area > 0).all()
+        assert ("area_error_pct" in out.members) == (member in AREA_TYPES)
+        assert ("area_error_pct" in out.groups["group"]) == (group in AREA_TYPES)
+        assert [r.step.method for r in out.steps[:2]] == [group, member]
+
+    @pytest.mark.parametrize("group", GROUP_TYPES)
+    def test_members_that_fill_their_group_stay_in_it(self, group):
+        out = self.run(group, "voronoi")
+        shapes = out.groups["group"].geometry
+        for geometry, key in zip(out.members.geometry, out.members["group"], strict=True):
+            assert geometry.difference(shapes[key].buffer(1e-6 * np.sqrt(shapes[key].area))).area < 1e-3 * geometry.area
+
+    @pytest.mark.parametrize("member", ["voronoi", "flow"])
+    def test_member_areas_follow_the_sizes(self, member):
+        out = self.run("voronoi", member)
+        assert out.members["area_error_pct"].abs().max() < 15
+        for _, part in out.members.groupby("group"):
+            np.testing.assert_allclose(shares(part.area), shares(part["pop"]), atol=0.05)
+
+    def test_noncontiguous_members_are_scaled_copies(self):
+        out = self.run("voronoi", "noncontiguous")
+        assert (out.members.area <= members().area.max() * 1.0001).all()
+
+    def test_one_scale_for_all_circles(self):
+        out = self.run("voronoi", "circles")
+        radius2 = out.members.area / members()["pop"]
+        np.testing.assert_allclose(radius2, radius2.mean(), rtol=0.05)
+
+    @pytest.mark.parametrize("group", ["circles", "tiles"])
+    def test_explode_between_the_levels(self, group):
+        steps = [Level(group, by="group", size="pop"), Explode(gap=3), Level("voronoi", size="pop")]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = create_nested_cartogram(members(), steps)
+        shapes = list(out.groups["group"].geometry)
+        assert min(a.distance(b) for i, a in enumerate(shapes) for b in shapes[i + 1 :]) > 2
+        assert out.members["area_error_pct"].abs().max() < 5
+
+    @pytest.mark.parametrize("group", ["voronoi", "flow"])
+    def test_compact_between_the_levels(self, group):
+        steps = [Level(group, by="group", size="pop"), Compact(0.3), Level("flow", size="pop")]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = create_nested_cartogram(members(), steps)
+        assert (out.members.area > 0).all()
+        assert out.members["area_error_pct"].abs().max() < 15
+
+    @pytest.mark.parametrize("group", GROUP_TYPES)
+    def test_group_level_only(self, group):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = create_nested_cartogram(members(), [Level(group, by="group", size="pop")])
+        assert (out.members.area > 0).all()
+        assert "area_error_pct" not in out.members
+
+    @pytest.mark.parametrize("member", MEMBER_TYPES)
+    def test_member_level_only(self, member):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = create_nested_cartogram(members(), [Level(member, size="pop")])
+        assert out.groups == {}
+        assert (out.members.area > 0).all()
+
+    def test_options_of_the_type(self):
+        out = self.run("voronoi", "noncontiguous", options={"reference": "largest", "max_scale": None})
+        assert (out.members.area > 0).all()
+
+    def test_hierarchy_is_not_tied_to_names(self):
+        gdf = members().rename(columns={"group": "continent", "pop": "gdp"})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = create_nested_cartogram(
+                gdf, [Level("circles", by="continent", size="gdp"), Level("voronoi", size="gdp")]
+            )
+        assert list(out.groups) == ["continent"]
+        assert out.members["area_error_pct"].abs().max() < 5

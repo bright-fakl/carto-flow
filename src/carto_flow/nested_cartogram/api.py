@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from dataclasses import replace
 from typing import Any, cast
 
 import geopandas as gpd
@@ -15,17 +14,12 @@ import shapely
 from ..geo_utils.landmarks import place_landmarks
 from ..geo_utils.projection import resolve_projection
 from ..geo_utils.validity import check_input
+from . import _methods
 from .result import NestedCartogram, StepRecord
 from .steps import Compact, Explode, Level
 
-# Pairs of (outer, inner) cartogram types that are implemented
-_PAIRS = {("voronoi", "voronoi")}
-
 # A member whose area differs from its share of the group by more than this is reported, in percent
 _AREA_WARNING_PCT = 5.0
-
-# Relaxation steps of the repeated runs of a Voronoi level that missed its areas
-_FALLBACK_N_ITER = (5, 0)
 
 
 def _check_steps(
@@ -43,8 +37,6 @@ def _check_steps(
     inner: Level | None
     if len(levels) == 1:
         outer, inner = (levels[0], None) if levels[0].by is not None else (None, levels[0])
-        if levels[0].method not in {m for pair in _PAIRS for m in pair}:
-            raise ValueError(f"A {levels[0].method} level is not supported. Supported: voronoi")
         if one_step:
             raise ValueError("one_step applies to two levels; steps contains 1")
     elif len(levels) == 2:
@@ -54,9 +46,6 @@ def _check_steps(
                 "With two levels, the first Level is the groups and names them with by=<column>; the second Level is "
                 "the members and has no by"
             )
-        if (outer.method, inner.method) not in _PAIRS:
-            supported = ", ".join(f"{a} + {b}" for a, b in sorted(_PAIRS))
-            raise ValueError(f"{outer.method} + {inner.method} is not supported. Supported: {supported}")
         if one_step:
             raise ValueError(f"{outer.method} + {inner.method} is not available in one step; leave out one_step")
         if inner.premorph is not None and inner.premorph is not False:
@@ -65,6 +54,26 @@ def _check_steps(
             )
     else:
         raise ValueError(f"A nested cartogram has one or two levels; steps contains {len(levels)}")
+
+    for level, allowed in ((outer, _methods.GROUP_METHODS), (inner, _methods.MEMBER_METHODS)):
+        if level is None:
+            continue
+        if level.method not in allowed:
+            what = "group" if level is outer else "member"
+            raise ValueError(f"{level.method!r} is not a {what} level. Supported: {', '.join(allowed)}")
+        if level.method != "voronoi" and (level.backend is not None or level.premorph not in (None, False)):
+            raise ValueError(f"backend and premorph are options of the voronoi cartogram, not of {level.method!r}")
+
+    # Compaction needs polygons that tile the plane: the input, or the output of a Voronoi or flow level
+    stage_levels = [i for i, s in enumerate(steps) if isinstance(s, Level)]
+    for i, step in enumerate(steps):
+        if not isinstance(step, Compact) or i < stage_levels[0]:
+            continue
+        before = [lv for j, lv in zip(stage_levels, levels, strict=True) if j < i]
+        method = before[-1].method
+        if method not in _methods.CONTIGUOUS_METHODS:
+            where = "after the last level" if i > stage_levels[-1] else "between the levels"
+            raise ValueError(f"Compact {where} needs regions that tile the plane; {method} regions do not")
 
     if outer is not None:
         by = outer.by
@@ -169,38 +178,6 @@ def _translate(geometries: Any, offsets: np.ndarray) -> np.ndarray:
     return shapely.transform(array, lambda xy: xy + offsets[owner])
 
 
-def _voronoi(gdf: gpd.GeoDataFrame, level: Level, weights: np.ndarray | None, **kwargs: Any) -> Any:
-    """A Voronoi cartogram of *gdf* for *level*.
-
-    The relaxation of a weighted run can end without the target areas, typically when the weights differ by orders of
-    magnitude. Such a run is repeated with fewer relaxation steps and then with none, until one reaches the areas; if
-    none does, the run with the smallest area error is returned.
-    """
-    from ..voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
-
-    options = VoronoiOptions() if level.options is None else level.options
-
-    def run(options: Any) -> Any:
-        with warnings.catch_warnings():
-            # area errors are reported for the whole nested cartogram
-            warnings.filterwarnings("ignore", message=r".*Voronoi cell", category=RuntimeWarning)
-            return create_voronoi_cartogram(
-                gdf, weights=weights, backend=level.backend, options=options, projection=None, validate=False, **kwargs
-            )
-
-    result = run(options)
-    if weights is None:
-        return result
-    for n_iter in _FALLBACK_N_ITER:
-        if result.metrics["mean_area_error_pct"] <= 100 * options.area_error_tol:
-            break
-        if n_iter < options.n_iter:
-            retry = run(replace(options, n_iter=n_iter))
-            if retry.metrics["mean_area_error_pct"] < result.metrics["mean_area_error_pct"]:
-                result = retry
-    return result
-
-
 def _overlapping(geometries: np.ndarray) -> bool:
     solid = geometries[shapely.area(geometries) > 0]
     left, right = shapely.STRtree(solid).query(solid, predicate="intersects")
@@ -221,14 +198,15 @@ def create_nested_cartogram(
 ) -> NestedCartogram:
     """Create a cartogram of groups and, inside each group, a cartogram of its members.
 
-    The input rows are the members, for example counties, and a column assigns them to groups, for example states.
+    The input rows are the members and a column assigns them to groups: counties in states, countries in continents,
+    districts in regions, or any other two-level hierarchy of geometries.
     ``steps`` holds one or two :class:`Level` objects and any number of :class:`Explode` and :class:`Compact` stages
     before, between or after them. The steps run in the given order.
 
     - **Two levels**, first the groups (with ``by``) and then the members. The group cartogram is computed from the
       union of the members of each group. The members are placed in the new shape of their group by mapping the outline
-      of the group to the outline of that shape, and the member cartogram runs inside it, so the areas of the members
-      are set after the mapping.
+      of the group to the outline of that shape (for a flow level, by the flow), and the member cartogram runs from
+      there, so the areas of the members are set after the mapping.
     - **A group level only** (with ``by``). The members are mapped into the final shapes of their groups and are not
       sized.
     - **A member level only** (without ``by``). The input rows get one cartogram, without groups. ``Explode`` moves
@@ -239,11 +217,13 @@ def create_nested_cartogram(
     gdf : GeoDataFrame
         Polygons of the members.
     steps : sequence of Level, Explode and Compact
-        The pipeline. Supported cartogram type of the levels: Voronoi. If groups overlap at the end and
+        The pipeline. Cartogram types of a group level: ``"voronoi"``, ``"circles"``, ``"tiles"`` and ``"flow"``; of a
+        member level also ``"noncontiguous"``. Compaction needs regions that tile the plane, so it follows a Voronoi or
+        flow level (or comes first). If groups overlap at the end and
         there is no ``Explode`` step, the overlap is removed; ``Explode(gap=False)`` turns that off.
     one_step : bool, optional
         Whether both levels are computed in one run. None takes the default for the pair of levels, and True raises
-        for a pair that has no one-step method. Voronoi with Voronoi is computed one level after the other.
+        for a pair that has no one-step method. All pairs are computed one level after the other.
     projection : "auto", None or an equal-area CRS, default "auto"
         The coordinates the cartogram is computed in, as for ``create_voronoi_cartogram``, without the sphere. Results
         are in the coordinate system of the input.
@@ -252,7 +232,17 @@ def create_nested_cartogram(
     -------
     NestedCartogram
         ``members`` and ``groups`` as GeoDataFrames with the final geometry, and ``steps`` with the cartogram objects
-        of the levels.
+        of the levels. The column ``area_error_pct`` is given for Voronoi and flow levels, whose regions have an area
+        in proportion to their share of the parent; circles, tiles and non-contiguous regions have sizes instead.
+
+    Notes
+    -----
+    - **Circles and non-contiguous members** are computed once for all members, at one scale for the whole map, and
+      are not kept inside the shape of their group. Without a reference given in ``options``, a non-contiguous level
+      scales every member to the density of the densest one, so members of low density become small.
+    - **Tiles members** are placed in the shape of their group.
+    - **Flow members** are computed for each group from the members placed in its shape, and the outline of a group
+      then follows its members.
 
     Warns
     -----
@@ -270,7 +260,7 @@ def create_nested_cartogram(
     ...     counties,
     ...     steps=[
     ...         Level("voronoi", by="State Name", size="Population"),
-    ...         Level("voronoi", size="Population"),
+    ...         Level("circles", size="Population"),
     ...     ],
     ... )
     >>> result.plot()
@@ -285,7 +275,14 @@ def create_nested_cartogram(
         if inner.size not in gdf.columns:
             raise ValueError(f"Column {inner.size!r} (size of the members) not found in the input")
         member_sizes = _sizes(gdf[inner.size], inner.size, "Member").to_numpy()
-    if outer is not None and inner is not None and outer.size and inner.size and outer.size != inner.size:
+    if (
+        outer is not None
+        and inner is not None
+        and inner.method in _methods.AREA_METHODS
+        and outer.size
+        and inner.size
+        and outer.size != inner.size
+    ):
         warnings.warn(
             f"Member areas show each group's {outer.size!r} split in proportion to {inner.size!r}. They are comparable "
             f"between groups only if {inner.size!r} is a good proxy for {outer.size!r}.",
@@ -299,105 +296,80 @@ def create_nested_cartogram(
     crs = work.crs
     member_of = np.arange(len(gdf)) if by is None else keys.get_indexer(gdf[by])
 
-    # What exists so far: the member geometries (input, then final), the group shapes once the outer level has run,
-    # and the seeds, the positions of the members inside the group shapes.
+    # What exists so far: the member geometries (input, then final), the group shapes once the group level has run,
+    # and the members carried into the group shapes, which a member level starts from.
     members = np.asarray(work.geometry.values, dtype=object).copy()
-    groups: np.ndarray | None = None
-    seeds: np.ndarray | None = None
+    shapes: np.ndarray | None = None
+    mapped: np.ndarray | None = None
     members_done = False
-    groups_are_unions = False
-    # for a group level without a member level: the members and the group outlines the mapping starts from
-    unplaced: tuple[np.ndarray, list[Any]] | None = None
     records: list[StepRecord] = []
 
     def frame(geometries: np.ndarray) -> gpd.GeoDataFrame:
         return gpd.GeoDataFrame(geometry=gpd.GeoSeries(geometries, crs=crs))
 
     def run_explode(step: Explode) -> None:
-        nonlocal members, groups, seeds
+        nonlocal members, shapes, mapped
         if step.gap is False:
             return
-        if groups is None or members_done:
-            grouped = frame(members).assign(_group=member_of)
-            offsets = _explode_offsets(grouped, step, "_group")
+        if shapes is None or members_done:
+            offsets = _explode_offsets(frame(members).assign(_group=member_of), step, "_group")
             members = _translate(members, offsets)
-            if groups is not None:
+            if shapes is not None:
                 first = np.array([np.flatnonzero(member_of == k)[0] for k in range(len(keys))])
-                groups = _translate(groups, offsets[first])
+                shapes = _translate(shapes, offsets[first])
         else:
-            offsets = _explode_offsets(frame(groups), step, None)
-            groups = _translate(groups, offsets)
-            if seeds is not None:
-                seeds = seeds + offsets[member_of]
+            offsets = _explode_offsets(frame(shapes), step, None)
+            shapes = _translate(shapes, offsets)
+            if mapped is not None:
+                mapped = _translate(mapped, offsets[member_of])
 
     for step in steps:
         if isinstance(step, Explode):
             run_explode(step)
             records.append(StepRecord(step))
         elif isinstance(step, Compact):
-            if groups is None or members_done:
+            if shapes is None or members_done:
                 compacted = _compact(frame(members), step)
                 members = np.asarray(compacted.to_geodataframe().geometry.values, dtype=object)
-                groups_are_unions = members_done
             else:
-                marks = None if seeds is None else gpd.GeoDataFrame(geometry=gpd.points_from_xy(*seeds.T), crs=crs)
-                compacted = _compact(frame(groups), step, landmarks=marks)
-                groups = np.asarray(compacted.to_geodataframe().geometry.values, dtype=object)
-                if seeds is not None:
-                    seeds = shapely.get_coordinates(np.asarray(compacted.landmarks.geometry.values, dtype=object))
+                compacted = _compact(frame(shapes), step)
+                new = np.asarray(compacted.to_geodataframe().geometry.values, dtype=object)
+                if mapped is not None:
+                    mapped = place_landmarks(list(mapped), list(shapes), list(new))
+                shapes = new
             records.append(StepRecord(step, compacted))
         elif step is outer:
-            regions = [shapely.union_all(members[member_of == k]) for k in range(len(keys))]
-            marks = None
-            if inner is None:
-                unplaced = (members.copy(), regions)
-            else:
-                marks = gpd.GeoDataFrame(geometry=gpd.GeoSeries(shapely.point_on_surface(members), crs=crs))
+            assert outer is not None  # noqa: S101
+            regions = np.asarray([shapely.union_all(members[member_of == k]) for k in range(len(keys))], dtype=object)
             weights = None if group_sizes is None else group_sizes.to_numpy()
-            result = _voronoi(
-                frame(np.asarray(regions, dtype=object)),
-                outer,
-                weights,
-                landmarks=marks,
-                premorph=True if outer.premorph is None else outer.premorph,
-            )
-            groups = np.asarray(result.cells, dtype=object).copy()
-            if marks is not None:
-                seeds = shapely.get_coordinates(np.asarray(result.landmarks.geometry.values, dtype=object))
+            shapes, mapped, result = _methods.run_group(outer, regions, weights, members, crs)
             records.append(StepRecord(step, result))
         elif outer is None:
-            assert inner is not None  # noqa: S101
-            result = _voronoi(frame(members), inner, member_sizes, premorph=inner.premorph)
-            members = np.asarray(result.cells, dtype=object).copy()
+            members, result = _methods.run_members_alone(step, members, member_sizes, crs)
             members_done = True
             records.append(StepRecord(step, result))
         else:
-            assert inner is not None  # noqa: S101
-            assert groups is not None and seeds is not None  # noqa: S101
-            runs = {}
-            for k, key in enumerate(keys):
-                rows = np.flatnonzero(member_of == k)
-                # The seeds of a Voronoi cartogram are the centroids of its input polygons
-                radius = 1e-6 * np.sqrt(groups[k].area)
-                starts = shapely.buffer(shapely.points(seeds[rows]), radius, quad_segs=1)
-                weights = None if member_sizes is None else member_sizes[rows]
-                runs[key] = _voronoi(frame(starts), inner, weights, boundary=groups[k])
-                members[rows] = runs[key].cells
+            assert shapes is not None and mapped is not None  # noqa: S101
+            members, result = _methods.run_members(step, shapes, mapped, member_of, member_sizes, keys, crs)
             members_done = True
-            records.append(StepRecord(step, runs))
+            records.append(StepRecord(step, result))
 
+    groups = shapes
     if groups is not None:
-        if groups_are_unions:
+        if inner is None:
+            assert mapped is not None  # noqa: S101
+            members = mapped
+        elif members_done and (inner.method in _methods.FREE_OUTLINE_METHODS or isinstance(steps[-1], Compact)):
             groups = np.asarray([shapely.union_all(members[member_of == k]) for k in range(len(keys))], dtype=object)
         if not any(isinstance(s, Explode) for s in steps) and _overlapping(groups):
+            shapes = groups
             step = Explode()
             run_explode(step)
+            groups = shapes
             records.append(StepRecord(step))
-        if unplaced is not None:
-            members = place_landmarks(list(unplaced[0]), unplaced[1], list(groups))
 
     member_table = pd.DataFrame(gdf.drop(columns=gdf.geometry.name))
-    if inner is not None:
+    if inner is not None and inner.method in _methods.AREA_METHODS:
         weight = np.ones(len(members)) if member_sizes is None else member_sizes
         if groups is None:
             whole, share = shapely.area(members).sum(), weight / weight.sum()
@@ -432,10 +404,13 @@ def create_nested_cartogram(
         group_table = pd.DataFrame(index=keys)
         if group_sizes is not None:
             group_table[outer.size] = group_sizes.to_numpy()
-        area = shapely.area(groups)
-        share = (
-            np.full(len(keys), 1 / len(keys)) if group_sizes is None else (group_sizes / group_sizes.sum()).to_numpy()
-        )
-        group_table["area_error_pct"] = (area / (area.sum() * share) - 1) * 100
+        if outer.method in _methods.AREA_METHODS:
+            area = shapely.area(groups)
+            share = (
+                np.full(len(keys), 1 / len(keys))
+                if group_sizes is None
+                else (group_sizes / group_sizes.sum()).to_numpy()
+            )
+            group_table["area_error_pct"] = (area / (area.sum() * share) - 1) * 100
         tables[by] = output(group_table, groups)
     return NestedCartogram(members=output(member_table, members), groups=tables, steps=records)

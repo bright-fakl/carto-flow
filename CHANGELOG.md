@@ -134,7 +134,8 @@ The breaking changes below make the next release 3.0.0. The
 
 - **Nested cartograms.** `create_nested_cartogram` makes a cartogram of groups, such as states, and inside each group a
   cartogram of its members, such as counties. The levels and the stages `Explode` and `Compact` are given as a list of
-  steps; one of the two levels can be left out. This version supports Voronoi levels.
+  steps; one of the two levels can be left out. Levels can be Voronoi, flow, circles or tiles cartograms, and members
+  also non-contiguous cartograms.
 - **Point input for symbol cartograms.** `create_symbol_cartogram` and `create_layout` take point geometries with a
   `boundary`, the area to work in. Symbol sizes are normalized to the area of the boundary, and the tiles layout takes
   its tile size and its tiles from it.

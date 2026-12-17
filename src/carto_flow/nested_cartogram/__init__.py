@@ -1,5 +1,7 @@
 """Nested cartograms: a cartogram of groups and, inside each group, a cartogram of its members.
 
+The geometries can be any two-level hierarchy, such as counties in states or countries in continents.
+
 Functions
 ---------
 create_nested_cartogram
@@ -9,8 +11,8 @@ Examples
 --------
 >>> from carto_flow import Level, create_nested_cartogram
 >>> result = create_nested_cartogram(  # doctest: +SKIP
-...     counties,
-...     steps=[Level("voronoi", by="state", size="population"), Level("voronoi", size="population")],
+...     districts,
+...     steps=[Level("circles", by="region", size="population"), Level("voronoi", size="population")],
 ... )
 """
 

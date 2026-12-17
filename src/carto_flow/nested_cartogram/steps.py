@@ -13,8 +13,9 @@ class Level:
 
     Parameters
     ----------
-    method : {"voronoi"}
-        Cartogram type of the level.
+    method : {"voronoi", "flow", "circles", "tiles", "noncontiguous"}
+        Cartogram type of the level. A group level can be ``"voronoi"``, ``"flow"``, ``"circles"`` or ``"tiles"``
+        (one symbol per group). A member level can also be ``"noncontiguous"``.
     by : str, optional
         Column that assigns every input row to its group. A level with ``by`` is a cartogram of the groups, and a level
         without it a cartogram of the input rows.
@@ -25,8 +26,10 @@ class Level:
     data : DataFrame, optional
         Outer level only. A table with one row per group, holding ``size`` for values that do not add up from the input
         rows. The groups are identified by a column named like ``by``, or by the index.
-    options : VoronoiOptions, optional
-        Run-control options of the cartogram type, as for ``create_voronoi_cartogram``.
+    options : object or dict, optional
+        Options of the cartogram type: ``VoronoiOptions`` for ``"voronoi"``, ``MorphOptions`` for ``"flow"``, a layout
+        object or its key for ``"circles"`` and ``"tiles"``, and a dict of keyword arguments of
+        ``create_noncontiguous_cartogram`` for ``"noncontiguous"``.
     backend : RasterBackend, optional
         Backend of the cartogram type, as for ``create_voronoi_cartogram``.
     premorph : bool or MorphOptions, optional

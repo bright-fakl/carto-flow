@@ -195,3 +195,16 @@ class TestRegionsWithSeveralMainParts:
         cell = box(0, 0, 11, 11)
         placed = place_landmarks(np.array([shapely.Point(23, 15)], dtype=object), [region], [cell])
         assert cell.buffer(1e-6).contains(placed[0])
+
+
+def test_landmarks_fall_back_when_the_outline_cannot_be_meshed(monkeypatch):
+    """A region outline that the mesh cannot follow gives the position relative to the bounding box."""
+    from carto_flow.geo_utils import disk_map
+
+    def too_large(*args, **kwargs):
+        raise disk_map._MeshTooLarge
+
+    monkeypatch.setattr(disk_map, "_triangulate", too_large)
+    region, cell = box(0, 0, 10, 10), box(100, 100, 120, 130)
+    placed = place_landmarks([Point(5, 5), Point(1, 9)], [region], [cell])
+    np.testing.assert_allclose([p.coords[0] for p in placed], [(110, 115), (102, 127)])

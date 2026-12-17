@@ -34,11 +34,6 @@ class TestCells:
         assert all(c.area > 0 for c in cells)
         assert shapely.union_all(cells).area == pytest.approx(100)
 
-    def test_point_outside_warns_and_gets_a_cell(self):
-        with pytest.warns(UserWarning, match="1 of 2 points lie outside the boundary"):
-            cells = point_cells(np.array([[2.0, 5.0], [15.0, 5.0]]), BOUNDARY)
-        assert all(c.area > 0 for c in cells)
-
     def test_single_point_gets_the_boundary(self):
         assert point_cells(np.array([[3.0, 3.0]]), BOUNDARY)[0].equals(BOUNDARY)
 
@@ -86,6 +81,39 @@ class TestLayouts:
             result = _create(_points(value=[1.0, np.nan, 3.0, 4.0]), "value", layout="centroid")
         assert len(result.symbols) == 3
         assert result.symbols.area.sum() == pytest.approx(100, rel=0.05)
+
+
+class TestPointsOutside:
+    XY = ((2, 2), (15, 5), (2, 8), (8, 8), (8, 2))
+
+    @pytest.mark.parametrize("layout", LAYOUTS)
+    def test_they_are_ignored(self, layout):
+        gdf = _points(self.XY, name=list("abcde"))
+        with pytest.warns(UserWarning, match="Ignoring 1 of 5 points that lie outside the boundary"):
+            result = _create(gdf, layout=layout)
+        assert sorted(result.to_geodataframe()["name"]) == list("acde")
+
+    def test_symbol_area_is_that_of_the_boundary(self):
+        with pytest.warns(UserWarning, match="outside the boundary"):
+            result = _create(_points(self.XY), layout="centroid")
+        assert result.symbols.area.sum() == pytest.approx(100, rel=0.05)
+
+    def test_together_with_rows_without_a_value(self):
+        gdf = _points(self.XY, name=list("abcde"), value=[1.0, 2.0, np.nan, 4.0, 5.0])
+        with (
+            pytest.warns(UserWarning, match="outside the boundary"),
+            pytest.warns(UserWarning, match="Skipping 1 rows with null values"),
+        ):
+            result = _create(gdf, "value", layout="centroid")
+        assert sorted(result.to_geodataframe()["name"]) == list("ade")
+
+    def test_point_on_the_outline_is_kept(self):
+        result = _create(_points(((0, 5), (5, 5))), layout="centroid")
+        assert len(result.symbols) == 2
+
+    def test_no_point_inside_raises(self):
+        with pytest.raises(ValueError, match="None of the 2 points lies inside the boundary"):
+            _create(_points(((15, 5), (20, 5))))
 
 
 class TestCoordinateSystems:

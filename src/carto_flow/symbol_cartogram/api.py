@@ -149,8 +149,8 @@ def create_symbol_cartogram(
         to it than to any other point: symbol sizes are normalized to the area
         of the boundary, neighbors are points whose parts share a border, and
         the tiles layout takes its tile size and, by default, its tiles from
-        the boundary. Point input is not supported on the sphere or with
-        ``pre_scale``.
+        the boundary. Points outside the boundary are ignored, with a warning.
+        Point input is not supported on the sphere or with ``pre_scale``.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -392,7 +392,7 @@ def create_layout(
     from ..geo_utils.projection import resolve_projection
     from ..geo_utils.validity import reject_empty
     from .layouts import check_group_by_support, get_layout, prepare_layout_data
-    from .layouts._points import boundary_frame, is_point_input, point_cells
+    from .layouts._points import boundary_frame, is_point_input, point_cells, points_inside
     from .layouts._sphere import sphere_data, to_sphere_input, unsupported_options
 
     # Resolve layout
@@ -432,14 +432,16 @@ def create_layout(
     )
     gdf = to_sphere_input(gdf) if resolution.sphere else resolution.forward(gdf)
 
-    points = None
+    points = inside = None
     if frame is not None:
         xy = shapely.get_coordinates(np.asarray(gdf.geometry.values, dtype=object))
         # Rows without a size value are dropped by the preprocessing and get no cell
-        keep = np.ones(len(gdf), dtype=bool) if size is None or size not in gdf else gdf[size].notna().to_numpy()
+        outline = resolution.forward(frame).geometry.iloc[0]
+        inside = points_inside(xy, outline)
+        keep = inside if size is None or size not in gdf else inside & gdf[size].notna().to_numpy()
         cells = np.asarray(gdf.geometry.values, dtype=object).copy()
         if keep.any():
-            cells[keep] = point_cells(xy[keep], resolution.forward(frame).geometry.iloc[0])
+            cells[keep] = point_cells(xy[keep], outline)
         gdf = gdf.set_geometry(gpd.GeoSeries(cells, index=gdf.index, crs=gdf.crs))
         points = xy
 
@@ -459,6 +461,7 @@ def create_layout(
         distance_tolerance=distance_tolerance,
         pre_scale=pre_scale,
         _points=points,
+        _keep=inside,
     )
 
     if resolution.sphere:

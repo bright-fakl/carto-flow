@@ -207,6 +207,7 @@ def prepare_layout_data(
     collapse_group: float = 0.0,
     pre_scale: bool = False,
     _points: NDArray[np.floating] | None = None,
+    _keep: NDArray[np.bool_] | None = None,
 ) -> LayoutData:
     """Prepare data for layout algorithms.
 
@@ -342,6 +343,12 @@ def prepare_layout_data(
     if group_by is not None and group_by not in gdf.columns:
         raise ValueError(f"Column '{group_by}' not found in GeoDataFrame")
 
+    # Rows that the caller leaves out (points outside the boundary) are dropped like rows with a null value
+    kept = np.ones(len(gdf), dtype=bool) if _keep is None else np.asarray(_keep, dtype=bool)
+    if not kept.all():
+        gdf = gdf[kept]
+        _points = None if _points is None else _points[kept]
+
     n = len(gdf)
 
     # 1. Compute unit cell area from mean geometry area
@@ -357,7 +364,7 @@ def prepare_layout_data(
         geometry_positions = np.array([[g.centroid.x, g.centroid.y] for g in gdf.geometry])
 
     # 3. Compute symbol sizes (G-level)
-    valid_mask = np.ones(len(gdf), dtype=bool)
+    valid_mask = kept.copy()
     if size is not None:
         # Proportional sizing
         values = gdf[size].values
@@ -367,12 +374,12 @@ def prepare_layout_data(
         if np.any(null_mask):
             n_null = np.sum(null_mask)
             warnings.warn(f"Skipping {n_null} rows with null values", UserWarning, stacklevel=2)
-            valid_mask = ~null_mask
+            valid_mask[kept] = ~null_mask
             # Keep only non-null values
-            values = values[valid_mask]
-            geometry_positions = geometry_positions[valid_mask]
-            geometry_areas = geometry_areas[valid_mask]
-            gdf = gdf[valid_mask]
+            values = values[~null_mask]
+            geometry_positions = geometry_positions[~null_mask]
+            geometry_areas = geometry_areas[~null_mask]
+            gdf = gdf[~null_mask]
 
         # Handle infinite values: replace with max finite value (or 0 if all infinite)
         values = np.asarray(values, dtype=float)

@@ -55,11 +55,24 @@ def boundary_frame(boundary: Any, crs: Any) -> gpd.GeoDataFrame:
     return gpd_mod.GeoDataFrame(geometry=[geometry], crs=crs)
 
 
+def points_inside(points: NDArray[np.floating], boundary: shapely.Geometry) -> NDArray[np.bool_]:
+    """Which of *points* lie in *boundary* or on its outline. Warns for the others, which are ignored."""
+    inside = np.asarray(shapely.intersects_xy(boundary, points[:, 0], points[:, 1]), dtype=bool)
+    if not inside.any():
+        raise ValueError(f"None of the {len(points)} points lies inside the boundary")
+    if not inside.all():
+        warnings.warn(
+            f"Ignoring {int((~inside).sum())} of {len(points)} points that lie outside the boundary",
+            UserWarning,
+            stacklevel=4,
+        )
+    return inside
+
+
 def point_cells(points: NDArray[np.floating], boundary: shapely.Geometry) -> list:
     """The part of *boundary* that is closest to each of *points*, in the order of the points.
 
-    A point outside the boundary gets the cell of the nearest location inside it, with a warning. Points at the same
-    location get neighboring cells.
+    The points lie in the boundary (see :func:`points_inside`). Points at the same location get neighboring cells.
     """
     n = len(points)
     minx, miny, maxx, maxy = boundary.bounds
@@ -67,18 +80,6 @@ def point_cells(points: NDArray[np.floating], boundary: shapely.Geometry) -> lis
     eps = 1e-6 * extent
 
     seeds = np.array(points, dtype=float)
-    outside = ~shapely.intersects_xy(boundary, seeds[:, 0], seeds[:, 1])
-    if outside.any():
-        warnings.warn(
-            f"{int(outside.sum())} of {n} points lie outside the boundary; their symbols are placed as if the points "
-            "were at the nearest location inside it.",
-            UserWarning,
-            stacklevel=4,
-        )
-        inner = boundary.buffer(-eps)
-        target = boundary if inner.is_empty else inner
-        links = shapely.shortest_line(target, shapely.points(seeds[outside]))
-        seeds[outside] = shapely.get_coordinates(shapely.get_point(links, 0))
 
     # Coincident seeds have no Voronoi cells of their own: spread each repeat on a small spiral.
     _, inverse = np.unique(np.round(seeds / eps), axis=0, return_inverse=True)

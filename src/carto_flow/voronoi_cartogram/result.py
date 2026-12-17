@@ -576,20 +576,14 @@ class VoronoiCartogram:
 
     def _place_landmarks(self) -> None:
         """Set :attr:`landmarks` from the source landmarks and the present cells."""
-        import shapely
-
-        from .landmarks import place_landmarks
+        from ..geo_utils.landmarks import place_landmarks
 
         source, regions = self._source_landmarks, self._source_gdf
         if source is None or regions is None:
             return
-        xy = place_landmarks(
-            shapely.get_coordinates(source.geometry.values), list(regions.geometry.values), list(self.cells)
-        )
+        placed = place_landmarks(source.geometry.values, list(regions.geometry.values), list(self.cells))
         self.landmarks = source.copy()
-        self.landmarks[source.geometry.name] = type(source.geometry)(
-            shapely.points(xy), index=source.index, crs=source.crs
-        )
+        self.landmarks[source.geometry.name] = type(source.geometry)(placed, index=source.index, crs=source.crs)
         self.landmarks = self._in_input_crs(self.landmarks)
 
     @property

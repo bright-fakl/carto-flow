@@ -77,10 +77,13 @@ def reject_points_with_value(gdf: Any, values: np.ndarray) -> None:
         )
 
 
-def check_landmarks(landmarks: Any, gdf: Any) -> None:
-    """Raise unless ``landmarks`` are points in the CRS of ``gdf``."""
-    if not (landmarks.geom_type == "Point").all() or landmarks.geometry.is_empty.any():
-        raise ValueError("landmarks must be points")
+def check_landmarks(landmarks: Any, gdf: Any, polygons: bool = False) -> None:
+    """Raise unless ``landmarks`` are points, or with ``polygons`` also polygons, in the CRS of ``gdf``."""
+    allowed = ["Point", "Polygon", "MultiPolygon"] if polygons else ["Point"]
+    if not landmarks.geom_type.isin(allowed).all() or landmarks.geometry.is_empty.any():
+        raise ValueError(
+            "landmarks must be points, polygons or multipolygons" if polygons else "landmarks must be points"
+        )
     if landmarks.crs is not None and gdf.crs is not None and landmarks.crs != gdf.crs:
         raise ValueError("landmarks and gdf must have the same CRS")
 

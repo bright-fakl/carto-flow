@@ -4,7 +4,10 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import box
+from shapely.geometry import (
+    LineString,
+    box,
+)
 
 from carto_flow.voronoi_cartogram import create_voronoi_cartogram
 
@@ -60,9 +63,10 @@ def test_landmarks_follow_topology_repair():
     assert holds(repaired.cells, region, repaired.landmarks)
 
 
-def test_landmarks_must_be_points():
-    with pytest.raises(ValueError, match="must be points"):
-        create_voronoi_cartogram(squares(), landmarks=gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)]))
+def test_landmarks_must_be_points_or_polygons():
+    lines = gpd.GeoDataFrame(geometry=[LineString([(0, 0), (1, 1)])])
+    with pytest.raises(ValueError, match="points, polygons or multipolygons"):
+        create_voronoi_cartogram(squares(), landmarks=lines)
 
 
 def test_without_landmarks():

@@ -41,6 +41,10 @@ class SymbolCartogram:
         - _displacement: Distance from original centroid to symbol center
         - original_index: Index in original GeoDataFrame
 
+    landmarks : GeoDataFrame or None
+        A copy of the ``landmarks`` argument with each landmark placed in the symbol of its region. The positions are
+        approximate. None without the argument.
+
     status : SymbolCartogramStatus
         Computation status (CONVERGED, COMPLETED, ORIGINAL)
 
@@ -80,6 +84,36 @@ class SymbolCartogram:
     # Source reference (not shown in repr) - for attribute merging
     _source_gdf: Any | None = field(default=None, repr=False)
     _valid_mask: NDArray[np.bool_] | None = field(default=None, repr=False)
+
+    landmarks: Any | None = field(default=None, repr=False)
+    _source_landmarks: Any | None = field(default=None, repr=False)
+
+    def _place_landmarks(self) -> None:
+        """Set :attr:`landmarks` from the source landmarks and the present symbols."""
+        import shapely
+
+        from ..geo_utils.landmarks import place_landmarks
+
+        source, regions = self._source_landmarks, self._source_gdf
+        if source is None or regions is None:
+            return
+        if self._valid_mask is not None:
+            regions = regions.loc[self._valid_mask]
+        crs = self.symbols.crs
+        here = source
+        if crs is not None and regions.crs is not None:
+            regions, here = regions.to_crs(crs), source.to_crs(crs)
+        shapes = np.asarray(self.symbols.geometry.values, dtype=object)
+        owner = np.asarray(self.symbols["original_index"])
+        # A region without a symbol (no tiles) keeps its landmarks at its centroid
+        targets = [
+            shapely.union_all(shapes[owner == i]) if (owner == i).any() else region.centroid
+            for i, region in enumerate(regions.geometry)
+        ]
+        placed = place_landmarks(here.geometry.values, list(regions.geometry), targets)
+        out = source.copy()
+        out[source.geometry.name] = type(source.geometry)(placed, index=source.index, crs=here.crs)
+        self.landmarks = self._in_input_crs(out.set_geometry(source.geometry.name))
 
     def restyle(
         self,
@@ -134,6 +168,8 @@ class SymbolCartogram:
         # Preserve source_gdf reference for attribute merging
         new_cartogram._source_gdf = self._source_gdf
         new_cartogram._valid_mask = self._valid_mask
+        new_cartogram._source_landmarks = self._source_landmarks
+        new_cartogram._place_landmarks()
         return new_cartogram
 
     @deprecated_params(assigned_facecolor="assigned_color", unassigned_facecolor="unassigned_color")
@@ -827,6 +863,8 @@ class SymbolCartogram:
         import json
         from pathlib import Path
 
+        from carto_flow import _result_io as io
+
         from ._table_values import _encode, _encode_index
 
         path = Path(path)
@@ -859,6 +897,10 @@ class SymbolCartogram:
             records = src[non_geom_cols].to_dict(orient="records")
             data["source_records"] = [{k: _encode(v) for k, v in row.items()} for row in records]
             data["source_geometries"] = [None if g is None else g.__geo_interface__ for g in src.geometry]
+
+        if self.landmarks is not None:
+            data["landmarks"] = io.frame_data(self.landmarks)
+            data["source_landmarks"] = io.frame_data(self._source_landmarks)
 
         # Valid mask
         if self._valid_mask is not None:
@@ -929,6 +971,8 @@ class SymbolCartogram:
         import geopandas as gpd
         import numpy as np
         from shapely.geometry import shape
+
+        from carto_flow import _result_io as io
 
         from ._table_values import _decode, _decode_index
         from .layouts import LayoutResult
@@ -1024,6 +1068,8 @@ class SymbolCartogram:
             layout_result=layout_result,
             _source_gdf=source_gdf,
             _valid_mask=valid_mask,
+            landmarks=io.frame_from(data["landmarks"]) if "landmarks" in data else None,
+            _source_landmarks=io.frame_from(data["source_landmarks"]) if "source_landmarks" in data else None,
         )
 
     def get_displacement_vectors(self) -> NDArray[np.floating]:

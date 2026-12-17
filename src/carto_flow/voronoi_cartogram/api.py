@@ -229,11 +229,12 @@ def create_voronoi_cartogram(
         stored in ``result.premorph``; its ``to_geodataframe()`` has the
         columns of *gdf*.  ``None`` or ``False`` (default): no morph.
     landmarks : GeoDataFrame, optional
-        Points, for example cities, to place in the cells; in the CRS of *gdf*. The result is in
-        ``result.landmarks``. A point of a region ends in the cell of that region, at an approximately similar
-        position: toward the north of the region stays toward the north of the cell. The shapes of region and cell
-        differ, so distances and directions change, the more the less alike the two are. A point outside all
-        regions stays where it is.
+        Points or polygons, for example cities or the subdivisions of the regions, to place in the cells; in the
+        CRS of *gdf*. The result is in ``result.landmarks``. A landmark of a region ends in the cell of that region,
+        at an approximately similar position: toward the north of the region stays toward the north of the cell. The
+        shapes of region and cell differ, so distances and directions change, the more the less alike the two are.
+        A polygon belongs to the region that contains its representative point. A landmark outside all regions stays
+        where it is.
     validate : bool, default True
         Check the input first (:func:`carto_flow.geo_utils.validate_geometries`): invalid, empty or null geometries and weights that are not finite or are
         negative raise a ValueError that names the rows; overlapping polygons and geographic coordinates give a warning.
@@ -332,7 +333,7 @@ def create_voronoi_cartogram(
     # the computation runs in the coordinates of the resolution
     source_landmarks = landmarks
     if landmarks is not None:
-        check_landmarks(landmarks, gdf)
+        check_landmarks(landmarks, gdf, polygons=True)
     if resolution.reprojected:
         if not isinstance(boundary, str):
             boundary = resolution.forward(gpd.GeoSeries([boundary], crs=resolution.input_crs)).iloc[0]

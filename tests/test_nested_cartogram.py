@@ -180,6 +180,86 @@ class TestStages:
         np.testing.assert_allclose(shapely.area(noded), shapely.area(cells))
 
 
+def group_level(**kwargs):
+    return Level("voronoi", by="group", size="pop", **kwargs)
+
+
+class TestGroupLevelOnly:
+    def test_members_are_mapped_into_their_groups(self):
+        out = create([group_level()])
+        groups = out.groups["group"]
+        assert groups["area_error_pct"].abs().max() < 5
+        assert list(out.members.index) == list(members().index)
+        assert "area_error_pct" not in out.members
+        assert len(out.steps) == 1
+        for key, part in out.members.groupby("group"):
+            union = shapely.union_all(part.geometry.values)
+            assert union.symmetric_difference(groups.geometry[key]).area < 0.1 * groups.geometry[key].area
+
+    def test_explode(self):
+        out = create([group_level(), Explode(gap=5)])
+        groups = out.groups["group"].geometry
+        for geometry, key in zip(out.members.geometry, out.members["group"], strict=True):
+            assert geometry.difference(groups[key].buffer(1e-6)).area < 1e-6 * geometry.area
+        shapes = list(groups)
+        assert min(a.distance(b) for i, a in enumerate(shapes) for b in shapes[i + 1 :]) > 4
+
+    @pytest.mark.parametrize("before", [False, True])
+    def test_compact(self, before):
+        steps = [Compact(0.3), group_level()] if before else [group_level(), Compact(0.3)]
+        out = create(steps)
+        assert out.groups["group"]["area_error_pct"].abs().max() < 5
+        assert (out.members.area > 0).all()
+
+    def test_plot(self):
+        import matplotlib
+
+        matplotlib.use("Agg")
+        assert create([group_level()]).plot() is not None
+
+
+class TestMemberLevelOnly:
+    def test_areas_without_groups(self):
+        out = create([Level("voronoi", size="pop")])
+        assert out.groups == {}
+        np.testing.assert_allclose(shares(out.members.area), shares(out.members["pop"]), rtol=0.05)
+        assert out.members["area_error_pct"].abs().max() < 5
+
+    def test_no_group_column_needed(self):
+        out = create([Level("voronoi")], gdf=members().drop(columns="group"))
+        np.testing.assert_allclose(shares(out.members.area), 1 / 36, rtol=0.1)
+
+    @pytest.mark.parametrize("premorph", [None, False, True])
+    def test_premorph(self, premorph):
+        out = create([Level("voronoi", size="pop", premorph=premorph)])
+        assert (out.steps[0].result.premorph is not None) == bool(premorph)
+
+    def test_explode_moves_every_row(self):
+        plain = create([Level("voronoi", size="pop")])
+        out = create([Level("voronoi", size="pop"), Explode(gap=2)])
+        np.testing.assert_allclose(out.members.area, plain.members.area)
+        shapes = list(out.members.geometry)
+        assert min(a.distance(b) for i, a in enumerate(shapes) for b in shapes[i + 1 :]) > 1
+
+    @pytest.mark.parametrize("before", [False, True])
+    def test_compact(self, before):
+        level = Level("voronoi", size="pop")
+        out = create([Compact(0.2), level] if before else [level, Compact(0.2)])
+        assert out.members["area_error_pct"].abs().max() < 5
+
+    def test_one_step(self):
+        with pytest.raises(ValueError, match="one_step applies to two levels"):
+            create([Level("voronoi")], one_step=True)
+
+    def test_plot_and_repr(self):
+        import matplotlib
+
+        matplotlib.use("Agg")
+        out = create([Level("voronoi", size="pop")])
+        assert out.plot() is not None
+        assert repr(out) == "NestedCartogram(voronoi, 36 members)"
+
+
 class TestPremorph:
     def test_on_by_default(self, result):
         assert result.steps[0].result.premorph is not None
@@ -192,6 +272,28 @@ class TestPremorph:
     def test_inner_level_raises(self):
         with pytest.raises(ValueError, match="premorph belongs on the outer Level"):
             create([Level("voronoi", by="group"), Level("voronoi", premorph=True)])
+
+
+@pytest.mark.parametrize(("left_edge", "right_edge"), [(4e-4, 6e-4), (6e-4, 4e-4)], ids=["gap", "overlap"])
+def test_noding_borders_that_differ_by_rounding(left_edge, right_edge):
+    """The two sides of a border round to different grid lines, which leaves a hair-thin gap or overlap."""
+    m = 500_000
+    cells = np.array(
+        [
+            box(0, 0, m + left_edge, m),
+            box(m + right_edge, 0, 2 * m, 4e5),
+            box(m + right_edge, 4e5, 2 * m, m),
+            box(0, -1e5, 2 * m, 0),
+            box(0, m, 2 * m, m + 1e5),
+        ],
+        dtype=object,
+    )
+    noded = _as_coverage(cells)
+    assert shapely.coverage_is_valid(noded)
+    union = shapely.union_all(noded)
+    assert union.geom_type == "Polygon"
+    assert not union.interiors
+    np.testing.assert_allclose(shapely.area(noded), shapely.area(cells), rtol=1e-6)
 
 
 class TestRelaxationFallback:
@@ -228,7 +330,9 @@ class TestInvalid:
     @pytest.mark.parametrize(
         ("steps", "message"),
         [
-            ([Level("voronoi", by="group")], "has two levels"),
+            ([Compact(0.3)], "one or two levels; steps contains 0"),
+            ([*levels(), Level("voronoi")], "one or two levels; steps contains 3"),
+            ([Level("flow", by="group")], "flow level is not supported"),
             ([Level("voronoi"), Level("voronoi")], "names them with by"),
             ([Level("voronoi", by="group"), Level("voronoi", by="group")], "names them with by"),
             ([Level("flow", by="group"), Level("voronoi")], "flow \\+ voronoi is not supported"),

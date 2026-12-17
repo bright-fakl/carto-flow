@@ -16,8 +16,8 @@ class Level:
     method : {"voronoi"}
         Cartogram type of the level.
     by : str, optional
-        Column that assigns every input row to its group. Given for the outer level (the groups) and left out for the
-        inner level, whose regions are the input rows.
+        Column that assigns every input row to its group. A level with ``by`` is a cartogram of the groups, and a level
+        without it a cartogram of the input rows.
     size : str, optional
         Column that the areas of the level are proportional to. On the outer level it is summed over the rows of each
         group, or read from ``data``. Without ``size``, the regions of the level get equal areas: all groups, or all
@@ -30,9 +30,10 @@ class Level:
     backend : RasterBackend, optional
         Backend of the cartogram type, as for ``create_voronoi_cartogram``.
     premorph : bool or MorphOptions, optional
-        Outer level only. Morph the groups with the flow cartogram before the Voronoi run, as for
+        For a group level, or a member level without groups. Morph the regions with the flow cartogram before the Voronoi run, as for
         ``create_voronoi_cartogram``. It keeps the groups closer to their positions in the input, in particular when
-        their sizes differ strongly from their areas. None is True for a Voronoi level; False turns it off.
+        their sizes differ strongly from their areas. None is True for a Voronoi group level and False for a member level
+        without groups.
     """
 
     method: str
@@ -50,7 +51,7 @@ class Level:
 
 @dataclass(frozen=True)
 class Explode:
-    """Move the groups apart, each with its members.
+    """Move the groups apart, each with its members. Without a group level, every member moves on its own.
 
     Parameters
     ----------

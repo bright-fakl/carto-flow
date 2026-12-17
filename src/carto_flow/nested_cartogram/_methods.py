@@ -14,7 +14,6 @@ import geopandas as gpd
 import numpy as np
 import shapely
 
-from ..geo_utils import densify_coverage
 from .steps import Level
 
 GROUP_METHODS = ("voronoi", "circles", "tiles", "flow")
@@ -195,9 +194,7 @@ def run_members(
         elif len(rows) == 1:
             members[rows] = shapes[k]
         else:
-            filled = _frame(_fill(mapped[rows], shapes[k]), crs, _size=size[rows])
-            x0, y0, x1, y1 = shapely.bounds(shapes[k])
-            runs[key] = _flow(densify_coverage(filled, max_segment_length=max(x1 - x0, y1 - y0) / 150), level)
+            runs[key] = _flow(_frame(_fill(mapped[rows], shapes[k]), crs, _size=size[rows]), level)
             members[rows] = runs[key].to_geodataframe(repair=True).geometry.values
     return members, runs
 

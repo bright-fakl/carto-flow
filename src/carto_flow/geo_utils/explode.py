@@ -9,6 +9,21 @@ if TYPE_CHECKING:
 
 __all__ = ["explode_geodataframe"]
 
+# Two bodies overlap when their intersection exceeds this share of the smaller body's area.
+_OVERLAP_SHARE = 1e-6
+# Largest shortfall of a gap, as a share of ``distance``, that is put down to the simplified proxies.
+_GAP_SLACK = 0.15
+# Angle between the fallback directions of consecutive pairs with coincident centroids (golden angle).
+_FALLBACK_ANGLE = 2.399963229728653
+
+
+def _overlaps(a: Any, b: Any) -> float:
+    """Area shared by two geometries, or 0 where it is below the overlap threshold."""
+    if not a.intersects(b):
+        return 0.0
+    shared = float(a.intersection(b).area)
+    return shared if shared > _OVERLAP_SHARE * min(a.area, b.area) else 0.0
+
 
 def explode_geodataframe(
     gdf: gpd.GeoDataFrame,
@@ -28,7 +43,12 @@ def explode_geodataframe(
     Uses pure repulsion: bodies that are closer than ``distance`` apart push each
     other away proportionally to the gap deficit.  Forces go to exactly zero once
     all gaps reach ``distance``, giving clean convergence.  The global centroid of
-    the layout is preserved (Newton's third law).
+    the layout is preserved (Newton's third law).  Bodies are pushed along the line
+    between their centroids, and in a fixed direction where the centroids coincide,
+    so a body surrounded by another moves out of it.
+
+    With ``distance=0`` only bodies that overlap move, until they no longer do.
+    Bodies that touch or are apart stay where they are.
 
     Performance: simplified proxy geometries are used for all in-loop distance
     computations; the STRtree is rebuilt every ``rebuild_every`` iterations using
@@ -41,7 +61,8 @@ def explode_geodataframe(
         Input geometries to separate.
     distance : float
         Target spacing (gap) between neighboring bodies, in the same units as
-        the input geometries.  A good starting value is one tile size.
+        the input geometries.  A good starting value is one tile size.  0 removes
+        overlaps without opening a gap.
     group_by : str or None
         Column name whose values define rigid bodies.  All rows with the same
         value move together as a single unit.  ``None`` (default) treats each
@@ -84,6 +105,12 @@ def explode_geodataframe(
         (one row per body, not per input row).  Useful for debugging spacing
         accuracy.  Default False.
 
+    Warns
+    -----
+    UserWarning
+        If bodies still overlap, or are clearly closer than ``distance``, when the
+        simulation ends.
+
     Returns
     -------
     GeoDataFrame or tuple[GeoDataFrame, GeoDataFrame]
@@ -105,11 +132,16 @@ def explode_geodataframe(
     >>> exploded.plot()
     """
     import math
+    import warnings
 
     import numpy as np
     from shapely.affinity import translate
     from shapely.ops import unary_union
     from shapely.strtree import STRtree
+
+    if distance < 0:
+        raise ValueError(f"distance must be 0 or more, got {distance}")
+    overlap_only = distance == 0
 
     geoms = list(gdf.geometry)
     row_n = len(geoms)
@@ -157,8 +189,10 @@ def explode_geodataframe(
 
     mean_diam = float(np.mean([math.sqrt(max(body_geoms[i].area, 0)) for i in valid_idx])) or 1.0
     min_dist = mean_diam * 0.01  # prevents division by zero when centroids coincide
-    max_step_abs = max_step * distance  # fraction → map units
-    tol = 1e-3 * distance  # converged when step < 0.1% of target spacing
+    # Without a target gap, steps are scaled by the size of the bodies instead.
+    length = 0.05 * mean_diam if overlap_only else distance
+    max_step_abs = max_step * length  # fraction → map units
+    tol = 1e-3 * length  # converged when step < 0.1% of the length scale
 
     from shapely.geometry import box as _box
 
@@ -195,7 +229,7 @@ def explode_geodataframe(
             active_pairs = []
             for i, pi in valid_pt:
                 bx0, by0, bx1, by1 = cast("Any", pi).bounds
-                qbox = _box(bx0 - distance / 2, by0 - distance / 2, bx1 + distance / 2, by1 + distance / 2)
+                qbox = _box(bx0 - distance, by0 - distance, bx1 + distance, by1 + distance)
                 for lj in tree.query(qbox):  # bbox-only filter, no predicate overhead
                     j = imap[lj]
                     if j <= i:
@@ -210,15 +244,25 @@ def explode_geodataframe(
             pi, pj = proxy_t[i], proxy_t[j]
             if pi is None or pj is None:
                 continue
-            gap = pi.distance(pj)
-            if gap >= distance:
-                continue
+            if overlap_only:
+                shared = _overlaps(pi, pj)
+                if shared == 0.0:
+                    continue
+                f = k_repulse * max(math.sqrt(shared), length)
+            else:
+                gap = pi.distance(pj)
+                if gap >= distance:
+                    continue
+                f = k_repulse * (distance - gap)
             # Centroid direction from tracked arrays — no .centroid call
             p_i, p_j = pos_of[i], pos_of[j]
             ddx = (cx0[p_i] + dx[i]) - (cx0[p_j] + dx[j])
             ddy = (cy0[p_i] + dy[i]) - (cy0[p_j] + dy[j])
-            cdist = max(math.hypot(ddx, ddy), min_dist)
-            f = k_repulse * (distance - gap)
+            cdist = math.hypot(ddx, ddy)
+            if cdist < min_dist:
+                # No usable direction between the centroids: use a fixed one for this pair.
+                angle = _FALLBACK_ANGLE * (i + j)
+                ddx, ddy, cdist = math.cos(angle), math.sin(angle), 1.0
             fdx[i] += f * ddx / cdist
             fdy[i] += f * ddy / cdist
             fdx[j] -= f * ddx / cdist
@@ -241,6 +285,29 @@ def explode_geodataframe(
         for ri in rows:
             row_dx[ri] = dx[bi]
             row_dy[ri] = dy[bi]
+
+    # Check the full-resolution bodies: the loop works on proxies and can also end at max_iter
+    moved = [translate(body_geoms[i], float(dx[i]), float(dy[i])) for i in valid_idx]
+    moved_tree = STRtree(moved)
+    n_overlap = n_close = 0
+    for a, g in enumerate(moved):
+        near = moved_tree.query(g, predicate="dwithin", distance=(1 - _GAP_SLACK) * distance)
+        for b in near[near > a]:
+            if _overlaps(g, moved[b]):
+                n_overlap += 1
+            elif not overlap_only and g.distance(moved[b]) < (1 - _GAP_SLACK) * distance:
+                n_close += 1
+    if n_overlap or n_close:
+        found = []
+        if n_overlap:
+            found.append(f"{n_overlap} pair(s) of bodies still overlap")
+        if n_close:
+            found.append(f"{n_close} pair(s) of bodies are closer than distance={distance:g}")
+        warnings.warn(
+            f"explode_geodataframe did not separate all bodies: {' and '.join(found)}. Try a larger max_iter.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     # Translate original (full-resolution) geometries once
     result = gdf.copy()

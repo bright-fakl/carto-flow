@@ -682,6 +682,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `explode_geodataframe` removes overlaps with `distance=0` (it moved nothing), separates bodies whose centroids
+  coincide, such as a region inside another one (they were left in place), and reaches the requested gap for pairs
+  that the neighbor search missed. It warns when bodies are still too close at the end.
 - `Cartogram.save` stores the landmarks and the displacement coordinates; they were missing after `Cartogram.load`.
   `get_landmarks(uniform=True)` and `get_coords(uniform=True)` work on a loaded cartogram. Files saved before load as
   they did.

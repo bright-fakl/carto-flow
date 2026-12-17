@@ -1,6 +1,7 @@
 """Landmarks in symbol cartograms, and polygon landmarks."""
 
 import geopandas as gpd
+import numpy as np
 import pytest
 import shapely
 from shapely.geometry import LineString, MultiPolygon, Point, box
@@ -154,3 +155,43 @@ def test_polygon_landmarks_in_a_voronoi_cartogram():
     result = create_voronoi_cartogram(regions(), weights="v", landmarks=marks)
     polygon = result.landmarks.geometry.iloc[0]
     assert polygon.difference(result.cells[0]).area < 0.02 * polygon.area
+
+
+class TestRegionsWithSeveralMainParts:
+    """A mainland and a large island go to the matching parts of the cell."""
+
+    @staticmethod
+    def parts(owner):
+        region = shapely.union_all([box(0, 0, 10, 10), box(20, 12, 26, 18)])  # 100 and 36 of area
+        cell = shapely.union_all([box(0, 0, 11, 11), box(0, 30, 7, 37)])  # 121 and 49
+        return region, cell
+
+    def test_points_go_to_their_part(self):
+        from carto_flow.geo_utils.landmarks import place_landmarks
+
+        region, cell = self.parts(None)
+        points = np.array([shapely.Point(5, 5), shapely.Point(23, 15)], dtype=object)
+        main, island = shapely.get_parts(cell)
+        main, island = (main, island) if main.area > island.area else (island, main)
+        placed = place_landmarks(points, [region], [cell])
+        assert main.contains(placed[0])
+        assert island.contains(placed[1])
+
+    def test_polygons_go_to_their_part(self):
+        from carto_flow.geo_utils.landmarks import place_landmarks
+
+        region, cell = self.parts(None)
+        counties = np.array([box(1, 1, 9, 9), box(21, 13, 25, 17)], dtype=object)
+        placed = place_landmarks(counties, [region], [cell])
+        main, island = sorted(shapely.get_parts(cell), key=shapely.area, reverse=True)
+        assert main.buffer(1e-6).contains(placed[0])
+        assert island.buffer(1e-6).contains(placed[1])
+        assert placed[1].area > 0.5 * 16  # not squeezed
+
+    def test_one_cell_part_keeps_the_map_to_the_main_part(self):
+        from carto_flow.geo_utils.landmarks import place_landmarks
+
+        region, _ = self.parts(None)
+        cell = box(0, 0, 11, 11)
+        placed = place_landmarks(np.array([shapely.Point(23, 15)], dtype=object), [region], [cell])
+        assert cell.buffer(1e-6).contains(placed[0])

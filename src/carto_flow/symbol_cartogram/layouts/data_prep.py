@@ -95,6 +95,8 @@ class LayoutData:
     sizes_G: NDArray[np.floating] | None = None
     user_adjacency: bool = False
     projection: str | None = None
+    # The input was points; ``source_gdf`` then holds the cells of the points in the boundary.
+    point_input: bool = False
     # Kept for the export of a tile layout: the sizing column, and the group_by value of each group id.
     _size_column: str | None = None
     _group_values: list | None = None
@@ -204,6 +206,7 @@ def prepare_layout_data(
     tile_size_expansion: Literal["shared", "copied"] = "copied",
     collapse_group: float = 0.0,
     pre_scale: bool = False,
+    _points: NDArray[np.floating] | None = None,
 ) -> LayoutData:
     """Prepare data for layout algorithms.
 
@@ -347,7 +350,11 @@ def prepare_layout_data(
     unit_cell_radius = np.sqrt(mean_area / np.pi)
 
     # 2. Extract centroids (G-level)
-    geometry_positions = np.array([[g.centroid.x, g.centroid.y] for g in gdf.geometry])
+    # For point input the geometries are the cells of the points, and the points are the positions
+    if _points is not None:
+        geometry_positions = np.array(_points, dtype=float)
+    else:
+        geometry_positions = np.array([[g.centroid.x, g.centroid.y] for g in gdf.geometry])
 
     # 3. Compute symbol sizes (G-level)
     valid_mask = np.ones(len(gdf), dtype=bool)
@@ -551,4 +558,5 @@ def prepare_layout_data(
         _group_values=group_values,
         counts_G=counts_G_out,
         sizes_G=sizes_G_out,
+        point_input=_points is not None,
     )

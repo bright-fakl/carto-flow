@@ -19,6 +19,7 @@ from .disk_map import inside_region, through_disk
 
 MAX_TURN = np.radians(10)  # largest rotation of the outline that a match may imply
 _STARTS = 360
+_MAIN_SHARE = 0.02  # smallest share of the area that makes a part of a region, or of a cell, a main part
 
 
 def _main_outline(geometry: Any) -> Any:
@@ -78,6 +79,37 @@ def _move(points: np.ndarray, owners: np.ndarray, regions: Sequence[Any], cells:
     return out
 
 
+def _paired_parts(regions: Sequence[Any], cells: Sequence[Any]) -> tuple[list[Any], list[Any]]:
+    """``regions`` and ``cells`` with the main parts of a region matched to the main parts of its cell.
+
+    A region of several main parts, such as a mainland and a large island, that has a cell of at least as many main
+    parts is replaced by one region per main part, each with the cell part of the same rank by area. The first one also
+    holds the small parts. Any other region keeps its cell, and then all of it is mapped to the main part of the cell.
+    """
+    out_regions: list[Any] = []
+    out_cells: list[Any] = []
+    for region, cell in zip(regions, cells, strict=True):
+        parts = sorted(shapely.get_parts(region), key=shapely.area, reverse=True)
+        cell_parts = sorted(shapely.get_parts(cell), key=shapely.area, reverse=True)
+        n = 0
+        if cell.area > 0:
+            while (
+                n < min(len(parts), len(cell_parts))
+                and parts[n].area >= _MAIN_SHARE * region.area
+                and cell_parts[n].area >= _MAIN_SHARE * cell.area
+            ):
+                n += 1
+        if n < 2:
+            out_regions.append(region)
+            out_cells.append(cell)
+            continue
+        out_regions.append(shapely.union_all([parts[0], *parts[n:]]))
+        out_cells.append(shapely.union_all([cell_parts[0], *cell_parts[n:]]))
+        out_regions.extend(parts[1:n])
+        out_cells.extend(cell_parts[1:n])
+    return out_regions, out_cells
+
+
 def _moved_inside(part: Any, cell: Any) -> Any:
     """``part`` moved toward the middle of ``cell``, as little as needed for the cell to contain it, if it can."""
     start = np.array(part.representative_point().coords[0])
@@ -105,9 +137,13 @@ def place_landmarks(landmarks: Sequence[Any], regions: Sequence[Any], cells: Seq
     of its region is placed like the nearest point of the largest part. A polygon on the largest part is moved vertex
     by vertex; a polygon on another part keeps its shape, is scaled like its region, moves with its representative
     point, far enough inward to lie in the cell where it fits. A landmark of a region whose cell is a point goes to that point.
+
+    A region with several main parts (at least 2 % of its area each), such as a mainland and a large island, is
+    mapped part by part when its cell has as many main parts: the k-th largest part of the region goes to the k-th
+    largest part of the cell.
     """
     geometries = np.asarray(list(landmarks), dtype=object)
-    regions = list(regions)
+    regions, cells = _paired_parts(list(regions), list(cells))
     tree = shapely.STRtree(np.asarray(regions, dtype=object))
 
     def owner_of(point: Any) -> int:

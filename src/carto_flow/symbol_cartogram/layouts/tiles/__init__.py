@@ -152,8 +152,8 @@ class TileLayoutOptions:
         own land mass. Contiguity of groups is repaired for compactness below
         1 and not guaranteed at 1 or close to it; a warning reports groups
         left in more than one piece. None takes the default of the input:
-        0.75 with ``tile_count`` or ``group_by``, and 0 with one tile per
-        region. With one tile per region, 0 (with ``components="separate"``)
+        0.75 with ``tile_count`` or ``group_by``, 0 with one tile per
+        region, and 1 for point input, whose boundary is the area to fill. With one tile per region, 0 (with ``components="separate"``)
         leaves every lattice tile usable by every region, with no allocation;
         a larger value, or another ``components``, restricts the
         regions to the allowed tiles of their land mass, which costs some
@@ -604,7 +604,8 @@ class TileLayout(Layout):
             # Otherwise the allocation chooses the allowed tiles, as in the transport case below.
             # `usable[r, t]` is True when tile t is allowed and belongs to the land part of piece r, so a
             # region never takes a tile of another land part or a tile outside the allowed set.
-            compactness = 0.0 if opts.compactness is None else opts.compactness
+            default_compactness = 1.0 if data.point_input else 0.0
+            compactness = default_compactness if opts.compactness is None else opts.compactness
             usable = None
             allowed = np.arange(n_lattice, dtype=np.intp)
             if compactness > 0 or opts.components != "separate":
@@ -627,8 +628,9 @@ class TileLayout(Layout):
             label = np.full(n_lattice, RESERVE, dtype=np.intp)
             label[tile_of] = np.arange(n_pieces)
         else:
-            # Default compactness of this case: 0.75.
-            size = allocation_size(n, n_lattice, 0.75 if opts.compactness is None else opts.compactness)
+            # Default compactness of this case: 0.75, and 1 for point input, whose boundary is the area to fill.
+            default_compactness = 1.0 if data.point_input else 0.75
+            size = allocation_size(n, n_lattice, default_compactness if opts.compactness is None else opts.compactness)
             allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)
             allowed = allocation.tiles
 

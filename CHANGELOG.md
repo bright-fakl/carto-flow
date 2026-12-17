@@ -132,6 +132,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Point input for symbol cartograms.** `create_symbol_cartogram` and `create_layout` take point geometries with a
+  `boundary`, the area to work in. Symbol sizes are normalized to the area of the boundary, and the tiles layout takes
+  its tile size and its tiles from it.
 - **Landmarks in symbol cartograms.** `create_symbol_cartogram(..., landmarks=...)` returns points or polygons, such as
   cities or subdivisions, placed in the symbols of their regions as `result.landmarks`. `landmarks` of
   `create_voronoi_cartogram` takes polygons as well as points.
@@ -685,6 +688,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `explode_geodataframe` removes overlaps with `distance=0` (it moved nothing), separates bodies whose centroids
+  coincide, such as a region inside another one (they were left in place), and reaches the requested gap for pairs
+  that the neighbor search missed. It warns when bodies are still too close at the end.
 - `Cartogram.save` stores the landmarks and the displacement coordinates; they were missing after `Cartogram.load`.
   `get_landmarks(uniform=True)` and `get_coords(uniform=True)` work on a loaded cartogram. Files saved before load as
   they did.

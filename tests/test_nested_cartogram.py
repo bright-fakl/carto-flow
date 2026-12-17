@@ -42,6 +42,11 @@ def create(steps=None, gdf=None, **kwargs):
         )
 
 
+def overlap(frame):
+    geometries = list(frame.geometry)
+    return sum(a.intersection(b).area > 1e-6 * a.area for i, a in enumerate(geometries) for b in geometries[i + 1 :])
+
+
 def shares(values):
     return np.asarray(values) / np.sum(values)
 
@@ -120,8 +125,8 @@ class TestSizes:
 
 
 class TestStages:
-    def test_explode_at_the_end(self):
-        out = create([*levels(), Explode(gap=5)])
+    def test_explode_of_the_groups_at_the_end(self):
+        out = create([*levels(), Explode(gap=5, level="groups")])
         groups = list(out.groups["group"].geometry)
         gaps = [a.distance(b) for i, a in enumerate(groups) for b in groups[i + 1 :]]
         assert min(gaps) > 4
@@ -148,15 +153,15 @@ class TestStages:
     def test_compact_at_the_end(self, result):
         out = create([*levels(), Compact(0.2)])
         np.testing.assert_allclose(out.members.area, result.members.area, rtol=0.05)
-        unions = [shapely.union_all(part.geometry.values) for _, part in out.members.groupby("group")]
-        np.testing.assert_allclose(out.groups["group"].area, [u.area for u in unions], rtol=1e-6)
+        # the groups are the level above: they stay as the group level made them
+        np.testing.assert_allclose(out.groups["group"].area, result.groups["group"].area, rtol=1e-9)
 
     def test_compact_before_the_levels(self):
         out = create([Compact(0.2), *levels()])
         assert out.members["area_error_pct"].abs().max() < 5
 
-    def test_overlapping_groups_are_separated(self, monkeypatch):
-        import carto_flow.nested_cartogram.api as api
+    @pytest.mark.parametrize("target", [None, "groups"])
+    def test_overlapping_groups_stay_unless_exploded(self, monkeypatch, target):
         from carto_flow.nested_cartogram import _methods
 
         original = _methods.voronoi
@@ -168,11 +173,36 @@ class TestStages:
             return run
 
         monkeypatch.setattr(_methods, "voronoi", grown)
-        out = create()
-        assert isinstance(out.steps[-1].step, Explode)
-        assert not api._overlapping(np.asarray(out.groups["group"].geometry.values))
-        off = create([*levels(), Explode(gap=False)])
-        assert api._overlapping(np.asarray(off.groups["group"].geometry.values))
+        outer, inner = levels()
+        assert overlap(create([outer, inner]).groups["group"]) > 0
+        assert overlap(create([outer, Explode(), inner]).groups["group"]) == 0
+        assert overlap(create([outer, inner, Explode(level=target or "groups")]).groups["group"]) == 0
+
+    def test_explode_of_the_members_leaves_the_groups(self):
+        outer = Level("tiles", by="group", size="pop")
+        inner = Level("circles", size="pop")
+        before = create([outer, inner])
+        after = create([outer, inner, Explode()])
+        for key in before.groups["group"].index:
+            assert before.groups["group"].geometry[key].equals_exact(after.groups["group"].geometry[key], 1e-9)
+        assert overlap(after.members) == 0
+        groups = after.members.groupby("group")
+        # the circles of a group keep their positions relative to each other
+        for key, part in groups:
+            old = before.members[before.members["group"] == key].geometry
+            new = part.geometry
+            moved = np.array([
+                (n.centroid.x - o.centroid.x, n.centroid.y - o.centroid.y) for o, n in zip(old, new, strict=False)
+            ])
+            np.testing.assert_allclose(moved - moved[0], 0, atol=1e-6)
+
+    def test_compact_of_the_groups_carries_the_members(self):
+        outer, inner = levels()
+        out = create([outer, inner, Compact(0.3, level="groups")])
+        assert out.members["area_error_pct"].abs().max() < 15  # carried along, not recomputed
+        for key, part in out.members.groupby("group"):
+            union = shapely.union_all(part.geometry.values)
+            assert union.symmetric_difference(out.groups["group"].geometry[key]).area < 0.1 * union.area
 
     def test_noding_gives_neighbors_shared_vertices(self):
         cells = np.array([box(0, 0, 10, 10), box(10, 0, 20, 4), box(10, 4, 20, 10)], dtype=object)
@@ -298,25 +328,6 @@ def test_noding_borders_that_differ_by_rounding(left_edge, right_edge):
     np.testing.assert_allclose(shapely.area(noded), shapely.area(cells), rtol=1e-6)
 
 
-class TestRelaxationFallback:
-    def test_run_that_misses_its_areas_is_repeated_with_less_relaxation(self, monkeypatch):
-        import carto_flow.voronoi_cartogram as voronoi
-
-        original = voronoi.create_voronoi_cartogram
-        seen = []
-
-        def unstable(gdf, **kwargs):
-            run = original(gdf, **kwargs)
-            seen.append(kwargs["options"].n_iter)
-            if kwargs["options"].n_iter > 5:
-                run.metrics["mean_area_error_pct"] = 500.0
-            return run
-
-        monkeypatch.setattr(voronoi, "create_voronoi_cartogram", unstable)
-        create()
-        assert seen == [30, 5] * 5
-
-
 class TestCoordinateSystems:
     def test_results_are_in_the_crs_of_the_input(self):
         gdf = members()
@@ -386,6 +397,22 @@ class TestInvalid:
         with pytest.raises(ValueError, match="needs both by and size"):
             Level("voronoi", by="group", data=pd.DataFrame())
 
+    @pytest.mark.parametrize(
+        ("steps", "message"),
+        [
+            ([Level("voronoi", size="pop"), Explode(level="groups")], "needs a group level before it"),
+            ([*levels()[:1], Compact(level="members"), levels()[1]], "needs the member level before it"),
+            ([*levels()[:1], Explode(level="members"), levels()[1]], "needs the member level before it"),
+        ],
+    )
+    def test_modifier_needs_its_level(self, steps, message):
+        with pytest.raises(ValueError, match=message):
+            create(steps)
+
+    def test_unknown_level_of_a_modifier(self):
+        with pytest.raises(ValueError, match="level must be"):
+            Explode(level="states")
+
     @pytest.mark.parametrize("gap", [-1.0, float("nan")])
     def test_gap(self, gap):
         with pytest.raises(ValueError, match="gap must be 0 or more"):
@@ -442,10 +469,13 @@ class TestTypes:
         out = self.run("voronoi", "noncontiguous")
         assert (out.members.area <= members().area.max() * 1.0001).all()
 
-    def test_one_scale_for_all_circles(self):
+    def test_circles_of_a_group_share_one_scale_and_fill_its_area(self):
         out = self.run("voronoi", "circles")
-        radius2 = out.members.area / members()["pop"]
-        np.testing.assert_allclose(radius2, radius2.mean(), rtol=0.05)
+        shapes = out.groups["group"].geometry
+        for key, part in out.members.groupby("group"):
+            radius2 = part.area / part["pop"]
+            np.testing.assert_allclose(radius2, radius2.mean(), rtol=0.05)
+            np.testing.assert_allclose(part.area.sum(), shapes[key].area, rtol=0.05)
 
     @pytest.mark.parametrize("group", ["circles", "tiles"])
     def test_explode_between_the_levels(self, group):

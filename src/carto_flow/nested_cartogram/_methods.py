@@ -1,13 +1,12 @@
 """Runners of the cartogram types of a nested cartogram.
 
-A group runner places the groups and carries the members into their new shapes. A member runner computes the members,
-inside the shape of each group or, for a cartogram type that has one scale for the whole map, once for all of them.
+A group runner places the groups and carries the members into their new shapes. A member runner computes the members of
+each group in one call of the cartogram type, with the shape of the group as boundary where the type has one.
 """
 
 from __future__ import annotations
 
 import warnings
-from dataclasses import replace
 from typing import Any
 
 import geopandas as gpd
@@ -23,13 +22,6 @@ MEMBER_METHODS = ("voronoi", "circles", "tiles", "noncontiguous", "flow")
 AREA_METHODS = frozenset({"voronoi", "flow"})
 # Cartogram types whose output is polygons that tile the plane, so that compaction applies
 CONTIGUOUS_METHODS = frozenset({"voronoi", "flow"})
-# Member types that are computed once for all members, at one scale for the whole map
-MAP_WIDE_METHODS = frozenset({"circles", "noncontiguous"})
-# Member types whose regions do not stay inside the shape of their group
-FREE_OUTLINE_METHODS = frozenset({"flow"})
-
-# Relaxation steps of the repeated runs of a Voronoi level that missed its areas
-_FALLBACK_N_ITER = (5, 0)
 
 
 def _frame(geometries: Any, crs: Any, **columns: Any) -> gpd.GeoDataFrame:
@@ -43,35 +35,16 @@ def _points(geometries: np.ndarray) -> np.ndarray:
 
 
 def voronoi(gdf: gpd.GeoDataFrame, level: Level, weights: np.ndarray | None, **kwargs: Any) -> Any:
-    """A Voronoi cartogram of *gdf* for *level*.
-
-    The relaxation of a weighted run can end without the target areas, typically when the weights differ by orders of
-    magnitude. Such a run is repeated with fewer relaxation steps and then with none, until one reaches the areas; if
-    none does, the run with the smallest area error is returned.
-    """
+    """A Voronoi cartogram of *gdf* for *level*."""
     from ..voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
     options = VoronoiOptions() if level.options is None else level.options
-
-    def run(options: Any) -> Any:
-        with warnings.catch_warnings():
-            # area errors are reported for the whole nested cartogram
-            warnings.filterwarnings("ignore", message=r".*Voronoi cell", category=RuntimeWarning)
-            return create_voronoi_cartogram(
-                gdf, weights=weights, backend=level.backend, options=options, projection=None, validate=False, **kwargs
-            )
-
-    result = run(options)
-    if weights is None:
-        return result
-    for n_iter in _FALLBACK_N_ITER:
-        if result.metrics["mean_area_error_pct"] <= 100 * options.area_error_tol:
-            break
-        if n_iter < options.n_iter:
-            retry = run(replace(options, n_iter=n_iter))
-            if retry.metrics["mean_area_error_pct"] < result.metrics["mean_area_error_pct"]:
-                result = retry
-    return result
+    with warnings.catch_warnings():
+        # area errors are reported for the whole nested cartogram
+        warnings.filterwarnings("ignore", message=r".*Voronoi cell", category=RuntimeWarning)
+        return create_voronoi_cartogram(
+            gdf, weights=weights, backend=level.backend, options=options, projection=None, validate=False, **kwargs
+        )
 
 
 def _symbols(gdf: gpd.GeoDataFrame, level: Level, size: str | None, **kwargs: Any) -> Any:
@@ -143,15 +116,6 @@ def run_members(
     size = np.ones(n) if sizes is None else sizes
     members = np.full(n, shapely.Polygon(), dtype=object)
 
-    if level.method == "circles":
-        frame = _frame(_points(mapped), crs, _size=size)
-        result = _symbols(frame, level, None if sizes is None else "_size", boundary=shapely.union_all(shapes))
-        members[result.symbols["original_index"].to_numpy()] = result.symbols.geometry.values
-        return members, result
-    if level.method == "noncontiguous":
-        result = _noncontiguous(_frame(mapped, crs, _size=size), level)
-        return np.asarray(result.to_geodataframe().geometry.values, dtype=object), result
-
     runs = {}
     for k, key in enumerate(keys):
         rows = np.flatnonzero(member_of == k)
@@ -162,11 +126,14 @@ def run_members(
             starts = shapely.buffer(shapely.points(shapely.get_coordinates(_points(mapped[rows]))), radius, quad_segs=1)
             runs[key] = voronoi(_frame(starts, crs), level, weights, boundary=shapes[k])
             members[rows] = runs[key].cells
-        elif level.method == "tiles":
+        elif level.method in ("circles", "tiles"):
             frame = _frame(_points(mapped[rows]), crs, _size=size[rows])
             runs[key] = _symbols(frame, level, None if sizes is None else "_size", boundary=shapes[k])
             symbols = runs[key].symbols
             members[rows[symbols["original_index"].to_numpy()]] = symbols.geometry.values
+        elif level.method == "noncontiguous":
+            runs[key] = _noncontiguous(_frame(mapped[rows], crs, _size=size[rows]), level)
+            members[rows] = runs[key].to_geodataframe().geometry.values
         elif len(rows) == 1:
             members[rows] = shapes[k]
         else:

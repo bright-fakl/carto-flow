@@ -54,41 +54,59 @@ class Level:
 
 @dataclass(frozen=True)
 class Explode:
-    """Move the groups apart, each with its members. Without a group level, every member moves on its own.
+    """Move the regions of one level apart until they no longer overlap.
+
+    The regions of the level move as the rows of one table. Regions of a lower level that were computed or mapped
+    already move with the region they belong to; levels above stay where they are. Members move with their group as
+    one rigid body, so a member level keeps each group together.
 
     Parameters
     ----------
-    gap : float or False, default 0.0
-        Distance to open between neighboring groups, in the units of the coordinates of the computation (meters for
-        projected data). 0 only removes overlaps. ``False`` moves nothing and turns off the overlap removal that is
-        otherwise applied to a result whose groups overlap.
+    gap : float, default 0.0
+        Distance to open between neighboring regions, in the units of the coordinates of the computation (meters for
+        projected data). 0 only removes overlaps.
     max_iter : int, default 1000
         Maximum number of iterations, see :func:`carto_flow.geo_utils.explode_geodataframe`.
+    level : {"groups", "members"}, optional
+        The level that moves. None is the level computed last, or the input rows before the first level. ``"groups"``
+        needs a group level before the step, ``"members"`` the member level (or no level at all).
     """
 
-    gap: float | Literal[False] = 0.0
+    gap: float = 0.0
     max_iter: int = 1000
+    level: Literal["groups", "members"] | None = None
 
     def __post_init__(self) -> None:
-        if self.gap is not False and not (math.isfinite(self.gap) and self.gap >= 0):
-            raise ValueError(f"Explode: gap must be 0 or more, or False, got {self.gap!r}")
+        if not (math.isfinite(self.gap) and self.gap >= 0):
+            raise ValueError(f"Explode: gap must be 0 or more, got {self.gap!r}")
+        _check_target(self, self.level)
 
 
 @dataclass(frozen=True)
 class Compact:
     """Make regions rounder while they keep their areas, with :func:`carto_flow.compact_coverage`.
 
-    Before the first level it acts on the input regions, between the levels on the groups, and after the last level on
-    the members.
+    The regions of a lower level that were computed or mapped already follow the regions they belong to; levels above
+    stay where they are.
 
     Parameters
     ----------
     strength : float, default 0.3
         Greater than 0 and at most 1, see :func:`carto_flow.compact_coverage`.
+    level : {"groups", "members"}, optional
+        The level that is compacted, as for :class:`Explode`. The level must have regions that tile the plane: the
+        input, or the result of a Voronoi or flow level.
     """
 
     strength: float = 0.3
+    level: Literal["groups", "members"] | None = None
 
     def __post_init__(self) -> None:
         if not 0 < self.strength <= 1:
             raise ValueError(f"Compact: strength must be greater than 0 and at most 1, got {self.strength!r}")
+        _check_target(self, self.level)
+
+
+def _check_target(step: Any, level: Any) -> None:
+    if level not in (None, "groups", "members"):
+        raise ValueError(f"{type(step).__name__}: level must be 'groups', 'members' or None, got {level!r}")

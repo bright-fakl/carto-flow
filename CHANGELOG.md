@@ -132,6 +132,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Point input for symbol cartograms.** `create_symbol_cartogram` and `create_layout` take point geometries with a
+  `boundary`, the area to work in. Symbol sizes are normalized to the area of the boundary, and the tiles layout takes
+  its tile size and its tiles from it.
 - `VoronoiCartogram` and `NoncontiguousCartogram` have `save` and `load`. `Cartogram.load` keeps the name of the
   index.
 - **`MorphOptions(component_scaling="flow")`.** The separate landmasses of the input grow and shrink as whole shapes

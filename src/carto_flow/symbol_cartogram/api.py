@@ -42,6 +42,7 @@ def create_symbol_cartogram(
     distance_tolerance: float | None = None,
     pre_scale: bool = False,
     projection: Any = "auto",
+    landmarks: gpd.GeoDataFrame | None = None,
     # Runtime options (passed to create_layout)
     show_progress: bool = True,
     save_history: bool = False,
@@ -139,6 +140,14 @@ def create_symbol_cartogram(
         computed on the sphere. The other layouts raise with ``"sphere"``; with ``"auto"`` they use the Equal Earth
         projection, with a warning. ``to_geodataframe`` returns the coordinate system of the input;
         ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
+    landmarks : GeoDataFrame, optional
+        Points or polygons to place in the cartogram, for example cities, in
+        the coordinate system of ``gdf``; returned as ``result.landmarks``. A
+        landmark of a region ends in the symbol of that region, or in its tiles
+        with ``tile_count``, at an approximately similar position; the outline
+        of the region is mapped to the outline of its symbol. A landmark outside
+        all regions stays where it is. Needs polygon input and is not supported
+        on the sphere.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -180,7 +189,15 @@ def create_symbol_cartogram(
 
     """
     from ..geo_utils.projection import warn_off_the_map
+    from ..geo_utils.validity import check_landmarks
     from .styling import Styling as StylingClass
+
+    if landmarks is not None:
+        check_landmarks(landmarks, gdf, polygons=True)
+        if (gdf.geom_type == "Point").any():
+            raise ValueError("landmarks are mapped from the outlines of the regions and need polygon input")
+        if isinstance(projection, str) and projection == "sphere":
+            raise ValueError("landmarks are not supported with projection='sphere'")
 
     # Create layout
     layout_result = create_layout(
@@ -213,6 +230,14 @@ def create_symbol_cartogram(
     cartogram = styling.apply(layout_result)
     # Store source_gdf reference for attribute merging
     cartogram._source_gdf = gdf
+    if landmarks is not None:
+        if cartogram.projection == "sphere":
+            raise ValueError(
+                "landmarks are not supported on the sphere, which projection='auto' chose for this data; "
+                "pass an equal-area coordinate system as projection"
+            )
+        cartogram._source_landmarks = landmarks
+        cartogram._place_landmarks()
     warn_off_the_map(cartogram.symbols.geometry, cartogram.symbols.crs)
     return cartogram
 

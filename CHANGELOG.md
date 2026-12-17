@@ -132,6 +132,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Landmarks in symbol cartograms.** `create_symbol_cartogram(..., landmarks=...)` returns points or polygons, such as
+  cities or subdivisions, placed in the symbols of their regions as `result.landmarks`. `landmarks` of
+  `create_voronoi_cartogram` takes polygons as well as points.
 - `VoronoiCartogram` and `NoncontiguousCartogram` have `save` and `load`. `Cartogram.load` keeps the name of the
   index.
 - **`MorphOptions(component_scaling="flow")`.** The separate landmasses of the input grow and shrink as whole shapes

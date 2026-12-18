@@ -437,6 +437,14 @@ def _warn_landmarks_outside(landmarks: Any, geometries: list, sphere: bool) -> N
         )
 
 
+def _without(geometries: Any, mask: np.ndarray) -> np.ndarray:
+    """A copy of ``geometries`` with None where ``mask`` is True."""
+    out = np.empty(len(mask), dtype=object)
+    out[:] = list(geometries)
+    out[mask] = None
+    return out
+
+
 def _point_sets(landmarks, probe_xy: np.ndarray | None, flat_coords: np.ndarray | None) -> list[np.ndarray]:
     """Coordinates of the landmarks, the probes and the displacement coordinates, empty where there are none."""
     none = np.empty((0, 2))
@@ -469,6 +477,7 @@ def morph_geometries(
     values,
     target_density=None,
     landmarks=None,
+    _transient_landmarks: np.ndarray | None = None,
     coords=None,
     options: MorphOptions | None = None,
     probes=None,
@@ -843,12 +852,21 @@ def morph_geometries(
         _mean0, _max0 = _convergence_errors(_e0, flat_geoms.compute_areas(use_parallel=False))
         step_controller.score = max(_mean0 / log2_mean_tol, _max0 / log2_max_tol)
 
-    def _snapshot(iteration, errors, areas):
+    def _recorded_landmarks(keep_transient):
+        """The landmarks of a snapshot; None in place of those of transient sets, unless kept."""
+        if flat_landmarks_geoms is None:
+            return None
+        geometries = flat_landmarks_geoms.reconstruct()
+        if keep_transient or _transient_landmarks is None or not _transient_landmarks.any():
+            return geometries
+        return _without(geometries, _transient_landmarks)
+
+    def _snapshot(iteration, errors, areas, keep_transient=True):
         """Snapshot of the current state of geometries, landmarks and coords."""
         return CartogramSnapshot(
             iteration=iteration,
             geometry=sphere_rings.geometries() if sphere_rings is not None else reconstruct_geometries(flat_geoms),
-            landmarks=flat_landmarks_geoms.reconstruct() if flat_landmarks_geoms is not None else None,
+            landmarks=_recorded_landmarks(keep_transient),
             coords=_convert_coords_to_input_format(flat_coords.copy(), coords_format, coords_sz)
             if flat_coords is not None
             else None,
@@ -1141,7 +1159,8 @@ def morph_geometries(
         ):
             if _pt is not None:
                 _t0 = _time.perf_counter()
-            snapshots.add_snapshot(_snapshot(step + 1, error_metrics, current_areas))
+            last = converged or stalled or (step + 1) == options.n_iter
+            snapshots.add_snapshot(_snapshot(step + 1, error_metrics, current_areas, keep_transient=last))
             if _pt is not None:
                 _pt.snapshot_s += _time.perf_counter() - _t0
 
@@ -1196,6 +1215,11 @@ def morph_geometries(
             _pt.snapshot_s += _time.perf_counter() - _t0
 
     snapshots.best_iteration = best_step + 1
+    # only the returned state keeps the landmarks of transient sets
+    if _transient_landmarks is not None and _transient_landmarks.any():
+        for snap in snapshots.snapshots:
+            if snap.iteration != best_step + 1 and snap.landmarks is not None:
+                snap.landmarks = _without(snap.landmarks, _transient_landmarks)
     invalid_regions = _check_output(snapshots.get_snapshot(best_step + 1))
     returned_snapshot = snapshots.get_snapshot(best_step + 1)
     returned = returned_snapshot.errors if returned_snapshot is not None else None

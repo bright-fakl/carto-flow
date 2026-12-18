@@ -573,14 +573,14 @@ def _prescaled(**options):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         return create_flow_cartogram(
-            _shrinking_cap(), "value", landmarks=marks, displacement_coords=_MARKS.copy(), options=morph
+            _shrinking_cap(), "value", landmarks={"marks": marks}, displacement_coords=_MARKS.copy(), options=morph
         )
 
 
 def test_prescale_moves_landmarks_and_coords_with_their_region():
     result = _prescaled(prescale_coords=True)
     cap = result.to_geodataframe().geometry.iloc[0]
-    moved = np.asarray(result.get_landmarks(), dtype=object)
+    moved = np.asarray(result.get_landmarks()["marks"].geometry.values, dtype=object)
     assert all(cap.buffer(1e-6).covers(geometry) for geometry in [*moved[:3], moved[4]])
     coords = np.asarray(result.get_coords())
     np.testing.assert_allclose(coords, shapely.get_coordinates(moved[:4]), atol=1e-6)
@@ -591,4 +591,4 @@ def test_prescale_moves_landmarks_and_coords_with_their_region():
 def test_prescale_leaves_coords_without_prescale_coords():
     result = _prescaled()
     np.testing.assert_allclose(np.asarray(result.get_coords()), _MARKS, atol=1e-6)
-    assert result.get_landmarks()[0].y < -75  # landmarks always move with their region
+    assert result.get_landmarks()["marks"].geometry.values[0].y < -75  # landmarks always move with their region

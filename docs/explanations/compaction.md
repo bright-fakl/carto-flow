@@ -336,7 +336,7 @@ that distance. An island that finds no such position stays where the vertex took
 
 ## Positions inside regions
 
-Compaction moves borders. Landmarks (`landmarks=`, points such as cities) and rows that are polygons
+Compaction moves borders. Landmarks (`landmarks=`, named sets of points such as cities) and rows that are polygons
 collapsed to a point are not part of the mesh, so their positions in the result are derived from the
 borders afterwards. These positions are approximate.
 

@@ -166,8 +166,8 @@ def test_the_morph_on_the_sphere_reaches_the_targets():
 def test_landmarks_stay_with_their_regions_on_the_sphere():
     gdf = _world()
     landmarks = gpd.GeoDataFrame(geometry=list(gdf.geometry.representative_point()), crs="EPSG:4326")
-    cartogram = create_flow_cartogram(gdf, "v", projection="sphere", landmarks=landmarks, options=_options())
-    for point, region in zip(cartogram.get_landmarks(), cartogram.get_geometry(), strict=True):
+    cartogram = create_flow_cartogram(gdf, "v", projection="sphere", landmarks={"marks": landmarks}, options=_options())
+    for point, region in zip(cartogram.get_landmarks()["marks"].geometry.values, cartogram.get_geometry(), strict=True):
         assert region.buffer(1e4).contains(point)
 
 

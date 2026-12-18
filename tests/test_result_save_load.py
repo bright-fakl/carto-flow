@@ -75,14 +75,14 @@ def test_voronoi_weights_landmarks_and_history(tmp_path):
     result = create_voronoi_cartogram(
         gdf,
         weights="value",
-        landmarks=landmarks,
+        landmarks={"marks": landmarks},
         backend=RasterBackend(resolution=60),
         options=VoronoiOptions(n_iter=3, record_history=True, record_cells=True),
     )
     loaded = _round_trip(result, tmp_path)
     _assert_same_export(loaded, result)
     np.testing.assert_allclose(loaded.area_errors, result.area_errors)
-    assert_geodataframe_equal(loaded.landmarks, result.landmarks, check_dtype=False)
+    assert_geodataframe_equal(loaded.landmarks["marks"], result.landmarks["marks"], check_dtype=False)
     assert loaded._weighted
     assert len(loaded.history.snapshots) == len(result.history.snapshots)
     for a, b in zip(loaded.history.snapshots, result.history.snapshots, strict=True):

@@ -28,8 +28,9 @@ class CompactedCoverage:
         The input regions.
     target_areas : np.ndarray, shape (n,)
         The area that was asked of each region.
-    landmarks : GeoDataFrame or None
-        A copy of the ``landmarks`` argument with the points at their positions in the compacted map. The positions
+    landmarks : dict of str to GeoDataFrame or None
+        Copies of the sets of the ``landmarks`` argument with the points at their positions in the compacted map.
+        :meth:`plot` leaves out the sets whose name starts with an underscore. The positions
         are approximate: the compaction moves borders, and a position inside a region is interpolated from them.
     projection : "sphere", CRS or None
         What the compaction ran in; None for data without a coordinate system.
@@ -38,7 +39,7 @@ class CompactedCoverage:
     geometries: gpd.GeoDataFrame
     source: gpd.GeoDataFrame
     target_areas: np.ndarray
-    landmarks: gpd.GeoDataFrame | None = None
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None
     projection: Any = None
 
     @property
@@ -85,12 +86,14 @@ class CompactedCoverage:
 
         Returns the axes.
         """
+        from carto_flow.geo_utils.landmark_sets import is_transient
         from carto_flow.geo_utils.view import view_crs, view_frame
 
         view = view_crs(projection, self.projection, self.geometries.crs)
         kwargs.setdefault("edgecolor", "white")
         ax = view_frame(self.geometries, view).plot(ax=ax, **kwargs)
-        if self.landmarks is not None:
-            view_frame(self.landmarks, view).plot(ax=ax, color="black", markersize=8)
+        for name, frame in (self.landmarks or {}).items():
+            if not is_transient(name):
+                view_frame(frame, view).plot(ax=ax, color="black", markersize=8)
         ax.set_axis_off()
         return ax

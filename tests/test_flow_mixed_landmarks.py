@@ -52,10 +52,10 @@ def test_mixed_landmarks_through_create_flow_cartogram(states):
     result = create_flow_cartogram(
         states,
         "Population",
-        landmarks=lm,
+        landmarks={"marks": lm},
         options=MorphOptions(grid=64, n_iter=30, show_progress=False),
     )
-    out = result.get_landmarks()
+    out = result.get_landmarks()["marks"].geometry.values
     assert [g.geom_type for g in out] == [g.geom_type for g in landmarks]
     assert len(out[2].interiors) == 1
     assert out[4].is_empty

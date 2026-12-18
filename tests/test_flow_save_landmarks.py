@@ -24,7 +24,7 @@ def _cartogram(projection="auto", coords="points", landmarks=True, series=False)
     return flow.create_flow_cartogram(
         gdf,
         "v",
-        landmarks=(marks.geometry if series else marks) if landmarks else None,
+        landmarks={"marks": marks.geometry.to_frame("geometry") if series else marks} if landmarks else None,
         displacement_coords=given[coords] if coords else None,
         options=options,
         projection=projection,
@@ -42,11 +42,22 @@ def _landmark_xy(landmarks):
     return shapely.get_coordinates(np.asarray(geometries, dtype=object))
 
 
+def test_landmarks_property_is_the_last_get_landmarks():
+    cartogram = _cartogram()
+    np.testing.assert_array_equal(
+        _landmark_xy(cartogram.landmarks["marks"]), _landmark_xy(cartogram.get_landmarks()["marks"])
+    )
+    assert _cartogram(landmarks=False).landmarks is None
+
+
 @pytest.mark.parametrize("projection", ["auto", "sphere"])
 def test_landmarks_round_trip(projection, tmp_path):
     cartogram = _cartogram(projection)
     loaded = _round_trip(cartogram, tmp_path)
-    np.testing.assert_allclose(_landmark_xy(loaded.get_landmarks()), _landmark_xy(cartogram.get_landmarks()))
+    np.testing.assert_allclose(
+        _landmark_xy(loaded.get_landmarks()["marks"].geometry.values),
+        _landmark_xy(cartogram.get_landmarks()["marks"].geometry.values),
+    )
 
 
 @pytest.mark.parametrize("projection", ["auto", "sphere"])
@@ -63,7 +74,8 @@ def test_uniform_correction_after_load(tmp_path):
     cartogram = _cartogram()
     loaded = _round_trip(cartogram, tmp_path)
     np.testing.assert_allclose(
-        _landmark_xy(loaded.get_landmarks(uniform=True)), _landmark_xy(cartogram.get_landmarks(uniform=True))
+        _landmark_xy(loaded.get_landmarks(uniform=True)["marks"].geometry.values),
+        _landmark_xy(cartogram.get_landmarks(uniform=True)["marks"].geometry.values),
     )
     np.testing.assert_allclose(loaded.get_coords(uniform=True), cartogram.get_coords(uniform=True))
 
@@ -78,6 +90,54 @@ def test_file_without_landmarks_or_coords(tmp_path):
 
 
 def test_sphere_accepts_landmarks_as_a_geoseries():
-    series = _cartogram("sphere", series=True).get_landmarks()
-    frame = _cartogram("sphere").get_landmarks()
+    series = _cartogram("sphere", series=True).get_landmarks()["marks"].geometry.values
+    frame = _cartogram("sphere").get_landmarks()["marks"].geometry.values
     np.testing.assert_allclose(_landmark_xy(series), _landmark_xy(frame))
+
+
+def _sets_cartogram(**options):
+    gdf = gpd.GeoDataFrame(
+        {"v": [1.0, 3.0]},
+        geometry=shapely.segmentize([shapely.box(x * 1e5, 0, (x + 10) * 1e5, 1e6) for x in (0, 10)], 1e5),
+        crs=6933,
+    )
+    cities = gpd.GeoDataFrame(
+        {"name": ["a", "b"]}, geometry=shapely.points([[3e5, 4e5], [16e5, 6e5]]), index=[7, 9], crs=6933
+    )
+    squares = gpd.GeoDataFrame(geometry=[shapely.box(1e5, 1e5, 2e5, 2e5)], crs=6933)
+    options = flow.MorphOptions(show_progress=False, n_iter=20, grid=64, snapshot_every=5, **options)
+    return flow.create_flow_cartogram(gdf, "v", landmarks={"cities": cities, "_squares": squares}, options=options)
+
+
+def test_named_sets_keep_their_names_index_and_columns(tmp_path):
+    cartogram = _sets_cartogram()
+    for result in (cartogram, _round_trip(cartogram, tmp_path)):
+        out = result.get_landmarks()
+        assert list(out) == ["cities", "_squares"]
+        assert out["cities"].index.tolist() == [7, 9]
+        assert out["cities"]["name"].tolist() == ["a", "b"]
+        assert out["_squares"].geom_type.tolist() == ["Polygon"]
+
+
+def test_transient_sets_are_only_in_the_returned_state():
+    cartogram = _sets_cartogram(landmark_probes=30)
+    earlier = [s for s in cartogram.snapshots.snapshots if s.iteration != cartogram.best_iteration]
+    assert earlier
+    for snapshot in earlier:
+        assert list(cartogram.get_landmarks(snapshot.iteration)) == ["cities"]
+        assert list(cartogram.get_landmarks(snapshot.iteration, uniform=True)) == ["cities"]
+        assert snapshot.landmarks[2] is None
+    assert list(cartogram.get_landmarks(uniform=True)) == ["cities", "_squares"]
+
+
+@pytest.mark.parametrize(
+    ("landmarks", "message"),
+    [
+        (gpd.GeoDataFrame(geometry=[shapely.Point(5e5, 5e5)], crs=6933), "dict of named GeoDataFrames"),
+        ({"cities": gpd.GeoSeries([shapely.Point(5e5, 5e5)], crs=6933)}, "must be a GeoDataFrame"),
+    ],
+)
+def test_other_forms_of_landmarks_are_rejected(landmarks, message):
+    gdf = gpd.GeoDataFrame({"v": [1.0]}, geometry=[shapely.box(0, 0, 1e6, 1e6)], crs=6933)
+    with pytest.raises(TypeError, match=message):
+        flow.create_flow_cartogram(gdf, "v", landmarks=landmarks)

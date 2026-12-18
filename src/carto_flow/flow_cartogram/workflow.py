@@ -38,6 +38,7 @@ import numpy as np
 import pyproj
 
 from ..geo_utils.components import compute_polygon_components
+from ..geo_utils.landmark_sets import check_sets, is_transient, join_geometries
 from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, reject_points_with_value
@@ -134,8 +135,9 @@ class CartogramWorkflow:
         GeoDataFrame containing polygon geometries and data values.
     column : str
         Name of the column containing data values for cartogram generation.
-    landmarks : GeoDataFrame, optional
-        Optional landmarks GeoDataFrame for tracking reference points.
+    landmarks : dict of str to GeoDataFrame, optional
+        Named sets of points, lines or polygons to move with the geometries. A set whose name starts with an
+        underscore is not kept in the history: it is only part of the input state and of the returned states.
     coords : array-like, optional
         Coordinates for displacement field computation.
     options : MorphOptions, optional
@@ -184,6 +186,7 @@ class CartogramWorkflow:
         validate: bool = True,
         projection: Any = "auto",
     ):
+        landmarks = check_sets(landmarks)
         asked = options is not None and options.domain == "sphere"
         if asked and not (isinstance(projection, str) and projection == "sphere"):
             raise ValueError("MorphOptions(domain=...) is set by the cartogram functions; pass projection='sphere'")
@@ -203,14 +206,15 @@ class CartogramWorkflow:
                     coords = _reproject_coords(coords, input_crs, input_crs.geodetic_crs)
                 coords = coords_to_plane(coords)
             if landmarks is not None:
-                if landmarks.crs is None:
-                    landmarks = landmarks.set_crs(self._resolution.input_crs)
-                if not hasattr(landmarks, "columns"):  # a GeoSeries
-                    landmarks = landmarks.to_frame("geometry")
-                landmarks = landmarks_to_plane(landmarks)
+                landmark_crs = self._resolution.input_crs
+                landmarks = {
+                    name: landmarks_to_plane(frame.set_crs(landmark_crs) if frame.crs is None else frame)
+                    for name, frame in landmarks.items()
+                }
         elif self._resolution.reprojected:
             gdf = self._resolution.forward(gdf)
-            landmarks = self._resolution.forward(landmarks)
+            if landmarks is not None:
+                landmarks = {name: self._resolution.forward(frame) for name, frame in landmarks.items()}
             if coords is not None:
                 coords = _reproject_coords(coords, self._resolution.input_crs, self._resolution.crs)
 
@@ -231,7 +235,7 @@ class CartogramWorkflow:
 
         self._original_gdf = gdf.copy()
         self._column = column
-        self._original_landmarks_gdf = landmarks
+        self._original_landmarks = landmarks
         self._coords0 = coords
         # Probe points, uniform in every region, carried with the landmarks to measure the crowding near the borders
         self._probe_xy0 = None
@@ -262,9 +266,7 @@ class CartogramWorkflow:
         density = np.divide(
             values, original_areas * options.area_scale, out=np.zeros(len(values)), where=original_areas > 0
         )
-        landmarks_geoms = (
-            self._original_landmarks_gdf.geometry.values if self._original_landmarks_gdf is not None else None
-        )
+        landmarks_geoms = None if self._original_landmarks is None else join_geometries(self._original_landmarks)
 
         snapshot = CartogramSnapshot(
             iteration=0,
@@ -286,7 +288,7 @@ class CartogramWorkflow:
             grid=options.grid if isinstance(options.grid, Grid) else None,
             _resolution=self._resolution,
             _source_gdf=self._original_gdf,
-            _source_landmarks_gdf=self._original_landmarks_gdf,
+            _source_landmarks=self._original_landmarks,
             _value_column=self._column,
             _source_coords=self._coords0,
             _probe_region=self._probe_region,
@@ -416,12 +418,19 @@ class CartogramWorkflow:
             else:
                 labels = compute_polygon_components(first)[0]  # type: ignore[arg-type]
 
+        transient = None
+        if self._original_landmarks is not None:
+            transient = np.concatenate([
+                np.full(len(frame), is_transient(name)) for name, frame in self._original_landmarks.items()
+            ])
+
         result = morph_geometries(
             geometries=latest.geometry,  # type: ignore[union-attr]
             _labels=labels,
             values=values,
             target_density=target_density,
             landmarks=latest.landmarks,  # type: ignore[union-attr]
+            _transient_landmarks=transient,
             probes=latest.probe_positions,  # type: ignore[union-attr]
             coords=latest.coords,  # type: ignore[union-attr]
             options=effective_options,
@@ -444,7 +453,7 @@ class CartogramWorkflow:
         result._source_gdf = self._original_gdf
         result._source_coords = self._coords0
         result._probe_region = self._probe_region
-        result._source_landmarks_gdf = self._original_landmarks_gdf
+        result._source_landmarks = self._original_landmarks
         result._value_column = self._column
         result._resolution = self._resolution
 

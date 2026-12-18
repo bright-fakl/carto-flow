@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import shapely
 
+from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometries
 from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.sphere import to_lonlat
@@ -87,7 +88,7 @@ def compact_coverage(
     allow_split: bool = False,
     *,
     target_areas: str | ArrayLike | None = None,
-    landmarks: gpd.GeoDataFrame | None = None,
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     projection: Any = "auto",
 ) -> CompactedCoverage:
     """Make the regions of a polygon coverage rounder while every region keeps its area.
@@ -158,8 +159,8 @@ def compact_coverage(
         cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
         neighbors. By default every region keeps its input area.
 
-    landmarks : GeoDataFrame, optional
-        Points, for example cities, to move along with the map; in the CRS of ``gdf``. The positions in the result
+    landmarks : dict of str to GeoDataFrame, optional
+        Named sets of points, for example ``{"cities": cities}``, to move along with the map; in the CRS of ``gdf``. The positions in the result
         are approximate: the compaction moves borders only, and a position inside a region is interpolated from them.
         A point of a region ends inside that region. A point outside all regions moves like the nearest border.
     projection : "auto", None, "sphere" or CRS, default "auto"
@@ -238,6 +239,7 @@ def compact_coverage(
         values = np.asarray(target_areas)
         if values.shape != (len(gdf),):
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
+    landmarks = check_sets(landmarks)
     source = gdf
     unsupported = []
     if landmarks is not None:
@@ -265,11 +267,12 @@ def compact_coverage(
         if not gdf.crs.is_geographic:
             out = out.to_crs(gdf.crs)
         return CompactedCoverage(out, source, wanted, projection=resolution.used)
-    if landmarks is not None:
-        check_landmarks(landmarks, gdf)
+    for frame in (landmarks or {}).values():
+        check_landmarks(frame, gdf)
     source_landmarks = landmarks
     gdf = resolution.forward(gdf)
-    landmarks = resolution.forward(landmarks)
+    if landmarks is not None:
+        landmarks = {name: resolution.forward(frame) for name, frame in landmarks.items()}
     check_input(gdf, values, coverage=True, zero="ok")
     geometries = shapely.force_2d(np.asarray(gdf.geometry.values, dtype=object))
     if not np.isin(shapely.get_type_id(geometries), (3, 6)).all():
@@ -316,7 +319,7 @@ def compact_coverage(
 
     # Point rows and landmarks are carried from the input to the output through the regions that hold them.
     rows = shapely.get_coordinates(shapely.get_point(shapely.get_exterior_ring(geometries[point]), 0))
-    marks = np.empty((0, 2)) if landmarks is None else shapely.get_coordinates(landmarks.geometry.values)
+    marks = np.empty((0, 2)) if landmarks is None else shapely.get_coordinates(join_geometries(landmarks))
     if len(rows) + len(marks):
         moved = carry(
             np.concatenate([rows, marks]),
@@ -331,11 +334,8 @@ def compact_coverage(
         output[point] = [shapely.Polygon([xy] * 4) for xy in moved[: len(rows)]]
     carried = None
     if landmarks is not None:
-        carried = landmarks.copy()
         xy = moved[len(rows) :] if len(marks) else marks
-        carried[carried.geometry.name] = type(landmarks.geometry)(
-            shapely.points(xy), index=landmarks.index, crs=landmarks.crs
-        )
+        carried = split_geometries(landmarks, shapely.points(xy))
 
     # a target of zero has no relative error
     sized = np.flatnonzero(targets > 0)
@@ -347,8 +347,10 @@ def compact_coverage(
     if resolution.reprojected:
         out = out.set_geometry(resolution.backward(out.geometry))
         if carried is not None:
-            carried = carried.set_geometry(resolution.backward(carried.geometry))
-            if source_landmarks is not None and source_landmarks.crs is None:
-                carried = carried.set_crs(None, allow_override=True)
+            for name, frame in carried.items():
+                frame = frame.set_geometry(resolution.backward(frame.geometry))
+                if source_landmarks[name].crs is None:  # type: ignore[index]
+                    frame = frame.set_crs(None, allow_override=True)
+                carried[name] = frame
     warn_off_the_map(output, resolution.crs)
     return CompactedCoverage(out, source, targets, carried, projection=resolution.used)

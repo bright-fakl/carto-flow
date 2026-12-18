@@ -128,9 +128,9 @@ def test_voronoi_arguments():
     with pytest.raises(ValueError, match="sets up the method for the sphere"):
         create_voronoi_cartogram(gdf, backend=SphereBackend())
     marks = gpd.GeoDataFrame(geometry=[Point(7, 44)], crs=gdf.crs)
-    result = create_voronoi_cartogram(gdf, landmarks=marks)
-    assert result.landmarks.crs == gdf.crs
-    assert shapely.distance(result.landmarks.geometry.iloc[0], marks.geometry.iloc[0]) < 5
+    result = create_voronoi_cartogram(gdf, landmarks={"marks": marks})
+    assert result.landmarks["marks"].crs == gdf.crs
+    assert shapely.distance(result.landmarks["marks"].geometry.iloc[0], marks.geometry.iloc[0]) < 5
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         with pytest.raises(ValueError, match="does not support group_by"):
@@ -142,8 +142,10 @@ def test_flow_landmarks_and_coords_stay_in_the_input_system(tmp_path):
     gdf = gdf.set_geometry(gdf.segmentize(0.5))
     marks = gpd.GeoDataFrame(geometry=[Point(7, 44)], crs=gdf.crs)
     coords = np.array([[2.0, 42.0], [12.0, 48.0]])
-    result = create_flow_cartogram(gdf, "v", landmarks=marks, displacement_coords=coords, options=MorphOptions(**FAST))
-    assert shapely.distance(result.get_landmarks()[0], marks.geometry.iloc[0]) < 5
+    result = create_flow_cartogram(
+        gdf, "v", landmarks={"marks": marks}, displacement_coords=coords, options=MorphOptions(**FAST)
+    )
+    assert shapely.distance(result.get_landmarks()["marks"].geometry.values[0], marks.geometry.iloc[0]) < 5
     assert np.abs(result.get_coords() - coords).max() < 5
     assert shapely.bounds(result.get_geometry()).max() < 60
     result.save(tmp_path / "c.json")
@@ -203,13 +205,13 @@ def test_auto_uses_the_sphere_with_landmarks_coords_and_prescale(crs):
         warnings.simplefilter("error", UserWarning)
         warnings.filterwarnings("ignore", message=".*(segment|stalled|cells|projection=).*")
         result = create_flow_cartogram(
-            gdf, "v", landmarks=marks, displacement_coords=coords, options=options, projection=projection
+            gdf, "v", landmarks={"marks": marks}, displacement_coords=coords, options=options, projection=projection
         )
     assert result.projection == "sphere"
     assert result.to_geodataframe().crs == gdf.crs
     # landmarks and coordinates are in the system of the input, near where they started
     span = np.ptp(gdf.total_bounds.reshape(2, 2), axis=0).max()
-    out = result.get_landmarks()
+    out = result.get_landmarks()["marks"].geometry.values
     assert shapely.distance(out[0], marks.geometry.iloc[0]) < 0.2 * span
     assert np.abs(result.get_coords() - coords).max() < 0.2 * span
     assert shapely.distance(shapely.points(result.get_coords()[0]), out[0]) < 1e-3 * span

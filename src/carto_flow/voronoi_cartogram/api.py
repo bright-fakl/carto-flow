@@ -11,6 +11,7 @@ from shapely.geometry import Point
 from shapely.ops import unary_union
 
 from carto_flow._history import History
+from carto_flow.geo_utils.landmark_sets import check_sets
 from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
 from carto_flow.geo_utils.sphere import to_lonlat
 from carto_flow.geo_utils.validity import check_input, check_landmarks, collapsed_indices, point_polygon
@@ -144,7 +145,7 @@ def create_voronoi_cartogram(
     group_by: str | None = None,
     boundary: str | Any = "union",
     premorph: bool | Any = None,
-    landmarks: gpd.GeoDataFrame | None = None,
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     validate: bool = True,
     projection: Any = "auto",
 ) -> VoronoiCartogram:
@@ -228,9 +229,9 @@ def create_voronoi_cartogram(
         ``RasterBackend.generator_anchor``).  The flow-cartogram result is
         stored in ``result.premorph``; its ``to_geodataframe()`` has the
         columns of *gdf*.  ``None`` or ``False`` (default): no morph.
-    landmarks : GeoDataFrame, optional
-        Points or polygons, for example cities or the subdivisions of the regions, to place in the cells; in the
-        CRS of *gdf*. The result is in ``result.landmarks``. A landmark of a region ends in the cell of that region,
+    landmarks : dict of str to GeoDataFrame, optional
+        Named sets of points or polygons, for example cities or the subdivisions of the regions, to place in the
+        cells; in the CRS of *gdf*. ``result.landmarks`` has the same names. A landmark of a region ends in the cell of that region,
         at an approximately similar position: toward the north of the region stays toward the north of the cell. The
         shapes of region and cell differ, so distances and directions change, the more the less alike the two are.
         A polygon belongs to the region that contains its representative point. A landmark outside all regions stays
@@ -331,14 +332,16 @@ def create_voronoi_cartogram(
         )
 
     # the computation runs in the coordinates of the resolution
+    landmarks = check_sets(landmarks)
     source_landmarks = landmarks
-    if landmarks is not None:
-        check_landmarks(landmarks, gdf, polygons=True)
+    for frame in (landmarks or {}).values():
+        check_landmarks(frame, gdf, polygons=True)
     if resolution.reprojected:
         if not isinstance(boundary, str):
             boundary = resolution.forward(gpd.GeoSeries([boundary], crs=resolution.input_crs)).iloc[0]
         gdf = resolution.forward(gdf)
-        landmarks = resolution.forward(source_landmarks)
+        if source_landmarks is not None:
+            landmarks = {name: resolution.forward(frame) for name, frame in source_landmarks.items()}
 
     if validate:
         check_input(gdf, weights, coverage=True, zero="ok")

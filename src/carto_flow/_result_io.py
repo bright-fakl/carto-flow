@@ -61,6 +61,15 @@ def frame_from(data: dict | None) -> gpd.GeoDataFrame | None:
     return gpd.GeoDataFrame(table[data["column_order"]], geometry=data["geometry_column"], crs=data["crs"])
 
 
+def frame_sets_data(frames: dict[str, gpd.GeoDataFrame] | None) -> dict | None:
+    """Named frames, such as landmarks, as JSON values."""
+    return None if frames is None else {name: frame_data(frame) for name, frame in frames.items()}
+
+
+def frame_sets_from(data: dict | None) -> dict[str, gpd.GeoDataFrame] | None:
+    return None if data is None else {name: frame_from(frame) for name, frame in data.items()}
+
+
 def write(path: str | Path, kind: str, data: dict) -> None:
     with open(path, "w") as f:
         json.dump({"type": kind, **data}, f)

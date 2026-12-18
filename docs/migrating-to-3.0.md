@@ -350,6 +350,21 @@ options = MorphOptions(component_scaling="prescale")
 **If you change nothing:** `MorphOptions(prescale_components=...)` raises `TypeError`, `copy_with(prescale_components=...)`
 raises `ValueError`, and assigning the attribute raises `AttributeError`.
 
+## Landmarks
+
+`landmarks` takes a dict of named GeoDataFrames, and results return the same names. In 2.x the flow cartogram took one
+GeoDataFrame and `get_landmarks` returned an array of geometries.
+
+| 2.x | 3.0 |
+|---|---|
+| `landmarks=cities` | `landmarks={"cities": cities}` |
+| `landmarks=points` (a GeoSeries) | `landmarks={"points": GeoDataFrame(geometry=points)}` |
+| `cartogram.get_landmarks()` | `cartogram.landmarks["cities"]`, a GeoDataFrame |
+
+Several sets can be given at once. A set whose name starts with an underscore is mapped like the others, but a flow
+cartogram does not keep it in its history: it is only part of the input state and of the returned state.
+`morph_geometries`, which takes a list of geometries, takes and returns landmarks as a list, as before.
+
 ## Removed deprecated names
 
 | 2.x | 3.0 |
@@ -431,3 +446,4 @@ with tempfile.TemporaryDirectory() as folder:
 10. Check code that uses `pre_scale`, `packing` or an adjacency matrix: corner contacts no longer make neighbors.
 11. Check code that uses the adjacency of a tiling: it is a sparse array.
 12. Recompute stored symbol cartograms; do not reuse tile indices of 2.x.
+13. Give `landmarks` as a dict of named GeoDataFrames, and take a set by its name from the result's `landmarks`.

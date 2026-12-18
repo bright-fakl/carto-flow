@@ -142,7 +142,7 @@ def pole_result():
     """A sphere flow of the world in which regions have moved across the poles, with landmarks."""
     marks = gpd.GeoDataFrame(geometry=[Point(0, -89), Point(20, 89), Point(179.5, 5)], crs="EPSG:4326")
     options = MorphOptions(grid=64, show_progress=False, snapshot_every=20)
-    return create_flow_cartogram(load_world(), "pop_est", landmarks=marks, options=options)
+    return create_flow_cartogram(load_world(), "pop_est", landmarks={"marks": marks}, options=options)
 
 
 @pytest.mark.parametrize("projection", ["auto", None, "+proj=ortho +lat_0=-60", "+proj=laea +lat_0=90"])
@@ -155,7 +155,7 @@ def test_plot_of_regions_across_the_poles(pole_result, projection):
         minx, miny, maxx, maxy = shapely.total_bounds(drawn)
         assert -1.73e7 < minx < maxx < 1.73e7
         assert -8.5e6 < miny < maxy < 8.5e6
-    assert len(pole_result.get_landmarks()) == 3
+    assert len(pole_result.get_landmarks()["marks"].geometry.values) == 3
 
 
 @pytest.mark.parametrize("projection", ["auto", None, "+proj=laea +lat_0=90"])

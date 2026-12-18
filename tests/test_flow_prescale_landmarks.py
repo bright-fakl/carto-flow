@@ -29,10 +29,13 @@ def _options():
 def test_landmarks_stay_in_their_region_with_prescale_components():
     gdf, points, owner = _two_far_squares()
     cartogram = flow.create_flow_cartogram(
-        gdf, "v", landmarks=gpd.GeoSeries(shapely.points(points)), options=_options()
+        gdf,
+        "v",
+        landmarks={"marks": gpd.GeoDataFrame(geometry=gpd.GeoSeries(shapely.points(points)))},
+        options=_options(),
     )
     geoms = list(cartogram.get_geometry())
-    carried = shapely.get_coordinates(np.asarray(cartogram.get_landmarks(), dtype=object))
+    carried = shapely.get_coordinates(np.asarray(cartogram.get_landmarks()["marks"].geometry.values, dtype=object))
     for r in (0, 1):
         assert shapely.contains(geoms[r], shapely.points(carried[owner == r])).mean() > 0.99
 
@@ -93,7 +96,7 @@ def test_prescale_warns_for_landmarks_outside_every_geometry(domain, landmark, w
     options = flow.MorphOptions(component_scaling="prescale", n_iter=2, show_progress=False, **grid)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        flow.create_flow_cartogram(gdf, "v", landmarks=landmarks, options=options, **projection)
+        flow.create_flow_cartogram(gdf, "v", landmarks={"marks": landmarks}, options=options, **projection)
     messages = [str(w.message) for w in caught if "outside every geometry" in str(w.message)]
     assert len(messages) == int(warns)
     if warns:

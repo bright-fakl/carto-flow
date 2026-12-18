@@ -27,7 +27,7 @@ def _two_squares(grid):
     gdf = gpd.GeoDataFrame({"v": [1.0, 4.0]}, geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)])
     quads = gpd.GeoSeries(shapely.points(_quad((0.5, 0.5)) + _quad((1.5, 0.5))))
     options = flow.MorphOptions(show_progress=False, grid=grid, mean_tol=0.005, max_tol=0.01)
-    return flow.create_flow_cartogram(gdf, "v", landmarks=quads, options=options)
+    return flow.create_flow_cartogram(gdf, "v", landmarks={"marks": gpd.GeoDataFrame(geometry=quads)}, options=options)
 
 
 def test_no_landmarks_no_area_scaling():
@@ -39,8 +39,8 @@ def test_no_landmarks_no_area_scaling():
 @pytest.mark.parametrize("grid", [128, flow.LadderSpec(min_resolution=32, levels=2)])
 def test_area_scaling_is_the_area_ratio_of_a_small_square_of_landmarks(grid):
     cartogram = _two_squares(grid)
-    scaling = np.asarray(cartogram.landmark_area_scaling).reshape(2, 4).mean(axis=1)
-    np.testing.assert_allclose(scaling, _scaled_quads(cartogram.get_landmarks()), rtol=0.15)
+    scaling = cartogram.landmark_area_scaling["marks"].reshape(2, 4).mean(axis=1)
+    np.testing.assert_allclose(scaling, _scaled_quads(cartogram.get_landmarks()["marks"].geometry.values), rtol=0.15)
     assert scaling[0] < 1 < scaling[1]
 
 
@@ -60,6 +60,7 @@ def test_uniform_needs_the_source_data():
         landmarks=centers,
         options=flow.MorphOptions(show_progress=False, grid=64),
     )
+    assert len(cartogram.get_landmarks()) == 2
     with pytest.raises(ValueError, match="source data"):
         cartogram.get_landmarks(uniform=True)
 
@@ -68,7 +69,10 @@ def test_uniform_is_for_point_landmarks_only():
     gdf = gpd.GeoDataFrame({"v": [1.0, 4.0]}, geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)])
     lines = gpd.GeoSeries([shapely.LineString([(0.2, 0.2), (0.4, 0.4)]), shapely.LineString([(1.2, 0.2), (1.4, 0.4)])])
     cartogram = flow.create_flow_cartogram(
-        gdf, "v", landmarks=lines, options=flow.MorphOptions(show_progress=False, grid=64)
+        gdf,
+        "v",
+        landmarks={"marks": gpd.GeoDataFrame(geometry=lines)},
+        options=flow.MorphOptions(show_progress=False, grid=64),
     )
     with pytest.raises(ValueError, match="probe"):
         cartogram.get_landmarks(uniform=True)
@@ -96,7 +100,7 @@ def _states_with_dots(snapshot_every):
         cartogram = flow.create_flow_cartogram(
             g,
             "Population",
-            landmarks=gpd.GeoSeries(list(dots.geometry), crs=g.crs),
+            landmarks={"marks": gpd.GeoDataFrame(geometry=gpd.GeoSeries(list(dots.geometry), crs=g.crs))},
             options=flow.MorphOptions(area_scale=1e-6, show_progress=False, snapshot_every=snapshot_every),
         )
     return cartogram, owner
@@ -120,8 +124,8 @@ def _band_z(geoms, points, owner, frac=0.06):
 def test_uniform_landmarks_remove_the_border_excess(states_with_dots):
     cartogram, owner = states_with_dots
     geoms = list(cartogram.get_geometry())
-    carried = np.asarray(cartogram.get_landmarks(), dtype=object)
-    uniform = np.asarray(cartogram.get_landmarks(uniform=True), dtype=object)
+    carried = np.asarray(cartogram.get_landmarks()["marks"].geometry.values, dtype=object)
+    uniform = np.asarray(cartogram.get_landmarks(uniform=True)["marks"].geometry.values, dtype=object)
     assert _band_z(geoms, carried, owner) > 2.5
     assert _band_z(geoms, uniform, owner) < 1.5
 
@@ -129,8 +133,8 @@ def test_uniform_landmarks_remove_the_border_excess(states_with_dots):
 def test_uniform_landmarks_move_a_little_and_stay_in_their_region(states_with_dots):
     cartogram, owner = states_with_dots
     geoms = list(cartogram.get_geometry())
-    carried = shapely.get_coordinates(np.asarray(cartogram.get_landmarks(), dtype=object))
-    uniform_geoms = np.asarray(cartogram.get_landmarks(uniform=True), dtype=object)
+    carried = shapely.get_coordinates(np.asarray(cartogram.get_landmarks()["marks"].geometry.values, dtype=object))
+    uniform_geoms = np.asarray(cartogram.get_landmarks(uniform=True)["marks"].geometry.values, dtype=object)
     uniform = shapely.get_coordinates(uniform_geoms)
     size = np.array([np.sqrt(geoms[o].area) for o in owner])
     moved = np.linalg.norm(uniform - carried, axis=1) / size
@@ -142,8 +146,12 @@ def test_uniform_landmarks_move_a_little_and_stay_in_their_region(states_with_do
 
 def test_uniform_landmarks_are_reproducible(states_with_dots):
     cartogram, _ = states_with_dots
-    a = shapely.get_coordinates(np.asarray(cartogram.get_landmarks(uniform=True), dtype=object))
-    b = shapely.get_coordinates(np.asarray(cartogram.get_landmarks(uniform=True), dtype=object))
+    a = shapely.get_coordinates(
+        np.asarray(cartogram.get_landmarks(uniform=True)["marks"].geometry.values, dtype=object)
+    )
+    b = shapely.get_coordinates(
+        np.asarray(cartogram.get_landmarks(uniform=True)["marks"].geometry.values, dtype=object)
+    )
     np.testing.assert_array_equal(a, b)
 
 
@@ -154,7 +162,7 @@ def test_every_snapshot_has_its_area_scaling(states_with_frames):
     assert all(
         s.landmark_area_scaling is not None and len(s.landmark_area_scaling) == len(s.landmarks) for s in snapshots
     )
-    assert np.all(snapshots[-1].landmark_area_scaling == cartogram.landmark_area_scaling)
+    assert np.all(snapshots[-1].landmark_area_scaling == cartogram.landmark_area_scaling["marks"])
     # at the start of the morph the flow has hardly scaled any area
     assert 0.9 < np.mean(snapshots[0].landmark_area_scaling) < 1.1
 
@@ -162,8 +170,8 @@ def test_every_snapshot_has_its_area_scaling(states_with_frames):
 def test_uniform_landmarks_of_an_intermediate_iteration(states_with_frames):
     cartogram, owner = states_with_frames
     middle = cartogram.snapshots.snapshots[len(cartogram.snapshots.snapshots) // 2].iteration
-    carried = np.asarray(cartogram.get_landmarks(iteration=middle), dtype=object)
-    uniform = np.asarray(cartogram.get_landmarks(iteration=middle, uniform=True), dtype=object)
+    carried = np.asarray(cartogram.get_landmarks(iteration=middle)["marks"].geometry.values, dtype=object)
+    uniform = np.asarray(cartogram.get_landmarks(iteration=middle, uniform=True)["marks"].geometry.values, dtype=object)
     geoms = list(cartogram.get_geometry(middle))
     assert _band_z(geoms, uniform, owner) < _band_z(geoms, carried, owner)
 
@@ -176,7 +184,10 @@ def test_uniform_landmarks_change_smoothly_over_the_frames(states_with_frames):
     for snapshot in snapshots:
         carried = shapely.get_coordinates(np.asarray(snapshot.landmarks, dtype=object))
         uniform = shapely.get_coordinates(
-            np.asarray(cartogram.get_landmarks(iteration=snapshot.iteration, uniform=True), dtype=object)
+            np.asarray(
+                cartogram.get_landmarks(iteration=snapshot.iteration, uniform=True)["marks"].geometry.values,
+                dtype=object,
+            )
         )
         deltas.append(uniform - carried)
     deltas = np.array(deltas)
@@ -210,16 +221,20 @@ def test_prescale_components_moves_the_landmarks_with_their_component():
     options = flow.MorphOptions(
         show_progress=False, grid=128, component_scaling="prescale", mean_tol=0.005, max_tol=0.01, landmark_probes=50
     )
-    cartogram = flow.create_flow_cartogram(gdf, "v", landmarks=gpd.GeoSeries(shapely.points(points)), options=options)
+    cartogram = flow.create_flow_cartogram(
+        gdf, "v", landmarks={"marks": gpd.GeoDataFrame(geometry=gpd.GeoSeries(shapely.points(points)))}, options=options
+    )
     geoms = list(cartogram.get_geometry())
-    carried = shapely.get_coordinates(np.asarray(cartogram.get_landmarks(), dtype=object))
+    carried = shapely.get_coordinates(np.asarray(cartogram.get_landmarks()["marks"].geometry.values, dtype=object))
     for r in (0, 1):
         assert shapely.contains(geoms[r], shapely.points(carried[owner == r])).mean() > 0.99
     # the area scaling includes the pre-scaling: it is the area ratio of the region
     ratios = np.array([g.area for g in geoms]) / gdf.area.to_numpy()
-    scaling = np.asarray(cartogram.landmark_area_scaling)
+    scaling = cartogram.landmark_area_scaling["marks"]
     np.testing.assert_allclose([scaling[owner == r].mean() for r in (0, 1)], ratios, rtol=0.05)
-    uniform = shapely.get_coordinates(np.asarray(cartogram.get_landmarks(uniform=True), dtype=object))
+    uniform = shapely.get_coordinates(
+        np.asarray(cartogram.get_landmarks(uniform=True)["marks"].geometry.values, dtype=object)
+    )
     assert np.linalg.norm(uniform - carried, axis=1).max() < 0.2
 
 
@@ -283,8 +298,8 @@ def dots_with_probes():
     )
     owner = np.array([list(g.index).index(o) for o in dots["original_index"]])
     landmarks = gpd.GeoSeries(list(dots.geometry), crs=g.crs)
-    with_probes, _ = _states_with_probes(PROBES, landmarks=landmarks)
-    without, _ = _states_with_probes(0, landmarks=landmarks)
+    with_probes, _ = _states_with_probes(PROBES, landmarks={"marks": landmarks.to_frame("geometry")})
+    without, _ = _states_with_probes(0, landmarks={"marks": landmarks.to_frame("geometry")})
     return with_probes, without, owner, g
 
 
@@ -296,16 +311,16 @@ def test_probes_are_stored_per_snapshot_and_do_not_change_the_landmarks(dots_wit
     for snapshot in snapshots:
         assert snapshot.probe_positions.shape == (PROBES * len(g), 2)
         assert snapshot.probe_area_scaling.shape == (PROBES * len(g),)
-    a = shapely.get_coordinates(np.asarray(with_probes.get_landmarks(), dtype=object))
-    b = shapely.get_coordinates(np.asarray(without.get_landmarks(), dtype=object))
+    a = shapely.get_coordinates(np.asarray(with_probes.get_landmarks()["marks"].geometry.values, dtype=object))
+    b = shapely.get_coordinates(np.asarray(without.get_landmarks()["marks"].geometry.values, dtype=object))
     np.testing.assert_allclose(a, b, rtol=1e-9)
 
 
 def test_dots_corrected_with_probes_have_no_border_excess(dots_with_probes):
     cartogram, _, owner, _ = dots_with_probes
     geoms = list(cartogram.get_geometry())
-    carried = np.asarray(cartogram.get_landmarks(), dtype=object)
-    uniform = np.asarray(cartogram.get_landmarks(uniform=True), dtype=object)
+    carried = np.asarray(cartogram.get_landmarks()["marks"].geometry.values, dtype=object)
+    uniform = np.asarray(cartogram.get_landmarks(uniform=True)["marks"].geometry.values, dtype=object)
     assert _band_z(geoms, carried, owner) > 2.5
     assert _band_z(geoms, uniform, owner) < 1.5
 
@@ -316,9 +331,9 @@ def test_uniform_line_landmarks_keep_their_vertices():
     lines = gpd.GeoSeries(
         [shapely.LineString([(p.x - 20000, p.y), (p.x, p.y), (p.x + 20000, p.y + 10000)]) for p in points], crs=g.crs
     )
-    cartogram, _ = _states_with_probes(PROBES, landmarks=lines)
-    carried = cartogram.get_landmarks()
-    uniform = cartogram.get_landmarks(uniform=True)
+    cartogram, _ = _states_with_probes(PROBES, landmarks={"marks": lines.to_frame("geometry")})
+    carried = cartogram.get_landmarks()["marks"].geometry.values
+    uniform = cartogram.get_landmarks(uniform=True)["marks"].geometry.values
     assert all(u.geom_type == "LineString" and len(u.coords) == 3 for u in uniform)
     moved = np.array([
         np.linalg.norm(np.array(u.coords) - np.array(c.coords), axis=1).max()
@@ -361,7 +376,10 @@ def test_probes_through_a_ladder():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         cartogram = flow.create_flow_cartogram(
-            g, "Population", landmarks=gpd.GeoSeries(list(dots.geometry), crs=g.crs), options=options
+            g,
+            "Population",
+            landmarks={"marks": gpd.GeoDataFrame(geometry=gpd.GeoSeries(list(dots.geometry), crs=g.crs))},
+            options=options,
         )
     scaling = cartogram.best.probe_area_scaling
     assert scaling.shape == (20 * len(g),)

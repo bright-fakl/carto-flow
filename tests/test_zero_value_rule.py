@@ -240,32 +240,34 @@ def island_map():
 def test_compaction_landmarks_stay_in_their_region(make, options):
     gdf = make()
     marks, region = points_in(gdf, 600)
-    result = compact_coverage(gdf, landmarks=marks, **options)
-    new = result.landmarks.geometry.values
+    result = compact_coverage(gdf, landmarks={"marks": marks}, **options)
+    new = result.landmarks["marks"].geometry.values
     assert shapely.contains(result.geometries.geometry.values[region], new).all()
-    assert list(result.landmarks.region) == list(region) and result.landmarks.index.equals(marks.index)
+    assert list(result.landmarks["marks"].region) == list(region) and result.landmarks["marks"].index.equals(
+        marks.index
+    )
     assert marks.geometry.iloc[0] != new[0] or make is squares
 
 
 def test_compaction_landmarks_in_an_unchanged_map_do_not_move():
     gdf = squares()
     marks, _ = points_in(gdf)
-    result = compact_coverage(gdf, strength=0.001, landmarks=marks)
-    assert shapely.distance(result.landmarks.geometry.values, marks.geometry.values).max() < 0.05
+    result = compact_coverage(gdf, strength=0.001, landmarks={"marks": marks})
+    assert shapely.distance(result.landmarks["marks"].geometry.values, marks.geometry.values).max() < 0.05
 
 
 def test_compaction_island_landmark_moves_with_its_island():
     gdf = island_map()
     marks = gpd.GeoDataFrame(geometry=[shapely.Point(-0.975, 0.05)])
-    result = compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks=marks)
+    result = compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks={"marks": marks})
     island = min(result.geometries.geometry[0].geoms, key=lambda g: g.area)
-    offset = np.array(result.landmarks.geometry[0].coords[0]) - np.array(island.bounds[:2])
+    offset = np.array(result.landmarks["marks"].geometry[0].coords[0]) - np.array(island.bounds[:2])
     np.testing.assert_allclose(offset, (0.025, 0.05), atol=1e-6)
 
 
 def test_compaction_landmarks_must_be_points():
     with pytest.raises(ValueError, match="must be points"):
-        compact_coverage(squares(), landmarks=gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)]))
+        compact_coverage(squares(), landmarks={"marks": gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)])})
 
 
 def test_compaction_result():
@@ -281,5 +283,5 @@ def test_compaction_landmarks_go_through_the_disk_maps(make, monkeypatch):
     real = points.through_disk
     monkeypatch.setattr(points, "through_disk", lambda *args: moved.append(real(*args)) or moved[-1])
     gdf = make()
-    compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks=points_in(gdf)[0])
+    compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks={"marks": points_in(gdf)[0]})
     assert moved and all(m is not None for m in moved)

@@ -31,8 +31,8 @@ def holds(cells, region, points):
 def test_landmarks_end_in_their_cell_and_keep_orientation():
     gdf = squares()
     marks, region = landmarks(gdf)
-    result = create_voronoi_cartogram(gdf, weights="v", landmarks=marks)
-    out = result.landmarks
+    result = create_voronoi_cartogram(gdf, weights="v", landmarks={"marks": marks})
+    out = result.landmarks["marks"]
     assert holds(result.cells, region, out) and out.index.equals(marks.index) and list(out.region) == list(region)
     for k in range(9):
         before, after = (
@@ -50,23 +50,23 @@ def test_landmarks_enclave_island_sea_and_zero_weight():
     cells = [shapely.MultiPolygon([outer, box(-3, 0, -2, 1)]), inner, box(10, 0, 20, 10), box(20, 0, 30, 10)]
     gdf = gpd.GeoDataFrame({"v": [3.0, 1, 3, 0]}, geometry=[shapely.segmentize(g, 0.5) for g in cells])
     marks = gpd.GeoDataFrame(geometry=shapely.points([[1, 1], [4, 4], [15, 5], [25, 5], [-2.5, 0.5], [50, 50]]))
-    result = create_voronoi_cartogram(gdf, weights="v", landmarks=marks)
-    assert holds(result.cells, [0, 1, 2, 3, 0], result.landmarks.iloc[:5])
-    assert result.landmarks.geometry.iloc[5] == marks.geometry.iloc[5]
+    result = create_voronoi_cartogram(gdf, weights="v", landmarks={"marks": marks})
+    assert holds(result.cells, [0, 1, 2, 3, 0], result.landmarks["marks"].iloc[:5])
+    assert result.landmarks["marks"].geometry.iloc[5] == marks.geometry.iloc[5]
 
 
 def test_landmarks_follow_topology_repair():
     gdf = squares()
     marks, region = landmarks(gdf, 100)
-    result = create_voronoi_cartogram(gdf, weights="v", landmarks=marks)
+    result = create_voronoi_cartogram(gdf, weights="v", landmarks={"marks": marks})
     repaired = result.repair_topology(orientation=True).cartogram
-    assert holds(repaired.cells, region, repaired.landmarks)
+    assert holds(repaired.cells, region, repaired.landmarks["marks"])
 
 
 def test_landmarks_must_be_points_or_polygons():
     lines = gpd.GeoDataFrame(geometry=[LineString([(0, 0), (1, 1)])])
     with pytest.raises(ValueError, match="points, polygons or multipolygons"):
-        create_voronoi_cartogram(squares(), landmarks=lines)
+        create_voronoi_cartogram(squares(), landmarks={"marks": lines})
 
 
 def test_without_landmarks():

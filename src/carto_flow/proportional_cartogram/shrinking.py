@@ -15,10 +15,10 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import shapely
-from scipy.optimize import brentq
 from shapely.geometry.polygon import orient
 
 from ..geo_utils.validity import is_point_polygon, point_polygon
+from ._inset import _Inset
 
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
@@ -110,7 +110,7 @@ def _shrink_single(
     """
     Internal: Shrink a geometry to a specified area fraction.
 
-    Uses negative buffer with root finding optimization. Called by shrink() for
+    Uses an inward buffer of the width found by _Inset. Called by shrink() for
     single-fraction operations.
 
     Parameters
@@ -183,36 +183,19 @@ def _shrink_single(
     # Compute target area
     target_area = fraction * solve_geom.area
 
-    # Erosion by half the shortest bounding-box side removes the whole geometry
-    xmin, ymin, xmax, ymax = solve_geom.bounds
-    shortest_edge = min(xmax - xmin, ymax - ymin)
-
-    # Bracketed solve on the relative area residual, which is -1 for a collapsed
-    # geometry and 1/fraction - 1 > 0 at zero buffer. The residual is reported
-    # as 0 once it is below tol, which ends the solve at that buffer distance.
-    best_residual = float("inf")
-    best_geom = solve_geom
-
-    def residual(buffer: float) -> float:
-        nonlocal best_residual, best_geom
-        candidate = solve_geom.buffer(buffer)
-        value = candidate.area / target_area - 1.0
-        if abs(value) < abs(best_residual):
-            best_residual, best_geom = value, candidate
-        return 0.0 if abs(value) < tol else value
-
-    brentq(residual, -shortest_edge / 2.0, 0.0, xtol=shortest_edge * 1e-12)
-    if abs(best_residual) >= tol:
+    # The buffer is accepted once its relative area error is below tol
+    shrunken, error = _Inset(solve_geom).core(target_area, tol * target_area)
+    if abs(error) > tol * target_area:
         warnings.warn(
-            f"shrink reached area error {best_residual:+.2e} for fraction {fraction}, above tol={tol}.",
+            f"shrink reached area error {error / target_area:+.2e} for fraction {fraction}, above tol={tol}.",
             UserWarning,
             stacklevel=3,
         )
 
-    shrunken_geom = best_geom
+    shrunken_geom = shrunken
     if frame is not None:
         center, _, inverse = frame
-        shrunken_geom = shapely.transform(best_geom, lambda points: points @ inverse.T + center)
+        shrunken_geom = shapely.transform(shrunken, lambda points: points @ inverse.T + center)
     shell_geom = working_geom.difference(shrunken_geom)
     return shrunken_geom, shell_geom
 

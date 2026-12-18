@@ -21,6 +21,7 @@ from shapely.geometry import box
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
 
+from ._inset import _Inset
 from .shrinking import _points_for_zero_parts
 
 __all__ = ["split"]
@@ -468,7 +469,7 @@ def _split_radial_treemap(
     """
     values = np.asarray(fractions, dtype=float)
     center, radius = _center_and_radius(geom)
-    size = np.sqrt(geom.area)
+    inset: _Inset | None = None  # made for the first ring cut
 
     # turn: angle of every part clockwise from the seam at the angle "end"; depth: distance from the center
     if positions is None:
@@ -524,9 +525,10 @@ def _split_radial_treemap(
             recurse(first, low, start, middle, by_angle)
             recurse(second, high, middle, stop, by_angle)
         else:
-            # Nothing of geom lies deeper than sqrt(area) inside its outline
-            inset = brentq(lambda d: piece.intersection(geom.buffer(-d * size)).area - target, 0.0, 1.0, xtol=1e-9)
-            core = geom.buffer(-inset * size)
+            nonlocal inset
+            inset = inset or _Inset(geom)
+            # within 0.001% of the smaller of the two parts
+            core = inset.core(target, 1e-5 * min(target, piece.area - target), piece)[0]
             recurse(_polygons_of(piece.intersection(core)), low, start, stop, by_angle)
             recurse(_polygons_of(piece.difference(core)), high, start, stop, by_angle)
 

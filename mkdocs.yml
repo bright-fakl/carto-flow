@@ -129,6 +129,7 @@ nav:
         - Overview: reference/compaction/index.md
         - API: reference/compaction/api.md
     - Plot Styles: reference/style.md
+    - Colors: reference/colors.md
     - Geo Utilities:
         - Overview: reference/geo_utils/index.md
         - API: reference/geo_utils/geo_utils.md

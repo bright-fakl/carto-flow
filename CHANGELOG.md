@@ -14,6 +14,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **`SymbolCartogram.to_geodataframe` keeps the index of the input**, as the other cartograms do; it numbered the rows
+  from 0 before. A row with several tiles has its label on every tile, and with `level="group"` a group has the label
+  of its first row.
 - **`landmarks` is a dict of named GeoDataFrames**, and the result has the same names: `landmarks={"cities": cities}`.
   A single table raises `TypeError`. `Cartogram.landmarks` (new) and `Cartogram.get_landmarks` return a dict of GeoDataFrames with the index and
   columns of the input (before, an array of geometries), and `Cartogram.landmark_area_scaling` an array per set. A set

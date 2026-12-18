@@ -243,6 +243,16 @@ print(type(loaded.layout_result).__name__, loaded.layout_result.layout_type, loa
 The file format of `save` and `load` has not changed, and files written by 2.x load. To get a tile layout for the same
 data, compute it again with `layout="tiles"`.
 
+### The index of a symbol cartogram
+
+`SymbolCartogram.to_geodataframe` keeps the index of the input, as the other cartograms do. In 2.x it numbered the rows
+from 0. A region with several tiles has its label on every tile; with `level="group"`, a group has the label of its first
+row.
+
+| 2.x | 3.0 |
+|---|---|
+| `cartogram.to_geodataframe()` | `cartogram.to_geodataframe().reset_index(drop=True)` for the numbering of 2.x |
+
 ## Neighbors
 
 The symbol pipeline and the tile layout use one neighbor test. `compute_adjacency` (the arguments `adjacency_mode` and
@@ -447,3 +457,4 @@ with tempfile.TemporaryDirectory() as folder:
 11. Check code that uses the adjacency of a tiling: it is a sparse array.
 12. Recompute stored symbol cartograms; do not reuse tile indices of 2.x.
 13. Give `landmarks` as a dict of named GeoDataFrames, and take a set by its name from the result's `landmarks`.
+14. Join the result of a symbol cartogram to other data by the index of the input, not by row number.

@@ -596,7 +596,8 @@ class SymbolCartogram:
         Returns
         -------
         gpd.GeoDataFrame
-            Symbol geometries with original data columns, in the coordinate system of the input.
+            Symbol geometries with original data columns, in the coordinate system of the input. The index is that
+            of the input: a row with several tiles has its label on every tile, and a group that of its first row.
 
         """
         import geopandas as gpd
@@ -607,9 +608,7 @@ class SymbolCartogram:
                 raise ValueError("level='group' requires group_by or tile_count to have been set.")
             gdf_src = source_gdf if source_gdf is not None else self._source_gdf
             valid_source = (
-                gdf_src.loc[self._valid_mask].reset_index(drop=True)
-                if (gdf_src is not None and self._valid_mask is not None)
-                else (gdf_src.reset_index(drop=True) if gdf_src is not None else None)
+                gdf_src.loc[self._valid_mask] if (gdf_src is not None and self._valid_mask is not None) else gdf_src
             )
             group_column = np.asarray(self.symbols["group_index"])
             source_column = (
@@ -618,6 +617,7 @@ class SymbolCartogram:
                 else np.arange(len(self.symbols))
             )
             rows = []
+            first_rows = []
             for g_id in np.unique(group_column):
                 mask = group_column == g_id
                 geom = unary_union(self.symbols.geometry[mask].values)
@@ -627,12 +627,15 @@ class SymbolCartogram:
                     "tile_count": int(mask.sum()),
                 }
                 if valid_source is not None:
-                    src_row = valid_source.iloc[int(source_column[mask].min())]
+                    first = int(source_column[mask].min())
+                    first_rows.append(first)
+                    src_row = valid_source.iloc[first]
                     for col in valid_source.columns:
                         if col != valid_source.geometry.name:
                             row[col] = src_row[col]
                 rows.append(row)
-            return self._in_input_crs(gpd.GeoDataFrame(rows, crs=self.symbols.crs))
+            index = None if valid_source is None else valid_source.index[first_rows]
+            return self._in_input_crs(gpd.GeoDataFrame(rows, crs=self.symbols.crs, index=index))
 
         # level == "tile" (default)
         # Use provided source_gdf or fall back to stored reference
@@ -660,7 +663,7 @@ class SymbolCartogram:
             if col in self.symbols.columns:
                 result[col] = self.symbols[col].values
 
-        return self._in_input_crs(result.reset_index(drop=True))
+        return self._in_input_crs(result)
 
     def to_geojson(
         self,

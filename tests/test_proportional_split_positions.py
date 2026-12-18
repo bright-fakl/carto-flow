@@ -69,6 +69,37 @@ def test_radial_slices_point_toward_their_positions():
     np.testing.assert_array_equal(np.sign(np.round(_centers(parts) - 5, 3)), [(-1, 0), (0, 1), (1, 0), (0, -1)])
 
 
+HOLED = shapely.Polygon(SQUARE.exterior, [shapely.box(4, 4, 6, 6).exterior])
+CONCAVE = shapely.Polygon([(0, 0), (10, 0), (10, 10), (8, 10), (8, 2), (2, 2), (2, 10), (0, 10)])
+
+
+@pytest.mark.parametrize("first_cut", ["angle", "ring"])
+@pytest.mark.parametrize("cuts", ["shape", "alternate", "positions"])
+@pytest.mark.parametrize("geom", [SQUARE, HOLED, CONCAVE])
+def test_radial_treemap_areas(geom, cuts, first_cut):
+    fractions = [0.4, 0.1, 0.0, 0.2, 0.25, 0.05]
+    options = {"positions": GRID[:6]} if cuts == "positions" else {}
+    parts = split(geom, fractions, strategy="radial_treemap", cuts=cuts, first_cut=first_cut, **options)
+    assert parts[2].area == 0 and not parts[2].is_empty
+    _check_cover([p for p in parts if p.area > 0], geom, [f for f in fractions if f > 0])
+
+
+def test_radial_treemap_first_cut():
+    core, ring = split(SQUARE, [0.25, 0.75], strategy="radial_treemap", first_cut="ring")
+    assert core.symmetric_difference(shapely.box(2.5, 2.5, 7.5, 7.5)).area < 1e-3
+    assert len(ring.interiors) == 1
+    right, left = split(SQUARE, [0.5, 0.5], strategy="radial_treemap")
+    assert right.centroid.x > 5 > left.centroid.x
+
+
+def test_radial_treemap_puts_the_parts_nearer_the_center_inside():
+    positions = [(9, 5), (5, 5), (1, 5)]
+    parts = split(SQUARE, [0.3, 0.4, 0.3], strategy="radial_treemap", first_cut="ring", positions=positions)
+    center = shapely.Point(5, 5)
+    assert parts[1].contains(center)
+    assert parts[0].centroid.x > 5 > parts[2].centroid.x
+
+
 def test_single_fraction_with_positions():
     first, second = split(SQUARE, 0.3, strategy="treemap", positions=[(9, 5), (1, 5)])
     assert first.centroid.x > second.centroid.x
@@ -82,6 +113,9 @@ def test_single_fraction_with_positions():
         ({"strategy": "treemap", "positions": GRID}, "one point for each"),
         ({"strategy": "treemap", "positions": GRID[:2], "treemap_reference": [0.5, 0.5]}, "give one of them"),
         ({"strategy": "pie"}, "strategy must be"),
+        ({"strategy": "radial_treemap", "cuts": "positions"}, "needs positions"),
+        ({"strategy": "radial_treemap", "cuts": "random"}, "cuts must be"),
+        ({"strategy": "radial_treemap", "first_cut": "line"}, "first_cut must be"),
     ],
 )
 def test_wrong_input(options, message):
@@ -93,3 +127,12 @@ def test_partition_geometries_radial():
     gdf = gpd.GeoDataFrame({"a": [1.0, 3.0], "b": [1.0, 1.0]}, geometry=[SQUARE, shapely.box(10, 0, 20, 10)])
     result = partition_geometries(gdf, ["a", "b"], method="split", strategy="radial", normalization="row")
     np.testing.assert_allclose(result["geometry_a"].area, [50, 75], rtol=1e-3)
+
+
+def test_partition_geometries_radial_treemap():
+    gdf = gpd.GeoDataFrame({"a": [1.0, 3.0], "b": [1.0, 1.0]}, geometry=[SQUARE, shapely.box(10, 0, 20, 10)])
+    result = partition_geometries(
+        gdf, ["a", "b"], method="split", strategy="radial_treemap", first_cut="ring", normalization="row"
+    )
+    np.testing.assert_allclose(result["geometry_a"].area, [50, 75], rtol=1e-3)
+    assert len(result["geometry_b"].iloc[0].interiors) == 1

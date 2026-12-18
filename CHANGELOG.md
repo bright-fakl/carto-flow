@@ -138,7 +138,8 @@ The breaking changes below make the next release 3.0.0. The
 
 - **`split` can arrange the parts like given points, and cut slices.** `positions=`, one point per part, orders a treemap
   split so that parts stay on the side of each other that their points are. `strategy="radial"` (also in
-  `partition_geometries`) cuts slices around the centroid, like a pie chart.
+  `partition_geometries`) cuts slices around the centroid, like a pie chart. `strategy="radial_treemap"` is a treemap
+  in polar form that cuts by angle and by ring, with `cuts=` and `first_cut=`.
 - **Nested cartograms.** `create_nested_cartogram` makes a cartogram of groups, such as states, and inside each group a
   cartogram of its members, such as counties. The levels and the stages `Explode` and `Compact` are given as a list of
   steps; one of the two levels can be left out. This version supports Voronoi levels.

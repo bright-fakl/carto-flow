@@ -2,8 +2,8 @@
 Geometry splitting utilities.
 
 This module provides functions for splitting geometries into parts with
-specified area fractions. Supports sequential, treemap and radial splitting
-strategies.
+specified area fractions. Supports sequential, treemap, radial and radial treemap
+splitting strategies.
 """
 
 from __future__ import annotations
@@ -384,29 +384,33 @@ def _polygons_of(geom: BaseGeometry) -> BaseGeometry:
     return shapely.MultiPolygon(polygons) if polygons else _empty_part()
 
 
-def _split_radial(geom: BaseGeometry, fractions: list[float], positions: np.ndarray | None) -> list[BaseGeometry]:
-    """
-    Internal: Split a geometry into slices around its centroid.
-
-    The slices follow each other clockwise. Without positions they are in the order of the fractions and the
-    first starts at twelve o'clock. With positions they are in the order of the compass directions of the
-    positions from their mean, and turned as a whole so that each slice points about where its position is.
-    """
-    values = np.asarray(fractions, dtype=float)
-    center = np.array(geom.centroid.coords[0])
+def _center_and_radius(geom: BaseGeometry) -> tuple[np.ndarray, float]:
+    """The centroid, and a radius that reaches beyond *geom* from it."""
     min_x, min_y, max_x, max_y = geom.bounds
-    radius = 2 * float(np.hypot(max_x - min_x, max_y - min_y))
+    return np.array(geom.centroid.coords[0]), 2 * float(np.hypot(max_x - min_x, max_y - min_y))
+
+
+def _slice_angles(
+    geom: BaseGeometry, values: np.ndarray, positions: np.ndarray | None
+) -> tuple[np.ndarray, list[float]]:
+    """
+    Internal: The order and the angles of radial slices.
+
+    Returns the indices of the parts counterclockwise and the angles that bound their slices. The slices follow
+    each other clockwise. Without positions they are in the order of the fractions and the first starts at
+    twelve o'clock. With positions they are in the order of the compass directions of the positions from their
+    mean, and turned as a whole so that each slice points about where its position is.
+    """
+    center, radius = _center_and_radius(geom)
 
     # Angles are counterclockwise from the x axis; clockwise order is descending angle
     if positions is None:
         order = np.arange(len(values))[::-1]
         bearing = None
-        end = np.pi / 2
     else:
         offsets = positions - np.average(positions, axis=0, weights=values)
         bearing = np.arctan2(offsets[:, 1], offsets[:, 0])
         order = np.argsort(bearing, kind="stable")
-        end = np.pi
     shares = np.cumsum(values[order])
 
     def cut_angles(start: float) -> list[float]:
@@ -430,20 +434,103 @@ def _split_radial(geom: BaseGeometry, fractions: list[float], positions: np.ndar
         return angles
 
     if bearing is None:
-        angles = cut_angles(end - 2 * np.pi)
-    else:
-        # Turn all slices by the mean angle between each position and the middle of its slice
-        start = -end
-        for _ in range(3):
-            angles = cut_angles(start)
-            middle = (np.array(angles[:-1]) + np.array(angles[1:])) / 2
-            start += float(np.angle(np.sum(values[order] * np.exp(1j * (bearing[order] - middle)))))
+        return order, cut_angles(np.pi / 2 - 2 * np.pi)
+    # Turn all slices by the mean angle between each position and the middle of its slice
+    start = -np.pi
+    for _ in range(3):
         angles = cut_angles(start)
+        middle = (np.array(angles[:-1]) + np.array(angles[1:])) / 2
+        start += float(np.angle(np.sum(values[order] * np.exp(1j * (bearing[order] - middle)))))
+    return order, cut_angles(start)
 
+
+def _split_radial(geom: BaseGeometry, fractions: list[float], positions: np.ndarray | None) -> list[BaseGeometry]:
+    """Internal: Split a geometry into slices around its centroid (see :func:`_slice_angles`)."""
+    values = np.asarray(fractions, dtype=float)
+    order, angles = _slice_angles(geom, values, positions)
+    center, radius = _center_and_radius(geom)
     parts: list[BaseGeometry] = [_empty_part()] * len(values)
     for i, index in enumerate(order):
         if values[index] >= 1e-9:
             parts[index] = _polygons_of(geom.intersection(_sector(center, radius, angles[i], angles[i + 1])))
+    return parts
+
+
+def _split_radial_treemap(
+    geom: BaseGeometry, fractions: list[float], positions: np.ndarray | None, cuts: str, first_cut: str
+) -> list[BaseGeometry]:
+    """
+    Internal: Treemap split in polar form.
+
+    Every cut halves the list of parts by total fraction and divides the piece either by angle, into two
+    sectors around the centroid of *geom*, or by ring, into what lies deeper than a distance from the outline
+    of *geom* and the rest. A ring cut gives the inner part to the parts nearer the center.
+    """
+    values = np.asarray(fractions, dtype=float)
+    center, radius = _center_and_radius(geom)
+    size = np.sqrt(geom.area)
+
+    # turn: angle of every part clockwise from the seam at the angle "end"; depth: distance from the center
+    if positions is None:
+        end = np.pi / 2
+        turn = depth = np.arange(len(values), dtype=float)
+    else:
+        end = _slice_angles(geom, values, positions)[1][-1]
+        offsets = positions - np.average(positions, axis=0, weights=values)
+        turn = np.mod(end - np.arctan2(offsets[:, 1], offsets[:, 0]), 2 * np.pi)
+        depth = np.hypot(offsets[:, 0], offsets[:, 1])
+    parts: list[BaseGeometry] = [_empty_part()] * len(values)
+
+    def by_shape(piece: BaseGeometry, width: float) -> bool:
+        distances = np.hypot(*(shapely.get_coordinates(piece) - center).T)
+        return bool(width * distances.mean() >= np.ptp(distances))
+
+    def recurse(piece: BaseGeometry, indices: np.ndarray, start: float, stop: float, previous: bool | None) -> None:
+        """Divide *piece*, which lies from *start* to *stop* clockwise from the seam."""
+        if len(indices) == 1:
+            if values[indices[0]] >= 1e-9:
+                parts[indices[0]] = piece
+            return
+        if previous is None:
+            by_angle = first_cut == "angle"
+        elif cuts == "alternate":
+            by_angle = not previous
+        elif cuts == "shape":
+            by_angle = by_shape(piece, stop - start)
+        else:  # positions: along the direction in which the parts differ more
+            by_angle = bool(np.ptp(turn[indices]) * depth[indices].mean() >= np.ptp(depth[indices]))
+        indices = indices[np.argsort((turn if by_angle else depth)[indices], kind="stable")]
+        cumulated = np.cumsum(values[indices])
+        k = int(np.argmin(np.abs(cumulated[:-1] - cumulated[-1] / 2))) + 1
+        low, high = indices[:k], indices[k:]
+        fraction = cumulated[k - 1] / cumulated[-1] if cumulated[-1] > 0 else 0.0
+        if fraction < 1e-9 or fraction > 1 - 1e-9:
+            recurse(piece, high if fraction < 0.5 else low, start, stop, previous)
+            return
+        target = fraction * piece.area
+        if by_angle:
+
+            def sector(a: float) -> BaseGeometry:
+                return _sector(center, radius, end - a, end - start)
+
+            middle = brentq(
+                lambda a: piece.intersection(sector(a)).area - target if a > start else -target,
+                start,
+                stop,
+                xtol=1e-10,
+            )
+            first = _polygons_of(piece.intersection(sector(middle)))
+            second = _polygons_of(piece.difference(sector(middle)))
+            recurse(first, low, start, middle, by_angle)
+            recurse(second, high, middle, stop, by_angle)
+        else:
+            # Nothing of geom lies deeper than sqrt(area) inside its outline
+            inset = brentq(lambda d: piece.intersection(geom.buffer(-d * size)).area - target, 0.0, 1.0, xtol=1e-9)
+            core = geom.buffer(-inset * size)
+            recurse(_polygons_of(piece.intersection(core)), low, start, stop, by_angle)
+            recurse(_polygons_of(piece.difference(core)), high, start, stop, by_angle)
+
+    recurse(geom, np.arange(len(values)), 0.0, 2 * np.pi, None)
     return parts
 
 
@@ -575,22 +662,25 @@ def split(
     fractions: float | Sequence[float],
     direction: Literal["vertical", "horizontal"] = "vertical",
     alternate: bool = True,
-    strategy: Literal["sequential", "treemap", "radial"] = "sequential",
+    strategy: Literal["sequential", "treemap", "radial", "radial_treemap"] = "sequential",
     tol: float = 0.01,
     treemap_reference: Sequence[float] | None = None,
     positions: Any = None,
+    cuts: Literal["shape", "positions", "alternate"] = "shape",
+    first_cut: Literal["angle", "ring"] = "angle",
 ) -> list[BaseGeometry]:
     """
     Split a geometry into multiple parts with specified area fractions.
 
     This function divides a geometry into N parts. Each fraction specifies the
-    relative area of one resulting part. Three splitting strategies are available:
+    relative area of one resulting part. Four splitting strategies are available:
 
     - **sequential**: Carves off parts one-by-one from edges, optionally alternating
       direction. Creates strip-like or staircase patterns.
     - **treemap**: Recursively partitions using balanced binary splits with automatic
       direction alternation. Creates grid-like patterns with compact regions.
     - **radial**: Slices around the centroid, like a pie chart, each with the angle that gives it its area.
+    - **radial_treemap**: A treemap in polar form, with cuts by angle and by ring.
 
     Parameters
     ----------
@@ -615,7 +705,7 @@ def split(
         For sequential strategy only. Whether to alternate between vertical and
         horizontal directions for each subsequent split. If False, all splits
         use the same direction. Ignored for treemap strategy (which always alternates).
-    strategy : {'sequential', 'treemap', 'radial'}, default='sequential'
+    strategy : {'sequential', 'treemap', 'radial', 'radial_treemap'}, default='sequential'
         Splitting strategy for N-way splits:
 
         - **'sequential'**: Parts are carved off one-by-one from the remaining
@@ -628,6 +718,10 @@ def split(
         - **'radial'**: Slices around the centroid, clockwise from twelve o'clock in the order of the
           fractions. ``direction`` and ``alternate`` do not apply. A geometry that is concave or has several
           parts can give a slice in several pieces.
+        - **'radial_treemap'**: Recursive binary partitioning like the treemap, where every cut divides a piece
+          by angle, into two sectors around the centroid, or by ring, into an inner part that lies deeper inside
+          the outline and the rest. See ``cuts`` and ``first_cut``. ``direction`` and ``alternate`` do not apply.
+          With many small parts the rings get thin.
     tol : float, default=0.01
         Absolute tolerance for area matching in each split operation.
     treemap_reference : Sequence[float], optional
@@ -644,13 +738,25 @@ def split(
 
     positions : array-like of shape (N, 2) or sequence of Points, optional
         One point per part, such as where the part is on a map, to arrange the parts like the points. Only for
-        ``strategy='treemap'`` and ``'radial'``.
+        ``strategy='treemap'``, ``'radial'`` and ``'radial_treemap'``.
 
         - **'treemap'**: before each cut the parts are sorted along the longer side of the piece and the piece
           is cut across that side, so that the parts on one side of a cut are those with the lower positions.
           ``direction`` does not apply.
         - **'radial'**: the slices are in the order of the compass directions of the points from their mean,
           and each points about where its point is. The distance from the center has no effect.
+        - **'radial_treemap'**: a cut by angle keeps the order of the compass directions, and a cut by ring puts
+          the parts whose points are nearer their mean inside. Without ``positions``, the parts are in the order
+          of the fractions, clockwise from twelve o'clock and from the inside out.
+    cuts : {'shape', 'positions', 'alternate'}, default='shape'
+        How ``strategy='radial_treemap'`` chooses between a cut by angle and by ring after the first one:
+
+        - **'shape'**: by angle if the piece is at least as long along the circle as it is deep, else by ring.
+        - **'positions'**: by angle if the points of the piece differ at least as much in direction, as a length
+          along the circle, as in distance from their mean, else by ring. Needs ``positions``.
+        - **'alternate'**: angle and ring in turn.
+    first_cut : {'angle', 'ring'}, default='angle'
+        The first cut of ``strategy='radial_treemap'``.
 
     Returns
     -------
@@ -717,6 +823,12 @@ def split(
     >>> parts = split(rect, [0.5, 0.3, 0.2], strategy='radial')
     >>> [round(p.area, 1) for p in parts]
     [25.0, 15.0, 10.0]
+
+    A core and two sectors of the ring around it:
+
+    >>> parts = split(rect, [0.5, 0.3, 0.2], strategy='radial_treemap', first_cut='ring')
+    >>> [round(p.area, 1) for p in parts]
+    [25.0, 15.0, 10.0]
     """
 
     def _make_empty() -> BaseGeometry:
@@ -724,16 +836,25 @@ def split(
         return geom.buffer(1e-10).buffer(-1e10)
 
     # Validate strategy
-    if strategy not in ("sequential", "treemap", "radial"):
-        raise ValueError(f"strategy must be 'sequential', 'treemap' or 'radial', got '{strategy}'")
+    if strategy not in ("sequential", "treemap", "radial", "radial_treemap"):
+        raise ValueError(f"strategy must be 'sequential', 'treemap', 'radial' or 'radial_treemap', got '{strategy}'")
+    if cuts not in ("shape", "positions", "alternate"):
+        raise ValueError(f"cuts must be 'shape', 'positions' or 'alternate', got {cuts!r}")
+    if first_cut not in ("angle", "ring"):
+        raise ValueError(f"first_cut must be 'angle' or 'ring', got {first_cut!r}")
+    if strategy == "radial_treemap":
+        if cuts == "positions" and positions is None:
+            raise ValueError("cuts='positions' needs positions")
+        if treemap_reference is not None:
+            raise ValueError("treemap_reference is for strategy='treemap'")
     if positions is not None:
         if strategy == "sequential":
-            raise ValueError("positions needs strategy='treemap' or 'radial'")
+            raise ValueError("positions needs strategy='treemap', 'radial' or 'radial_treemap'")
         if treemap_reference is not None:
             raise ValueError("positions and treemap_reference both say where the parts go; give one of them")
 
     # A single fraction is a split in two, which the other ways of arranging the parts treat like any other
-    if isinstance(fractions, (int, float)) and (strategy == "radial" or positions is not None):
+    if isinstance(fractions, (int, float)) and (strategy.startswith("radial") or positions is not None):
         fractions = [float(fractions), 1.0 - float(fractions)]
 
     # Handle single fraction (binary split)
@@ -757,7 +878,7 @@ def split(
         if points.shape != (len(frac_list), 2) or not np.isfinite(points).all():
             raise ValueError(f"positions must hold one point for each of the {len(frac_list)} fractions")
 
-    if len(frac_list) == 1 and strategy != "radial" and points is None:
+    if len(frac_list) == 1 and not strategy.startswith("radial") and points is None:
         # Single fraction in sequence means binary split
         return split(geom, frac_list[0], direction=direction, alternate=alternate, strategy=strategy, tol=tol)
 
@@ -783,6 +904,8 @@ def split(
     # Dispatch to appropriate strategy
     if strategy == "radial":
         return _split_radial(geom, frac_list, points)
+    if strategy == "radial_treemap":
+        return _split_radial_treemap(geom, frac_list, points, cuts, first_cut)
     if strategy == "treemap":
         if points is not None:
             return _split_treemap_ordered(geom, frac_list, points, tol)

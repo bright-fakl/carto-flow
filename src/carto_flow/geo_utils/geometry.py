@@ -177,6 +177,12 @@ def compute_complex_polygon_areas_numba(coords: np.ndarray, polygon_ring_info: n
     return areas
 
 
+# The same function compiled without parallel=True, where prange is a plain range
+_compute_complex_polygon_areas_serial = jit(nopython=True, parallel=False, fastmath=True, cache=True)(
+    compute_complex_polygon_areas_numba.py_func
+)
+
+
 # ============================================================================
 # GEOMETRY UNPACKING
 # ============================================================================
@@ -646,62 +652,11 @@ class GeometryCoordinateInfo:
 
     def _compute_areas_sequential(self) -> np.ndarray:
         """
-        Compute areas sequentially (fallback for small datasets or no polygons).
+        Compute areas with the compiled single-threaded kernel.
         """
-        # Initialize output array
         areas = np.zeros(self._n_geometries, dtype=np.float64)
-
-        coord_idx = 0
-
-        for geom_idx, metadata in enumerate(self.metadata):
-            geom_type = metadata["type"]
-
-            if geom_type == "Polygon":
-                # Exterior area
-                exterior_size = metadata["exterior_size"]
-                area = compute_polygon_area_numba(self.coords, coord_idx, exterior_size)
-                coord_idx += exterior_size
-
-                # Subtract hole areas
-                hole_sizes = metadata["hole_sizes"]
-                for hole_size in hole_sizes:
-                    area -= compute_polygon_area_numba(self.coords, coord_idx, hole_size)
-                    coord_idx += hole_size
-
-                areas[geom_idx] = area
-
-            elif geom_type == "MultiPolygon":
-                total_area = 0.0
-                polygon_metadata = metadata["polygon_metadata"]
-
-                for poly_meta in polygon_metadata:
-                    # Exterior
-                    exterior_size = poly_meta["exterior_size"]
-                    poly_area = compute_polygon_area_numba(self.coords, coord_idx, exterior_size)
-                    coord_idx += exterior_size
-
-                    # Holes
-                    hole_sizes = poly_meta["hole_sizes"]
-                    for hole_size in hole_sizes:
-                        poly_area -= compute_polygon_area_numba(self.coords, coord_idx, hole_size)
-                        coord_idx += hole_size
-
-                    total_area += poly_area
-
-                areas[geom_idx] = total_area
-
-            else:
-                # Skip non-polygon coordinates (area already 0.0)
-                if geom_type == "Point":
-                    coord_idx += 1
-                elif geom_type == "MultiPoint" or geom_type == "LineString":
-                    coord_idx += metadata["size"]
-                elif geom_type == "MultiLineString":
-                    for size in metadata["sizes"]:
-                        coord_idx += size
-                elif geom_type == "LinearRing":
-                    coord_idx += metadata["size"]
-
+        if len(self.ring_info) > 0:
+            areas[self.polygon_indices] = _compute_complex_polygon_areas_serial(self.coords, self.ring_info)
         return areas
 
     def invalidate_cache(self) -> None:

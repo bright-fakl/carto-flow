@@ -830,6 +830,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Performance
 
+- **The flow cartogram computes region areas with compiled code.** It did so in a Python loop over the geometries. With
+  3,108 US counties a run takes about 14 % less time; results are unchanged.
 - **`IsohedralTiling.generate` is up to hundreds of times faster.** The former implementation compared every pair of tiles to remove
   duplicates, so the time grew with the square of the tile count (IH7: 7.4 s for 2,385 tiles, 32 s for 4,491 tiles, with
   adjacency). It now takes 0.12 s and 0.17 s. The grid and mosaic layouts with a curved tiling profit most (the mosaic layout of

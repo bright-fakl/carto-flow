@@ -844,6 +844,9 @@ The breaking changes below make the next release 3.0.0. The
   computed in Python loops over every pair of adjacent regions and every tile. They are now array operations with the same
   results: the layout of the 432 congressional districts with square or hexagon tiles takes 2 s instead of about 130 s, the
   49 states 0.25 s instead of 1.7 s.
+- **A flow cartogram iteration does less work outside the FFT.** The velocity solver multiplies by a factor computed
+  once, and the density field checks for empty geometries in one call. With 3,108 US counties a run takes about 7 % less
+  time; results differ from before by rounding.
 
 ## [2.0.0] - 2026-09-24
 

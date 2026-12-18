@@ -459,7 +459,7 @@ def _exact_density(
     geom_mask = np.full(grid.X.shape, -1, dtype=int)
 
     areas = shapely.area(np.asarray(list(geometries), dtype=object)) if len(geometries) else np.zeros(0)
-    valid = np.array([not g.is_empty for g in geometries], dtype=bool) & (areas > 0)
+    valid = ~shapely.is_empty(np.asarray(list(geometries), dtype=object)) & (areas > 0)
     density = np.where(valid, np.asarray(column_values, dtype=float) / np.where(valid, areas, 1.0), 0.0)
     total_area = float(areas[valid].sum())
 

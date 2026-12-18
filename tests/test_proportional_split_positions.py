@@ -1,0 +1,95 @@
+"""``split`` with parts arranged like given points, and in slices around the centroid."""
+
+import geopandas as gpd
+import numpy as np
+import pytest
+import shapely
+
+from carto_flow.proportional_cartogram import partition_geometries, split
+
+SQUARE = shapely.box(0, 0, 10, 10)
+# Points of a 3 x 3 grid, row by row from the bottom left
+GRID = np.array([(x, y) for y in (1, 5, 9) for x in (1, 5, 9)], dtype=float)
+
+
+def _centers(parts):
+    return np.array([part.centroid.coords[0] for part in parts])
+
+
+def _check_cover(parts, geom, fractions):
+    np.testing.assert_allclose([p.area for p in parts], np.array(fractions) * geom.area, rtol=1e-3, atol=1e-9)
+    assert shapely.union_all(parts).symmetric_difference(geom).area < 1e-6 * geom.area
+
+
+def test_treemap_keeps_the_arrangement():
+    fractions = [1 / 9] * 9
+    parts = split(SQUARE, fractions, strategy="treemap", positions=GRID)
+    _check_cover(parts, SQUARE, fractions)
+    centers = _centers(parts)
+    for i in range(9):
+        for j in range(9):
+            if GRID[j, 0] - GRID[i, 0] > 4:  # two columns apart
+                assert centers[j, 0] > centers[i, 0]
+    assert centers[6:, 1].mean() > centers[:3, 1].mean()
+
+
+@pytest.mark.parametrize("strategy", ["treemap", "radial"])
+def test_order_of_the_rows_does_not_matter(strategy):
+    fractions = np.arange(1, 10) / 45
+    order = np.random.default_rng(0).permutation(9)
+    parts = split(SQUARE, list(fractions), strategy=strategy, positions=GRID)
+    shuffled = split(SQUARE, list(fractions[order]), strategy=strategy, positions=GRID[order])
+    np.testing.assert_allclose(_centers(shuffled), _centers(parts)[order], atol=0.05)
+
+
+@pytest.mark.parametrize(
+    "geom",
+    [
+        SQUARE,
+        shapely.Polygon([(0, 0), (10, 0), (10, 10), (8, 10), (8, 2), (2, 2), (2, 10), (0, 10)]),
+        shapely.MultiPolygon([shapely.box(0, 0, 3, 3), shapely.box(7, 0, 10, 8)]),
+        shapely.Polygon(SQUARE.exterior, [shapely.box(3, 3, 7, 7).exterior]),
+    ],
+)
+def test_radial_areas(geom):
+    fractions = [0.7, 0.1, 0.0, 0.15, 0.05]
+    parts = split(geom, fractions, strategy="radial")
+    assert parts[2].area == 0 and not parts[2].is_empty
+    _check_cover([p for p in parts if p.area > 0], geom, [f for f in fractions if f > 0])
+
+
+def test_radial_order_is_clockwise_from_twelve():
+    parts = split(SQUARE, [0.25] * 4, strategy="radial")
+    np.testing.assert_array_equal(np.sign(_centers(parts) - 5), [(1, 1), (1, -1), (-1, -1), (-1, 1)])
+
+
+def test_radial_slices_point_toward_their_positions():
+    positions = [(1, 5), (5, 9), (9, 5), (5, 1)]
+    parts = split(SQUARE, [0.25] * 4, strategy="radial", positions=shapely.points(positions))
+    np.testing.assert_array_equal(np.sign(np.round(_centers(parts) - 5, 3)), [(-1, 0), (0, 1), (1, 0), (0, -1)])
+
+
+def test_single_fraction_with_positions():
+    first, second = split(SQUARE, 0.3, strategy="treemap", positions=[(9, 5), (1, 5)])
+    assert first.centroid.x > second.centroid.x
+    assert first.area == pytest.approx(30, rel=1e-3)
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"positions": GRID[:2]}, "positions needs"),
+        ({"strategy": "treemap", "positions": GRID}, "one point for each"),
+        ({"strategy": "treemap", "positions": GRID[:2], "treemap_reference": [0.5, 0.5]}, "give one of them"),
+        ({"strategy": "pie"}, "strategy must be"),
+    ],
+)
+def test_wrong_input(options, message):
+    with pytest.raises(ValueError, match=message):
+        split(SQUARE, [0.5, 0.5], **options)
+
+
+def test_partition_geometries_radial():
+    gdf = gpd.GeoDataFrame({"a": [1.0, 3.0], "b": [1.0, 1.0]}, geometry=[SQUARE, shapely.box(10, 0, 20, 10)])
+    result = partition_geometries(gdf, ["a", "b"], method="split", strategy="radial", normalization="row")
+    np.testing.assert_allclose(result["geometry_a"].area, [50, 75], rtol=1e-3)

@@ -60,6 +60,12 @@ At each step the fraction is expressed relative to the current remaining area: `
 
 **Fixed-structure variant**: When `treemap_reference` is provided, the tree structure is built once from the reference fractions and reused across all geometries. This guarantees that fraction index $i$ occupies the same relative spatial position in every geometry — important for consistent visual encoding in multi-geometry maps.
 
+**Arranging the parts**: With `positions`, one point per part, the parts on one side of a cut are those whose points are on that side. Before each cut the parts are sorted along the longer side of the piece, the sorted list is halved by total fraction, and the piece is cut across that side. Without `positions` the order of the fractions decides which parts share a side, and the cuts alternate between vertical and horizontal.
+
+### Radial Strategy
+
+`strategy='radial'` cuts slices around the centroid of the geometry, like a pie chart. Each angle is solved so that the slice has its area; a slice of a fraction is therefore wider where the outline is close to the center. The slices follow each other clockwise from twelve o'clock. With `positions`, they are in the order of the compass directions of the points from their mean (weighted by the fractions), and the whole is turned so that each slice points about where its point is. The distance of a point from the center has no effect.
+
 ### Parameters
 
 | Parameter | Default | Description |
@@ -67,9 +73,10 @@ At each step the fraction is expressed relative to the current remaining area: `
 | `fractions` | required | Area fractions; a single float gives a binary split, a list gives N parts |
 | `direction` | `'vertical'` | Initial cut direction (`'vertical'` or `'horizontal'`) |
 | `alternate` | `True` | (Sequential only) Flip cut direction at each step |
-| `strategy` | `'sequential'` | `'sequential'` or `'treemap'` |
+| `strategy` | `'sequential'` | `'sequential'`, `'treemap'` or `'radial'` |
 | `tol` | `0.01` | Absolute area tolerance for root finding |
 | `treemap_reference` | `None` | (Treemap only) Reference fractions for a fixed spatial layout |
+| `positions` | `None` | (Treemap and radial) One point per part; the parts are arranged like the points |
 
 ### Limitations
 

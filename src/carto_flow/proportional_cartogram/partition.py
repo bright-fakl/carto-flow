@@ -48,7 +48,7 @@ def _process_single_geometry(
     # split params
     direction: Literal["vertical", "horizontal"],
     alternate: bool,
-    strategy: Literal["sequential", "treemap"],
+    strategy: Literal["sequential", "treemap", "radial"],
     treemap_reference: list[float] | None = None,
 ) -> tuple[list[BaseGeometry], BaseGeometry | None]:
     """
@@ -102,7 +102,7 @@ def partition_geometries(
     tol: float | None = None,
     direction: Literal["vertical", "horizontal"] = "vertical",
     alternate: bool = True,
-    strategy: Literal["sequential", "treemap"] = "sequential",
+    strategy: Literal["sequential", "treemap", "radial"] = "sequential",
     treemap_reference: Literal["mean", "equal"] | Sequence[float] | None = None,
     invert: bool = False,
     copy: bool = True,
@@ -166,11 +166,12 @@ def partition_geometries(
     alternate : bool, default=True
         Whether to alternate direction for sequential splits (only used with
         'split' method and strategy='sequential').
-    strategy : {'sequential', 'treemap'}, default='sequential'
+    strategy : {'sequential', 'treemap', 'radial'}, default='sequential'
         Splitting strategy for N-way splits (only used with 'split' method):
 
         - **'sequential'**: Parts are carved off one-by-one from edges.
         - **'treemap'**: Recursive binary partitioning for grid-like patterns.
+        - **'radial'**: Slices around the centroid of each geometry, like a pie chart.
     treemap_reference : {'mean', 'equal'} or Sequence[float], optional
         Only used when ``method='split'`` and ``strategy='treemap'``. Fixes the
         tree grouping structure so all geometries share the same spatial layout:

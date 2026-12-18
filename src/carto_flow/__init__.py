@@ -123,6 +123,7 @@ from .geo_utils import (
 # Globe views
 # ============================================================================
 from .globe import plot_globe, to_globe_html
+from .grouped_cartogram import GroupedCartogram, create_grouped_cartogram, subdivide
 
 # ============================================================================
 # Nested Cartogram
@@ -173,6 +174,7 @@ __all__ = [
     # Geometry optimization
     "GeometryCoordinateInfo",
     "GridSpec",
+    "GroupedCartogram",
     "LadderSpec",
     "Level",
     "MorphOptions",
@@ -188,6 +190,7 @@ __all__ = [
     "compute_complex_polygon_areas_numba",
     "compute_polygon_area_numba",
     "create_flow_cartogram",
+    "create_grouped_cartogram",
     "create_nested_cartogram",
     "create_symbol_cartogram",
     "density",
@@ -209,6 +212,7 @@ __all__ = [
     "simplify_coverage",
     "split",
     "style_context",
+    "subdivide",
     "to_globe_html",
     "unpack_geometries",
     "unpack_geometry",

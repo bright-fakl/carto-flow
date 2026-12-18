@@ -37,7 +37,8 @@ def explode_geodataframe(
     simplify_tolerance: float = 0.05,
     rebuild_every: int = 5,
     return_proxies: bool = False,
-) -> gpd.GeoDataFrame | tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    landmarks: gpd.GeoDataFrame | None = None,
+) -> gpd.GeoDataFrame | tuple[gpd.GeoDataFrame, ...]:
     """Separate polygons in a GeoDataFrame so that neighboring bodies are spaced apart.
 
     Uses pure repulsion: bodies that are closer than ``distance`` apart push each
@@ -99,6 +100,10 @@ def explode_geodataframe(
         Rebuild the active pair list every this many iterations.  Default 5.
         Use 1 for maximum correctness (bodies pushed sideways are caught
         immediately); increase for speed when the layout is well-behaved.
+    landmarks : GeoDataFrame, optional
+        Points or polygons in the coordinate system of ``gdf``, such as cities or subdivisions. Each moves with the
+        region that contains its representative point; one outside every region stays where it is. With
+        ``landmarks``, the moved landmarks are returned after the result (and after the proxies, if requested).
     return_proxies : bool
         If True, return a tuple ``(result, proxies_gdf)`` where ``proxies_gdf``
         contains the simplified proxy geometries used for distance computation
@@ -166,7 +171,7 @@ def explode_geodataframe(
     n = len(body_geoms)
     valid_idx = [i for i, g in enumerate(body_geoms) if g is not None and not g.is_empty]
     if not valid_idx:
-        return gdf.copy()
+        return gdf.copy() if landmarks is None else (gdf.copy(), landmarks.copy())
 
     # --- One-time setup ---
 
@@ -316,6 +321,10 @@ def explode_geodataframe(
         for i, g in enumerate(geoms)
     ])
 
+    moved_landmarks = None
+    if landmarks is not None:
+        moved_landmarks = _carry(landmarks, geoms, row_dx, row_dy)
+
     if return_proxies:
         import geopandas as gpd_mod
 
@@ -326,6 +335,23 @@ def explode_geodataframe(
             ],
             crs=gdf.crs,
         )
-        return result, proxies_gdf
+        return (result, proxies_gdf) if moved_landmarks is None else (result, proxies_gdf, moved_landmarks)
 
-    return result
+    return result if moved_landmarks is None else (result, moved_landmarks)
+
+
+def _carry(landmarks: gpd.GeoDataFrame, regions: list, dx: Any, dy: Any) -> gpd.GeoDataFrame:
+    """``landmarks`` translated with the region that contains the representative point of each."""
+    from shapely.affinity import translate
+    from shapely.strtree import STRtree
+
+    solid = [i for i, g in enumerate(regions) if g is not None and not g.is_empty]
+    tree = STRtree([regions[i] for i in solid])
+    moved = []
+    for geometry in landmarks.geometry:
+        hits = tree.query(geometry.representative_point(), predicate="intersects")
+        if len(hits):
+            row = solid[int(hits.min())]
+            geometry = translate(geometry, float(dx[row]), float(dy[row]))
+        moved.append(geometry)
+    return landmarks.set_geometry(moved, crs=landmarks.crs)

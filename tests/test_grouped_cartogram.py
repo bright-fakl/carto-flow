@@ -1,0 +1,108 @@
+"""Grouped cartograms, subdivision, and the landmarks they rely on."""
+
+import geopandas as gpd
+import numpy as np
+import pytest
+import shapely
+from shapely.geometry import Point, box
+
+from carto_flow import create_grouped_cartogram, subdivide
+from carto_flow.geo_utils import densify_coverage, explode_geodataframe
+from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
+
+METHODS = ["flow", "voronoi", "symbol", "noncontiguous"]
+
+
+def members():
+    """36 squares of side 10 in two regions of two groups each."""
+    cells = [box(10 * i, 10 * j, 10 * i + 10, 10 * j + 10) for i in range(6) for j in range(6)]
+    group = ["abcd"[2 * (i // 3) + j // 3] for i in range(6) for j in range(6)]
+    region = ["west" if g in "ab" else "east" for g in group]
+    out = gpd.GeoDataFrame(
+        {"region": region, "group": group, "pop": 1.0 + np.arange(36) % 4},
+        index=[f"m{i}" for i in range(36)],
+        geometry=cells,
+        crs="EPSG:5070",
+    )
+    return densify_coverage(out, max_segment_length=2.0)
+
+
+def cities():
+    return gpd.GeoDataFrame({"name": ["p", "q"]}, index=[7, 3], geometry=[Point(5, 5), Point(45, 45)], crs="EPSG:5070")
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("method", METHODS)
+def test_members_and_landmarks_move_with_their_groups(method):
+    out = create_grouped_cartogram(method, members(), by="group", size="pop", landmarks=cities())
+    assert list(out.members.index) == list(members().index)
+    assert list(out.members["pop"]) == list(members()["pop"])
+    assert list(out.groups.index) == list("abcd")
+    assert list(out.landmarks.index) == [7, 3]
+    assert list(out.landmarks["name"]) == ["p", "q"]
+    assert len(out.cartogram.landmarks) == 2
+    inside = [
+        out.groups.geometry[g].buffer(0.5).contains(m.representative_point())
+        for m, g in zip(out.members.geometry, out.members["group"], strict=True)
+    ]
+    assert np.mean(inside) > 0.95
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("method", METHODS)
+def test_no_landmarks_of_the_user(method):
+    out = create_grouped_cartogram(method, members(), by="group", size="pop")
+    assert out.landmarks is None
+    assert out.cartogram.landmarks is None
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("method", ["voronoi", "proportional"])
+def test_subdivide_fills_each_parent(method):
+    grouped = create_grouped_cartogram("voronoi", members(), by="group", size="pop", landmarks=cities())
+    filled, moved = subdivide(
+        grouped.groups, grouped.members, by="group", size="pop", method=method, landmarks=grouped.landmarks
+    )
+    assert list(filled.index) == list(members().index)
+    assert list(moved["name"]) == ["p", "q"]
+    for key, part in filled.groupby("group"):
+        parent = grouped.groups.geometry[key]
+        assert shapely.union_all(part.geometry.values).symmetric_difference(parent).area < 0.01 * parent.area
+        np.testing.assert_allclose(part.area / parent.area, part["pop"] / part["pop"].sum(), rtol=0.05)
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_three_levels():
+    grouped = create_grouped_cartogram("voronoi", members(), by=["region", "group"], size="pop")
+    assert list(grouped.levels["group"]["region"]) == ["west", "west", "east", "east"]
+    states, counties = subdivide(
+        grouped.groups, grouped.levels["group"], by="region", size="pop", landmarks=grouped.members
+    )
+    filled, _ = subdivide(states, counties, by="group", size="pop")
+    np.testing.assert_allclose(filled.area / filled.area.sum(), filled["pop"] / filled["pop"].sum(), rtol=0.1)
+
+
+def test_columns_that_do_not_nest():
+    gdf = members()
+    gdf.iloc[0, gdf.columns.get_loc("region")] = "east"
+    with pytest.raises(ValueError, match="do not nest"):
+        create_grouped_cartogram("voronoi", gdf, by=["region", "group"])
+
+
+def test_noncontiguous_landmarks_scale_with_their_region():
+    gdf = gpd.GeoDataFrame({"v": [4.0, 1.0]}, geometry=[box(0, 0, 2, 2), box(2, 0, 4, 2)], crs="EPSG:5070")
+    marks = gpd.GeoDataFrame(geometry=[Point(3.5, 1), box(2.5, 0.5, 3.5, 1.5), Point(9, 9)], crs="EPSG:5070")
+    out = create_noncontiguous_cartogram(gdf, "v", landmarks=marks).landmarks
+    assert out.geometry.iloc[0].equals_exact(Point(3.25, 1), 1e-9)
+    assert out.geometry.iloc[1].area == pytest.approx(0.25)
+    assert out.geometry.iloc[2].equals(Point(9, 9))
+
+
+def test_explode_moves_landmarks_with_their_region():
+    gdf = gpd.GeoDataFrame(geometry=[box(0, 0, 2, 2), box(1, 0, 3, 2)])
+    marks = gpd.GeoDataFrame(geometry=[Point(0.5, 1), Point(2.5, 1), Point(10, 10)])
+    out, moved = explode_geodataframe(gdf, 0.0, landmarks=marks)
+    for i in (0, 1):
+        dx = out.geometry.iloc[i].bounds[0] - gdf.geometry.iloc[i].bounds[0]
+        assert moved.geometry.iloc[i].x - marks.geometry.iloc[i].x == pytest.approx(dx)
+    assert moved.geometry.iloc[2].equals(Point(10, 10))

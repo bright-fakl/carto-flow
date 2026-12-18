@@ -42,6 +42,14 @@ def _landmark_xy(landmarks):
     return shapely.get_coordinates(np.asarray(geometries, dtype=object))
 
 
+def test_landmarks_property_is_the_last_get_landmarks():
+    cartogram = _cartogram()
+    np.testing.assert_array_equal(
+        _landmark_xy(cartogram.landmarks["marks"]), _landmark_xy(cartogram.get_landmarks()["marks"])
+    )
+    assert _cartogram(landmarks=False).landmarks is None
+
+
 @pytest.mark.parametrize("projection", ["auto", "sphere"])
 def test_landmarks_round_trip(projection, tmp_path):
     cartogram = _cartogram(projection)

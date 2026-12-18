@@ -454,6 +454,11 @@ class Cartogram:
         snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
         return snapshot.density if snapshot else None
 
+    @property
+    def landmarks(self) -> Any:
+        """The landmarks after the last iteration, as :meth:`get_landmarks`; None without landmarks."""
+        return self.get_landmarks()
+
     def get_landmarks(self, iteration: int | None = None, uniform: bool = False) -> Any:
         """Get the landmarks of a specific iteration.
 

@@ -15,7 +15,7 @@ The breaking changes below make the next release 3.0.0. The
 ### Breaking changes
 
 - **`landmarks` is a dict of named GeoDataFrames**, and the result has the same names: `landmarks={"cities": cities}`.
-  A single table raises `TypeError`. `Cartogram.get_landmarks` returns a dict of GeoDataFrames with the index and
+  A single table raises `TypeError`. `Cartogram.landmarks` (new) and `Cartogram.get_landmarks` return a dict of GeoDataFrames with the index and
   columns of the input (before, an array of geometries), and `Cartogram.landmark_area_scaling` an array per set. A set
   whose name starts with an underscore is mapped like the others but is not kept in the history of a flow run.
 - **Data that is not equal-area is projected before the computation.** With the new default `projection="auto"`,

@@ -41,9 +41,9 @@ class SymbolCartogram:
         - _displacement: Distance from original centroid to symbol center
         - original_index: Index in original GeoDataFrame
 
-    landmarks : GeoDataFrame or None
-        A copy of the ``landmarks`` argument with each landmark placed in the symbol of its region. The positions are
-        approximate. None without the argument.
+    landmarks : dict of str to GeoDataFrame or None
+        Copies of the sets of the ``landmarks`` argument with each landmark placed in the symbol of its region. The
+        positions are approximate. None without the argument.
 
     status : SymbolCartogramStatus
         Computation status (CONVERGED, COMPLETED, ORIGINAL)
@@ -92,6 +92,7 @@ class SymbolCartogram:
         """Set :attr:`landmarks` from the source landmarks and the present symbols."""
         import shapely
 
+        from ..geo_utils.landmark_sets import join_geometries, split_geometries
         from ..geo_utils.landmarks import place_landmarks
 
         source, regions = self._source_landmarks, self._source_gdf
@@ -102,7 +103,8 @@ class SymbolCartogram:
         crs = self.symbols.crs
         here = source
         if crs is not None and regions.crs is not None:
-            regions, here = regions.to_crs(crs), source.to_crs(crs)
+            regions = regions.to_crs(crs)
+            here = {name: frame.to_crs(crs) for name, frame in source.items()}
         shapes = np.asarray(self.symbols.geometry.values, dtype=object)
         owner = np.asarray(self.symbols["original_index"])
         # A region without a symbol (no tiles) keeps its landmarks at its centroid
@@ -110,10 +112,8 @@ class SymbolCartogram:
             shapely.union_all(shapes[owner == i]) if (owner == i).any() else region.centroid
             for i, region in enumerate(regions.geometry)
         ]
-        placed = place_landmarks(here.geometry.values, list(regions.geometry), targets)
-        out = source.copy()
-        out[source.geometry.name] = type(source.geometry)(placed, index=source.index, crs=here.crs)
-        self.landmarks = self._in_input_crs(out.set_geometry(source.geometry.name))
+        placed = place_landmarks(join_geometries(here), list(regions.geometry), targets)
+        self.landmarks = {name: self._in_input_crs(frame) for name, frame in split_geometries(here, placed).items()}
 
     def restyle(
         self,
@@ -899,8 +899,8 @@ class SymbolCartogram:
             data["source_geometries"] = [None if g is None else g.__geo_interface__ for g in src.geometry]
 
         if self.landmarks is not None:
-            data["landmarks"] = io.frame_data(self.landmarks)
-            data["source_landmarks"] = io.frame_data(self._source_landmarks)
+            data["landmarks"] = io.frame_sets_data(self.landmarks)
+            data["source_landmarks"] = io.frame_sets_data(self._source_landmarks)
 
         # Valid mask
         if self._valid_mask is not None:
@@ -1068,8 +1068,8 @@ class SymbolCartogram:
             layout_result=layout_result,
             _source_gdf=source_gdf,
             _valid_mask=valid_mask,
-            landmarks=io.frame_from(data["landmarks"]) if "landmarks" in data else None,
-            _source_landmarks=io.frame_from(data["source_landmarks"]) if "source_landmarks" in data else None,
+            landmarks=io.frame_sets_from(data["landmarks"]) if "landmarks" in data else None,
+            _source_landmarks=io.frame_sets_from(data["source_landmarks"]) if "source_landmarks" in data else None,
         )
 
     def get_displacement_vectors(self) -> NDArray[np.floating]:

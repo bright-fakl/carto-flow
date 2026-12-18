@@ -421,9 +421,9 @@ class VoronoiCartogram:
         The flow-cartogram result the run started from when
         ``create_voronoi_cartogram(..., premorph=...)`` was used, else
         ``None``.
-    landmarks : GeoDataFrame or None
-        A copy of the ``landmarks`` argument with each point placed in the cell of its region. The positions are
-        approximate.
+    landmarks : dict of str to GeoDataFrame or None
+        Copies of the sets of the ``landmarks`` argument with each landmark placed in the cell of its region. The
+        positions are approximate. None without the argument.
     """
 
     positions: np.ndarray
@@ -437,8 +437,8 @@ class VoronoiCartogram:
     area_errors: np.ndarray | None = field(default=None, repr=False)
     _weighted: bool = field(default=False, repr=False)
     premorph: Any = field(default=None, repr=False)
-    landmarks: gpd.GeoDataFrame | None = field(default=None, repr=False)
-    _source_landmarks: gpd.GeoDataFrame | None = field(default=None, repr=False)
+    landmarks: dict[str, gpd.GeoDataFrame] | None = field(default=None, repr=False)
+    _source_landmarks: dict[str, gpd.GeoDataFrame] | None = field(default=None, repr=False)
     _resolution: Resolution | None = field(default=None, repr=False)
 
     def save(self, path: str | Path) -> None:
@@ -484,8 +484,8 @@ class VoronoiCartogram:
                 "area_errors": None if self.area_errors is None else np.asarray(self.area_errors).tolist(),
                 "weighted": bool(self._weighted),
                 "premorph": None if self.premorph is None else _cartogram_data(self.premorph),
-                "landmarks": io.frame_data(self.landmarks),
-                "source_landmarks": io.frame_data(self._source_landmarks),
+                "landmarks": io.frame_sets_data(self.landmarks),
+                "source_landmarks": io.frame_sets_data(self._source_landmarks),
                 "projection": _resolution_data(self._resolution),
             },
         )
@@ -535,8 +535,8 @@ class VoronoiCartogram:
             area_errors=None if data["area_errors"] is None else np.array(data["area_errors"], dtype=float),
             _weighted=data["weighted"],
             premorph=None if data["premorph"] is None else _cartogram_from(data["premorph"]),
-            landmarks=io.frame_from(data["landmarks"]),
-            _source_landmarks=io.frame_from(data["source_landmarks"]),
+            landmarks=io.frame_sets_from(data["landmarks"]),
+            _source_landmarks=io.frame_sets_from(data["source_landmarks"]),
             _resolution=_resolution_from(data["projection"]),
         )
 
@@ -576,15 +576,14 @@ class VoronoiCartogram:
 
     def _place_landmarks(self) -> None:
         """Set :attr:`landmarks` from the source landmarks and the present cells."""
+        from ..geo_utils.landmark_sets import join_geometries, split_geometries
         from ..geo_utils.landmarks import place_landmarks
 
         source, regions = self._source_landmarks, self._source_gdf
         if source is None or regions is None:
             return
-        placed = place_landmarks(source.geometry.values, list(regions.geometry.values), list(self.cells))
-        self.landmarks = source.copy()
-        self.landmarks[source.geometry.name] = type(source.geometry)(placed, index=source.index, crs=source.crs)
-        self.landmarks = self._in_input_crs(self.landmarks)
+        placed = place_landmarks(join_geometries(source), list(regions.geometry.values), list(self.cells))
+        self.landmarks = {name: self._in_input_crs(frame) for name, frame in split_geometries(source, placed).items()}
 
     @property
     def degenerate_cells(self) -> list[Any]:

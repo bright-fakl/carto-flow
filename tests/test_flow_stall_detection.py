@@ -109,7 +109,7 @@ class TestBestIterate:
     def test_geometry_landmarks_and_coords_belong_to_the_same_iterate(self, states):
         landmarks = states.copy()
         coords = np.array([[x, y] for x in np.linspace(-2.5e6, 2.5e6, 5) for y in np.linspace(-1.5e6, 1.5e6, 5)])
-        kwargs = {"landmarks": landmarks, "displacement_coords": coords}
+        kwargs = {"landmarks": {"marks": landmarks}, "displacement_coords": coords}
         full = create_flow_cartogram(states, "Population", options=MorphOptions(**self.OPTIONS), **kwargs)
         assert full.best_iteration < full.niterations
 
@@ -120,7 +120,11 @@ class TestBestIterate:
 
         for got, want in zip(full.get_geometry(), reference.get_geometry(), strict=True):
             assert got.equals_exact(want, tolerance=1e-3)
-        for got, want in zip(full.get_landmarks(), reference.get_landmarks(), strict=True):
+        for got, want in zip(
+            full.get_landmarks()["marks"].geometry.values,
+            reference.get_landmarks()["marks"].geometry.values,
+            strict=True,
+        ):
             assert got.equals_exact(want, tolerance=1e-3)
         np.testing.assert_allclose(full.get_coords(), reference.get_coords(), atol=1e-3)
         assert not np.allclose(full.get_coords(), full.get_coords(full.niterations), atol=1e-3)

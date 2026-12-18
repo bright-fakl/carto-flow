@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Union
 
 import pyproj
 
+from .._result_io import frame_sets_data, frame_sets_from
 from ..geo_utils.projection import Resolution
 
 if TYPE_CHECKING:
@@ -299,7 +300,7 @@ def _cartogram_from(data: dict) -> "Cartogram":
         target_density=data.get("target_density"),
         grid=grid,
         _source_gdf=source_gdf,
-        _source_landmarks_gdf=_landmark_frame_from(data.get("source_landmarks")),
+        _source_landmarks=frame_sets_from(data.get("source_landmarks")),
         _source_coords=_coords_from(data.get("source_coords")),
         _probe_region=_array_from(data.get("probe_region")),
         _value_column=data.get("value_column"),
@@ -314,12 +315,8 @@ def _points_data(cartogram: "Cartogram", snapshot: Any) -> dict:
     data: dict = {}
     if snapshot.landmarks is not None:
         data["landmarks"] = _geometries_data(snapshot.landmarks)
-    source = cartogram._source_landmarks_gdf
-    if source is not None:
-        data["source_landmarks"] = {
-            "crs": None if source.crs is None else source.crs.to_wkt(),
-            "geometries": _geometries_data(source),
-        }
+    if cartogram._source_landmarks is not None:
+        data["source_landmarks"] = frame_sets_data(cartogram._source_landmarks)
     for key, coords in (("coords", snapshot.coords), ("source_coords", cartogram._source_coords)):
         if coords is not None:
             data[key] = _coords_data(coords)
@@ -344,14 +341,6 @@ def _geometries_from(data: list | None) -> list | None:
     from shapely.geometry import shape
 
     return None if data is None else [None if g is None else shape(g) for g in data]
-
-
-def _landmark_frame_from(data: dict | None) -> Any:
-    if data is None:
-        return None
-    import geopandas as gpd
-
-    return gpd.GeoDataFrame(geometry=_geometries_from(data["geometries"]), crs=data["crs"])
 
 
 def _coords_data(coords: Any) -> dict:

@@ -14,6 +14,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **`landmarks` is a dict of named GeoDataFrames**, and the result has the same names: `landmarks={"cities": cities}`.
+  A single table raises `TypeError`. `Cartogram.get_landmarks` returns a dict of GeoDataFrames with the index and
+  columns of the input (before, an array of geometries), and `Cartogram.landmark_area_scaling` an array per set. A set
+  whose name starts with an underscore is mapped like the others but is not kept in the history of a flow run.
 - **Data that is not equal-area is projected before the computation.** With the new default `projection="auto"`,
   longitude and latitude or e.g. Web Mercator input to `create_flow_cartogram`, `create_voronoi_cartogram`,
   `create_noncontiguous_cartogram`, `partition_geometries`, `generate_dot_density`, `compact_coverage` and the symbol
@@ -139,7 +143,7 @@ The breaking changes below make the next release 3.0.0. The
   `boundary`, the area to work in. Symbol sizes are normalized to the area of the boundary, and the tiles layout takes
   its tile size and its tiles from it.
 - **Landmarks in symbol cartograms.** `create_symbol_cartogram(..., landmarks=...)` returns points or polygons, such as
-  cities or subdivisions, placed in the symbols of their regions as `result.landmarks`. `landmarks` of
+  cities or subdivisions, placed in the symbols of their regions; `result.landmarks` holds them by name. `landmarks` of
   `create_voronoi_cartogram` takes polygons as well as points.
 - `VoronoiCartogram` and `NoncontiguousCartogram` have `save` and `load`. `Cartogram.load` keeps the name of the
   index.
@@ -702,7 +706,6 @@ The breaking changes below make the next release 3.0.0. The
 - `Cartogram.save` stores the landmarks and the displacement coordinates; they were missing after `Cartogram.load`.
   `get_landmarks(uniform=True)` and `get_coords(uniform=True)` work on a loaded cartogram. Files saved before load as
   they did.
-- Landmarks given as a `GeoSeries` work with `projection="sphere"` (the call raised `KeyError`).
 - `component_scaling="prescale"` warns for landmarks outside every geometry, which the pre-scaling does not move.
 - **Borders after the conversion to longitude and latitude.** `to_lonlat`, results computed on the sphere and compaction
   added vertices to a shared border at slightly different places from its two sides, so that neighboring regions no

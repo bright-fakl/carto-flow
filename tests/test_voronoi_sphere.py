@@ -112,7 +112,7 @@ def test_arguments(world):
         create_voronoi_cartogram(world, projection="sphere", backend=backend, premorph=True)
     marks = gpd.GeoDataFrame(geometry=[shapely.Point(0, 0)], crs=world.crs)
     with pytest.raises(ValueError, match="landmarks"):
-        create_voronoi_cartogram(world, projection="sphere", backend=backend, landmarks=marks)
+        create_voronoi_cartogram(world, projection="sphere", backend=backend, landmarks={"marks": marks})
     with pytest.raises(ValueError, match="record_history"):
         create_voronoi_cartogram(
             world, projection="sphere", backend=backend, options=VoronoiOptions(record_history=True)

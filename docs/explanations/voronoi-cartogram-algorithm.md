@@ -396,7 +396,7 @@ time quadratically. Values of 300–512 are typical.
 
 ## Landmarks
 
-With `landmarks=` points are placed in the cells after the run. A point of a region ends in the cell of that region.
+With `landmarks=`, a dict of named GeoDataFrames, points are placed in the cells after the run. A point of a region ends in the cell of that region.
 The position is approximate: region and cell have different shapes, and cells do not keep the borders between regions,
 so two points close to each other on both sides of a border can end far apart.
 

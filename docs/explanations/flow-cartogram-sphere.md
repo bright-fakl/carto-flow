@@ -73,7 +73,7 @@ An edge that ends at a pole runs along the meridian of its other end. Regions th
 
 ## Landmarks
 
-Landmarks (`landmarks=`, a GeoDataFrame of points, lines and polygons with a coordinate system) are carried by the flow
+Landmarks (`landmarks=`, named GeoDataFrames of points, lines and polygons with a coordinate system) are carried by the flow
 as in the plane. Every vertex of a point or line moves on its own on the sphere by the velocity at its position, as the
 vertices of the regions do, so landmarks pass the poles and longitude 180 and a landmark outside every region moves with
 the field around it. A polygon moves like a region: it is cleaned, closed along a pole when it goes around one, and

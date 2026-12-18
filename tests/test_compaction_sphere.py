@@ -63,7 +63,7 @@ def test_unsupported_inputs():
     regions = _regions()
     marks = gpd.GeoDataFrame(geometry=[Point(175, 0)], crs=regions.crs)
     with pytest.raises(ValueError, match="landmarks"):
-        compact_coverage(regions, projection="sphere", landmarks=marks)
+        compact_coverage(regions, projection="sphere", landmarks={"marks": marks})
     collapsed = regions.copy()
     collapsed.loc[2, "geometry"] = Polygon([(10, 65)] * 4)
     with pytest.raises(ValueError, match="collapsed to a point"):

@@ -26,7 +26,7 @@ def create(layout="packing", gdf=None, landmarks=None, **kwargs):
         regions() if gdf is None else gdf,
         "v",
         layout=layout,
-        landmarks=cities() if landmarks is None else landmarks,
+        landmarks={"marks": cities() if landmarks is None else landmarks},
         show_progress=False,
         **kwargs,
     )
@@ -79,49 +79,51 @@ class TestSymbols:
     @pytest.mark.parametrize("layout", ["packing", "centroid", "tiles"])
     def test_points_end_in_the_symbol_of_their_region(self, layout):
         result = create(layout)
-        for point, region in zip(result.landmarks.geometry[:5], [0, 0, 1, 2, 3], strict=True):
+        for point, region in zip(result.landmarks["marks"].geometry[:5], [0, 0, 1, 2, 3], strict=True):
             assert symbol_of(result, region).buffer(1e-6).contains(point)
 
     def test_point_outside_all_regions_stays(self):
-        assert create().landmarks.geometry.iloc[5] == Point(50, 50)
+        assert create().landmarks["marks"].geometry.iloc[5] == Point(50, 50)
 
     def test_columns_and_index_are_kept(self):
         marks = cities().set_index("name", drop=False)
         result = create(landmarks=marks)
-        assert list(result.landmarks.index) == list("abcdef")
-        assert list(result.landmarks["name"]) == list("abcdef")
+        assert list(result.landmarks["marks"].index) == list("abcdef")
+        assert list(result.landmarks["marks"]["name"]) == list("abcdef")
 
     def test_polygon_landmarks(self):
         marks = gpd.GeoDataFrame(geometry=[box(1, 1, 9, 9), box(11, 11, 19, 19)])
         result = create(landmarks=marks)
-        for polygon, region in zip(result.landmarks.geometry, [0, 3], strict=True):
+        for polygon, region in zip(result.landmarks["marks"].geometry, [0, 3], strict=True):
             assert polygon.difference(symbol_of(result, region)).area < 0.02 * polygon.area
 
     def test_several_symbols_per_region(self):
         gdf = regions().assign(n=[2, 3, 2, 3])
-        result = create_symbol_cartogram(gdf, layout="tiles", tile_count="n", landmarks=cities(), show_progress=False)
-        for point, region in zip(result.landmarks.geometry[:5], [0, 0, 1, 2, 3], strict=True):
+        result = create_symbol_cartogram(
+            gdf, layout="tiles", tile_count="n", landmarks={"marks": cities()}, show_progress=False
+        )
+        for point, region in zip(result.landmarks["marks"].geometry[:5], [0, 0, 1, 2, 3], strict=True):
             assert symbol_of(result, region).buffer(1e-6).contains(point)
 
     def test_restyle_moves_the_landmarks(self):
         result = create()
         small = result.restyle(scale=0.3)
-        assert not small.landmarks.geometry.iloc[0].equals(result.landmarks.geometry.iloc[0])
-        assert symbol_of(small, 0).buffer(1e-6).contains(small.landmarks.geometry.iloc[0])
+        assert not small.landmarks["marks"].geometry.iloc[0].equals(result.landmarks["marks"].geometry.iloc[0])
+        assert symbol_of(small, 0).buffer(1e-6).contains(small.landmarks["marks"].geometry.iloc[0])
 
     def test_rows_without_a_value(self):
         gdf = regions()
         gdf.loc[0, "v"] = None
         with pytest.warns(UserWarning, match="null values"):
             result = create(gdf=gdf)
-        assert result.landmarks.geometry.iloc[0] == Point(2, 2)
-        assert symbol_of(result, 0).buffer(1e-6).contains(result.landmarks.geometry.iloc[2])
+        assert result.landmarks["marks"].geometry.iloc[0] == Point(2, 2)
+        assert symbol_of(result, 0).buffer(1e-6).contains(result.landmarks["marks"].geometry.iloc[2])
 
     def test_save_and_load(self, tmp_path):
         result = create()
         result.save(tmp_path / "symbols.json")
         loaded = SymbolCartogram.load(tmp_path / "symbols.json")
-        assert loaded.landmarks.geom_equals_exact(result.landmarks, tolerance=1e-6).all()
+        assert loaded.landmarks["marks"].geom_equals_exact(result.landmarks["marks"], tolerance=1e-6).all()
         assert loaded.restyle(scale=0.5).landmarks is not None
 
     def test_without_landmarks(self):
@@ -132,7 +134,7 @@ class TestSymbols:
         gdf = regions().set_crs(4326)
         with pytest.warns(UserWarning, match="equal-area"):
             result = create(gdf=gdf, landmarks=cities()[:5].set_crs(4326))
-        assert result.landmarks.crs == gdf.crs
+        assert result.landmarks["marks"].crs == gdf.crs
 
 
 class TestInvalid:
@@ -152,8 +154,8 @@ class TestInvalid:
 
 def test_polygon_landmarks_in_a_voronoi_cartogram():
     marks = gpd.GeoDataFrame(geometry=[box(2, 2, 8, 8)])
-    result = create_voronoi_cartogram(regions(), weights="v", landmarks=marks)
-    polygon = result.landmarks.geometry.iloc[0]
+    result = create_voronoi_cartogram(regions(), weights="v", landmarks={"marks": marks})
+    polygon = result.landmarks["marks"].geometry.iloc[0]
     assert polygon.difference(result.cells[0]).area < 0.02 * polygon.area
 
 

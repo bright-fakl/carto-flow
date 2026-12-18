@@ -46,7 +46,7 @@ with warnings.catch_warnings():
     cartogram = flow.create_flow_cartogram(
         us_states,
         "Population",
-        landmarks=dots.geometry,
+        landmarks={"dots": dots[["geometry"]]},
         options=flow.MorphOptions(area_scale=1e-6, snapshot_every=4, show_progress=False),
     )
 print(cartogram.status.name)
@@ -62,7 +62,7 @@ iterations = cartogram.snapshots.get_iterations()
 frames = [
     (
         cartogram.get_geometry(iteration),
-        np.array([[p.x, p.y] for p in cartogram.get_landmarks(iteration, uniform=True)]),
+        np.array([[p.x, p.y] for p in cartogram.get_landmarks(iteration, uniform=True)["dots"].geometry]),
     )
     for iteration in iterations
 ]

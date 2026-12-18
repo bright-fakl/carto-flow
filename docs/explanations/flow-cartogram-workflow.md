@@ -25,7 +25,7 @@ Relevant source files: [workflow.py](https://github.com/bright-fakl/carto-flow/b
 CartogramWorkflow(
     gdf,           # GeoDataFrame with polygon geometries
     column,        # name of the value column
-    landmarks=None,  # optional GeoDataFrame of landmark geometries
+    landmarks=None,  # optional dict of named GeoDataFrames, e.g. {"cities": cities}
     coords=None,   # optional coordinate array/grid/mesh to displace
     options=None,  # MorphOptions (default options used if None)
     density_per=None,  # unit string: 'm2', 'km2', 'ha', 'acre', 'sqft', 'sqmi'
@@ -43,7 +43,7 @@ On construction the workflow creates the index-0 `Cartogram` representing the un
 | `_original_gdf` | Copy of the input GeoDataFrame. Never modified. |
 | `_column` | Value column name. |
 | `_results` | `list[Cartogram]`. Index 0 = original; index 1+ = morph results. |
-| `_original_landmarks_gdf` | Copy of landmark GeoDataFrame, or `None`. |
+| `_original_landmarks` | The named landmark GeoDataFrames, or `None`. |
 
 ### Morphing
 

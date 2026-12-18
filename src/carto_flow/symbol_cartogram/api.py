@@ -44,7 +44,7 @@ def create_symbol_cartogram(
     pre_scale: bool = False,
     projection: Any = "auto",
     boundary: Any = None,
-    landmarks: gpd.GeoDataFrame | None = None,
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     # Runtime options (passed to create_layout)
     show_progress: bool = True,
     save_history: bool = False,
@@ -152,9 +152,10 @@ def create_symbol_cartogram(
         the tiles layout takes its tile size and, by default, its tiles from
         the boundary. Points outside the boundary are ignored, with a warning.
         Point input is not supported on the sphere or with ``pre_scale``.
-    landmarks : GeoDataFrame, optional
-        Points or polygons to place in the cartogram, for example cities, in
-        the coordinate system of ``gdf``; returned as ``result.landmarks``. A
+    landmarks : dict of str to GeoDataFrame, optional
+        Named sets of points or polygons to place in the cartogram, for example
+        ``{"cities": cities}``, in the coordinate system of ``gdf``;
+        ``result.landmarks`` has the same names. A
         landmark of a region ends in the symbol of that region, or in its tiles
         with ``tile_count``, at an approximately similar position; the outline
         of the region is mapped to the outline of its symbol. A landmark outside
@@ -200,12 +201,15 @@ def create_symbol_cartogram(
     ... )
 
     """
+    from ..geo_utils.landmark_sets import check_sets
     from ..geo_utils.projection import warn_off_the_map
     from ..geo_utils.validity import check_landmarks
     from .styling import Styling as StylingClass
 
+    landmarks = check_sets(landmarks)
     if landmarks is not None:
-        check_landmarks(landmarks, gdf, polygons=True)
+        for frame in landmarks.values():
+            check_landmarks(frame, gdf, polygons=True)
         if (gdf.geom_type == "Point").any():
             raise ValueError("landmarks are mapped from the outlines of the regions and need polygon input")
         if isinstance(projection, str) and projection == "sphere":

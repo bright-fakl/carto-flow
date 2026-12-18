@@ -29,6 +29,7 @@ import numpy as np
 import shapely
 
 from .._plot_params import deprecated_params
+from ..geo_utils.landmark_sets import is_transient, set_slices
 from ..geo_utils.plane import from_plane, to_plane
 from ..geo_utils.validity import invalid_indices, repair_polygons
 
@@ -148,13 +149,12 @@ class Cartogram:
 
     # Source references for GeoDataFrame reconstruction (not shown in repr)
     _source_gdf: Any | None = field(default=None, repr=False)
-    _source_landmarks_gdf: Any | None = field(default=None, repr=False)
+    _source_landmarks: Any | None = field(default=None, repr=False)  # dict of named GeoDataFrames
     _value_column: str | None = field(default=None, repr=False)
     # Cached for get_landmarks(uniform=True): the region of every landmark, and the distance distributions of the regions
     _source_coords: Any | None = field(default=None, repr=False)
     _probe_region: Any | None = field(default=None, repr=False)
-    _landmark_owner: Any | None = field(default=None, repr=False)
-    _coords_owner: Any | None = field(default=None, repr=False)
+    _owners: dict = field(default_factory=dict, repr=False)
     _distance_distributions: Any | None = field(default=None, repr=False)
 
     # ========================================================================
@@ -162,10 +162,27 @@ class Cartogram:
     # ========================================================================
 
     @property
-    def landmark_area_scaling(self) -> np.ndarray | None:
-        """Area scaling of the flow along the path of every landmark vertex, for the returned state (None without landmarks)."""
+    def landmark_area_scaling(self) -> Any:
+        """Area scaling of the flow along the path of every landmark vertex, per set, for the returned state.
+
+        None without landmarks and with ``projection="sphere"``. One array for a cartogram of ``morph_geometries``.
+        """
         snapshot = self.best
-        return snapshot.landmark_area_scaling if snapshot is not None else None
+        if snapshot is None or snapshot.landmark_area_scaling is None:
+            return None
+        if self._source_landmarks is None:
+            return snapshot.landmark_area_scaling
+        return {name: snapshot.landmark_area_scaling[rows] for name, rows in self._vertex_slices().items()}
+
+    def _vertex_slices(self) -> dict[str, slice]:
+        """The vertices of every landmark set in the arrays that have one value per landmark vertex."""
+        import shapely
+
+        slices, start = {}, 0
+        for name, frame in self._source_landmarks.items():  # type: ignore[union-attr]
+            stop = start + int(shapely.get_num_coordinates(np.asarray(frame.geometry.values, dtype=object)).sum())
+            slices[name], start = slice(start, stop), stop
+        return slices
 
     @property
     def best(self) -> Optional["CartogramSnapshot"]:
@@ -438,7 +455,7 @@ class Cartogram:
         return snapshot.density if snapshot else None
 
     def get_landmarks(self, iteration: int | None = None, uniform: bool = False) -> Any:
-        """Get landmark geometries for a specific iteration.
+        """Get the landmarks of a specific iteration.
 
         Parameters
         ----------
@@ -447,46 +464,62 @@ class Cartogram:
         uniform : bool, default=False
             Correct the landmarks that were uniform in their region before the morph for the border effect of the
             flow, so that they are uniform in the morphed region again (see
-            :mod:`carto_flow.flow_cartogram.landmarks`). Works for every saved iteration, with the area
-            scaling stored in its snapshot, and changes smoothly from one iteration to the next, so it can be
-            used for the frames of an animation. For a cartogram created with ``create_flow_cartogram`` or
-            ``CartogramWorkflow``. Point landmarks are corrected with probe points
+            :mod:`carto_flow.flow_cartogram.landmarks`). Every set is corrected by itself. Works for every saved
+            iteration, with the area scaling stored in its snapshot, and changes smoothly from one iteration to the
+            next, so it can be used for the frames of an animation. For a cartogram created with
+            ``create_flow_cartogram`` or ``CartogramWorkflow``. Point landmarks are corrected with probe points
             (``MorphOptions.landmark_probes``) or, without them, with themselves; lines and polygons
             (every vertex is moved) need probes. The moves are small, a few percent of the width of the region.
-            Not supported with ``projection="sphere"``. The landmarks are in the coordinate system of the input.
+            Not supported with ``projection="sphere"``.
 
         Returns
         -------
-        array-like or None
-            Landmark geometries, or None if not available.
+        dict of str to GeoDataFrame or None
+            The sets under the names they were given in, with their index and columns, in the coordinate system of
+            the input; None without landmarks. A set whose name starts with an underscore is only part of the
+            returned state and of the input state. A cartogram of ``morph_geometries``, which takes a list of
+            geometries, returns that list moved.
         """
         return self._landmarks_to_input(self._computed_landmarks(iteration, uniform))
 
     def _computed_landmarks(self, iteration: int | None = None, uniform: bool = False) -> Any:
-        """:meth:`get_landmarks` in the coordinates of the computation."""
+        """:meth:`get_landmarks` in the coordinates of the computation: a geometry array per set."""
         snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
         if self._on_sphere() and uniform:
             raise ValueError("projection='sphere' does not support get_landmarks(uniform=True)")
-        if not uniform or snapshot is None or snapshot.landmarks is None:
-            return snapshot.landmarks if snapshot else None
+        if snapshot is None or snapshot.landmarks is None:
+            return None
+        if self._source_landmarks is None:  # morph_geometries: one array of geometries, as given
+            if uniform:
+                raise ValueError(
+                    "uniform=True needs the source data of a cartogram created with create_flow_cartogram or "
+                    "CartogramWorkflow"
+                )
+            return snapshot.landmarks
         import shapely
 
-        final = np.asarray(snapshot.landmarks, dtype=object)
-        if self._source_landmarks_gdf is None:
-            raise ValueError(
-                "uniform=True needs the source data of a cartogram created with create_flow_cartogram or CartogramWorkflow"
-            )
-        original = np.asarray(self._source_landmarks_gdf.geometry.values, dtype=object)
-        points = bool(np.all(shapely.get_type_id(final) == 0))
-        xy = self._uniform_xy(
-            snapshot,
-            shapely.get_coordinates(final),
-            shapely.get_coordinates(original),
-            snapshot.landmark_area_scaling,
-            "_landmark_owner",
-            points,
-        )
-        return shapely.points(xy) if points else shapely.set_coordinates(final.copy(), xy)
+        values = np.asarray(snapshot.landmarks, dtype=object)
+        sets = {}
+        for name, rows in set_slices(self._source_landmarks).items():
+            final = values[rows]
+            if is_transient(name) and len(final) and all(g is None for g in final):
+                continue  # not recorded in this state
+            if uniform:
+                source = self._source_landmarks[name]
+                original = np.asarray(source.geometry.values, dtype=object)
+                points = bool(np.all(shapely.get_type_id(final) == 0))
+                scaling = snapshot.landmark_area_scaling
+                xy = self._uniform_xy(
+                    snapshot,
+                    shapely.get_coordinates(final),
+                    shapely.get_coordinates(original),
+                    None if scaling is None else scaling[self._vertex_slices()[name]],
+                    name,
+                    points,
+                )
+                final = shapely.points(xy) if points else shapely.set_coordinates(final.copy(), xy)
+            sets[name] = final
+        return sets
 
     def _uniform_xy(
         self,
@@ -494,7 +527,7 @@ class Cartogram:
         xy_final: np.ndarray,
         xy_original: np.ndarray,
         scaling: Any,
-        owner_attr: str,
+        owner_key: str | None,
         self_profile: bool,
     ) -> np.ndarray:
         """Positions of the points ``xy_final`` of a snapshot after the correction of the border effect of the flow."""
@@ -509,9 +542,9 @@ class Cartogram:
                 "create_flow_cartogram or CartogramWorkflow"
             )
         source_regions = np.asarray(self._source_gdf.geometry.values, dtype=object)
-        if getattr(self, owner_attr) is None:
-            setattr(self, owner_attr, region_of_points(source_regions, xy_original))
-        owner = getattr(self, owner_attr)
+        if owner_key not in self._owners:
+            self._owners[owner_key] = region_of_points(source_regions, xy_original)
+        owner = self._owners[owner_key]
         if self._distance_distributions is None:
             self._distance_distributions = distance_distributions(self.best.geometry)  # type: ignore[union-attr]
         if (
@@ -558,29 +591,34 @@ class Cartogram:
     def _on_sphere(self) -> bool:
         return self._resolution is not None and self._resolution.sphere
 
-    def _landmarks_to_input(self, landmarks: Any) -> Any:
-        if landmarks is None or not (self._on_sphere() or self._converted()):
-            return landmarks
+    def _landmarks_to_input(self, sets: Any) -> Any:
+        """The GeoDataFrames of the geometry arrays of :meth:`_computed_landmarks`, in the input coordinates."""
+        if sets is None or self._source_landmarks is None:
+            return sets
         import geopandas as gpd
 
-        table = hasattr(landmarks, "geometry")
-        geometries = landmarks.geometry.values if table else landmarks
-        resolution = cast("Resolution", self._resolution)
-        input_crs = resolution.input_crs
-        if resolution.sphere:
-            from .sphere_landmarks import landmarks_from_plane
+        convert = self._on_sphere() or self._converted()
+        out = {}
+        for name, geometries in sets.items():
+            source = self._source_landmarks[name]
+            series = gpd.GeoSeries(geometries, crs=source.crs)
+            if convert:
+                resolution = cast("Resolution", self._resolution)
+                input_crs = resolution.input_crs
+                if resolution.sphere:
+                    from .sphere_landmarks import landmarks_from_plane
 
-            # points are wrapped and lines are cut at longitude 180, unlike the polygons of the regions
-            series = gpd.GeoSeries(landmarks_from_plane(geometries), crs="EPSG:4326")
-            if input_crs is not None and not input_crs.is_geographic:
-                series = series.to_crs(input_crs)
-        else:
-            series = resolution.backward(gpd.GeoSeries(geometries, crs=resolution.crs))
-        converted = np.asarray(series.values, dtype=object)
-        if not table:
-            return converted
-        out = landmarks.copy()
-        out[landmarks.geometry.name] = type(landmarks.geometry)(converted, index=landmarks.index, crs=input_crs)
+                    # points are wrapped and lines are cut at longitude 180, unlike the polygons of the regions
+                    series = gpd.GeoSeries(landmarks_from_plane(geometries), crs="EPSG:4326")
+                    if input_crs is not None and not input_crs.is_geographic:
+                        series = series.to_crs(input_crs)
+                    series = series.set_crs(input_crs, allow_override=True)
+                else:
+                    series = resolution.backward(gpd.GeoSeries(geometries, crs=resolution.crs))
+            frame = source.copy()
+            column = source.geometry.name
+            frame[column] = gpd.GeoSeries(np.asarray(series.values, dtype=object), index=frame.index, crs=series.crs)
+            out[name] = frame.set_geometry(column)
         return out
 
     def _coords_to_input(self, coords: Any) -> Any:
@@ -626,7 +664,7 @@ class Cartogram:
             _normalize_coordinates(snapshot.coords, fmt),
             _normalize_coordinates(self._source_coords, fmt),
             snapshot.coords_area_scaling,
-            "_coords_owner",
+            None,
             False,
         )
         return _convert_coords_to_input_format(xy, fmt, sz)

@@ -59,8 +59,11 @@ def create_flow_cartogram(
         Input GeoDataFrame with geometries and data column.
     column : str
         Column name containing values for cartogram generation.
-    landmarks : GeoDataFrame, optional
-        Optional landmarks to transform alongside main geometries.
+    landmarks : dict of str to GeoDataFrame, optional
+        Named sets of points, lines or polygons to transform alongside the main geometries, for example
+        ``{"cities": cities}``. ``Cartogram.get_landmarks`` returns them under the same names. A set whose name starts
+        with an underscore is mapped like the others but is not kept in the history: it is only part of the returned
+        state.
     options : MorphOptions, optional
         Algorithm configuration options.
     displacement_coords : array-like, optional

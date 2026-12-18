@@ -144,7 +144,8 @@ def _as_coverage(geometries: np.ndarray) -> np.ndarray:
 def _compact(frame: gpd.GeoDataFrame, step: Compact, landmarks: gpd.GeoDataFrame | None = None) -> Any:
     geometries = _as_coverage(np.asarray(frame.geometry.values, dtype=object))
     clean = gpd.GeoDataFrame(geometry=gpd.GeoSeries(geometries, index=frame.index, crs=frame.crs))
-    return compact_coverage(clean, strength=step.strength, landmarks=landmarks, projection=None)
+    sets = None if landmarks is None else {"seeds": landmarks}
+    return compact_coverage(clean, strength=step.strength, landmarks=sets, projection=None)
 
 
 def compact_coverage(*args: Any, **kwargs: Any) -> Any:
@@ -344,7 +345,9 @@ def create_nested_cartogram(
                 compacted = _compact(frame(groups), step, landmarks=marks)
                 groups = np.asarray(compacted.to_geodataframe().geometry.values, dtype=object)
                 if seeds is not None:
-                    seeds = shapely.get_coordinates(np.asarray(compacted.landmarks.geometry.values, dtype=object))
+                    seeds = shapely.get_coordinates(
+                        np.asarray(compacted.landmarks["seeds"].geometry.values, dtype=object)
+                    )
             records.append(StepRecord(step, compacted))
         elif step is outer:
             regions = [shapely.union_all(members[member_of == k]) for k in range(len(keys))]
@@ -358,12 +361,12 @@ def create_nested_cartogram(
                 frame(np.asarray(regions, dtype=object)),
                 outer,
                 weights,
-                landmarks=marks,
+                landmarks=None if marks is None else {"seeds": marks},
                 premorph=True if outer.premorph is None else outer.premorph,
             )
             groups = np.asarray(result.cells, dtype=object).copy()
             if marks is not None:
-                seeds = shapely.get_coordinates(np.asarray(result.landmarks.geometry.values, dtype=object))
+                seeds = shapely.get_coordinates(np.asarray(result.landmarks["seeds"].geometry.values, dtype=object))
             records.append(StepRecord(step, result))
         elif outer is None:
             assert inner is not None  # noqa: S101

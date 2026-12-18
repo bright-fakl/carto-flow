@@ -56,7 +56,7 @@ def _create(landmarks, world=None, coords=None, **options):
         return create_flow_cartogram(
             _world() if world is None else world,
             "pop_est",
-            landmarks=landmarks,
+            landmarks=None if landmarks is None else {"marks": landmarks},
             displacement_coords=coords,
             options=MorphOptions(**{**OPTIONS, **options}),
             projection="sphere",
@@ -75,7 +75,7 @@ def _plane(landmarks) -> np.ndarray:
 
 def test_every_geometry_type_is_carried(result):
     source = _landmarks()
-    out = result.get_landmarks()
+    out = result.get_landmarks()["marks"].geometry.values
     assert len(out) == len(source)
     for before, after in zip(source.geometry, out, strict=True):
         assert after.is_valid and not after.is_empty
@@ -105,7 +105,7 @@ def test_a_landmark_on_a_vertex_moves_like_the_vertex():
 
 
 def test_landmarks_near_the_poles(result):
-    out = result.get_landmarks()
+    out = result.get_landmarks()["marks"].geometry.values
     north, south, on_pole = (np.array(out[i].coords[0]) for i in (2, 3, 4))
     assert 70 < north[1] < 90 and -90 < south[1] < -70
     assert 70 < on_pole[1] <= 90
@@ -118,7 +118,7 @@ def test_landmarks_near_the_poles(result):
 
 
 def test_landmarks_across_longitude_180(result):
-    out = result.get_landmarks()
+    out = result.get_landmarks()["marks"].geometry.values
     east, west = out[5], out[6]
     assert shapely.distance(east, west) < 360  # both ends of the same neighborhood
     pair = np.array([east.x, west.x])
@@ -145,7 +145,7 @@ def test_a_landmark_outside_every_region_is_carried_by_the_field():
     world = _world()
     outside = gpd.GeoDataFrame(geometry=[Point(-30, 0), Point(-30.5, 0.5)], crs="EPSG:4326")
     cartogram = _create(outside, world)
-    a, b = cartogram.get_landmarks()
+    a, b = cartogram.get_landmarks()["marks"].geometry.values
     assert not world.union_all().intersects(Point(-30, 0))
     assert a.distance(Point(-30, 0)) > 0.01
     # neighbors move together
@@ -179,7 +179,7 @@ def test_landmarks_survive_the_second_pass_and_save_load(tmp_path):
     workflow = CartogramWorkflow(
         _world(),
         "pop_est",
-        landmarks=_landmarks(),
+        landmarks={"marks": _landmarks()},
         projection="sphere",
         options=MorphOptions(**OPTIONS),
         validate=False,
@@ -188,20 +188,20 @@ def test_landmarks_survive_the_second_pass_and_save_load(tmp_path):
         warnings.simplefilter("ignore")
         first = workflow.morph(n_iter=40, mean_tol=1e-9)
         second = workflow.morph(n_iter=40, mean_tol=1e-9)
-    one, two = first.get_landmarks(), second.get_landmarks()
+    one, two = first.get_landmarks()["marks"].geometry.values, second.get_landmarks()["marks"].geometry.values
     assert len(two) == len(one) == 13
     assert not all(a.equals(b) for a, b in zip(one, two, strict=True))
     assert all(g.is_valid for g in two)
     save_workflow(workflow, tmp_path / "w.pkl")
     loaded = load_workflow(tmp_path / "w.pkl")
-    for a, b in zip(loaded.last.get_landmarks(), two, strict=True):
+    for a, b in zip(loaded.last.get_landmarks()["marks"].geometry.values, two, strict=True):
         assert a.equals(b)
     assert loaded.last.to_geodataframe().crs.to_epsg() == 4326
 
 
 def test_every_snapshot_has_landmarks():
     cartogram = _create(_landmarks(), n_iter=30)
-    last = cartogram.get_landmarks(iteration=cartogram.last.iteration)
+    last = cartogram.get_landmarks(iteration=cartogram.last.iteration)["marks"].geometry.values
     assert last is not None and len(last) == 13
 
 
@@ -250,7 +250,9 @@ def test_coords_points_match_landmark_points():
     assert (out[:, 0] > -180).all() and (out[:, 0] <= 180).all()
     marks = gpd.GeoDataFrame(geometry=[Point(*p) for p in POINTS], crs="EPSG:4326")
     landmarks = _create(marks)
-    np.testing.assert_allclose(out, shapely.get_coordinates(np.asarray(landmarks.get_landmarks())), atol=1e-9)
+    np.testing.assert_allclose(
+        out, shapely.get_coordinates(np.asarray(landmarks.get_landmarks()["marks"].geometry.values)), atol=1e-9
+    )
     assert np.abs(out[:, 1] - POINTS[:, 1]).max() > 0.5  # they move
     assert 70 < out[3, 1] <= 90 and -90 <= out[4, 1] < -70
 
@@ -285,7 +287,7 @@ def test_coords_second_pass_and_save_load(tmp_path):
         _world(),
         "pop_est",
         coords=(lon, lat),
-        landmarks=_landmarks(),
+        landmarks={"marks": _landmarks()},
         projection="sphere",
         options=MorphOptions(**OPTIONS),
         validate=False,

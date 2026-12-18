@@ -136,6 +136,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`position_colors` colors regions by where they are.** One color per region, blended from four corner colors, to plot
+  a cartogram of the same rows and see where each region went; `by=` colors each group on its own.
 - **Nested cartograms.** `create_nested_cartogram` makes a cartogram of groups, such as states, and inside each group a
   cartogram of its members, such as counties. The levels and the stages `Explode` and `Compact` are given as a list of
   steps; one of the two levels can be left out. This version supports Voronoi levels.

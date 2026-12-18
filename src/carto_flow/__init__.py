@@ -73,6 +73,11 @@ Multi-resolution cartogram with refinement:
 """
 
 # ============================================================================
+# Colors
+# ============================================================================
+from .colors import position_colors
+
+# ============================================================================
 # Compaction
 # ============================================================================
 from .compaction import CompactedCoverage, compact_coverage
@@ -194,6 +199,7 @@ __all__ = [
     # Shape splitting
     "partition_geometries",
     "plot_globe",
+    "position_colors",
     "reconstruct_geometries",
     "reconstruct_geometry",
     "register_style",

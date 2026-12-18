@@ -32,6 +32,7 @@ nav:
       - Animate the Morphing Process: how-to/create-animation.ipynb
       - Co-Morph Landmarks and Coordinates: how-to/co-morph-landmarks-and-coordinates.ipynb
       - Style Plots and Animations: how-to/style-plots.ipynb
+      - Size Groups by Where Their Members Are: how-to/size-groups-by-members.ipynb
     - Proportional Cartogram:
       - Apply Partitions to a Flow Cartogram: how-to/partitions-on-flow-cartogram.ipynb
     - Symbol Cartogram:

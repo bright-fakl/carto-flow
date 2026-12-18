@@ -246,6 +246,9 @@ class VelocityComputerFFTW:
 
         # Cache k-space arrays
         self.Kx, self.Ky, self.denom = _cached_kspace_grad((grid.sy, grid.sx), grid.dx, grid.dy, Dx, Dy)
+        # What the transformed density is multiplied by to give the transformed velocities
+        self._to_vx_hat = -1j * self.Kx / self.denom
+        self._to_vy_hat = -1j * self.Ky / self.denom
 
         # Pre-allocate arrays (aligned for SIMD)
         self.rho_dev = pyfftw.empty_aligned((self.ny, self.nx), dtype="float64")
@@ -282,19 +285,9 @@ class VelocityComputerFFTW:
         # Forward FFT
         self.fft_forward()
 
-        # Solve for potential and compute velocities in k-space
-        np.negative(self.rho_hat, out=self.vx_hat)  # Reuse vx_hat buffer
-        self.vx_hat /= self.denom
-        self.vx_hat[0, 0] = 0.0
-
-        # Compute vx in k-space
-        np.multiply(1j * self.Kx, self.vx_hat, out=self.vx_hat)
-
-        # Compute vy in k-space (reuse rho_hat as temporary)
-        np.negative(self.rho_hat, out=self.vy_hat)
-        self.vy_hat /= self.denom
-        self.vy_hat[0, 0] = 0.0
-        np.multiply(1j * self.Ky, self.vy_hat, out=self.vy_hat)
+        # Velocities in k-space
+        np.multiply(self.rho_hat, self._to_vx_hat, out=self.vx_hat)
+        np.multiply(self.rho_hat, self._to_vy_hat, out=self.vy_hat)
 
         # Inverse FFTs
         self.fft_backward_x()

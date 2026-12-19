@@ -15,10 +15,10 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import shapely
-from scipy.optimize import brentq
 from shapely.geometry.polygon import orient
 
 from ..geo_utils.validity import is_point_polygon, point_polygon
+from ._inset import _Inset
 
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
@@ -74,29 +74,37 @@ def _isotropic_frame(geom: BaseGeometry) -> tuple[np.ndarray, np.ndarray, np.nda
     return origin + mean, forward, inverse
 
 
-def _points_for_zero_parts(func):
+def _points_for_zero_parts(*, one_share_list_is_whole: bool):
     """Return parts of fraction zero as polygons collapsed to a point, for :func:`shrink` and ``split``.
 
     A geometry that is itself such a point has no area to divide: every part is a point. An empty geometry raises.
+
+    A single fraction is a division in two. With *one_share_list_is_whole*, a list holding only the fraction 1 is
+    instead one part, which is the whole.
     """
 
-    @functools.wraps(func)
-    def wrapper(geom, fractions, *args, **kwargs):
-        if geom is None or geom.is_empty:
-            raise ValueError("geom is empty; it has no position and no area to divide")
-        values = [float(fractions)] if isinstance(fractions, (int, float)) else [float(f) for f in fractions]
-        if len(values) == 1:
-            values = [values[0], 1.0 - values[0]]
-        if is_point_polygon(geom):
-            return [geom] * len(values)
-        parts = func(geom, fractions, *args, **kwargs)
-        total = sum(values)
-        return [
-            point_polygon(geom) if (total == 0 or value / total < 1e-9) and not part.area > 0 else part
-            for part, value in zip(parts, values, strict=True)
-        ]
+    def decorate(func):
+        @functools.wraps(func)
+        def wrapper(geom, fractions, *args, **kwargs):
+            if geom is None or geom.is_empty:
+                raise ValueError("geom is empty; it has no position and no area to divide")
+            single = isinstance(fractions, (int, float))
+            values = [float(fractions)] if single else [float(f) for f in fractions]
+            whole = one_share_list_is_whole and not single and abs(sum(values) - 1.0) < 1e-9
+            if len(values) == 1 and not whole:
+                values = [values[0], 1.0 - values[0]]
+            if is_point_polygon(geom):
+                return [geom] * len(values)
+            parts = func(geom, fractions, *args, **kwargs)
+            total = sum(values)
+            return [
+                point_polygon(geom) if (total == 0 or value / total < 1e-9) and not part.area > 0 else part
+                for part, value in zip(parts, values, strict=True)
+            ]
 
-    return wrapper
+        return wrapper
+
+    return decorate
 
 
 def _shrink_single(
@@ -110,7 +118,7 @@ def _shrink_single(
     """
     Internal: Shrink a geometry to a specified area fraction.
 
-    Uses negative buffer with root finding optimization. Called by shrink() for
+    Uses an inward buffer of the width found by _Inset. Called by shrink() for
     single-fraction operations.
 
     Parameters
@@ -183,41 +191,24 @@ def _shrink_single(
     # Compute target area
     target_area = fraction * solve_geom.area
 
-    # Erosion by half the shortest bounding-box side removes the whole geometry
-    xmin, ymin, xmax, ymax = solve_geom.bounds
-    shortest_edge = min(xmax - xmin, ymax - ymin)
-
-    # Bracketed solve on the relative area residual, which is -1 for a collapsed
-    # geometry and 1/fraction - 1 > 0 at zero buffer. The residual is reported
-    # as 0 once it is below tol, which ends the solve at that buffer distance.
-    best_residual = float("inf")
-    best_geom = solve_geom
-
-    def residual(buffer: float) -> float:
-        nonlocal best_residual, best_geom
-        candidate = solve_geom.buffer(buffer)
-        value = candidate.area / target_area - 1.0
-        if abs(value) < abs(best_residual):
-            best_residual, best_geom = value, candidate
-        return 0.0 if abs(value) < tol else value
-
-    brentq(residual, -shortest_edge / 2.0, 0.0, xtol=shortest_edge * 1e-12)
-    if abs(best_residual) >= tol:
+    # The buffer is accepted once its relative area error is below tol
+    shrunken, error = _Inset(solve_geom).core(target_area, tol * target_area)
+    if abs(error) > tol * target_area:
         warnings.warn(
-            f"shrink reached area error {best_residual:+.2e} for fraction {fraction}, above tol={tol}.",
+            f"shrink reached area error {error / target_area:+.2e} for fraction {fraction}, above tol={tol}.",
             UserWarning,
             stacklevel=3,
         )
 
-    shrunken_geom = best_geom
+    shrunken_geom = shrunken
     if frame is not None:
         center, _, inverse = frame
-        shrunken_geom = shapely.transform(best_geom, lambda points: points @ inverse.T + center)
+        shrunken_geom = shapely.transform(shrunken, lambda points: points @ inverse.T + center)
     shell_geom = working_geom.difference(shrunken_geom)
     return shrunken_geom, shell_geom
 
 
-@_points_for_zero_parts
+@_points_for_zero_parts(one_share_list_is_whole=False)
 def shrink(
     geom: BaseGeometry,
     fractions: float | Sequence[float],

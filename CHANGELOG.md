@@ -139,6 +139,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`split` can arrange the parts like given points, and cut slices.** `positions=`, one point per part, orders a treemap
+  split so that parts stay on the side of each other that their points are. `strategy="radial"` (also in
+  `partition_geometries`) cuts slices around the centroid, like a pie chart. `strategy="radial_treemap"` is a treemap
+  in polar form that cuts by angle and by ring, with `cuts=` and `first_cut=`.
 - **`position_colors` colors regions by where they are.** One color per region, blended from four corner colors, to plot
   a cartogram of the same rows and see where each region went; `by=` colors each group on its own.
 - **Nested cartograms.** `create_nested_cartogram` makes a cartogram of groups, such as states, and inside each group a
@@ -520,6 +524,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Changed
 
+- **`shrink` is faster**, up to 3.5 times on detailed outlines. It estimates the width of each shell from a grid of
+  distances to the outline and corrects it with `buffer`. The shells still match their areas within `tol`, but can
+  differ within that tolerance from those of earlier versions.
 - **`tile_map_cartogram` uses the tiles layout.** The hexagons are placed by `TileLayout(tiling="hexagon")` instead of
   the grid layout; the signature is unchanged and the tile choice differs.
 - **The README, the tutorial, the how-to guides and the gallery use the tiles layout** (`layout="tiles"`) instead of the
@@ -700,6 +707,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `split` with `strategy="treemap"` no longer divides by zero when a whole group of the shares is zero, such as
+  `[0.6, 0.4, 0, 0]`, and a list holding a single share of 1 returns the whole geometry.
 - A weighted `create_voronoi_cartogram` reaches its target areas when the weights differ by orders of magnitude.
   With the default 30 relaxation steps, some generators ended up with empty power cells, and the offset solve either
   failed to restore them or, for generators on separate landmasses, could not change their areas. The solve now

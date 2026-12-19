@@ -48,8 +48,10 @@ def _process_single_geometry(
     # split params
     direction: Literal["vertical", "horizontal"],
     alternate: bool,
-    strategy: Literal["sequential", "treemap"],
+    strategy: Literal["sequential", "treemap", "radial", "radial_treemap"],
     treemap_reference: list[float] | None = None,
+    cuts: Literal["shape", "alternate"] = "shape",
+    first_cut: Literal["angle", "ring"] = "angle",
 ) -> tuple[list[BaseGeometry], BaseGeometry | None]:
     """
     Process a single geometry with shrink or split method.
@@ -80,6 +82,8 @@ def _process_single_geometry(
                 strategy=strategy,
                 tol=0.05 if tol is None else tol,
                 treemap_reference=treemap_reference,
+                cuts=cuts,
+                first_cut=first_cut,
             )
     except Exception:
         # Fallback: first column gets original, others get empty
@@ -102,7 +106,7 @@ def partition_geometries(
     tol: float | None = None,
     direction: Literal["vertical", "horizontal"] = "vertical",
     alternate: bool = True,
-    strategy: Literal["sequential", "treemap"] = "sequential",
+    strategy: Literal["sequential", "treemap", "radial", "radial_treemap"] = "sequential",
     treemap_reference: Literal["mean", "equal"] | Sequence[float] | None = None,
     invert: bool = False,
     copy: bool = True,
@@ -110,6 +114,8 @@ def partition_geometries(
     progress: bool = False,
     isotropic: bool = False,
     projection: Any = "auto",
+    cuts: Literal["shape", "alternate"] = "shape",
+    first_cut: Literal["angle", "ring"] = "angle",
 ) -> gpd.GeoDataFrame:
     """
     Process geometries in a GeoDataFrame using either shrinking or splitting methods.
@@ -166,11 +172,13 @@ def partition_geometries(
     alternate : bool, default=True
         Whether to alternate direction for sequential splits (only used with
         'split' method and strategy='sequential').
-    strategy : {'sequential', 'treemap'}, default='sequential'
+    strategy : {'sequential', 'treemap', 'radial', 'radial_treemap'}, default='sequential'
         Splitting strategy for N-way splits (only used with 'split' method):
 
         - **'sequential'**: Parts are carved off one-by-one from edges.
         - **'treemap'**: Recursive binary partitioning for grid-like patterns.
+        - **'radial'**: Slices around the centroid of each geometry, like a pie chart.
+        - **'radial_treemap'**: A treemap in polar form, with cuts by angle and by ring (see :func:`split`).
     treemap_reference : {'mean', 'equal'} or Sequence[float], optional
         Only used when ``method='split'`` and ``strategy='treemap'``. Fixes the
         tree grouping structure so all geometries share the same spatial layout:
@@ -210,6 +218,10 @@ def partition_geometries(
         projection centered on it, and larger data on the sphere: each region in its own equal-area
         projection, so that the areas are those on the earth. Each region must be smaller than a hemisphere. An equal-area CRS computes in that system,
         and None on the coordinates as given. The result is in the coordinate system of the input.
+    cuts : {'shape', 'alternate'}, default='shape'
+        For ``strategy='radial_treemap'``, how a cut after the first is chosen (see :func:`split`).
+    first_cut : {'angle', 'ring'}, default='angle'
+        For ``strategy='radial_treemap'``, the first cut.
 
     Returns
     -------
@@ -292,6 +304,10 @@ def partition_geometries(
     ... )
     """
     # --- Input validation ---
+    if cuts not in ("shape", "alternate"):
+        raise ValueError(f"cuts must be 'shape' or 'alternate', got {cuts!r}")
+    if first_cut not in ("angle", "ring"):
+        raise ValueError(f"first_cut must be 'angle' or 'ring', got {first_cut!r}")
     if method not in ["shrink", "split"]:
         raise ValueError(f"Invalid method '{method}'. Must be 'shrink' or 'split'.")
 
@@ -476,6 +492,8 @@ def partition_geometries(
             alternate=alternate,
             strategy=strategy,
             treemap_reference=ref_fracs_for_split,
+            cuts=cuts,
+            first_cut=first_cut,
         )
 
     # Process geometries (parallel or sequential)

@@ -727,7 +727,7 @@ def _split_with_fixed_structure(
     return left_parts + right_parts
 
 
-@_points_for_zero_parts
+@_points_for_zero_parts(one_share_list_is_whole=True)
 def split(
     geom: BaseGeometry,
     fractions: float | Sequence[float],

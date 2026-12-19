@@ -74,31 +74,37 @@ def _isotropic_frame(geom: BaseGeometry) -> tuple[np.ndarray, np.ndarray, np.nda
     return origin + mean, forward, inverse
 
 
-def _points_for_zero_parts(func):
+def _points_for_zero_parts(*, one_share_list_is_whole: bool):
     """Return parts of fraction zero as polygons collapsed to a point, for :func:`shrink` and ``split``.
 
     A geometry that is itself such a point has no area to divide: every part is a point. An empty geometry raises.
+
+    A single fraction is a division in two. With *one_share_list_is_whole*, a list holding only the fraction 1 is
+    instead one part, which is the whole.
     """
 
-    @functools.wraps(func)
-    def wrapper(geom, fractions, *args, **kwargs):
-        if geom is None or geom.is_empty:
-            raise ValueError("geom is empty; it has no position and no area to divide")
-        values = [float(fractions)] if isinstance(fractions, (int, float)) else [float(f) for f in fractions]
-        # A list holding the whole as its only share is one part for split
-        whole = func.__name__ == "split" and not isinstance(fractions, (int, float)) and abs(sum(values) - 1.0) < 1e-9
-        if len(values) == 1 and not whole:
-            values = [values[0], 1.0 - values[0]]
-        if is_point_polygon(geom):
-            return [geom] * len(values)
-        parts = func(geom, fractions, *args, **kwargs)
-        total = sum(values)
-        return [
-            point_polygon(geom) if (total == 0 or value / total < 1e-9) and not part.area > 0 else part
-            for part, value in zip(parts, values, strict=True)
-        ]
+    def decorate(func):
+        @functools.wraps(func)
+        def wrapper(geom, fractions, *args, **kwargs):
+            if geom is None or geom.is_empty:
+                raise ValueError("geom is empty; it has no position and no area to divide")
+            single = isinstance(fractions, (int, float))
+            values = [float(fractions)] if single else [float(f) for f in fractions]
+            whole = one_share_list_is_whole and not single and abs(sum(values) - 1.0) < 1e-9
+            if len(values) == 1 and not whole:
+                values = [values[0], 1.0 - values[0]]
+            if is_point_polygon(geom):
+                return [geom] * len(values)
+            parts = func(geom, fractions, *args, **kwargs)
+            total = sum(values)
+            return [
+                point_polygon(geom) if (total == 0 or value / total < 1e-9) and not part.area > 0 else part
+                for part, value in zip(parts, values, strict=True)
+            ]
 
-    return wrapper
+        return wrapper
+
+    return decorate
 
 
 def _shrink_single(
@@ -202,7 +208,7 @@ def _shrink_single(
     return shrunken_geom, shell_geom
 
 
-@_points_for_zero_parts
+@_points_for_zero_parts(one_share_list_is_whole=False)
 def shrink(
     geom: BaseGeometry,
     fractions: float | Sequence[float],

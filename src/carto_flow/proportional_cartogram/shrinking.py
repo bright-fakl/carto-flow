@@ -18,10 +18,12 @@ import shapely
 from shapely.geometry.polygon import orient
 
 from ..geo_utils.validity import is_point_polygon, point_polygon
-from ._inset import _UNTESTED, _incircle_center, _Inset
+from ._inset import _incircle_center, _Inset
 
 if TYPE_CHECKING:
-    from shapely.geometry.base import BaseGeometry
+    from shapely.geometry import Polygon
+from shapely.geometry import Polygon
+from shapely.geometry.base import BaseGeometry
 
 __all__ = ["shrink"]
 
@@ -107,6 +109,34 @@ def _points_for_zero_parts(*, one_share_list_is_whole: bool):
     return decorate
 
 
+def _scaled_rings(
+    geom: BaseGeometry, center: np.ndarray, fractions: list[float], mode: Literal["area", "shell"]
+) -> list[BaseGeometry]:
+    """
+    Internal: The core and shells of a geometry with an incircle around *center*, all at once.
+
+    Every ring between two parts is the outline scaled about the center. *fractions* are those of the parts from
+    the core outwards and sum to 1.
+    """
+    outline = shapely.get_coordinates(orient(geom, 1.0).exterior)
+    shares = np.minimum(np.cumsum(fractions), 1.0)
+    factors = shares if mode == "shell" else np.sqrt(shares)
+    parts: list[BaseGeometry] = []
+    inner: np.ndarray | None = None
+    for fraction, factor in zip(fractions, factors, strict=True):
+        if fraction < 1e-9:
+            parts.append(geom.buffer(1e-10).buffer(-1e10))  # empty
+            continue
+        whole = factor > 1 - 1e-12
+        ring = outline if whole else center + factor * (outline - center)
+        if inner is None:
+            parts.append(geom if whole else Polygon(ring))
+        else:
+            parts.append(Polygon(ring, [inner[::-1]]))
+        inner = ring
+    return parts
+
+
 def _shrink_single(
     geom: BaseGeometry,
     fraction: float,
@@ -114,7 +144,7 @@ def _shrink_single(
     mode: Literal["area", "shell"] = "area",
     tol: float = 0.01,
     isotropic: bool = False,
-    incircle: np.ndarray | None = _UNTESTED,
+    scaled: bool = True,
 ) -> tuple[BaseGeometry, BaseGeometry]:
     """
     Internal: Shrink a geometry to a specified area fraction.
@@ -136,9 +166,8 @@ def _shrink_single(
         Relative tolerance on the area of the shrunken geometry.
     isotropic : bool
         Erode in a frame where the geometry has equal spread in all directions.
-    incircle : np.ndarray or None, optional
-        The result of _incircle_center for *geom*, for a caller that has it already. Not for use with *simplify*
-        or *isotropic*, which change the geometry that is eroded.
+    scaled : bool, optional
+        False where *geom* is known to have no incircle, so that it is not tested for one.
 
     Returns
     -------
@@ -196,7 +225,7 @@ def _shrink_single(
     target_area = fraction * solve_geom.area
 
     # The buffer is accepted once its relative area error is below tol
-    shrunken, error = _Inset(solve_geom, center=incircle).core(target_area, tol * target_area)
+    shrunken, error = _Inset(solve_geom, scaled=scaled).core(target_area, tol * target_area)
     if abs(error) > tol * target_area:
         warnings.warn(
             f"shrink reached area error {error / target_area:+.2e} for fraction {fraction}, above tol={tol}.",
@@ -323,10 +352,19 @@ def shrink(
         return geom.buffer(1e-10).buffer(-1e10)
 
     # Handle single fraction (binary shrink)
+    # A shape with an incircle has all its rings at once; with simplify or isotropic the shape that is shrunk is
+    # not the one given
+    plain = simplify is None and not isotropic
+
     if isinstance(fractions, (int, float)):
         fraction = float(fractions)
+        center = _incircle_center(geom) if plain else None
+        if center is not None and 0.0 <= fraction <= 1.0:
+            return _scaled_rings(geom, center, [fraction, 1.0 - fraction], mode)
         # _shrink_single returns (shrunken_core, shell)
-        core, shell = _shrink_single(geom, fraction, simplify=simplify, mode=mode, tol=tol, isotropic=isotropic)
+        core, shell = _shrink_single(
+            geom, fraction, simplify=simplify, mode=mode, tol=tol, isotropic=isotropic, scaled=not plain
+        )
         # Return [core, shell] - core has area fraction, shell has area (1-fraction)
         return [core, shell]
 
@@ -360,6 +398,10 @@ def shrink(
     # Normalize fractions to sum to 1
     frac_list = [f / total for f in frac_list]
 
+    center = _incircle_center(geom) if plain else None
+    if center is not None:
+        return _scaled_rings(geom, center, frac_list, mode)
+
     # Fractions are ordered core-first (innermost to outermost).
     # The internal algorithm peels shells from outside in, so reverse the
     # input for processing and reverse the output to restore core-first order.
@@ -371,9 +413,6 @@ def shrink(
     parts: list[BaseGeometry] = []
     current_geom = geom
     remaining_fraction = 1.0
-    # Every core of a shape with an incircle is a scaled copy with the same center, so one test serves all shells.
-    # With simplify or isotropic the eroded geometry differs from shell to shell.
-    incircle = _incircle_center(geom) if simplify is None and not isotropic else _UNTESTED
 
     for target_frac in frac_list[:-1]:  # All but last (which is core)
         # Handle near-zero fractions - produce empty shell
@@ -406,7 +445,7 @@ def shrink(
                 mode=mode,
                 tol=tol,
                 isotropic=isotropic,
-                incircle=incircle,
+                scaled=not plain,
             )
             parts.append(shell)
             current_geom = shrunken

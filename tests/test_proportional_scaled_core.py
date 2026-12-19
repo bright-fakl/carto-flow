@@ -122,3 +122,24 @@ def test_shrink_tests_the_shape_once(geom, monkeypatch):
         monkeypatch.setattr(module, "_incircle_center", lambda g: calls.append(g) or _incircle_center(g))
     shrink(geom, [0.25] * 4)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("geom", QUALIFY.values(), ids=QUALIFY.keys())
+@pytest.mark.parametrize(
+    "shares", [[0.2, 0.3, 0.5], [0.1] * 10, [0.0, 0.6, 0.4], [0.4, 0.0, 0.6], [0.6, 0.4, 0.0]], ids=str
+)
+@pytest.mark.parametrize("mode", ["area", "shell"])
+def test_rings_at_once_match_the_general_path(geom, shares, mode, monkeypatch):
+    fast = shrink(geom, shares, mode=mode)
+    for module in (_inset, shrinking):
+        monkeypatch.setattr(module, "_incircle_center", lambda g: None)
+    general = shrink(geom, shares, mode=mode, tol=1e-6)
+    for share, a, b in zip(shares, fast, general, strict=False):
+        assert (a.is_valid and a.area > 0) == (share > 0)
+        assert a.symmetric_difference(b).area <= 1e-4 * geom.area
+
+
+def test_thin_shell_of_a_circle_has_its_area():
+    circle = QUALIFY["circle"]
+    parts = shrink(circle, [0.9999, 0.0001])
+    assert parts[1].area / circle.area == pytest.approx(0.0001, rel=1e-6)

@@ -53,7 +53,7 @@ Basic cartogram creation:
     >>>
     >>> # Create population-based cartogram
     >>> cartogram = create_flow_cartogram(gdf, 'population', options=MorphOptions.preset_balanced())
-    >>> cartogram.plot()
+    >>> _ = cartogram.plot()
     >>> gdf_result = cartogram.to_geodataframe()
 
 Multi-resolution cartogram with refinement:
@@ -64,11 +64,12 @@ Multi-resolution cartogram with refinement:
     >>> options = MorphOptions(grid=LadderSpec(min_resolution=128, levels=3))
     >>> cartogram = create_flow_cartogram(gdf, 'population', options=options)
     >>> print(f"Status: {cartogram.status}, Error: {cartogram.get_errors().mean_error_pct:.1f}%")
+    Status: converged, Error: ...%
     >>>
     >>> # Workflow approach with iterative refinement
     >>> workflow = CartogramWorkflow(gdf, 'population')
-    >>> workflow.morph()                    # Initial morphing
-    >>> workflow.morph(mean_tol=0.01)       # Refine with tighter tolerance
+    >>> _ = workflow.morph()                    # Initial morphing
+    >>> _ = workflow.morph(mean_tol=0.01)       # Refine with tighter tolerance
     >>> gdf_result = workflow.to_geodataframe()
 """
 

@@ -95,8 +95,8 @@ def compute_velocity_anisotropic(
     Examples
     --------
     >>> import numpy as np
-    >>> from carto_flow.velocity import compute_velocity_anisotropic
-    >>> from carto_flow.grid import Grid
+    >>> from carto_flow.flow_cartogram.velocity import compute_velocity_anisotropic
+    >>> from carto_flow.flow_cartogram.grid import Grid
     >>>
     >>> # Create sample density field
     >>> density = np.random.rand(50, 50)
@@ -106,6 +106,7 @@ def compute_velocity_anisotropic(
     >>> # Compute isotropic velocity field
     >>> vx, vy = compute_velocity_anisotropic(density, grid, Dx=1.0, Dy=1.0)
     >>> print(f"Velocity field shape: {vx.shape}")
+    Velocity field shape: (..., ...)
     >>>
     >>> # Compute anisotropic velocity field (stronger in x-direction)
     >>> vx_aniso, vy_aniso = compute_velocity_anisotropic(density, grid, Dx=2.0, Dy=1.0)

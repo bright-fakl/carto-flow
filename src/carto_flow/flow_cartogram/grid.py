@@ -27,7 +27,7 @@ Examples
 >>> from carto_flow.flow_cartogram.grid import Grid, build_multilevel_grids
 >>> grid = Grid.from_bounds((0, 0, 100, 80), size=200)
 >>> print(f"Grid shape: {grid.shape}")
-Grid shape: (100, 200)
+Grid shape: (160, 200)
 
 >>> grids = build_multilevel_grids((0, 0, 100, 80), 256, n_levels=3)
 >>> print(f"Number of resolution levels: {len(grids)}")
@@ -169,12 +169,12 @@ class Grid:
 
     Examples
     --------
-    >>> from carto_flow.grid import Grid
+    >>> from carto_flow.flow_cartogram.grid import Grid
     >>> grid = Grid.from_bounds((0, 0, 10, 5), size=100)
     >>> print(f"Grid shape: {grid.shape}")
     Grid shape: (50, 100)
     >>> print(f"Grid bounds: {grid.bounds}")
-    Grid bounds: (0.0, 0.0, 10.0, 5.0)
+    Grid bounds: (0, 0, 10, 5)
     >>> x_coords = grid.x_coords  # Computed and cached on first access
     >>> X = grid.X  # Computed and cached on first access
 
@@ -635,11 +635,11 @@ def build_multilevel_grids(
     >>> print(f"Number of levels: {len(grids)}")
     Number of levels: 3
     >>> print(f"Level 0 (lowest res) shape: {grids[0].shape}")
-    Level 0 (lowest res) shape: (64, 51)
+    Level 0 (lowest res) shape: (51, 64)
     >>> print(f"Level 1 shape: {grids[1].shape}")
-    Level 1 shape: (128, 102)
+    Level 1 shape: (102, 128)
     >>> print(f"Level 2 (highest res) shape: {grids[2].shape}")
-    Level 2 (highest res) shape: (256, 204)
+    Level 2 (highest res) shape: (204, 256)
 
     Notes
     -----

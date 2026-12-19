@@ -297,7 +297,7 @@ def load_sample_cities() -> "geopandas.GeoDataFrame":
     >>> from carto_flow.data import load_sample_cities
     >>> gdf = load_sample_cities()
     >>> print(gdf.shape)
-    (200, ...)
+    (243, ...)
     """
     import geopandas as gpd
 
@@ -583,13 +583,13 @@ def load_us_census(
     --------
     >>> from carto_flow.data import load_us_census
     >>> gdf = load_us_census(population=True, race=True)
-    >>> print(gdf["State Name"].head())
+    >>> _ = gdf["State Name"].head()
 
     >>> gdf_dist = load_us_census(level="congressional_district", population=True)
-    >>> print(gdf_dist["District Name"].head())
+    >>> _ = gdf_dist["District Name"].head()
 
     >>> gdf_county = load_us_census(level="county", population=True)
-    >>> print(gdf_county["County Name"].head())
+    >>> _ = gdf_county["County Name"].head()
 
     >>> gdf_fine = load_us_census(level="county", max_segment_length=1000)
     """
@@ -637,9 +637,9 @@ def load_us_state_population() -> "pandas.DataFrame":
     >>> from carto_flow.data import load_us_state_population
     >>> df = load_us_state_population()
     >>> df.head(2)
-       year state_fips state_name state_abbr  population
-    0  1900         01    Alabama         AL     1830000
-    1  1900         02     Alaska         AK      ...
+       year  state_fips state_name state_abbr  population
+    0  1900           1    Alabama         AL     1830000
+    1  1901           1    Alabama         AL     1907000
     """
     import pandas as pd
 

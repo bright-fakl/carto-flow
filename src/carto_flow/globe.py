@@ -233,7 +233,7 @@ def plot_globe(
     Examples
     --------
     >>> from carto_flow import plot_globe
-    >>> plot_globe(cartogram, "pop_est", view=(20, 10))
+    >>> _ = plot_globe(cartogram, "pop_est", view=(20, 10))
     """
     import matplotlib.pyplot as plt
 
@@ -423,7 +423,7 @@ def to_globe_html(
     Examples
     --------
     >>> from carto_flow import to_globe_html
-    >>> to_globe_html(cartogram, "globe.html", "pop_est", norm="log")
+    >>> _ = to_globe_html(cartogram, "globe.html", "pop_est", norm="log")
     """
     st = resolve_style(style)
     frame = _lonlat(data)

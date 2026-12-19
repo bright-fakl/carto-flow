@@ -149,6 +149,7 @@ class SymbolCartogram:
         >>> new_cartogram = cartogram.restyle(symbol="hexagon")
 
         >>> # Restyle with Styling object
+        >>> from carto_flow.symbol_cartogram import Styling
         >>> styling = Styling().set_symbol("hexagon").transform(scale=0.9)
         >>> new_cartogram = cartogram.restyle(styling)
 
@@ -437,38 +438,38 @@ class SymbolCartogram:
         Examples
         --------
         >>> # Backward-compatible usage
-        >>> result.plot(column="pop_est", cmap="YlOrRd")
+        >>> _ = result.plot(column="pop_est", cmap="YlOrRd")
 
         >>> # Global style
-        >>> result.plot(facecolor="steelblue", edgecolor="white", linewidth=0.8)
+        >>> _ = result.plot(facecolor="steelblue", edgecolor="white", linewidth=0.8)
 
         >>> # Data-driven fill → automatic colorbar
-        >>> result.plot(facecolor="gdp_per_capita", cmap="plasma")
+        >>> _ = result.plot(facecolor="gdp_per_capita", cmap="plasma")
 
         >>> # Categorical fill with qualitative palette
-        >>> result.plot(facecolor="continent")
+        >>> _ = result.plot(facecolor="continent")
 
         >>> # Per-symbol alpha driven by a data column
-        >>> result.plot(facecolor="#4C72B0", alpha="pop_est", alpha_range=(0.3, 1.0))
+        >>> _ = result.plot(facecolor="#4C72B0", alpha="pop_est", alpha_range=(0.3, 1.0))
 
         >>> # Hatching by category (needs visible edge color)
-        >>> result.plot(facecolor="none", edgecolor="black", linewidth=0.5,
+        >>> _ = result.plot(facecolor="none", edgecolor="black", linewidth=0.5,
         ...             hatch="region",
         ...             hatch_map={"A": "///", "B": "...", "C": "xxx"})
 
         >>> # Explicit per-symbol color array
         >>> import numpy as np
         >>> colors = np.random.rand(len(result.symbols), 4)
-        >>> result.plot(facecolor=colors, legend=False)
+        >>> _ = result.plot(facecolor=colors, legend=False)
 
         >>> # Data-driven edge color → second legend auto-added
-        >>> result.plot(facecolor="steelblue", edgecolor="region")
+        >>> _ = result.plot(facecolor="steelblue", edgecolor="region")
 
         >>> # Labels from a column
-        >>> result.plot(facecolor="pop_est", label="name")
+        >>> _ = result.plot(facecolor="pop_est", label="name")
 
         >>> # Labels with column-driven color and size
-        >>> result.plot(facecolor="steelblue",
+        >>> _ = result.plot(facecolor="steelblue",
         ...             label="iso_a3",
         ...             label_color="region",
         ...             label_fontsize="pop_est",
@@ -791,7 +792,7 @@ class SymbolCartogram:
         Examples
         --------
         >>> edited = cartogram.apply_tilegram("states.tilegram.json")
-        >>> edited.plot("population")
+        >>> _ = edited.plot("population")
         """
         from .tilegram import _apply_tilegram
 
@@ -837,7 +838,7 @@ class SymbolCartogram:
         Examples
         --------
         >>> cartogram = SymbolCartogram.from_tilegram("states.tilegram.json")
-        >>> cartogram.plot("population")
+        >>> _ = cartogram.plot("population")
         """
         from .tilegram_import import _from_tilegram
 
@@ -860,7 +861,7 @@ class SymbolCartogram:
         --------
         >>> result.save('cartogram.json')
         >>> loaded = SymbolCartogram.load('cartogram.json')
-        >>> loaded.plot(facecolor='population')
+        >>> _ = loaded.plot(facecolor='population')
 
         """
         import json
@@ -964,7 +965,7 @@ class SymbolCartogram:
         Examples
         --------
         >>> loaded = SymbolCartogram.load('cartogram.json')
-        >>> loaded.plot(facecolor='population')
+        >>> _ = loaded.plot(facecolor='population')
         >>> restyled = loaded.restyle(symbol='hexagon')
 
         """

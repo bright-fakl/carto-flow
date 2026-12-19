@@ -570,7 +570,7 @@ class MorphOptions:
 
         Chain multiple modifications:
 
-        >>> final_opts = opts.copy_with(n_iter=150).with_options(dt=0.1)
+        >>> final_opts = opts.copy_with(n_iter=150).copy_with(dt=0.1)
         """
         # Validate that all provided kwargs are valid MorphOptions fields
         valid_fields = {field.name for field in self.__dataclass_fields__.values()}

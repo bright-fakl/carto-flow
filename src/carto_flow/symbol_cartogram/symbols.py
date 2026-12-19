@@ -702,6 +702,7 @@ class TransformedSymbol(Symbol):
     Create a diamond (45° rotated square):
 
     >>> diamond = TransformedSymbol(SquareSymbol(), rotation=45)
+    >>> from carto_flow.symbol_cartogram import Styling
     >>> styling = Styling(symbol=diamond, fit_mode='fill')
 
     Create a mirrored hexagon:

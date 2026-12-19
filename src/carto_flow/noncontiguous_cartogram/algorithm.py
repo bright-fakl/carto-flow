@@ -108,7 +108,7 @@ def create_noncontiguous_cartogram(
     --------
     >>> from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
     >>> cartogram = create_noncontiguous_cartogram(states, "Population")
-    >>> cartogram.plot()
+    >>> _ = cartogram.plot()
     """
     resolution = resolve_projection(gdf, projection)
     source = gdf

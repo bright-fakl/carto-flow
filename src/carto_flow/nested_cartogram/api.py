@@ -274,7 +274,7 @@ def create_nested_cartogram(
     ...         Level("voronoi", size="Population"),
     ...     ],
     ... )
-    >>> result.plot()
+    >>> _ = result.plot()
     """
     outer, inner = _check_steps(gdf, steps, one_step)
     by = None if outer is None else outer.by

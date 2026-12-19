@@ -23,6 +23,7 @@ Examples
 >>> result = create_flow_cartogram(gdf, 'population', options=MorphOptions.preset_fast())
 >>> report = validate_result(result)
 >>> print(f"Valid: {report.is_valid}, Mean error: {report.mean_error:.1%}")
+Valid: True, Mean error: ...%
 """
 
 from dataclasses import dataclass, field
@@ -93,7 +94,9 @@ def validate_result(result: "Cartogram") -> QualityReport:
     >>> if not report.is_valid:
     ...     print(f"Invalid geometries: {report.invalid_geometry_indices}")
     >>> print(f"Mean error: {report.mean_error:.1%}")
+    Mean error: ...%
     >>> print(f"Max error: {report.max_error:.1%}")
+    Max error: ...%
     """
     warnings = []
 

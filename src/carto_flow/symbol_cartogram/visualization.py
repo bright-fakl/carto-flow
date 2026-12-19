@@ -561,30 +561,30 @@ def plot_adjacency_heatmap(
     Examples
     --------
     >>> # Basic usage with a SymbolCartogram
-    >>> plot_adjacency_heatmap(result)
+    >>> _ = plot_adjacency_heatmap(result)
 
     >>> # Label rows/columns from a data column, sorted alphabetically
-    >>> plot_adjacency_heatmap(result, labels="name", sort_by="label")
+    >>> _ = plot_adjacency_heatmap(result, labels="name", sort_by="label")
 
     >>> # Annotate non-zero cells
-    >>> plot_adjacency_heatmap(result, show_values=True, value_fmt=".0f")
+    >>> _ = plot_adjacency_heatmap(result, show_values=True, value_fmt=".0f")
 
     >>> # Pass a LayoutResult directly
-    >>> plot_adjacency_heatmap(result.layout_result)
+    >>> _ = plot_adjacency_heatmap(result.layout_result)
 
     >>> # Pass a raw matrix with explicit labels
     >>> import numpy as np
-    >>> plot_adjacency_heatmap(np.eye(5) * 2, labels=list("ABCDE"))
+    >>> _ = plot_adjacency_heatmap(np.eye(5) * 2, labels=list("ABCDE"))
 
     >>> # Sort by a numeric data column
-    >>> plot_adjacency_heatmap(result, labels="name", sort_by="population")
+    >>> _ = plot_adjacency_heatmap(result, labels="name", sort_by="population")
 
     >>> # Sort by string category values (alphabetical ascending)
-    >>> plot_adjacency_heatmap(result, labels="name",
-    ...     sort_by=["high", "low", "medium", "high"])
+    >>> _ = plot_adjacency_heatmap(result, labels="name",
+    ...     sort_by=list(gdf["category"]))
 
     >>> # Override tick font size
-    >>> plot_adjacency_heatmap(result, labels="name", tick_labelsize=11)
+    >>> _ = plot_adjacency_heatmap(result, labels="name", tick_labelsize=11)
 
     """
     import matplotlib.colors as mc
@@ -1586,53 +1586,53 @@ def plot_symbols(
     Examples
     --------
     >>> # Global style
-    >>> result.plot(facecolor="steelblue", edgecolor="white", linewidth=0.8)
+    >>> _ = result.plot(facecolor="steelblue", edgecolor="white", linewidth=0.8)
 
     >>> # Data-driven fill → automatic colorbar
-    >>> result.plot(facecolor="gdp_per_capita", cmap="YlOrRd")
+    >>> _ = result.plot(facecolor="gdp_per_capita", cmap="YlOrRd")
 
     >>> # Data-driven edge color → second legend auto-added
-    >>> result.plot(facecolor="steelblue", edgecolor="region")
+    >>> _ = result.plot(facecolor="steelblue", edgecolor="region")
 
     >>> # Both fill and edge from different columns → two legends
-    >>> result.plot(facecolor="pop_est", cmap="YlOrRd",
+    >>> _ = result.plot(facecolor="pop_est", cmap="YlOrRd",
     ...             edgecolor="region", edge_cmap="Set1")
 
     >>> # Categorical fill with qualitative palette
-    >>> result.plot(facecolor="continent")
+    >>> _ = result.plot(facecolor="continent")
 
     >>> # Categorical fill with partial color overrides
-    >>> result.plot(facecolor="continent",
+    >>> _ = result.plot(facecolor="continent",
     ...             cmap={"Europe": "#2ca02c", "Africa": "#d62728"})
 
     >>> # Per-symbol alpha driven by a column
-    >>> result.plot(facecolor="steelblue",
+    >>> _ = result.plot(facecolor="steelblue",
     ...             alpha="population", alpha_range=(0.3, 1.0))
 
     >>> # Hatching by category — hatch legend added automatically
-    >>> result.plot(facecolor="lightgray", edgecolor="black",
+    >>> _ = result.plot(facecolor="lightgray", edgecolor="black",
     ...             hatch="land_use",
     ...             hatch_map={"urban": "///", "rural": "...", "forest": "ooo"})
 
     >>> # Hatch legend with custom patch appearance
-    >>> result.plot(facecolor="whitesmoke", edgecolor="black",
+    >>> _ = result.plot(facecolor="whitesmoke", edgecolor="black",
     ...             hatch="region",
     ...             hatch_legend_kwargs={"title": "Region",
     ...                                "patch_kw": {"facecolor": "lightyellow"}})
 
     >>> # Explicit per-symbol array (e.g. random colors)
     >>> import numpy as np
-    >>> result.plot(facecolor=np.random.rand(len(result.symbols), 4), legend=False)
+    >>> _ = result.plot(facecolor=np.random.rand(len(result.symbols), 4), legend=False)
 
     >>> # Labels from a column
-    >>> result.plot(facecolor="pop_est", labels="name")
+    >>> _ = result.plot(facecolor="pop_est", labels="name")
 
     >>> # Labels with per-symbol color
-    >>> result.plot(facecolor="steelblue", labels="iso_a3",
+    >>> _ = result.plot(facecolor="steelblue", labels="iso_a3",
     ...             label_color="region", label_fontsize=7)
 
     >>> # Look up columns from an external GeoDataFrame
-    >>> result.plot(source_gdf=world_gdf, facecolor="gdp_md_est",
+    >>> _ = result.plot(source_gdf=world_gdf, facecolor="gdp_md_est",
     ...             labels="name", cmap="plasma")
 
     """

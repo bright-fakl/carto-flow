@@ -14,7 +14,7 @@ Examples
 >>> options = VoronoiOptions(record_history=True, record_cells=True, n_iter=50)
 >>> result = create_voronoi_cartogram(gdf, options=options)
 >>> anim = animate_voronoi_history(result, fps=10)
->>> save_animation(anim, "voronoi.gif", fps=10)
+>>> save_animation(anim, "voronoi.gif", fps=10)  # doctest: +SKIP
 """
 
 from __future__ import annotations

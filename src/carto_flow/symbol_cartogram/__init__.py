@@ -106,13 +106,13 @@ Classic Dorling cartogram (proportional circles, free placement):
 
 >>> from carto_flow.symbol_cartogram import create_symbol_cartogram
 >>> result = create_symbol_cartogram(gdf, "population")
->>> result.plot(facecolor="population", cmap="Reds")
+>>> _ = result.plot(facecolor="population", cmap="Reds")
 
 Using a preset:
 
 >>> from carto_flow.symbol_cartogram import tile_map_cartogram
->>> result = tile_map_cartogram(gdf)
->>> result.plot(facecolor="category", categorical=True)
+>>> result = tile_map_cartogram(gdf, show_progress=False)
+>>> _ = result.plot(facecolor="category", categorical=True)
 
 """
 

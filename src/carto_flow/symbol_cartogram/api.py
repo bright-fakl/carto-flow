@@ -198,6 +198,7 @@ def create_symbol_cartogram(
     ...     layout="tiles",
     ...     size_scale="linear",
     ...     adjacency_mode=AdjacencyMode.WEIGHTED,
+    ...     show_progress=False,
     ... )
 
     """
@@ -407,7 +408,7 @@ def create_layout(
     >>> result = create_layout(gdf, "population")
 
     >>> # String lookup with preprocessing options
-    >>> result = create_layout(gdf, "population", layout="tiles", size_scale="linear")
+    >>> result = create_layout(gdf, "population", layout="tiles", size_scale="linear", show_progress=False)
 
     >>> # Explicit Layout instance
     >>> from carto_flow.symbol_cartogram import PackingLayout, PackingLayoutOptions

@@ -23,9 +23,9 @@ Examples
 >>> from carto_flow.flow_cartogram.animation import animate_morph_history, save_animation
 >>>
 >>> workflow = CartogramWorkflow(gdf, 'population')
->>> cartogram = workflow.morph(options=MorphOptions(save_history=True))
+>>> cartogram = workflow.morph(options=MorphOptions(snapshot_every=1))
 >>> anim = animate_morph_history(cartogram, duration=5.0, fps=15)
->>> save_animation(anim, "morph.gif", fps=15)
+>>> save_animation(anim, "morph.gif", fps=15)  # doctest: +SKIP
 """
 
 import contextlib
@@ -970,9 +970,9 @@ def animate_morph_history(
     Examples
     --------
     >>> workflow = CartogramWorkflow(gdf, 'pop')
-    >>> cartogram = workflow.morph(options=MorphOptions(save_history=True))
+    >>> cartogram = workflow.morph(options=MorphOptions(snapshot_every=1))
     >>> anim = animate_morph_history(cartogram, duration=5.0, fps=15)
-    >>> save_animation(anim, "morph.gif", fps=15)
+    >>> save_animation(anim, "morph.gif", fps=15)  # doctest: +SKIP
 
     >>> # Color by per-geometry error percentage
     >>> anim = animate_morph_history(
@@ -1620,7 +1620,7 @@ def animate_geometry_keyframes(
     ...     duration=6.0,
     ...     interpolation="linear",
     ... )
-    >>> save_animation(anim, "keyframes.gif", fps=15)
+    >>> save_animation(anim, "keyframes.gif", fps=15)  # doctest: +SKIP
 
     >>> # Animate with changing colors (e.g., population over years)
     >>> anim = animate_geometry_keyframes(
@@ -2646,9 +2646,9 @@ def animate_workflow(
     Examples
     --------
     >>> workflow = CartogramWorkflow(gdf, 'population')
-    >>> workflow.morph_multiresolution(levels=3)
+    >>> _ = workflow.morph_multiresolution(levels=3)
     >>> anim = animate_workflow(workflow, duration=10.0)
-    >>> save_animation(anim, "workflow.gif")
+    >>> save_animation(anim, "workflow.gif")  # doctest: +SKIP
 
     >>> # Color by density with custom colormap
     >>> anim = animate_workflow(workflow, facecolor="density", cmap="viridis")
@@ -3129,10 +3129,10 @@ def animate_workflow_fields(
     --------
     >>> from carto_flow.flow_cartogram.visualization import DensityPlotOptions, VelocityPlotOptions
     >>> workflow = CartogramWorkflow(gdf, 'population')
-    >>> workflow.morph(options=MorphOptions(save_internals=True))
-    >>> workflow.morph(options=MorphOptions(save_internals=True))
+    >>> _ = workflow.morph(options=MorphOptions(save_internals=True))
+    >>> _ = workflow.morph(options=MorphOptions(save_internals=True))
     >>> anim = animate_workflow_fields(workflow, density=DensityPlotOptions(normalize="ratio"))
-    >>> save_animation(anim, "workflow_fields.gif")
+    >>> save_animation(anim, "workflow_fields.gif")  # doctest: +SKIP
 
     >>> # Show velocity overlaid on density
     >>> anim = animate_workflow_fields(

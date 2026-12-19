@@ -27,6 +27,9 @@ Use `component_scaling`, `DensityBorderExtension`, anisotropy fields, and veloci
 ### [Steer the Flow with a Directional Tensor](steer-the-flow-with-a-directional-tensor.ipynb)
 Choose along which direction a map is stretched with `DirectionalTensor`: a uniform direction, or a radial or tangential one, compared on the same data.
 
+### [Size Groups by Where Their Members Are](size-groups-by-members.ipynb)
+Morph the members and dissolve them to groups, so that the dense parts of a group grow, and blend with an even spread to keep the groups recognizable.
+
 ### [Animate the Morphing Process](create-animation.ipynb)
 Capture intermediate frames with `snapshot_every`, build an animation with `animate_morph_history()`, and save to GIF or MP4.
 

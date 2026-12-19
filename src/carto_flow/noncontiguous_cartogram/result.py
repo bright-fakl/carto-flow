@@ -60,7 +60,7 @@ class NoncontiguousCartogram:
     multipart: str
     projection: Any = None
     #: The landmarks given to the cartogram, scaled with their regions; None without landmarks.
-    landmarks: gpd.GeoDataFrame | None = None
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None
 
     @property
     def area_error_pct(self) -> np.ndarray:
@@ -129,7 +129,7 @@ class NoncontiguousCartogram:
                 "capped": np.asarray(self.capped).tolist(),
                 "multipart": self.multipart,
                 "projection": self.projection if sphere else io.crs_data(self.projection),
-                "landmarks": None if self.landmarks is None else io.frame_data(self.landmarks),
+                "landmarks": io.frame_sets_data(self.landmarks),
             },
         )
 
@@ -163,7 +163,7 @@ class NoncontiguousCartogram:
             capped=np.array(data["capped"], dtype=bool),
             multipart=data["multipart"],
             projection=projection,
-            landmarks=None if data.get("landmarks") is None else io.frame_from(data["landmarks"]),
+            landmarks=None if data.get("landmarks") is None else io.frame_sets_from(data["landmarks"]),
         )
 
     def plot(self, *args: Any, **kwargs: Any) -> NoncontiguousPlotResult:

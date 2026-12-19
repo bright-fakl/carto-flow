@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
+from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometries
 from ..geo_utils.landmarks import place_landmarks
 from ..geo_utils.projection import resolve_projection
 from ..geo_utils.validity import check_landmarks
@@ -36,15 +37,15 @@ class GroupedCartogram:
     levels : dict of str to GeoDataFrame
         With several columns in ``by``, for each lower column its regions (dissolved in the input), moved along.
         The index holds the values of that column; the columns in ``by`` up to it name the parents.
-    landmarks : GeoDataFrame or None
-        The landmarks of the user, moved.
+    landmarks : dict of str to GeoDataFrame or None
+        The landmarks of the user, moved, with the same names.
     """
 
     cartogram: Any
     groups: gpd.GeoDataFrame
     members: gpd.GeoDataFrame
     levels: dict[str, gpd.GeoDataFrame] = field(default_factory=dict)
-    landmarks: gpd.GeoDataFrame | None = None
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None
 
 
 def _dissolve(gdf: gpd.GeoDataFrame, columns: list[str], size: str | None) -> gpd.GeoDataFrame:
@@ -72,20 +73,22 @@ def _check_values(gdf: gpd.GeoDataFrame, column: str, what: str) -> None:
         raise ValueError(f"{column!r} must hold positive numbers; it does not for {int(bad.sum())} rows of {what}")
 
 
-def _restore_landmarks(cartogram: Any, method: str, start: int, given: Any, user: Any) -> None:
-    """Leave only the landmarks of the user, the rows from *start* on, on the *cartogram*."""
+def _restore_landmarks(cartogram: Any, method: str, carried: dict, user: dict | None, moved: dict | None) -> None:
+    """Leave only the landmarks of the user on the *cartogram*, which also holds the sets *carried* along first."""
     if method == "flow":
+        rows = sum(len(frame) for frame in carried.values())
+        vertices = sum(int(shapely.get_num_coordinates(frame.geometry.values).sum()) for frame in carried.values())
         for snapshot in cartogram.snapshots.snapshots:
             if snapshot.landmarks is not None:
-                snapshot.landmarks = None if given is None else snapshot.landmarks[start:]
-                if snapshot.landmark_area_scaling is not None and given is None:
-                    snapshot.landmark_area_scaling = None
-        source = cartogram._source_landmarks_gdf
-        cartogram._source_landmarks_gdf = None if given is None else source.iloc[start:]
+                snapshot.landmarks = None if user is None else snapshot.landmarks[rows:]
+            if snapshot.landmark_area_scaling is not None:
+                snapshot.landmark_area_scaling = None if user is None else snapshot.landmark_area_scaling[vertices:]
+    elif method == "noncontiguous":
+        cartogram.landmarks = moved
         return
-    cartogram.landmarks = user
-    if method != "noncontiguous":
-        cartogram._source_landmarks = given
+    else:
+        cartogram.landmarks = moved
+    cartogram._source_landmarks = user
 
 
 def create_grouped_cartogram(
@@ -95,7 +98,7 @@ def create_grouped_cartogram(
     size: str | None = None,
     *,
     data: pd.DataFrame | None = None,
-    landmarks: gpd.GeoDataFrame | None = None,
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     **options: Any,
 ) -> GroupedCartogram:
     """Make a cartogram of groups of regions and move the regions along.
@@ -113,8 +116,8 @@ def create_grouped_cartogram(
         Column that sizes the groups: summed over the members, or read from ``data``. None gives equal sizes.
     data : DataFrame, optional
         One row per group, indexed by group or with a column named like the first of ``by``, holding ``size``.
-    landmarks : GeoDataFrame, optional
-        Points, polygons or multipolygons in the coordinate system of ``gdf``, moved like the members.
+    landmarks : dict of str to GeoDataFrame, optional
+        Named sets of points, polygons or multipolygons in the coordinate system of ``gdf``, moved like the members.
     **options
         Passed to the cartogram function.
     """
@@ -139,8 +142,9 @@ def create_grouped_cartogram(
             raise ValueError(f"Column {column!r} (by) has no value in {int(gdf[column].isna().sum())} rows")
     if size is not None and data is None:
         _check_values(gdf, size, "the input")
-    if landmarks is not None:
-        check_landmarks(landmarks, gdf, polygons=True)
+    landmarks = check_sets(landmarks)
+    for frame in (landmarks or {}).values():
+        check_landmarks(frame, gdf, polygons=True)
 
     groups = _dissolve(gdf, columns[:1], size if data is None else None)
     if data is not None:
@@ -158,13 +162,11 @@ def create_grouped_cartogram(
         if i
     }
 
-    # Everything that moves along goes into one set of landmarks, split again by position: members, levels, user's
-    carried = [gdf.geometry, *(level.geometry for level in levels.values())]
-    if landmarks is not None:
-        carried.append(landmarks.geometry)
-    together = gpd.GeoDataFrame(
-        geometry=gpd.GeoSeries(np.concatenate([np.asarray(s.values, dtype=object) for s in carried]), crs=gdf.crs)
-    )
+    # Everything that moves along goes in as landmarks: the members and levels as sets of their own, then the user's.
+    # The leading underscore keeps those out of the history of a flow run.
+    carried = {"_grouped_members": gdf}
+    carried |= {f"_grouped_level_{name}": level for name, level in levels.items()}
+    together = {name: frame[[frame.geometry.name]] for name, frame in carried.items()} | (landmarks or {})
 
     value: str | None = size
     if size is None:
@@ -183,8 +185,6 @@ def create_grouped_cartogram(
         cartogram = create_symbol_cartogram(frame, value, landmarks=together, **options)
 
     moved = cartogram.landmarks
-    moved_geometry = np.asarray(getattr(moved, "geometry", moved), dtype=object)
-    moved = together.set_geometry(gpd.GeoSeries(moved_geometry, crs=gdf.crs), crs=gdf.crs)
 
     shapes = cartogram.to_geodataframe().geometry
     if len(shapes) != len(groups):
@@ -192,18 +192,15 @@ def create_grouped_cartogram(
     result_groups = groups.drop(columns=["_size"], errors="ignore")
     result_groups = result_groups.set_geometry(gpd.GeoSeries(shapes.values, index=groups.index, crs=gdf.crs))
 
-    def take(table: gpd.GeoDataFrame, start: int) -> gpd.GeoDataFrame:
-        series = gpd.GeoSeries(moved.geometry.values[start : start + len(table)], index=table.index, crs=gdf.crs)
+    def take(table: gpd.GeoDataFrame, name: str) -> gpd.GeoDataFrame:
+        series = gpd.GeoSeries(moved[name].geometry.values, index=table.index, crs=gdf.crs)
         return table.set_geometry(series.rename(table.geometry.name))
 
-    start = len(gdf)
-    moved_levels = {}
-    for name, level in levels.items():
-        moved_levels[name] = take(level, start)
-        start += len(level)
-    user = None if landmarks is None else take(landmarks, start)
-    _restore_landmarks(cartogram, method, start, landmarks, user)
-    return GroupedCartogram(cartogram, result_groups, take(gdf, 0), moved_levels, user)
+    moved_levels = {name: take(level, f"_grouped_level_{name}") for name, level in levels.items()}
+    members = take(gdf, "_grouped_members")
+    user = None if landmarks is None else {name: moved[name] for name in landmarks}
+    _restore_landmarks(cartogram, method, carried, landmarks, user)
+    return GroupedCartogram(cartogram, result_groups, members, moved_levels, user)
 
 
 def subdivide(
@@ -213,10 +210,10 @@ def subdivide(
     size: str | None = None,
     *,
     method: Literal["voronoi", "proportional"] = "voronoi",
-    landmarks: gpd.GeoDataFrame | None = None,
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     projection: Any = "auto",
     **options: Any,
-) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame | None]:
+) -> tuple[gpd.GeoDataFrame, dict[str, gpd.GeoDataFrame] | None]:
     """Fill every parent shape with its children.
 
     Parameters
@@ -232,8 +229,8 @@ def subdivide(
         Column of ``children`` that the areas are proportional to within their parent. None gives equal areas.
     method : {"voronoi", "proportional"}, default "voronoi"
         A weighted Voronoi cartogram with the parent as boundary, or a treemap split of the parent.
-    landmarks : GeoDataFrame, optional
-        Moved from the outlines of ``children`` into the new shapes.
+    landmarks : dict of str to GeoDataFrame, optional
+        Named sets, moved from the outlines of ``children`` into the new shapes.
     projection : "auto", None or an equal-area CRS, default "auto"
         The coordinates the fill is computed in.
     **options
@@ -241,7 +238,7 @@ def subdivide(
 
     Returns
     -------
-    (GeoDataFrame, GeoDataFrame or None)
+    (GeoDataFrame, dict of str to GeoDataFrame or None)
         The children with their new geometry, and the moved landmarks. The first can be the parents of a next call.
     """
     if method not in ("voronoi", "proportional"):
@@ -289,9 +286,15 @@ def subdivide(
             series = resolution.backward(series)
         return table.set_geometry(series.rename(table.geometry.name))
 
-    moved = None
-    if landmarks is not None:
-        check_landmarks(landmarks, children, polygons=True)
-        here = resolution.forward(landmarks) if resolution.reprojected else landmarks
-        moved = output(landmarks, place_landmarks(here.geometry.values, list(old_geometry), list(new)))
-    return output(children, new), moved
+    landmarks = check_sets(landmarks)
+    if landmarks is None:
+        return output(children, new), None
+    for frame in landmarks.values():
+        check_landmarks(frame, children, polygons=True)
+    here = landmarks
+    if resolution.reprojected:
+        here = {name: resolution.forward(frame) for name, frame in landmarks.items()}
+    placed = split_geometries(here, place_landmarks(join_geometries(here), list(old_geometry), list(new)))
+    return output(children, new), {
+        name: output(landmarks[name], frame.geometry.values) for name, frame in placed.items()
+    }

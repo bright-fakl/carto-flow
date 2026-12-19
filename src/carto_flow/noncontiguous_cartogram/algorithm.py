@@ -15,6 +15,7 @@ import numpy as np
 import shapely
 from shapely import affinity
 
+from ..geo_utils.landmark_sets import check_sets
 from ..geo_utils.local import LocalProjections
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, check_landmarks, point_polygon, reject_points_with_value
@@ -39,7 +40,7 @@ def create_noncontiguous_cartogram(
     multipart: Literal["group", "parts"] = "group",
     validate: bool = True,
     projection: Any = "auto",
-    landmarks: gpd.GeoDataFrame | None = None,
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None,
 ) -> NoncontiguousCartogram:
     """Scale every region about its own center so that its area is proportional to its value.
 
@@ -87,9 +88,9 @@ def create_noncontiguous_cartogram(
         projection centered on it, and larger data on the sphere: each region in its own equal-area
         projection, so that the areas are those on the earth. Each region must be smaller than a hemisphere. An equal-area CRS computes in that system,
         and None on the coordinates as given. The result is in the coordinate system of the input.
-    landmarks : GeoDataFrame, optional
-        Points, polygons or multipolygons in the coordinate system of ``gdf``; the result is in
-        ``result.landmarks``. A landmark is scaled about the same center and by the same factor as the region that
+    landmarks : dict of str to GeoDataFrame, optional
+        Named sets of points, polygons or multipolygons in the coordinate system of ``gdf``; the result has the same
+        names in ``result.landmarks``. A landmark is scaled about the same center and by the same factor as the region that
         contains it (the part, with ``multipart="parts"``); a multipolygon is handled part by part, and what lies
         outside all regions stays where it is. Not supported with ``projection="sphere"``.
 
@@ -119,8 +120,10 @@ def create_noncontiguous_cartogram(
     """
     resolution = resolve_projection(gdf, projection)
     source = gdf
+    landmarks = check_sets(landmarks)
     if landmarks is not None:
-        check_landmarks(landmarks, gdf, polygons=True)
+        for frame in landmarks.values():
+            check_landmarks(frame, gdf, polygons=True)
         if resolution.sphere:
             raise ValueError("landmarks are not supported with projection='sphere'")
     local = None
@@ -201,10 +204,13 @@ def create_noncontiguous_cartogram(
 
     moved = None
     if landmarks is not None:
-        here = resolution.forward(landmarks)
-        moved = here.set_geometry(_scaled_landmarks(here.geometry, gdf.geometry, scale, multipart), crs=here.crs)
-        if resolution.reprojected:
-            moved = moved.set_geometry(resolution.backward(moved.geometry))
+        moved = {}
+        for name, frame in landmarks.items():
+            here = resolution.forward(frame)
+            shapes = here.set_geometry(_scaled_landmarks(here.geometry, gdf.geometry, scale, multipart), crs=here.crs)
+            if resolution.reprojected:
+                shapes = shapes.set_geometry(resolution.backward(shapes.geometry))
+            moved[name] = shapes
 
     geometries = gdf.copy()
     geometries[SCALE_COLUMN] = scale

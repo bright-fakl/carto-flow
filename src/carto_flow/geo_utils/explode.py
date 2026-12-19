@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
+from .landmark_sets import check_sets
+
 if TYPE_CHECKING:
     import geopandas as gpd
 
@@ -37,7 +39,7 @@ def explode_geodataframe(
     simplify_tolerance: float = 0.05,
     rebuild_every: int = 5,
     return_proxies: bool = False,
-    landmarks: gpd.GeoDataFrame | None = None,
+    landmarks: dict[str, gpd.GeoDataFrame] | None = None,
 ) -> gpd.GeoDataFrame | tuple[gpd.GeoDataFrame, ...]:
     """Separate polygons in a GeoDataFrame so that neighboring bodies are spaced apart.
 
@@ -100,10 +102,10 @@ def explode_geodataframe(
         Rebuild the active pair list every this many iterations.  Default 5.
         Use 1 for maximum correctness (bodies pushed sideways are caught
         immediately); increase for speed when the layout is well-behaved.
-    landmarks : GeoDataFrame, optional
-        Points or polygons in the coordinate system of ``gdf``, such as cities or subdivisions. Each moves with the
-        region that contains its representative point; one outside every region stays where it is. With
-        ``landmarks``, the moved landmarks are returned after the result (and after the proxies, if requested).
+    landmarks : dict of str to GeoDataFrame, optional
+        Named sets of points or polygons in the coordinate system of ``gdf``, such as cities or subdivisions. Each
+        landmark moves with the region that contains its representative point; one outside every region stays where
+        it is. With ``landmarks``, the moved sets are returned as a dict with the same names, after the result (and after the proxies, if requested).
     return_proxies : bool
         If True, return a tuple ``(result, proxies_gdf)`` where ``proxies_gdf``
         contains the simplified proxy geometries used for distance computation
@@ -168,10 +170,14 @@ def explode_geodataframe(
         body_geoms = geoms
         body_row_lists = [[i] for i in range(row_n)]
 
+    landmarks = check_sets(landmarks)
+
     n = len(body_geoms)
     valid_idx = [i for i, g in enumerate(body_geoms) if g is not None and not g.is_empty]
     if not valid_idx:
-        return gdf.copy() if landmarks is None else (gdf.copy(), landmarks.copy())
+        return (
+            gdf.copy() if landmarks is None else (gdf.copy(), {name: frame.copy() for name, frame in landmarks.items()})
+        )
 
     # --- One-time setup ---
 
@@ -323,7 +329,7 @@ def explode_geodataframe(
 
     moved_landmarks = None
     if landmarks is not None:
-        moved_landmarks = _carry(landmarks, geoms, row_dx, row_dy)
+        moved_landmarks = {name: _carry(frame, geoms, row_dx, row_dy) for name, frame in landmarks.items()}
 
     if return_proxies:
         import geopandas as gpd_mod

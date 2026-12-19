@@ -401,3 +401,35 @@ def test_ambiguous_facecolor_warning_points_at_the_caller(squares):
     with pytest.warns(UserWarning, match="red") as record:
         cartogram.plot(facecolor="red", legend=False)
     assert record[0].filename == __file__
+
+
+@pytest.mark.parametrize("multipart", ["group", "parts"])
+@pytest.mark.parametrize("projected", [False, True])
+def test_landmarks_on_the_sphere(multipart, projected):
+    regions = [
+        shapely.box(0, 0, 20, 20),
+        shapely.MultiPolygon([shapely.box(170, -10, 180, 10), shapely.box(-180, -10, -170, 10)]),
+        shapely.segmentize(shapely.box(-180, 70, 180, 90), 10),
+    ]
+    gdf = gpd.GeoDataFrame({"v": [1.0, 4.0, 1.0]}, geometry=regions, crs="EPSG:4326")
+    points = gpd.GeoDataFrame(
+        geometry=[shapely.Point(5, 5), shapely.Point(175, 5), shapely.Point(-175, -5), shapely.Point(0, 80)],
+        crs="EPSG:4326",
+    )
+    # one landmark that is the eastern half of the region split at 180
+    areas = gpd.GeoDataFrame(geometry=[shapely.box(-178, -5, -172, 5)], crs="EPSG:4326")
+    if projected:
+        gdf, points, areas = (f.to_crs("+proj=cea +datum=WGS84") for f in (gdf, points, areas))
+    result = create_noncontiguous_cartogram(
+        gdf, "v", projection="sphere", multipart=multipart, landmarks={"points": points, "areas": areas}
+    )
+    shapes = result.geometries.geometry
+    moved = result.landmarks["points"]
+    assert moved.crs == gdf.crs
+    for point, row in zip(moved.geometry, [0, 1, 1, 2], strict=True):
+        assert shapes.iloc[row].buffer(1e-6).contains(point)
+    area = result.landmarks["areas"].geometry.iloc[0]
+    assert area.difference(shapes.iloc[1]).area < 0.01 * area.area
+    # a region that keeps its size (the densest one) leaves its landmarks where they are
+    for i in (1, 2):
+        assert moved.geometry.iloc[i].distance(points.geometry.iloc[i]) < (100.0 if projected else 1e-3)

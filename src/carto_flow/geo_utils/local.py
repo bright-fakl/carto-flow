@@ -93,6 +93,20 @@ class LocalProjections:
             projected = _forward(geometry, projection)
         return projection, projected
 
+    def to_region(self, position: int, geometry: BaseGeometry) -> BaseGeometry:
+        """*geometry*, in longitude and latitude, in the projection of the region at *position*."""
+        projection = self._projections[position]
+        return geometry if projection is None else _forward(geometry, projection)
+
+    def from_region(self, position: int, geometry: Any) -> Any:
+        """*geometry* from the projection of the region at *position* to longitude and latitude, split at 180."""
+        projection = self._projections[position]
+        if projection is None or geometry is None or geometry.is_empty:
+            return geometry
+        if geometry.area > 0 or geometry.length > 0:
+            geometry = shapely.segmentize(geometry, DEFAULT_DENSIFY)
+        return _convert(geometry, _inverse(projection), split=True)
+
     def restore_points(self, points: Any, positions: NDArray) -> NDArray:
         """Longitude and latitude of points; *positions* is the region of each point."""
         xy = shapely.get_coordinates(np.asarray(points, dtype=object))
@@ -117,14 +131,10 @@ class LocalProjections:
         """
         import geopandas as gpd
 
-        out = []
-        for geometry, projection in zip(geometries, self._projections, strict=True):
-            if projection is None or geometry is None or geometry.is_empty:
-                out.append(geometry)
-                continue
-            if geometry.area > 0 or geometry.length > 0:
-                geometry = shapely.segmentize(geometry, DEFAULT_DENSIFY)
-            out.append(_convert(geometry, _inverse(projection), split=True))
+        out = [
+            self.from_region(position, geometry)
+            for position, geometry in zip(range(len(self.source)), geometries, strict=True)
+        ]
         return gpd.GeoSeries(out, index=self.source.index, crs=self._crs)
 
 

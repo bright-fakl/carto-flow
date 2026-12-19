@@ -8,6 +8,7 @@ splitting strategies.
 
 from __future__ import annotations
 
+import functools
 import warnings
 from collections.abc import Callable, Sequence
 from itertools import pairwise
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
 
 from ._inset import _Inset
-from ._wedge import _Wedge
+from ._wedge import _Star, _Wedge
 from .shrinking import _points_for_zero_parts
 
 __all__ = ["split"]
@@ -436,7 +437,7 @@ def _angle_for_area(
 
 
 def _slice_angles(
-    geom: BaseGeometry, values: np.ndarray, positions: np.ndarray | None
+    geom: BaseGeometry, values: np.ndarray, positions: np.ndarray | None, star: _Star | None = None
 ) -> tuple[np.ndarray, list[float]]:
     """
     Internal: The order and the angles of radial slices.
@@ -444,7 +445,8 @@ def _slice_angles(
     Returns the indices of the parts counterclockwise and the angles that bound their slices. The slices follow
     each other clockwise. Without positions they are in the order of the fractions and the first starts at
     twelve o'clock. With positions they are in the order of the compass directions of the positions from their
-    mean, and turned as a whole so that each slice points about where its position is.
+    mean, and turned as a whole so that each slice points about where its position is. With *star*, the slices
+    of *geom* around its centroid, the angles follow without a search.
     """
     center = _center_and_radius(geom)[0]
 
@@ -457,7 +459,7 @@ def _slice_angles(
         bearing = np.arctan2(offsets[:, 1], offsets[:, 0])
         order = np.argsort(bearing, kind="stable")
     shares = np.cumsum(values[order])
-    wedge = _Wedge(geom, center)
+    wedge = functools.cache(lambda: _Wedge(geom, center))  # not needed with a star
 
     def cut_angles(start: float) -> list[float]:
         angles = [start]
@@ -467,12 +469,15 @@ def _slice_angles(
             if target <= 0 or target >= geom.area:
                 angles.append(start if target <= 0 else start + 2 * np.pi)
                 continue
+            if star is not None:
+                angles.append(star.angle_for_area(start, target))
+                continue
             # within a millionth of the smaller of the two slices that meet here
             neighbors = values[order[i : i + 2]]
             tolerance = 1e-7 * geom.area * min(neighbors[neighbors > 0], default=values.max())
             low = angles[-1] if target > previous_target else start
             angle = _angle_for_area(
-                lambda a: wedge.area(start, a),
+                lambda a: wedge().area(start, a),
                 target,
                 low,
                 previous_target if target > previous_target else 0.0,
@@ -499,12 +504,18 @@ def _slice_angles(
 def _split_radial(geom: BaseGeometry, fractions: list[float], positions: np.ndarray | None) -> list[BaseGeometry]:
     """Internal: Split a geometry into slices around its centroid (see :func:`_slice_angles`)."""
     values = np.asarray(fractions, dtype=float)
-    order, angles = _slice_angles(geom, values, positions)
     center, radius = _center_and_radius(geom)
+    star = _Star.of(geom, center)
+    order, angles = _slice_angles(geom, values, positions, star)
     parts: list[BaseGeometry] = [_empty_part()] * len(values)
     for i, index in enumerate(order):
-        if values[index] >= 1e-9:
-            parts[index] = _polygons_of(geom.intersection(_sector(center, radius, angles[i], angles[i + 1])))
+        if values[index] < 1e-9:
+            continue
+        start, stop = angles[i], angles[i + 1]
+        if star is not None and stop - start < 2 * np.pi - 1e-9:
+            parts[index] = star.slice(start, stop)
+        else:
+            parts[index] = _polygons_of(geom.intersection(_sector(center, radius, start, stop)))
     return parts
 
 

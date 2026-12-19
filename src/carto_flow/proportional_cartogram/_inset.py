@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import shapely
@@ -45,6 +46,9 @@ def _incircle_center(geom: BaseGeometry) -> np.ndarray | None:
     return origin + solution[:2]
 
 
+_UNTESTED: Any = object()
+
+
 class _Inset:
     """
     Internal: Find the inward buffer of a geometry that has a given area.
@@ -55,14 +59,15 @@ class _Inset:
     corrects that estimate. The grid is computed once and serves every search on the same geometry.
     """
 
-    def __init__(self, geom: BaseGeometry, simplify: float = 0.0) -> None:
+    def __init__(self, geom: BaseGeometry, simplify: float = 0.0, center: np.ndarray | None = _UNTESTED) -> None:
         """
         With *simplify*, a length, the outline is simplified by at most that before it is buffered, and by at most a
-        fifth of the width, which makes the buffer much faster on detailed outlines.
+        fifth of the width, which makes the buffer much faster on detailed outlines. *center* is the result of
+        :func:`_incircle_center` for *geom*, for a caller that has it already.
         """
         self.geom = geom
         self.simplify = simplify
-        self.center = _incircle_center(geom)
+        self.center = _incircle_center(geom) if center is _UNTESTED else center
         x0, y0, x1, y1 = geom.bounds
         # A buffer by half the shorter side of the bounding box leaves nothing
         self.upper = min(x1 - x0, y1 - y0) / 2

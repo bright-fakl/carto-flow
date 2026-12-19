@@ -18,7 +18,7 @@ import shapely
 from shapely.geometry.polygon import orient
 
 from ..geo_utils.validity import is_point_polygon, point_polygon
-from ._inset import _Inset
+from ._inset import _UNTESTED, _incircle_center, _Inset
 
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
@@ -114,6 +114,7 @@ def _shrink_single(
     mode: Literal["area", "shell"] = "area",
     tol: float = 0.01,
     isotropic: bool = False,
+    incircle: np.ndarray | None = _UNTESTED,
 ) -> tuple[BaseGeometry, BaseGeometry]:
     """
     Internal: Shrink a geometry to a specified area fraction.
@@ -135,6 +136,9 @@ def _shrink_single(
         Relative tolerance on the area of the shrunken geometry.
     isotropic : bool
         Erode in a frame where the geometry has equal spread in all directions.
+    incircle : np.ndarray or None, optional
+        The result of _incircle_center for *geom*, for a caller that has it already. Not for use with *simplify*
+        or *isotropic*, which change the geometry that is eroded.
 
     Returns
     -------
@@ -192,7 +196,7 @@ def _shrink_single(
     target_area = fraction * solve_geom.area
 
     # The buffer is accepted once its relative area error is below tol
-    shrunken, error = _Inset(solve_geom).core(target_area, tol * target_area)
+    shrunken, error = _Inset(solve_geom, center=incircle).core(target_area, tol * target_area)
     if abs(error) > tol * target_area:
         warnings.warn(
             f"shrink reached area error {error / target_area:+.2e} for fraction {fraction}, above tol={tol}.",
@@ -367,6 +371,9 @@ def shrink(
     parts: list[BaseGeometry] = []
     current_geom = geom
     remaining_fraction = 1.0
+    # Every core of a shape with an incircle is a scaled copy with the same center, so one test serves all shells.
+    # With simplify or isotropic the eroded geometry differs from shell to shell.
+    incircle = _incircle_center(geom) if simplify is None and not isotropic else _UNTESTED
 
     for target_frac in frac_list[:-1]:  # All but last (which is core)
         # Handle near-zero fractions - produce empty shell
@@ -393,7 +400,13 @@ def shrink(
 
         try:
             shrunken, shell = _shrink_single(
-                current_geom, shrink_to_frac, simplify=simplify, mode=mode, tol=tol, isotropic=isotropic
+                current_geom,
+                shrink_to_frac,
+                simplify=simplify,
+                mode=mode,
+                tol=tol,
+                isotropic=isotropic,
+                incircle=incircle,
             )
             parts.append(shell)
             current_geom = shrunken

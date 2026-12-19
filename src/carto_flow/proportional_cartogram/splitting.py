@@ -505,6 +505,28 @@ def _split_radial(geom: BaseGeometry, fractions: list[float], positions: np.ndar
     return parts
 
 
+def _distances_to_outline(geom: BaseGeometry, center: np.ndarray) -> tuple[float, float]:
+    """
+    Internal: The mean distance from *center* to the outline of *geom*, and the range of that distance.
+
+    The mean weighs every edge by how far it runs around the center, which leaves out the edges of cuts toward the
+    center. Neither value depends on where the vertices of the outline are.
+    """
+    outline = shapely.boundary(geom)
+    points, ring = shapely.get_coordinates(shapely.get_parts(outline), return_index=True)
+    edge = ring[1:] == ring[:-1]  # not the step from one ring to the next
+    start, end = points[:-1][edge], points[1:][edge]
+    middle = (start + end) / 2
+    radial = middle - center
+    along = end - start
+    around = np.abs(radial[:, 0] * along[:, 1] - radial[:, 1] * along[:, 0]) / np.maximum(np.hypot(*radial.T), 1e-300)
+    # Simpson's rule on every edge
+    at_start, at_middle, at_end = (np.hypot(*(p - center).T) for p in (start, middle, end))
+    mean = np.average((at_start + 4 * at_middle + at_end) / 6, weights=around)
+    nearest = shapely.distance(outline, shapely.Point(center))
+    return float(mean), float(max(at_start.max(), at_end.max()) - nearest)
+
+
 def _split_radial_treemap(
     geom: BaseGeometry, fractions: list[float], positions: np.ndarray | None, cuts: str, first_cut: str
 ) -> list[BaseGeometry]:
@@ -531,8 +553,8 @@ def _split_radial_treemap(
     parts: list[BaseGeometry] = [_empty_part()] * len(values)
 
     def by_shape(piece: BaseGeometry, width: float) -> bool:
-        distances = np.hypot(*(shapely.get_coordinates(piece) - center).T)
-        return bool(width * distances.mean() >= np.ptp(distances))
+        mean, depth_range = _distances_to_outline(piece, center)
+        return bool(width * mean >= depth_range)
 
     def recurse(piece: BaseGeometry, indices: np.ndarray, start: float, stop: float, previous: bool | None) -> None:
         """Divide *piece*, which lies from *start* to *stop* clockwise from the seam."""

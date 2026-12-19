@@ -159,3 +159,14 @@ def test_zero_shares(strategy, fractions):
     square = shapely.box(0, 0, 10, 10)
     parts = split(square, fractions, strategy=strategy)
     assert [part.area for part in parts] == pytest.approx([100 * f for f in fractions], abs=0.5)
+
+
+def test_radial_treemap_does_not_depend_on_where_the_vertices_are():
+    shape = shapely.Polygon([(0, 0), (30, 0), (30, 4), (12, 6), (10, 20), (0, 18)])
+    # many more vertices on one side than elsewhere
+    ring = list(shape.exterior.coords)
+    dense = shapely.Polygon(list(shapely.segmentize(shapely.LineString(ring[:2]), 0.1).coords) + ring[2:-1])
+    fractions = [0.25, 0.2, 0.2, 0.15, 0.1, 0.1]
+    parts, others = (split(g, fractions, strategy="radial_treemap") for g in (shape, dense))
+    for part, other in zip(parts, others, strict=True):
+        assert part.symmetric_difference(other).area < 1e-3 * shape.area

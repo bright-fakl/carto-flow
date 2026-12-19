@@ -80,7 +80,6 @@ def _process_single_geometry(
                 direction=direction,
                 alternate=alternate,
                 strategy=strategy,
-                tol=0.05 if tol is None else tol,
                 treemap_reference=treemap_reference,
                 cuts=cuts,
                 first_cut=first_cut,
@@ -165,8 +164,8 @@ def partition_geometries(
         - **'shell'**: Fractions represent shell thickness ratios (squared for area)
     tol : float, optional
         Tolerance passed to the method. For 'shrink', the relative error of
-        each part's area (default 0.01, see :func:`shrink`). For 'split', the
-        absolute tolerance on the cut position (default 0.05).
+        each part's area (default 0.01, see :func:`shrink`). It has no effect
+        for 'split', whose cuts are computed to give the requested areas.
     direction : {'vertical', 'horizontal'}, default='vertical'
         Initial direction for splitting (only used with 'split' method).
     alternate : bool, default=True

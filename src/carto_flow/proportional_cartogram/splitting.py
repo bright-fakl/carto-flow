@@ -21,6 +21,7 @@ from shapely.geometry import box
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
 
+from ._cut import _cut_position
 from ._inset import _Inset
 from ._wedge import _Star, _Wedge
 from .shrinking import _points_for_zero_parts
@@ -32,178 +33,43 @@ def _split_binary(
     geom: BaseGeometry,
     fraction: float,
     direction: Literal["vertical", "horizontal"] = "vertical",
-    tol: float = 0.01,
 ) -> tuple[BaseGeometry, BaseGeometry]:
     """
     Internal: Split a geometry into two parts along a line.
-
-    Uses root finding to optimize cut position for target area fraction.
-    Called by split() for binary splitting operations.
 
     Parameters
     ----------
     geom : BaseGeometry
         Input geometry to split.
     fraction : float
-        Target area fraction for first part, in (0, 1).
+        Share of the area of the first part, in (0, 1).
     direction : {'vertical', 'horizontal'}
         Direction of the splitting line.
-    tol : float
-        Absolute tolerance for area matching.
 
     Returns
     -------
     tuple[BaseGeometry, BaseGeometry]
-        (part1, part2) where part1 has approximately fraction * original_area.
+        The part left of (or below) the line, which has the share *fraction* of the area, and the rest.
     """
-    # Input validation
     if not (0.0 < fraction < 1.0):
         raise ValueError(f"fraction must be in range (0, 1), got {fraction}")
 
     if direction not in ["vertical", "horizontal"]:
         raise ValueError(f"direction must be 'vertical' or 'horizontal', got {direction}")
 
-    # Get geometry bounds
     try:
         min_x, min_y, max_x, max_y = geom.bounds
     except AttributeError as err:
         raise TypeError("geom must be a Shapely geometry with bounds attribute") from err
 
-    # Define objective function for optimization
-    def area_difference(split_pos: float) -> float:
-        """Compute difference between target area and actual area of one part."""
-        try:
-            # Create bounding box and use intersection for both Polygon and MultiPolygon
-            if direction == "vertical":
-                if split_pos <= min_x:
-                    # Left of geometry: left area is 0
-                    return 0 - fraction * geom.area
-                elif split_pos >= max_x:
-                    # Right of geometry: left area equals total area
-                    return geom.area - fraction * geom.area
-
-                # Create left and right parts using bounding box intersection
-                left_bbox = box(min_x, min_y, split_pos, max_y)
-                right_bbox = box(split_pos, min_y, max_x, max_y)
-
-                left_part = geom.intersection(left_bbox)
-                right_part = geom.intersection(right_bbox)
-
-                if left_part.is_empty and right_part.is_empty:
-                    return geom.area - fraction * geom.area
-
-                # Use the non-empty part or combine if both exist
-                if not left_part.is_empty and not right_part.is_empty:
-                    # Both parts exist, return signed difference for left part
-                    left_area = left_part.area
-                    target_area = fraction * geom.area
-                    return left_area - target_area
-                elif not left_part.is_empty:
-                    left_area = left_part.area
-                    return left_area - fraction * geom.area
-                else:
-                    right_area = right_part.area
-                    return right_area - (1 - fraction) * geom.area
-
-            else:  # horizontal split
-                if split_pos <= min_y:
-                    # Below geometry: bottom area is 0
-                    return 0 - fraction * geom.area
-                elif split_pos >= max_y:
-                    # Above geometry: bottom area equals total area
-                    return geom.area - fraction * geom.area
-
-                # Create bottom and top parts using bounding box intersection
-                bottom_bbox = box(min_x, min_y, max_x, split_pos)
-                top_bbox = box(min_x, split_pos, max_x, max_y)
-
-                bottom_part = geom.intersection(bottom_bbox)
-                top_part = geom.intersection(top_bbox)
-
-                if bottom_part.is_empty and top_part.is_empty:
-                    return geom.area - fraction * geom.area
-
-                # Use the non-empty part or combine if both exist
-                if not bottom_part.is_empty and not top_part.is_empty:
-                    # Both parts exist, return signed difference for bottom part
-                    bottom_area = bottom_part.area
-                    target_area = fraction * geom.area
-                    return bottom_area - target_area
-                elif not bottom_part.is_empty:
-                    bottom_area = bottom_part.area
-                    return bottom_area - fraction * geom.area
-                else:
-                    top_area = top_part.area
-                    return top_area - (1 - fraction) * geom.area
-
-        except Exception:
-            # If splitting fails, return large difference
-            return 1e10
-
-    # Use root finding to find optimal split position
     try:
-        from scipy.optimize import root_scalar
-
-        # For vertical splits, search in x-direction
         if direction == "vertical":
-            # Search the full x-range of the geometry
-            bracket_left = min_x
-            bracket_right = max_x
-
-            result = root_scalar(area_difference, bracket=(bracket_left, bracket_right), xtol=tol)
-        else:  # horizontal
-            # Search the full y-range of the geometry
-            bracket_left = min_y
-            bracket_right = max_y
-
-            result = root_scalar(area_difference, bracket=(bracket_left, bracket_right), xtol=tol)
-
-        if not result.converged:
-            raise ValueError(f"Root finding did not converge. Final flag: {result.flag}")
-
-        optimal_pos = result.root
-
-        # Create the final split using bounding box intersection
-        if direction == "vertical":
-            left_bbox = box(min_x, min_y, optimal_pos, max_y)
-            right_bbox = box(optimal_pos, min_y, max_x, max_y)
-
-            left_part = geom.intersection(left_bbox)
-            right_part = geom.intersection(right_bbox)
-
-            # Return non-empty parts
-            if not left_part.is_empty and not right_part.is_empty:
-                # Both parts exist, determine which is "first" based on target fraction
-                if abs(left_part.area - fraction * geom.area) < abs(right_part.area - fraction * geom.area):
-                    return left_part, right_part
-                else:
-                    return right_part, left_part
-            elif not left_part.is_empty:
-                return left_part, right_bbox.difference(left_part).intersection(geom)
-            else:
-                return right_part, left_bbox.difference(right_part).intersection(geom)
-
-        else:  # horizontal
-            bottom_bbox = box(min_x, min_y, max_x, optimal_pos)
-            top_bbox = box(min_x, optimal_pos, max_x, max_y)
-
-            bottom_part = geom.intersection(bottom_bbox)
-            top_part = geom.intersection(top_bbox)
-
-            # Return non-empty parts
-            if not bottom_part.is_empty and not top_part.is_empty:
-                # Both parts exist, determine which is "first" based on target fraction
-                if abs(bottom_part.area - fraction * geom.area) < abs(top_part.area - fraction * geom.area):
-                    return bottom_part, top_part
-                else:
-                    return top_part, bottom_part
-            elif not bottom_part.is_empty:
-                return bottom_part, top_bbox.difference(bottom_part).intersection(geom)
-            else:
-                return top_part, bottom_bbox.difference(top_part).intersection(geom)
-
-    except ImportError as err:
-        raise ImportError("scipy is required for shape splitting. Install with: pip install scipy") from err
+            position = _cut_position(geom, fraction, 0)
+            first, second = box(min_x, min_y, position, max_y), box(position, min_y, max_x, max_y)
+        else:
+            position = _cut_position(geom, fraction, 1)
+            first, second = box(min_x, min_y, max_x, position), box(min_x, position, max_x, max_y)
+        return _polygons_of(geom.intersection(first)), _polygons_of(geom.intersection(second))
     except Exception as e:
         raise ValueError(f"Failed to split geometry: {e}") from e
 
@@ -212,7 +78,6 @@ def _split_treemap(
     geom: BaseGeometry,
     fractions: list[float],
     direction: Literal["vertical", "horizontal"],
-    tol: float,
 ) -> list[BaseGeometry]:
     """
     Internal: Split geometry using treemap-style recursive binary partitioning.
@@ -230,8 +95,6 @@ def _split_treemap(
         :func:`split` turns into points.
     direction : {'vertical', 'horizontal'}
         Current split direction.
-    tol : float
-        Tolerance for binary splits.
 
     Returns
     -------
@@ -261,7 +124,7 @@ def _split_treemap(
         split_frac = fractions[0] / total
         split_frac = max(0.001, min(0.999, split_frac))
         try:
-            part1, part2 = _split_binary(geom, split_frac, direction=direction, tol=tol)
+            part1, part2 = _split_binary(geom, split_frac, direction=direction)
         except (ValueError, TypeError):
             # If split fails, return geometry for first, empty for second
             return [geom, _make_empty()]
@@ -298,10 +161,10 @@ def _split_treemap(
 
     # A group without any share gets empty parts, and the other group the whole geometry
     if right_sum <= 0:
-        left = _split_treemap(geom, [f / left_sum for f in left_fractions], direction, tol)
+        left = _split_treemap(geom, [f / left_sum for f in left_fractions], direction)
         return left + [_make_empty() for _ in right_fractions]
     if left_sum <= 0:
-        right = _split_treemap(geom, [f / right_sum for f in right_fractions], direction, tol)
+        right = _split_treemap(geom, [f / right_sum for f in right_fractions], direction)
         return [_make_empty() for _ in left_fractions] + right
 
     # Split geometry at left_sum / total
@@ -309,7 +172,7 @@ def _split_treemap(
     split_frac = max(0.001, min(0.999, split_frac))
 
     try:
-        left_geom, right_geom = _split_binary(geom, split_frac, direction=direction, tol=tol)
+        left_geom, right_geom = _split_binary(geom, split_frac, direction=direction)
     except (ValueError, TypeError):
         # If split fails, assign all fractions to original geometry
         return [geom] * len(fractions)
@@ -322,8 +185,8 @@ def _split_treemap(
     left_normalized = [f / left_sum for f in left_fractions]
     right_normalized = [f / right_sum for f in right_fractions]
 
-    left_parts = _split_treemap(left_geom, left_normalized, next_dir, tol)
-    right_parts = _split_treemap(right_geom, right_normalized, next_dir, tol)
+    left_parts = _split_treemap(left_geom, left_normalized, next_dir)
+    right_parts = _split_treemap(right_geom, right_normalized, next_dir)
 
     return left_parts + right_parts
 
@@ -332,9 +195,7 @@ def _empty_part() -> BaseGeometry:
     return shapely.Polygon()
 
 
-def _split_treemap_ordered(
-    geom: BaseGeometry, fractions: list[float], positions: np.ndarray, tol: float
-) -> list[BaseGeometry]:
+def _split_treemap_ordered(geom: BaseGeometry, fractions: list[float], positions: np.ndarray) -> list[BaseGeometry]:
     """
     Internal: Treemap split that keeps the arrangement of the parts.
 
@@ -363,10 +224,7 @@ def _split_treemap_ordered(
         if fraction > 1 - 1e-9:
             recurse(piece, low)
             return
-        first, second = _split_binary(piece, fraction, direction="vertical" if axis == 0 else "horizontal", tol=tol)
-        # Two halves of equal area come back in either order
-        if first.bounds[axis] > second.bounds[axis]:
-            first, second = second, first
+        first, second = _split_binary(piece, fraction, direction="vertical" if axis == 0 else "horizontal")
         recurse(first, low)
         recurse(second, high)
 
@@ -686,7 +544,6 @@ def _split_with_fixed_structure(
     geom: BaseGeometry,
     fracs: list[float],
     structure: int | tuple,
-    tol: float,
 ) -> list[BaseGeometry]:
     """
     Split a geometry using a fixed tree structure with actual fractions for ratios.
@@ -703,8 +560,6 @@ def _split_with_fixed_structure(
         Actual (normalized) fractions. Determines split ratios.
     structure : int or tuple
         Tree structure from _build_treemap_structure.
-    tol : float
-        Tolerance for binary splits.
 
     Returns
     -------
@@ -729,12 +584,12 @@ def _split_with_fixed_structure(
     split_frac = max(0.001, min(0.999, left_sum / total))
 
     try:
-        left_geom, right_geom = _split_binary(geom, split_frac, direction=direction, tol=tol)
+        left_geom, right_geom = _split_binary(geom, split_frac, direction=direction)
     except (ValueError, TypeError):
         return [geom] * (len(left_indices) + len(right_indices))
 
-    left_parts = _split_with_fixed_structure(left_geom, fracs, left_struct, tol)
-    right_parts = _split_with_fixed_structure(right_geom, fracs, right_struct, tol)
+    left_parts = _split_with_fixed_structure(left_geom, fracs, left_struct)
+    right_parts = _split_with_fixed_structure(right_geom, fracs, right_struct)
     return left_parts + right_parts
 
 
@@ -805,7 +660,7 @@ def split(
           the outline and the rest. See ``cuts`` and ``first_cut``. ``direction`` and ``alternate`` do not apply.
           With many small parts the rings get thin.
     tol : float, default=0.01
-        Absolute tolerance for area matching in each split operation.
+        Has no effect: every cut is computed to give the requested area.
     treemap_reference : Sequence[float], optional
         Only used when ``strategy='treemap'``. When provided, the tree grouping
         structure (which fraction indices go left vs right at each recursive level)
@@ -946,7 +801,7 @@ def split(
 
     # Handle single fraction (binary split)
     if isinstance(fractions, (int, float)):
-        part1, part2 = _split_binary(geom, float(fractions), direction=direction, tol=tol)
+        part1, part2 = _split_binary(geom, float(fractions), direction=direction)
         return [part1, part2]
 
     # Convert to list for easier manipulation
@@ -991,11 +846,11 @@ def split(
         return _split_radial_treemap(geom, frac_list, points, cuts, first_cut)
     if strategy == "treemap":
         if points is not None:
-            return _split_treemap_ordered(geom, frac_list, points, tol)
+            return _split_treemap_ordered(geom, frac_list, points)
         if treemap_reference is not None:
             structure = _build_treemap_structure(list(treemap_reference), direction)
-            return _split_with_fixed_structure(geom, frac_list, structure, tol)
-        return _split_treemap(geom, frac_list, direction, tol)
+            return _split_with_fixed_structure(geom, frac_list, structure)
+        return _split_treemap(geom, frac_list, direction)
 
     # Sequential N-way splitting (default)
     parts: list[BaseGeometry] = []
@@ -1018,7 +873,7 @@ def split(
         relative_frac = max(0.001, min(0.999, relative_frac))
 
         try:
-            part, remaining = _split_binary(remaining, relative_frac, direction=current_dir, tol=tol)
+            part, remaining = _split_binary(remaining, relative_frac, direction=current_dir)
             parts.append(part)
             remaining_fraction -= target_frac
         except (ValueError, TypeError) as e:

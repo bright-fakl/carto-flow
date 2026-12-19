@@ -113,6 +113,8 @@ def compute_polygon_area_numba(coords: np.ndarray, start: int = 0, size: int = -
     """
     if size == -1:
         size = len(coords) - start
+    if size <= 0:  # an empty geometry: closing the ring would read outside of it
+        return 0.0
 
     area = 0.0
     for i in range(size - 1):

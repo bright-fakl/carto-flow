@@ -16,6 +16,8 @@ rather than of the data.
 import pytest
 import shapely
 
+from carto_flow.data import load_world
+
 # Equal-area CRSs with worldwide domains.
 EQUAL_AREA_CRS = ["ESRI:54009", "EPSG:6933"]
 
@@ -162,3 +164,12 @@ def test_world_repair_is_idempotent():
     repaired = repair(gdf.geometry.values)
     for original, again in zip(gdf.geometry.values, repaired, strict=True):
         assert shapely.normalize(original).equals_exact(shapely.normalize(again), 0.0)
+
+
+def test_world_neighbors_share_their_borders():
+    """Vertices just off a neighbor's border leave holes without width in the union, which can break a projection."""
+    world = load_world()
+    assert all(edge.is_empty for edge in shapely.coverage_invalid_edges(world.geometry.values))
+    continents = world[["continent", "geometry"]].dissolve("continent")
+    holes = [shapely.Polygon(ring) for g in continents.geometry for p in shapely.get_parts(g) for ring in p.interiors]
+    assert all(2 * hole.area / hole.length > 1e-6 for hole in holes)

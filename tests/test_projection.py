@@ -296,6 +296,32 @@ def test_parts_that_collapse_on_the_grid_are_dropped():
     assert (converted.area > 0).all()
 
 
+@pytest.mark.parametrize("split_at_180", [False, True])
+def test_a_hole_that_collapses_on_the_grid_is_removed(split_at_180):
+    # rounding to millimeters, or to meters where a region is split at longitude 180, collapses this hole
+    hole = [(10.0, 0.0), (10.1, 0.02), (10.0 + 1e-10, 0.0)]
+    geometries = [Polygon(box(0, -10, 20, 10).exterior, [hole])]
+    if split_at_180:
+        geometries.append(shapely.MultiPolygon([box(170, -10, 180, 10), box(-180, -10, -170, 10)]))
+    gdf = gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")
+    assert gdf.geometry.is_valid.all()
+    resolution = resolve_projection(gdf, "EPSG:8857")
+    out = resolution.forward(gdf).geometry
+    assert set(out.geom_type) <= {"Polygon", "MultiPolygon"}
+    assert out.is_valid.all()
+    assert out.area.iloc[0] == pytest.approx(gdf.geometry.to_crs(resolution.crs).area.iloc[0], rel=1e-3)
+
+
+def test_voronoi_of_the_continents_in_an_equal_area_projection():
+    world = load_world()
+    world = world[~world.continent.isin(["Antarctica", "Seven seas (open ocean)"])]
+    continents = world[["continent", "pop_est", "geometry"]].dissolve("continent", aggfunc="sum")
+    result = create_voronoi_cartogram(
+        continents, weights="pop_est", options=VoronoiOptions(n_iter=2), projection="EPSG:8857"
+    )
+    assert not result.to_geodataframe().geometry.is_empty.any()
+
+
 def test_a_symbol_argument_that_the_sphere_lacks_raises_for_wide_data():
     from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout
 

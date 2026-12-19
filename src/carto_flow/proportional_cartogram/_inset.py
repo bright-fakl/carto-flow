@@ -39,8 +39,9 @@ class _Inset:
         """
         Return the inward buffer whose area is *target*, and the difference of the area from *target*.
 
-        With *piece*, a part of the geometry, the area is that of the buffer within *piece*. The search stops once
-        the difference is at most *tolerance*, and otherwise returns the closest buffer found.
+        With *piece*, a part of the geometry, the area is that of the buffer within *piece*, and the returned buffer
+        is only right there. The search stops once the difference is at most *tolerance*, and otherwise returns the
+        closest buffer found.
         """
         total = self.geom.area if piece is None else piece.area
         keep = slice(None) if piece is None else shapely.contains_xy(piece, self.x, self.y)
@@ -57,7 +58,12 @@ class _Inset:
         for _ in range(60):
             if not low < d < high:
                 d = (low + high) / 2
-            core = source.buffer(-d)
+            near = source
+            if piece is not None:
+                # The buffer within the piece depends only on the outline within d of it
+                x0, y0, x1, y1 = piece.bounds
+                near = source.intersection(shapely.box(x0 - 1.1 * d, y0 - 1.1 * d, x1 + 1.1 * d, y1 + 1.1 * d))
+            core = near.buffer(-d)
             area = core.area if piece is None else piece.intersection(core).area
             error = area - target
             if abs(error) <= abs(best_error):

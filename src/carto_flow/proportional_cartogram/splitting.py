@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
 
 from ._inset import _Inset
+from ._wedge import _Wedge
 from .shrinking import _points_for_zero_parts
 
 __all__ = ["split"]
@@ -385,8 +386,9 @@ def _sector(center: np.ndarray, radius: float, start: float, end: float) -> Base
 
 
 def _polygons_of(geom: BaseGeometry) -> BaseGeometry:
-    """The polygons of *geom*, without the points and lines an intersection can leave."""
-    polygons = [p for p in shapely.get_parts(geom) if p.geom_type == "Polygon" and p.area > 0]
+    """The polygons of *geom*, without the points, lines and slivers of rounding that an intersection can leave."""
+    negligible = 1e-9 * geom.area
+    polygons = [p for p in shapely.get_parts(geom) if p.geom_type == "Polygon" and p.area > negligible]
     if len(polygons) == 1:
         return polygons[0]
     return shapely.MultiPolygon(polygons) if polygons else _empty_part()
@@ -444,7 +446,7 @@ def _slice_angles(
     twelve o'clock. With positions they are in the order of the compass directions of the positions from their
     mean, and turned as a whole so that each slice points about where its position is.
     """
-    center, radius = _center_and_radius(geom)
+    center = _center_and_radius(geom)[0]
 
     # Angles are counterclockwise from the x axis; clockwise order is descending angle
     if positions is None:
@@ -455,6 +457,7 @@ def _slice_angles(
         bearing = np.arctan2(offsets[:, 1], offsets[:, 0])
         order = np.argsort(bearing, kind="stable")
     shares = np.cumsum(values[order])
+    wedge = _Wedge(geom, center)
 
     def cut_angles(start: float) -> list[float]:
         angles = [start]
@@ -469,7 +472,7 @@ def _slice_angles(
             tolerance = 1e-7 * geom.area * min(neighbors[neighbors > 0], default=values.max())
             low = angles[-1] if target > previous_target else start
             angle = _angle_for_area(
-                lambda a: geom.intersection(_sector(center, radius, start, a)).area,
+                lambda a: wedge.area(start, a),
                 target,
                 low,
                 previous_target if target > previous_target else 0.0,
@@ -580,16 +583,14 @@ def _split_radial_treemap(
             return
         target = fraction * piece.area
         if by_angle:
-
-            def sector(a: float) -> BaseGeometry:
-                return _sector(center, radius, end - a, end - start)
-
+            wedge = _Wedge(piece, center)
             tolerance = 1e-7 * min(target, piece.area - target)
             middle = _angle_for_area(
-                lambda a: piece.intersection(sector(a)).area, target, start, 0.0, stop, piece.area, tolerance
+                lambda a: wedge.area(end - a, end - start), target, start, 0.0, stop, piece.area, tolerance
             )
-            first = _polygons_of(piece.intersection(sector(middle)))
-            second = _polygons_of(piece.difference(sector(middle)))
+            sector = _sector(center, radius, end - middle, end - start)
+            first = _polygons_of(piece.intersection(sector))
+            second = _polygons_of(piece.difference(sector))
             recurse(first, low, start, middle, by_angle)
             recurse(second, high, middle, stop, by_angle)
         else:

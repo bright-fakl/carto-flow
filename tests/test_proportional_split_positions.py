@@ -6,6 +6,8 @@ import pytest
 import shapely
 
 from carto_flow.proportional_cartogram import partition_geometries, split
+from carto_flow.proportional_cartogram._wedge import _Wedge
+from carto_flow.proportional_cartogram.splitting import _polygons_of, _sector
 
 SQUARE = shapely.box(0, 0, 10, 10)
 # Points of a 3 x 3 grid, row by row from the bottom left
@@ -170,3 +172,22 @@ def test_radial_treemap_does_not_depend_on_where_the_vertices_are():
     parts, others = (split(g, fractions, strategy="radial_treemap") for g in (shape, dense))
     for part, other in zip(parts, others, strict=True):
         assert part.symmetric_difference(other).area < 1e-3 * shape.area
+
+
+def test_wedge_area_matches_the_intersection_with_a_sector():
+    shape = shapely.MultiPolygon([
+        shapely.Polygon([(0, 0), (10, 0), (10, 10), (0, 10)], [[(2, 2), (4, 2), (4, 6)]]),
+        shapely.Polygon([(12, -3), (15, -3), (13, 8)]),
+    ])
+    # a center inside, one in a hole and one outside the shape
+    for center in ((6.0, 5.0), (3.5, 3.0), (20.0, 20.0)):
+        wedge = _Wedge(shape, np.array(center))
+        for start, span in ((-6.0, 0.3), (-1.0, 2.5), (0.5, 4.0), (3.0, 2 * np.pi)):
+            sector = _sector(np.array(center), 100.0, start, start + span)
+            assert wedge.area(start, start + span) == pytest.approx(shape.intersection(sector).area, abs=1e-9)
+
+
+def test_slivers_of_rounding_are_dropped():
+    square = shapely.box(0, 0, 10, 10)
+    sliver = shapely.Polygon([(100, 0), (100.001, 0), (100, 1e-9)])
+    assert _polygons_of(shapely.MultiPolygon([square, sliver])).equals(square)

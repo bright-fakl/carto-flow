@@ -155,6 +155,8 @@ The breaking changes below make the next release 3.0.0. The
   `by_position=True` arranged like the input. Its output can be the parents of a next call.
 - **Landmarks in non-contiguous cartograms and `explode_geodataframe`.** `landmarks={name: GeoDataFrame}` is scaled
   or moved with its region.
+- **Landmarks in non-contiguous cartograms on the sphere.** `landmarks=` works with `projection="sphere"`, and with
+  `"auto"` for data that is computed on the sphere; so do grouped cartograms with `"noncontiguous"`.
 - **Point input for symbol cartograms.** `create_symbol_cartogram` and `create_layout` take point geometries with a
   `boundary`, the area to work in. Symbol sizes are normalized to the area of the boundary, and the tiles layout takes
   its tile size and its tiles from it.

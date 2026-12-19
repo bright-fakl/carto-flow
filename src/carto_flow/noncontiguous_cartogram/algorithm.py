@@ -15,9 +15,10 @@ import numpy as np
 import shapely
 from shapely import affinity
 
-from ..geo_utils.landmark_sets import check_sets
+from ..geo_utils.landmark_sets import check_sets, join_geometries, landmark_sets_to_lonlat, split_geometries
 from ..geo_utils.local import LocalProjections
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
+from ..geo_utils.region_landmarks import map_by_region
 from ..geo_utils.validity import check_input, check_landmarks, point_polygon, reject_points_with_value
 from .result import NoncontiguousCartogram
 
@@ -92,7 +93,8 @@ def create_noncontiguous_cartogram(
         Named sets of points, polygons or multipolygons in the coordinate system of ``gdf``; the result has the same
         names in ``result.landmarks``. A landmark is scaled about the same center and by the same factor as the region that
         contains it (the part, with ``multipart="parts"``); a multipolygon is handled part by part, and what lies
-        outside all regions stays where it is. Not supported with ``projection="sphere"``.
+        outside all regions stays where it is. On the sphere a landmark is scaled in the equal-area projection of its
+        region, about the same center, and split at longitude 180.
 
     Returns
     -------
@@ -124,8 +126,6 @@ def create_noncontiguous_cartogram(
     if landmarks is not None:
         for frame in landmarks.values():
             check_landmarks(frame, gdf, polygons=True)
-        if resolution.sphere:
-            raise ValueError("landmarks are not supported with projection='sphere'")
     local = None
     if resolution.sphere:
         local = LocalProjections(gdf)
@@ -203,7 +203,11 @@ def create_noncontiguous_cartogram(
         scale = np.minimum(scale, max_scale)
 
     moved = None
-    if landmarks is not None:
+    if landmarks is not None and local is not None:
+        moved = _scaled_on_sphere(landmarks, local, scale, multipart)
+        if resolution.input_crs is not None and resolution.input_crs.is_projected:
+            moved = {name: f.set_geometry(resolution.backward(f.geometry)) for name, f in moved.items()}
+    elif landmarks is not None:
         moved = {}
         for name, frame in landmarks.items():
             here = resolution.forward(frame)
@@ -245,8 +249,28 @@ def create_noncontiguous_cartogram(
     )
 
 
-def _scaled_landmarks(landmarks: Any, regions: Any, scale: np.ndarray, multipart: str) -> list:
-    """Every landmark part scaled like the region, or region part, that contains its representative point."""
+def _scaled_on_sphere(
+    landmarks: dict[str, gpd.GeoDataFrame], local: LocalProjections, scale: np.ndarray, multipart: str
+) -> dict[str, gpd.GeoDataFrame]:
+    """The sets in longitude and latitude, each landmark scaled in the projection of its region."""
+    sets = landmark_sets_to_lonlat(landmarks, local.source.crs)
+
+    def move(k: int, shapes: list) -> list:
+        flat = [local.to_region(k, shape) for shape in shapes]
+        region = local.frame.geometry.iloc[k : k + 1]
+        scaled = _scaled_landmarks(flat, region, scale[k : k + 1], multipart, nearest=True)
+        return [local.from_region(k, shape) for shape in scaled]
+
+    moved = map_by_region(join_geometries(sets), local.source.geometry.values, move)
+    return split_geometries(sets, moved)
+
+
+def _scaled_landmarks(landmarks: Any, regions: Any, scale: np.ndarray, multipart: str, nearest: bool = False) -> list:
+    """Every landmark part scaled like the region, or region part, that contains its representative point.
+
+    What lies outside all of them stays, or with ``nearest``, for landmarks already known to belong to these regions,
+    is scaled like the closest one.
+    """
     bodies: list = []
     factors: list = []
     for region, factor in zip(regions, scale, strict=True):
@@ -258,7 +282,9 @@ def _scaled_landmarks(landmarks: Any, regions: Any, scale: np.ndarray, multipart
     def scaled(part: BaseGeometry) -> BaseGeometry:
         hits = tree.query(part.representative_point(), predicate="intersects")
         if not len(hits):
-            return part
+            if not nearest:
+                return part
+            hits = tree.query_nearest(part.representative_point())
         k = int(hits.min())
         origin = bodies[k].centroid
         return affinity.scale(part, factors[k], factors[k], origin=(origin.x, origin.y))

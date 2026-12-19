@@ -26,7 +26,7 @@ from ..geo_utils.validity import (
     repair_polygons,
 )
 from .shrinking import shrink
-from .splitting import split
+from .splitting import Direction, split
 
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
@@ -46,7 +46,7 @@ def _process_single_geometry(
     tol: float | None,
     isotropic: bool,
     # split params
-    direction: Literal["vertical", "horizontal"],
+    direction: Direction,
     alternate: bool,
     strategy: Literal["sequential", "treemap", "radial", "radial_treemap"],
     treemap_reference: list[float] | None = None,
@@ -103,7 +103,7 @@ def partition_geometries(
     simplify: float | None = None,
     mode: Literal["area", "shell"] = "area",
     tol: float | None = None,
-    direction: Literal["vertical", "horizontal"] = "vertical",
+    direction: Direction = "vertical",
     alternate: bool = True,
     strategy: Literal["sequential", "treemap", "radial", "radial_treemap"] = "sequential",
     treemap_reference: Literal["mean", "equal"] | Sequence[float] | None = None,
@@ -166,8 +166,9 @@ def partition_geometries(
         Tolerance passed to the method. For 'shrink', the relative error of
         each part's area (default 0.01, see :func:`shrink`). Not used by
         'split', whose cuts are computed to give the requested areas.
-    direction : {'vertical', 'horizontal'}, default='vertical'
-        Initial direction for splitting (only used with 'split' method).
+    direction : {'vertical', 'horizontal'} or float, default='vertical'
+        Direction of the first cut, or the direction in degrees in which the parts follow each other (only used
+        with 'split' method, see :func:`split`).
     alternate : bool, default=True
         Whether to alternate direction for sequential splits (only used with
         'split' method and strategy='sequential').

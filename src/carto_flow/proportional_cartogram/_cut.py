@@ -1,4 +1,4 @@
-"""Where a horizontal or vertical line leaves a given area on one side."""
+"""Where a straight line in a given direction leaves a given area on one side."""
 
 from __future__ import annotations
 
@@ -8,17 +8,31 @@ from shapely.geometry.base import BaseGeometry
 from ._wedge import _edges
 
 
-def _cut_position(geom: BaseGeometry, fraction: float, axis: int) -> float:
+def _axes(angle: float) -> tuple[np.ndarray, np.ndarray]:
     """
-    Internal: The coordinate along *axis* below which *geom* has the share *fraction* of its area.
+    Internal: The unit vectors along *angle*, in degrees counterclockwise from the x axis, and across it.
 
-    The area below a coordinate is a sum over the sides of the outline, and between two neighboring vertices it is
-    a quadratic in the coordinate. The position follows without a search on any polygonal geometry.
+    Exact at multiples of 90 degrees.
+    """
+    quarter, rest = divmod(angle % 360, 90)
+    cos, sin = (1.0, 0.0) if rest == 0 else (np.cos(np.radians(rest)), np.sin(np.radians(rest)))
+    for _ in range(int(quarter)):
+        cos, sin = -sin, cos
+    return np.array([cos, sin]), np.array([-sin, cos])
+
+
+def _cut_position(geom: BaseGeometry, fraction: float, angle: float) -> float:
+    """
+    Internal: The position along *angle* before which *geom* has the share *fraction* of its area.
+
+    The position of a point is its coordinate along the direction *angle*, so the cut is the line across that
+    direction. The area before a position is a sum over the sides of the outline, and between two neighboring
+    vertices it is a quadratic in the position. The position follows without a search on any polygonal geometry.
     """
     start, stop = _edges(geom)
-    if axis == 1:
-        # Swapping the coordinates mirrors the outline, so the sides run the other way
-        start, stop = stop[:, ::-1], start[:, ::-1]
+    # coordinates along and across the direction; a rotation keeps the sense in which the sides run
+    frame = np.column_stack(_axes(angle))
+    start, stop = start @ frame, stop @ frame
     origin = start[:, 0].min()
     x0, x1 = start[:, 0] - origin, stop[:, 0] - origin
     dy = stop[:, 1] - start[:, 1]

@@ -99,6 +99,41 @@ def test_flow_landmarks_are_those_of_a_run_on_the_groups():
         )
 
 
+def quadrants():
+    """Two parents with four children each, listed in an order that does not follow where they are."""
+    offsets = [(1, 1), (-1, -1), (-1, 1), (1, -1)]
+    cells = [
+        box(x0 + 10 * min(x, 0), 10 * min(y, 0), x0 + 10 * max(x, 0), 10 * max(y, 0))
+        for x0 in (0, 100)
+        for x, y in offsets
+    ]
+    children = gpd.GeoDataFrame({"g": ["a"] * 4 + ["b"] * 4}, geometry=cells, crs="EPSG:5070")
+    parents = gpd.GeoDataFrame(index=["a", "b"], geometry=[box(0, 0, 30, 30), box(50, 0, 80, 30)], crs="EPSG:5070")
+    return parents, children, offsets * 2
+
+
+@pytest.mark.parametrize("strategy", ["treemap", "radial", "radial_treemap"])
+def test_subdivide_by_position_keeps_the_arrangement(strategy):
+    parents, children, offsets = quadrants()
+    options = {"cuts": "positions"} if strategy == "radial_treemap" else {}
+    filled, _ = subdivide(
+        parents, children, by="g", method="proportional", by_position=True, strategy=strategy, **options
+    )
+    for part, key, (x, y) in zip(filled.geometry, filled["g"], offsets, strict=True):
+        center = parents.geometry[key].centroid
+        assert np.sign(part.centroid.x - center.x) == x
+        assert np.sign(part.centroid.y - center.y) == y
+    np.testing.assert_allclose(filled.area, 30 * 30 / 4)
+
+
+def test_subdivide_by_position_conflicts():
+    parents, children, _ = quadrants()
+    with pytest.raises(ValueError, match="needs strategy"):
+        subdivide(parents, children, by="g", method="proportional", by_position=True, strategy="sequential")
+    with pytest.raises(ValueError, match="give one of them"):
+        subdivide(parents, children, by="g", method="proportional", by_position=True, positions=[(0, 0)] * 4)
+
+
 def test_columns_that_do_not_nest():
     gdf = members()
     gdf.iloc[0, gdf.columns.get_loc("region")] = "east"

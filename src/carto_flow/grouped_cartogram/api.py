@@ -212,6 +212,7 @@ def subdivide(
     method: Literal["voronoi", "proportional"] = "voronoi",
     landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     projection: Any = "auto",
+    by_position: bool = False,
     **options: Any,
 ) -> tuple[gpd.GeoDataFrame, dict[str, gpd.GeoDataFrame] | None]:
     """Fill every parent shape with its children.
@@ -222,7 +223,7 @@ def subdivide(
         The shapes to fill, indexed by the values of ``by``.
     children : GeoDataFrame
         The regions that fill them, with a column ``by``. Their positions start a Voronoi fill; a proportional fill
-        splits the parent in the order of the rows.
+        splits the parent in the order of the rows, or with ``by_position`` according to where they are.
     by : str
         Column of ``children`` naming the parent of each.
     size : str, optional
@@ -233,6 +234,10 @@ def subdivide(
         Named sets, moved from the outlines of ``children`` into the new shapes.
     projection : "auto", None or an equal-area CRS, default "auto"
         The coordinates the fill is computed in.
+    by_position : bool, default False
+        Arrange the children of a proportional fill like they are arranged in ``children``: a point inside each child
+        is passed to ``split`` as its position. Needs the strategy "treemap", "radial" or "radial_treemap". A Voronoi
+        fill always starts from the positions of the children.
     **options
         Passed to ``create_voronoi_cartogram``, or to ``split``.
 
@@ -250,6 +255,8 @@ def subdivide(
         raise ValueError(f"parents has no shape for {len(absent)} values of {by!r}: {', '.join(map(repr, absent[:5]))}")
     if size is not None:
         _check_values(children, size, "the children")
+    if by_position and method == "proportional" and "positions" in options:
+        raise ValueError("by_position and positions both say where the children go; give one of them")
 
     resolution = resolve_projection(parents, projection, method="subdivide", has_sphere=False)
     shapes = resolution.forward(parents) if resolution.reprojected else parents
@@ -276,7 +283,10 @@ def subdivide(
             from ..proportional_cartogram import split
 
             fractions = np.full(len(rows), 1 / len(rows)) if weights is None else weights / weights.sum()
-            new[rows] = split(shape, list(fractions), **{"strategy": "treemap", **options})
+            arguments = {"strategy": "treemap", **options}
+            if by_position:
+                arguments["positions"] = shapely.get_coordinates(shapely.point_on_surface(old_geometry[rows]))
+            new[rows] = split(shape, list(fractions), **arguments)
 
     new = _as_coverage(new)
 

@@ -76,6 +76,16 @@ def _isotropic_frame(geom: BaseGeometry) -> tuple[np.ndarray, np.ndarray, np.nda
     return origin + mean, forward, inverse
 
 
+def _polygonal(geom: BaseGeometry) -> BaseGeometry:
+    """*geom*, or for a ``GeometryCollection`` the union of the polygons in it, however deeply they are nested."""
+    if geom.geom_type != "GeometryCollection":
+        return geom
+    parts = shapely.get_parts(geom)
+    while (shapely.get_type_id(parts) >= shapely.GeometryType.MULTIPOINT).any():
+        parts = shapely.get_parts(parts)
+    return shapely.union_all(parts[shapely.get_type_id(parts) == shapely.GeometryType.POLYGON])
+
+
 def _points_for_zero_parts(*, one_share_list_is_whole: bool):
     """Return parts of fraction zero as polygons collapsed to a point, for :func:`shrink` and ``split``.
 
@@ -88,6 +98,8 @@ def _points_for_zero_parts(*, one_share_list_is_whole: bool):
     def decorate(func):
         @functools.wraps(func)
         def wrapper(geom, fractions, *args, **kwargs):
+            if geom is not None:
+                geom = _polygonal(geom)
             if geom is None or geom.is_empty:
                 raise ValueError("geom is empty; it has no position and no area to divide")
             single = isinstance(fractions, (int, float))
@@ -261,7 +273,7 @@ def shrink(
     ----------
     geom : shapely.geometry.base.BaseGeometry
         Input geometry to shrink. Can be Polygon, MultiPolygon, or any
-        geometry that supports buffer operations.
+        geometry that supports buffer operations. Of a GeometryCollection only the polygons are used.
     fractions : float or Sequence[float]
         Target area fractions for each part.
 

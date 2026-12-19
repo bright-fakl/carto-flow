@@ -726,6 +726,9 @@ The breaking changes below make the next release 3.0.0. The
   of the world raised `AttributeError` in an equal-area projection, and other cartograms computed without most of
   Africa. Such holes are now removed. This also applies where the projection itself closes the hole, such as these
   continents in EPSG:5070, and to computations on the sphere, which raised `ValueError` for such a region.
+- **`split` and `shrink` use the polygons of a `GeometryCollection`.** Before, a collection with a ring without area
+  failed with a GEOS error, and `split` gave one part all of the area for a collection that holds a ring, a
+  `MultiPolygon` or another collection.
 
 - `split` with `strategy="treemap"` no longer divides by zero when a whole group of the shares is zero, such as
   `[0.6, 0.4, 0, 0]`, and a list holding a single share of 1 returns the whole geometry.

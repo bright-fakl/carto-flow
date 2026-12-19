@@ -4,8 +4,9 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import shapely
+from shapely.geometry import GeometryCollection, LinearRing, box
 
-from carto_flow.proportional_cartogram import partition_geometries, split
+from carto_flow.proportional_cartogram import partition_geometries, shrink, split
 from carto_flow.proportional_cartogram._wedge import _Wedge
 from carto_flow.proportional_cartogram.splitting import _polygons_of, _sector
 
@@ -201,3 +202,28 @@ def test_thin_ring_on_a_detailed_outline(share):
     inner, ring = split(shape, [1 - share, share], strategy="radial_treemap", first_cut="ring")
     assert ring.area == pytest.approx(share * shape.area, rel=1e-3)
     assert inner.area == pytest.approx((1 - share) * shape.area, rel=1e-3)
+
+
+@pytest.mark.parametrize(
+    "collection",
+    [
+        GeometryCollection([box(0, 0, 2, 2), box(3, 0, 4, 1), LinearRing([(0, 0), (1, 0), (0, 0), (0, 0)])]),
+        GeometryCollection([shapely.MultiPolygon([box(0, 0, 2, 2)]), GeometryCollection([box(3, 0, 4, 1)])]),
+    ],
+    ids=["with a ring", "nested"],
+)
+@pytest.mark.parametrize(
+    "divide",
+    [
+        split,
+        lambda g, f: split(g, f, strategy="treemap", positions=[(1, 1), (3.5, 0.5)]),
+        lambda g, f: split(g, f, strategy="radial"),
+        shrink,
+    ],
+    ids=["sequential", "positions", "radial", "shrink"],
+)
+def test_the_polygons_of_a_geometry_collection_are_divided(collection, divide):
+    parts = divide(collection, [0.5, 0.5])
+
+    assert [part.area for part in parts] == pytest.approx([2.5, 2.5], rel=0.01)
+    assert all(part.geom_type in ("Polygon", "MultiPolygon") for part in parts)

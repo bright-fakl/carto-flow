@@ -268,6 +268,12 @@ def partition_geometries(
     >>> import geopandas as gpd
     >>> from carto_flow.proportional_cartogram import partition_geometries
     >>>
+    >>> from shapely.geometry import box
+    >>> gdf = gpd.GeoDataFrame(
+    ...     {'population': [1, 3], 'agriculture': [1, 2], 'industry': [2, 1], 'services': [1, 1],
+    ...      'cat_a': [1, 2], 'cat_b': [2, 1]},
+    ...     geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+    ... )
     >>> result = partition_geometries(gdf, 'population', normalization='sum')
     >>> # Output columns: geometry_population, geometry_complement
 
@@ -299,6 +305,7 @@ def partition_geometries(
     >>> result = partition_geometries(
     ...     gdf,
     ...     columns='population',
+    ...     normalization='sum',
     ...     n_jobs=-1,      # Use all CPU cores
     ...     progress=True   # Show progress bar
     ... )

@@ -747,7 +747,8 @@ def split(
     >>> parts = split(rect, 0.3, direction='vertical')
     >>> len(parts)  # 2 parts
     2
-    >>> print(f"Areas: {[round(p.area, 1) for p in parts]}")  # [15.0, 35.0]
+    >>> [round(p.area, 1) for p in parts]
+    [15.0, 35.0]
 
     Strips at 45 degrees:
 

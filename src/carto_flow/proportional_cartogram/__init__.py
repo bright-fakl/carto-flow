@@ -66,6 +66,12 @@ Create concentric shells:
 Batch process a GeoDataFrame:
 
 >>> from carto_flow.proportional_cartogram import partition_geometries
+>>> import geopandas as gpd
+>>> from shapely.geometry import box
+>>> gdf = gpd.GeoDataFrame(
+...     {"category_a": [1, 2], "category_b": [2, 1]},
+...     geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+... )
 >>> result = partition_geometries(
 ...     gdf,
 ...     columns=["category_a", "category_b"],
@@ -87,8 +93,14 @@ Combining with cartograms for multi-dimensional visualizations:
 
 >>> from carto_flow.flow_cartogram import create_flow_cartogram, MorphOptions
 >>> from carto_flow.proportional_cartogram import partition_geometries, plot_partitions
+>>> import geopandas as gpd
+>>> from shapely.geometry import box
+>>> gdf = gpd.GeoDataFrame(
+...     {"total_gdp": [1, 3], "agriculture": [1, 2], "industry": [2, 1], "services": [1, 1]},
+...     geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+... )
 >>> result = create_flow_cartogram(gdf, "total_gdp", options=MorphOptions.preset_balanced())
->>> cartogram = result.geometries
+>>> cartogram = result.to_geodataframe()
 >>> partitioned = partition_geometries(
 ...     cartogram,
 ...     columns=["agriculture", "industry", "services"],
@@ -96,7 +108,7 @@ Combining with cartograms for multi-dimensional visualizations:
 ...     normalization="row",
 ...     strategy="treemap",
 ... )
->>> plot_partitions(partitioned, facecolor="category", legend=True)
+>>> _ = plot_partitions(partitioned, facecolor="category", legend=True)
 
 See Also
 --------

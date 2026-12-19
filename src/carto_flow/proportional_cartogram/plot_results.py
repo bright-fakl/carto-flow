@@ -6,6 +6,15 @@ further style or query the rendered elements after plotting.
 
 Examples
 --------
+>>> import geopandas as gpd
+>>> from shapely.geometry import box
+>>> gdf = gpd.GeoDataFrame(
+...     {"population": [1, 3], "agriculture": [0.2, 0.5], "industry": [0.3, 0.4]},
+...     geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+... )
+>>> from carto_flow.proportional_cartogram import partition_geometries, plot_dot_density, plot_partitions
+>>> result = partition_geometries(gdf, ['agriculture', 'industry'], method='split')
+>>>
 >>> pr = plot_partitions(result, facecolor="category")
 >>> pr.partition_collections[0].set_alpha(0.5)
 >>> pr.legend.set_title("Custom legend title")

@@ -324,8 +324,10 @@ def shrink(
     >>> parts = shrink(square, 0.5)
     >>> len(parts)  # [core, shell]
     2
-    >>> print(f"Core area: {parts[0].area:.1f}")  # 50.0
-    >>> print(f"Shell area: {parts[1].area:.1f}")  # 50.0
+    >>> print(f"Core area: {parts[0].area:.1f}")
+    Core area: 50.0
+    >>> print(f"Shell area: {parts[1].area:.1f}")
+    Shell area: 50.0
 
     Create concentric shells with equal fractions:
 
@@ -333,13 +335,15 @@ def shrink(
     >>> parts = shrink(square, [0.25, 0.25, 0.25, 0.25])
     >>> len(parts)  # 4 parts
     4
-    >>> print(f"Areas: {[round(p.area, 1) for p in parts]}")  # [25.0, 25.0, 25.0, 25.0]
+    >>> [round(p.area, 1) for p in parts]
+    [25.0, 25.0, 25.0, 25.0]
 
     Unequal shells (core first):
 
     >>> # Core 20%, middle shell 30%, outer shell 50%
     >>> parts = shrink(square, [0.2, 0.3, 0.5])
-    >>> print(f"Core area: {parts[0].area:.1f}")  # 20.0
+    >>> print(f"Core area: {parts[0].area:.1f}")
+    Core area: 20.0
 
     Shell mode for thickness-based shrinking:
 

@@ -49,7 +49,7 @@ class SphereBackend:
     The input needs a coordinate system (longitude and latitude, or any projection), and the cells come out in
     longitude and latitude. With ``boundary="union"`` the cells are clipped to the union of the regions, with
     ``boundary="bbox"`` they cover the whole earth; a polygon in longitude and latitude clips to that polygon.
-    ``group_by``, ``premorph``, ``landmarks`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology``,
+    ``group_by``, ``premorph`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology``,
     ``prescale_components`` and ``simplify_tol`` are not supported. ``options.tol`` is a distance in meters.
 
     Longitudes may be given from -180 to 180 or from 0 to 360. A cell is bounded by great circles, so it lies within one

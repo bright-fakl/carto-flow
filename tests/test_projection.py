@@ -255,7 +255,7 @@ def test_compare_results_measures_in_the_coordinates_of_the_computation(make):
 
 
 def test_world_data_can_be_computed_in_an_equal_area_projection():
-    # parts split at longitude 180 and tiny parts collapse on the grid that joins them
+    # regions split at longitude 180, and tiny parts
     world = load_world()
     result = create_flow_cartogram(world, "pop_est", options=MorphOptions(Dx=1.5, **FAST), projection="EPSG:8857")
     assert result.projection.to_epsg() == 8857
@@ -289,7 +289,7 @@ def test_symbols_of_the_world_use_the_sphere_or_the_fallback():
     assert tiles.to_geodataframe().crs == world.crs  # every tile has a longitude and latitude
 
 
-def test_parts_that_collapse_on_the_grid_are_dropped():
+def test_every_region_of_the_world_keeps_an_area():
     world = load_world()
     converted = resolve_projection(world, "EPSG:8857").forward(world)
     assert converted.geometry.notna().all()
@@ -297,8 +297,7 @@ def test_parts_that_collapse_on_the_grid_are_dropped():
 
 
 @pytest.mark.parametrize("split_at_180", [False, True])
-def test_a_hole_that_collapses_on_the_grid_is_removed(split_at_180):
-    # rounding to millimeters, or to meters where a region is split at longitude 180, collapses this hole
+def test_a_region_with_a_very_thin_hole_keeps_its_area(split_at_180):
     hole = [(10.0, 0.0), (10.1, 0.02), (10.0 + 1e-10, 0.0)]
     geometries = [Polygon(box(0, -10, 20, 10).exterior, [hole])]
     if split_at_180:
@@ -307,9 +306,42 @@ def test_a_hole_that_collapses_on_the_grid_is_removed(split_at_180):
     assert gdf.geometry.is_valid.all()
     resolution = resolve_projection(gdf, "EPSG:8857")
     out = resolution.forward(gdf).geometry
-    assert set(out.geom_type) <= {"Polygon", "MultiPolygon"}
     assert out.is_valid.all()
     assert out.area.iloc[0] == pytest.approx(gdf.geometry.to_crs(resolution.crs).area.iloc[0], rel=1e-3)
+
+
+@pytest.mark.parametrize("west", [[-10, 10], [-10, -3, 4, 10]])
+def test_halves_that_the_map_joins_become_one_polygon(west):
+    # the second case has vertices on the western side of the cut that the eastern side lacks
+    ring = [(-180, west[0]), (-170, -10), (-170, 10), *[(-180, y) for y in reversed(west[1:])]]
+    halves = shapely.MultiPolygon([box(170, -10, 180, 10), Polygon(ring)])
+    gdf = gpd.GeoDataFrame(geometry=[halves, box(150, -10, 170, 10)], crs="EPSG:4326")
+    resolution = resolve_projection(gdf, "+proj=laea +lon_0=180 +lat_0=0")
+    out = resolution.forward(gdf).geometry
+    assert out.geom_type.tolist() == ["Polygon", "Polygon"]
+    assert not out.iloc[0].interiors
+    assert out.is_valid.all()
+
+
+def test_regions_stay_as_they_are_where_the_map_does_not_join_the_sides():
+    halves = shapely.MultiPolygon([box(170, -10, 180, 10), box(-180, -10, -170, 10)])
+    gdf = gpd.GeoDataFrame(geometry=[halves, box(0.0000001, 0, 10, 10)], crs="EPSG:4326")
+    alone = resolve_projection(gdf, "EPSG:8857").forward(gdf.iloc[[1]]).geometry.iloc[0]
+    out = resolve_projection(gdf, "EPSG:8857").forward(gdf).geometry
+    assert out.iloc[1].equals_exact(alone, 0)
+    assert len(shapely.get_parts(out.iloc[0])) == 2
+
+
+def test_neighbors_get_the_same_vertices_on_a_long_shared_edge():
+    # longitude and latitude that give the added vertices rounding errors
+    shared = [(3.1, 1.7), (9.7, 8.3)]
+    left = Polygon([(0, 0), *shared, (0, 9)])
+    right = Polygon([(12, 0), (12, 9), *shared[::-1]])
+    gdf = gpd.GeoDataFrame(geometry=[left, right], crs="EPSG:4326")
+    out = resolve_projection(gdf, "EPSG:8857").forward(gdf).geometry
+    first, second = (set(map(tuple, shapely.get_coordinates(g))) for g in out)
+    assert len(first & second) > 40
+    assert shapely.coverage_is_valid(out.values)
 
 
 def test_voronoi_of_the_continents_in_an_equal_area_projection():

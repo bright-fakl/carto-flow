@@ -33,8 +33,10 @@ _NO_POSITION = (
     "there. Methods with a sphere mode avoid this with projection='sphere'."
 )
 
-#: Grid (meters) on which the two sides of a region split at longitude 180 are joined.
-_SEAM_GRID = 1.0
+#: Longitudes this close (degrees) to 180 or -180 are on the cut, and latitudes this close are the same.
+_CUT_TOLERANCE = 1e-6
+#: The map joins the two sides of longitude 180 at a latitude where their positions differ by less (meters).
+_CUT_GAP = 1e-3
 
 
 @dataclass(frozen=True)
@@ -75,19 +77,15 @@ class Resolution:
             return data
         if data.crs is None:
             data = data.set_crs(self.input_crs)
-        out = data.to_crs(self.crs)
         if data.geom_type.isin(["Point", "MultiPoint"]).all():
-            return out
-        if data.crs.is_geographic:
-            out = _join_at_180(data, out)
+            return data.to_crs(self.crs)
+        out = _to_crs_joined(data, self.crs) if data.crs.is_geographic else data.to_crs(self.crs)
         geometries = np.asarray(out.geometry.values, dtype=object).copy()
         # a polygon collapsed to a point has no edges
         edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
         edges &= ~shapely.is_missing(geometries)
         unit = self.crs.axis_info[0].unit_conversion_factor
-        # The vertices added to an edge that two regions share differ by rounding errors between the two; rounding the
-        # coordinates to millimeters makes them equal again.
-        geometries[edges] = _snap_to_grid(shapely.segmentize(geometries[edges], DEFAULT_DENSIFY / unit), 0.001 / unit)
+        geometries[edges] = _densify(geometries[edges], DEFAULT_DENSIFY / unit)
         return _with_geometries(out, geometries)
 
     def backward(self, data: Any) -> Any:
@@ -144,40 +142,108 @@ def measured_on_earth(projection: Any, frame: Any) -> bool:
     return projection is not None and frame.crs != projection
 
 
-def _snap_to_grid(geometries: NDArray, grid: float) -> NDArray:
-    """Round the coordinates to multiples of *grid*, keeping valid polygons valid.
+def _to_crs_joined(source: Any, crs: Any) -> Any:
+    """*source* (longitude and latitude) in *crs*, with the parts of regions split at longitude 180 joined.
 
-    Rounding can collapse a ring that is thinner than the grid. GEOS operations on such a polygon can fail or turn all
-    of it into a line (``segmentize`` does), so the polygons that become invalid are repaired: collapsed holes and
-    parts are removed.
+    At the latitudes where the map of *crs* puts both sides of longitude 180 in the same place, both sides get the same
+    vertices before the projection, so that they have the same coordinates after it.
     """
-    geometries = np.asarray(geometries, dtype=object)
-    snapped = shapely.transform(geometries, lambda coordinates: np.round(coordinates / grid) * grid)
-    broken = shapely.is_valid(geometries) & ~shapely.is_valid(snapped)
-    snapped[broken] = shapely.make_valid(snapped[broken], method="structure", keep_collapsed=False)
-    return snapped
-
-
-def _join_at_180(source: Any, projected: Any) -> Any:
-    """Join, in *projected*, the parts of regions that *source* splits at longitude 180."""
-    bounds = shapely.bounds(np.asarray(source.geometry.values, dtype=object))
-    split = np.flatnonzero((bounds[:, 0] <= -180.0 + 1e-6) & (bounds[:, 2] >= 180.0 - 1e-6))
+    geometries = np.asarray(source.geometry.values, dtype=object)
+    bounds = shapely.bounds(geometries)
+    split = np.flatnonzero((bounds[:, 0] <= -180.0 + _CUT_TOLERANCE) & (bounds[:, 2] >= 180.0 - _CUT_TOLERANCE))
     if not len(split):
-        return projected
-    # all regions go to the grid, so that the joined ones still share their borders with the others
-    unit = projected.crs.axis_info[0].unit_conversion_factor
-    geometries = _snap_to_grid(projected.geometry.values, _SEAM_GRID / unit)
-    # a tiny part can collapse on the grid; it has no edges and is dropped
-    for i, geometry in enumerate(geometries):
-        parts = shapely.get_parts(geometry)
-        if len(parts) > 1 and (shapely.area(parts) == 0).any():
-            geometries[i] = shapely.multipolygons(parts[shapely.area(parts) > 0])
+        return source.to_crs(crs)
+    coordinates = shapely.get_coordinates(geometries)
+    latitudes = np.unique(coordinates[np.abs(np.abs(coordinates[:, 0]) - 180.0) <= _CUT_TOLERANCE, 1])
+    latitudes = latitudes[np.diff(latitudes, prepend=-np.inf) > _CUT_TOLERANCE]
+    transformer = pyproj.Transformer.from_crs(source.crs, crs, always_xy=True)
+    east, west = (np.array(transformer.transform(np.full(len(latitudes), x), latitudes)) for x in (180.0, -180.0))
+    with np.errstate(invalid="ignore"):  # a side may have no position on the map
+        gap = np.hypot(*(east - west)) * pyproj.CRS(crs).axis_info[0].unit_conversion_factor
+    latitudes = latitudes[gap <= _CUT_GAP]
+    if not len(latitudes):
+        return source.to_crs(crs)
+    cut = np.array([_match_at_180(geometry, latitudes) for geometry in geometries], dtype=object)
+    out = _with_geometries(source, cut).to_crs(crs)
+    joined = np.asarray(out.geometry.values, dtype=object).copy()
     for i in split:
-        parts = shapely.get_parts(shapely.make_valid(geometries[i]))
-        parts = shapely.set_precision(parts[shapely.area(parts) > 0], _SEAM_GRID / unit)
-        # without the grid size, which would also apply to vertices added later
-        geometries[i] = shapely.set_precision(shapely.union_all(parts), 0)
-    return _with_geometries(projected, geometries)
+        parts = shapely.make_valid(shapely.get_parts(joined[i]), method="structure", keep_collapsed=False)
+        joined[i] = shapely.union_all(parts)
+    return _with_geometries(out, joined)
+
+
+def _match_at_180(geometry: Any, latitudes: NDArray) -> Any:
+    """*geometry* with its vertices on longitude -180 or 180 as the other side has them after projection.
+
+    At the sorted *latitudes*, vertices move to longitude 180, and edges along longitude -180 or 180 get a vertex at
+    every one of these latitudes that they pass.
+    """
+    if geometry is None or geometry.geom_type not in ("Polygon", "MultiPolygon"):
+        return geometry
+    coordinates = shapely.get_coordinates(geometry)
+    if not (np.abs(np.abs(coordinates[:, 0]) - 180.0) <= _CUT_TOLERANCE).any():
+        return geometry
+
+    def ring(xy: NDArray) -> NDArray:
+        x, y = xy[:, 0], xy[:, 1]
+        cut = np.abs(np.abs(x) - 180.0) <= _CUT_TOLERANCE
+        out = xy.copy()
+        nearest = np.clip(np.searchsorted(latitudes, y - _CUT_TOLERANCE), 0, len(latitudes) - 1)
+        matched = cut & (np.abs(latitudes[nearest] - y) <= _CUT_TOLERANCE)
+        out[matched] = np.column_stack([np.full(matched.sum(), 180.0), latitudes[nearest[matched]]])
+        # edges that run along one side of the cut; an edge from -180 to 180 goes around the globe instead
+        along = np.flatnonzero(cut[:-1] & cut[1:] & (np.sign(x[:-1]) == np.sign(x[1:])))
+        positions, added = [], []
+        for k in along:
+            low, high = sorted((y[k], y[k + 1]))
+            between = latitudes[(latitudes > low + _CUT_TOLERANCE) & (latitudes < high - _CUT_TOLERANCE)]
+            if y[k] > y[k + 1]:
+                between = between[::-1]
+            positions += [k + 1] * len(between)
+            added += [(180.0, latitude) for latitude in between]
+        return np.insert(out, positions, added, axis=0) if added else out
+
+    return _map_sequences(geometry, ring)
+
+
+def _map_sequences(geometry: Any, function: Any) -> Any:
+    """*geometry* with *function* applied to the coordinates of every ring and line; points stay."""
+    if geometry is None or geometry.is_empty or geometry.geom_type in ("Point", "MultiPoint"):
+        return geometry
+    if geometry.geom_type == "Polygon":
+        rings = [function(shapely.get_coordinates(ring)) for ring in (geometry.exterior, *geometry.interiors)]
+        return shapely.Polygon(rings[0], rings[1:])
+    if geometry.geom_type in ("LineString", "LinearRing"):
+        return type(geometry)(function(shapely.get_coordinates(geometry)))
+    return type(geometry)([_map_sequences(part, function) for part in geometry.geoms])
+
+
+def _densify(geometries: NDArray, length: float) -> NDArray:
+    """*geometries* with vertices added so that no edge is longer than *length*.
+
+    The vertices of an edge are computed from the same end in both directions, so that two regions that share the edge
+    get the same coordinates.
+    """
+
+    def sequence(xy: NDArray) -> NDArray:
+        start, end = xy[:-1], xy[1:]
+        with np.errstate(invalid="ignore"):
+            count = np.ceil(np.hypot(*(end - start).T) / length)
+        count = np.where(np.isfinite(count), np.maximum(count, 1), 1).astype(int)
+        if (count == 1).all():
+            return xy
+        backwards = (start[:, 0] > end[:, 0]) | ((start[:, 0] == end[:, 0]) & (start[:, 1] > end[:, 1]))
+        first = np.where(backwards[:, None], end, start)
+        last = np.where(backwards[:, None], start, end)
+        edge = np.repeat(np.arange(len(count)), count)
+        step = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
+        along = np.where(backwards[edge], count[edge] - step, step) / count[edge]
+        with np.errstate(invalid="ignore"):
+            out = first[edge] + (last - first)[edge] * along[:, None]
+        out[step == 0] = start
+        return np.vstack([out, xy[-1:]])
+
+    return np.array([_map_sequences(geometry, sequence) for geometry in geometries], dtype=object)
 
 
 def _with_geometries(data: Any, geometries: NDArray) -> Any:

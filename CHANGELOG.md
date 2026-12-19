@@ -141,6 +141,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`split` and `partition_geometries` cut at any angle.** `direction` also takes a number: the direction in degrees,
+  counterclockwise from the x axis, in which the parts follow each other. 0 is `"vertical"` and 90 `"horizontal"`.
 - **`split` can arrange the parts like given points, and cut slices.** `positions=`, one point per part, orders a treemap
   split so that parts stay on the side of each other that their points are. `strategy="radial"` (also in
   `partition_geometries`) cuts slices around the centroid, like a pie chart. `strategy="radial_treemap"` is a treemap

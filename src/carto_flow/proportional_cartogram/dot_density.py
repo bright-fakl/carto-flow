@@ -173,9 +173,15 @@ def generate_dot_density(
     --------
     Single-variable density:
 
+    >>> import geopandas as gpd
+    >>> from shapely.geometry import box
+    >>> gdf = gpd.GeoDataFrame(
+    ...     {"population": [1, 3], "agriculture": [1, 2], "industry": [2, 1], "services": [1, 1]},
+    ...     geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+    ... )
     >>> dots = generate_dot_density(gdf, "population", n_dots=100,
     ...                             normalization="maximum", seed=0)
-    >>> dots.plot(markersize=3)
+    >>> _ = dots.plot(markersize=3)
 
     Multi-fraction dot density:
 
@@ -186,7 +192,7 @@ def generate_dot_density(
     ...     normalization="row",
     ...     seed=42,
     ... )
-    >>> dots.groupby("category").size()
+    >>> counts = dots.groupby("category").size()
     """
     # --- Input validation ---
     if not isinstance(gdf, gpd.GeoDataFrame):
@@ -437,6 +443,12 @@ def plot_dot_density(
     --------
     Quick single-variable density plot:
 
+    >>> import geopandas as gpd
+    >>> from shapely.geometry import box
+    >>> gdf = gpd.GeoDataFrame(
+    ...     {"population": [1, 3], "agriculture": [1, 2], "industry": [2, 1], "services": [1, 1]},
+    ...     geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+    ... )
     >>> result = plot_dot_density(gdf, columns="population",
     ...                           n_dots=100, normalization="maximum")
 

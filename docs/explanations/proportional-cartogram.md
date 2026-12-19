@@ -75,7 +75,7 @@ At each step the fraction is expressed relative to the current remaining area: `
 | Parameter | Default | Description |
 |---|---|---|
 | `fractions` | required | Area fractions; a single float gives a binary split, a list gives N parts |
-| `direction` | `'vertical'` | Initial cut direction (`'vertical'` or `'horizontal'`) |
+| `direction` | `'vertical'` | (Sequential and treemap) `'vertical'`, `'horizontal'`, or the direction in degrees in which the parts follow each other |
 | `alternate` | `True` | (Sequential only) Flip cut direction at each step |
 | `strategy` | `'sequential'` | `'sequential'`, `'treemap'`, `'radial'` or `'radial_treemap'` |
 | `treemap_reference` | `None` | (Treemap only) Reference fractions for a fixed spatial layout |
@@ -85,7 +85,7 @@ At each step the fraction is expressed relative to the current remaining area: `
 
 ### Limitations
 
-- Splits are always axis-aligned. Non-rectangular shapes may produce visually irregular strips.
+- Cuts are straight lines. Non-rectangular shapes may produce visually irregular strips.
 - Sequential mode can produce very thin slivers when many small fractions are specified.
 - The treemap balancing is based on cumulative-sum midpoints, not the geometry's spatial extent; heavily skewed fraction distributions may produce odd layouts.
 - Root finding requires SciPy.

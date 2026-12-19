@@ -13,8 +13,14 @@ Example
 >>> from carto_flow.proportional_cartogram import partition_geometries
 >>> from carto_flow.proportional_cartogram.visualization import plot_partitions
 >>>
->>> result = partition_geometries(gdf, ['agriculture', 'industry'], method='split')
->>> plot_partitions(result)
+>>> import geopandas as gpd
+>>> from shapely.geometry import box
+>>> gdf = gpd.GeoDataFrame(
+...     {"agriculture": [1, 2], "industry": [2, 1]},
+...     geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+... )
+>>> result = partition_geometries(gdf, ['agriculture', 'industry'], method='split', normalization='row')
+>>> _ = plot_partitions(result)
 """
 
 from __future__ import annotations
@@ -257,28 +263,35 @@ def plot_partitions(
     --------
     Plot partitions colored by area:
 
-    >>> result = partition_geometries(gdf, ['pop_a', 'pop_b'], method='split')
-    >>> plot_partitions(result)
+    >>> from carto_flow.proportional_cartogram import partition_geometries
+    >>> import geopandas as gpd
+    >>> from shapely.geometry import box
+    >>> gdf = gpd.GeoDataFrame(
+    ...     {'pop_a': [1, 2], 'pop_b': [2, 1]},
+    ...     geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+    ... )
+    >>> result = partition_geometries(gdf, ['pop_a', 'pop_b'], method='split', normalization='row')
+    >>> _ = plot_partitions(result)
 
     Plot partitions colored by category:
 
-    >>> plot_partitions(result, facecolor='category')
+    >>> _ = plot_partitions(result, facecolor='category')
 
     Color each partition by its corresponding data column:
 
-    >>> plot_partitions(result, facecolor=['pop_a', 'pop_b'])
+    >>> _ = plot_partitions(result, facecolor=['pop_a', 'pop_b'])
 
     Highlight specific partition with others faded:
 
-    >>> plot_partitions(result, highlight='pop_a', background_alpha=0.3)
+    >>> _ = plot_partitions(result, highlight='pop_a', background_alpha=0.3)
 
     Highlight with desaturated background:
 
-    >>> plot_partitions(result, highlight='pop_a', background_saturation=0.2)
+    >>> _ = plot_partitions(result, highlight='pop_a', background_saturation=0.2)
 
     Custom complement styling:
 
-    >>> plot_partitions(result, complement_facecolor='remainder_value')
+    >>> _ = plot_partitions(result, complement_facecolor='#eeeeee')
     """
     if ax is None:
         _, ax = plt.subplots(1, 1, figsize=(10, 8))

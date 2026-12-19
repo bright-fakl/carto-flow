@@ -12,30 +12,46 @@ import functools
 import warnings
 from collections.abc import Callable, Sequence
 from itertools import pairwise
+from numbers import Real
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import shapely
-from shapely.geometry import box
 
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
 
-from ._cut import _cut_position
+from ._cut import _axes, _cut_position
 from ._inset import _Inset
-from ._wedge import _Star, _Wedge
+from ._wedge import _edges, _Star, _Wedge
 from .shrinking import _points_for_zero_parts
+
+Direction = Literal["vertical", "horizontal"] | float
 
 __all__ = ["split"]
 
 
-def _split_binary(
-    geom: BaseGeometry,
-    fraction: float,
-    direction: Literal["vertical", "horizontal"] = "vertical",
-) -> tuple[BaseGeometry, BaseGeometry]:
+def _directions(direction: Direction) -> tuple[float, float]:
     """
-    Internal: Split a geometry into two parts along a line.
+    Internal: The angles of the first cut and of the cuts that alternate with it.
+
+    An angle is the direction in which the two parts of a cut follow each other, in degrees counterclockwise from
+    the x axis.
+    """
+    if direction == "vertical":
+        return 0.0, 90.0
+    if direction == "horizontal":
+        return 90.0, 0.0
+    if isinstance(direction, Real) and not isinstance(direction, bool) and np.isfinite(direction):
+        angle = float(direction) % 360
+        # the two angles swap: 0 with 90, as the names do, and 180 with 270
+        return angle, (angle + (90 if angle % 180 < 90 else -90)) % 360
+    raise ValueError(f"direction must be 'vertical', 'horizontal' or an angle in degrees, got {direction!r}")
+
+
+def _split_binary(geom: BaseGeometry, fraction: float, angle: float) -> tuple[BaseGeometry, BaseGeometry]:
+    """
+    Internal: Split a geometry into two parts along a straight line.
 
     Parameters
     ----------
@@ -43,33 +59,32 @@ def _split_binary(
         Input geometry to split.
     fraction : float
         Share of the area of the first part, in (0, 1).
-    direction : {'vertical', 'horizontal'}
-        Direction of the splitting line.
+    angle : float
+        Direction in which the two parts follow each other, in degrees counterclockwise from the x axis. The line
+        runs across it.
 
     Returns
     -------
     tuple[BaseGeometry, BaseGeometry]
-        The part left of (or below) the line, which has the share *fraction* of the area, and the rest.
+        The part before the line, which has the share *fraction* of the area, and the rest.
     """
     if not (0.0 < fraction < 1.0):
         raise ValueError(f"fraction must be in range (0, 1), got {fraction}")
 
-    if direction not in ["vertical", "horizontal"]:
-        raise ValueError(f"direction must be 'vertical' or 'horizontal', got {direction}")
-
     try:
-        min_x, min_y, max_x, max_y = geom.bounds
-    except AttributeError as err:
-        raise TypeError("geom must be a Shapely geometry with bounds attribute") from err
+        position = _cut_position(geom, fraction, angle)
+        frame = np.column_stack(_axes(angle))
+        # two rectangles that meet on the line and reach beyond the geometry
+        points = _edges(geom)[0] @ frame
+        low, high = points.min(axis=0), points.max(axis=0)
+        margin = 1e-6 * (high - low).max()
+        low, high = low - margin, high + margin
 
-    try:
-        if direction == "vertical":
-            position = _cut_position(geom, fraction, 0)
-            first, second = box(min_x, min_y, position, max_y), box(position, min_y, max_x, max_y)
-        else:
-            position = _cut_position(geom, fraction, 1)
-            first, second = box(min_x, min_y, max_x, position), box(min_x, position, max_x, max_y)
-        return _polygons_of(geom.intersection(first)), _polygons_of(geom.intersection(second))
+        def between(u0: float, u1: float) -> BaseGeometry:
+            corners = np.array([(u0, low[1]), (u1, low[1]), (u1, high[1]), (u0, high[1])])
+            return _polygons_of(geom.intersection(shapely.Polygon(corners @ frame.T)))
+
+        return between(low[0], position), between(position, high[0])
     except Exception as e:
         raise ValueError(f"Failed to split geometry: {e}") from e
 
@@ -77,7 +92,7 @@ def _split_binary(
 def _split_treemap(
     geom: BaseGeometry,
     fractions: list[float],
-    direction: Literal["vertical", "horizontal"],
+    directions: tuple[float, float],
 ) -> list[BaseGeometry]:
     """
     Internal: Split geometry using treemap-style recursive binary partitioning.
@@ -93,8 +108,8 @@ def _split_treemap(
     fractions : list[float]
         Normalized fractions (must sum to 1.0). Zero fractions produce empty geometries, which
         :func:`split` turns into points.
-    direction : {'vertical', 'horizontal'}
-        Current split direction.
+    directions : tuple[float, float]
+        Angles of the current cut and of the next one.
 
     Returns
     -------
@@ -123,7 +138,7 @@ def _split_treemap(
         total = fractions[0] + fractions[1]
         split_frac = fractions[0] / total
         try:
-            part1, part2 = _split_binary(geom, split_frac, direction=direction)
+            part1, part2 = _split_binary(geom, split_frac, directions[0])
         except (ValueError, TypeError):
             # If split fails, return geometry for first, empty for second
             return [geom, _make_empty()]
@@ -161,31 +176,31 @@ def _split_treemap(
     # A group without any share gets empty parts, and the other group the whole geometry. A share that vanishes
     # next to the other counts as none.
     if right_sum <= 1e-12 * total:
-        left = _split_treemap(geom, [f / left_sum for f in left_fractions], direction)
+        left = _split_treemap(geom, [f / left_sum for f in left_fractions], directions)
         return left + [_make_empty() for _ in right_fractions]
     if left_sum <= 1e-12 * total:
-        right = _split_treemap(geom, [f / right_sum for f in right_fractions], direction)
+        right = _split_treemap(geom, [f / right_sum for f in right_fractions], directions)
         return [_make_empty() for _ in left_fractions] + right
 
     # Split geometry at left_sum / total
     split_frac = left_sum / total
 
     try:
-        left_geom, right_geom = _split_binary(geom, split_frac, direction=direction)
+        left_geom, right_geom = _split_binary(geom, split_frac, directions[0])
     except (ValueError, TypeError):
         # If split fails, assign all fractions to original geometry
         return [geom] * len(fractions)
 
     # Alternate direction for next level
-    next_dir: Literal["vertical", "horizontal"] = "horizontal" if direction == "vertical" else "vertical"
+    next_directions = directions[::-1]
 
     # Recursively split each part
     # Normalize fractions within each group
     left_normalized = [f / left_sum for f in left_fractions]
     right_normalized = [f / right_sum for f in right_fractions]
 
-    left_parts = _split_treemap(left_geom, left_normalized, next_dir)
-    right_parts = _split_treemap(right_geom, right_normalized, next_dir)
+    left_parts = _split_treemap(left_geom, left_normalized, next_directions)
+    right_parts = _split_treemap(right_geom, right_normalized, next_directions)
 
     return left_parts + right_parts
 
@@ -194,23 +209,28 @@ def _empty_part() -> BaseGeometry:
     return shapely.Polygon()
 
 
-def _split_treemap_ordered(geom: BaseGeometry, fractions: list[float], positions: np.ndarray) -> list[BaseGeometry]:
+def _split_treemap_ordered(
+    geom: BaseGeometry, fractions: list[float], positions: np.ndarray, angle: float
+) -> list[BaseGeometry]:
     """
     Internal: Treemap split that keeps the arrangement of the parts.
 
     Before every cut the parts are sorted by their position along the longer side of the piece, the sorted
-    list is halved by total fraction, and the piece is cut across that side.
+    list is halved by total fraction, and the piece is cut across that side. The sides are those along *angle*,
+    in [0, 90) degrees, and across it.
     """
     parts: list[BaseGeometry] = [_empty_part()] * len(fractions)
     values = np.asarray(fractions, dtype=float)
+    frame = np.column_stack(_axes(angle))
+    positions = positions @ frame
 
     def recurse(piece: BaseGeometry, indices: np.ndarray) -> None:
         if len(indices) == 1:
             if values[indices[0]] >= 1e-9:
                 parts[indices[0]] = piece
             return
-        min_x, min_y, max_x, max_y = piece.bounds
-        axis = 0 if max_x - min_x >= max_y - min_y else 1
+        extent = np.ptp(shapely.get_coordinates(piece) @ frame, axis=0)
+        axis = 0 if extent[0] >= extent[1] else 1
         # Parts level with each other along this side are sorted along the other
         indices = indices[np.lexsort((positions[indices, 1 - axis], positions[indices, axis]))]
         cumulated = np.cumsum(values[indices])
@@ -223,7 +243,7 @@ def _split_treemap_ordered(geom: BaseGeometry, fractions: list[float], positions
         if fraction > 1 - 1e-9:
             recurse(piece, low)
             return
-        first, second = _split_binary(piece, fraction, direction="vertical" if axis == 0 else "horizontal")
+        first, second = _split_binary(piece, fraction, angle + 90 * axis)
         recurse(first, low)
         recurse(second, high)
 
@@ -483,7 +503,7 @@ def _indices_of(structure: int | tuple) -> list[int]:
 
 def _build_treemap_structure(
     fractions: list[float],
-    direction: Literal["vertical", "horizontal"],
+    directions: tuple[float, float],
 ) -> int | tuple:
     """
     Build a treemap index grouping structure from reference fractions.
@@ -496,24 +516,24 @@ def _build_treemap_structure(
     ----------
     fractions : list[float]
         Reference fractions used to determine the balancing. Must be non-empty.
-    direction : {'vertical', 'horizontal'}
-        Starting split direction.
+    directions : tuple[float, float]
+        Angles of the first cut and of the second.
 
     Returns
     -------
     int or tuple
-        Tree node: an int (leaf, single index) or (direction, left, right).
+        Tree node: an int (leaf, single index) or (angle, left, right).
     """
 
     def _recurse(
         indices: list[int],
-        dir_: Literal["vertical", "horizontal"],
+        dirs: tuple[float, float],
     ) -> int | tuple:
         if len(indices) == 1:
             return indices[0]
 
         if len(indices) == 2:
-            return (dir_, indices[0], indices[1])
+            return (dirs[0], indices[0], indices[1])
 
         values = [fractions[i] for i in indices]
         cumsum: list[float] = []
@@ -533,10 +553,9 @@ def _build_treemap_structure(
 
         left_indices = indices[: best_idx + 1]
         right_indices = indices[best_idx + 1 :]
-        next_dir: Literal["vertical", "horizontal"] = "horizontal" if dir_ == "vertical" else "vertical"
-        return (dir_, _recurse(left_indices, next_dir), _recurse(right_indices, next_dir))
+        return (dirs[0], _recurse(left_indices, dirs[::-1]), _recurse(right_indices, dirs[::-1]))
 
-    return _recurse(list(range(len(fractions))), direction)
+    return _recurse(list(range(len(fractions))), directions)
 
 
 def _split_with_fixed_structure(
@@ -568,7 +587,7 @@ def _split_with_fixed_structure(
     if isinstance(structure, int):
         return [geom]
 
-    direction, left_struct, right_struct = structure
+    angle, left_struct, right_struct = structure
     left_indices = _indices_of(left_struct)
     right_indices = _indices_of(right_struct)
 
@@ -588,7 +607,7 @@ def _split_with_fixed_structure(
         elif split_frac >= 1 - 1e-12:
             left_geom, right_geom = geom, geom.buffer(1e-10).buffer(-1e10)
         else:
-            left_geom, right_geom = _split_binary(geom, split_frac, direction=direction)
+            left_geom, right_geom = _split_binary(geom, split_frac, angle)
     except (ValueError, TypeError):
         return [geom] * (len(left_indices) + len(right_indices))
 
@@ -601,7 +620,7 @@ def _split_with_fixed_structure(
 def split(
     geom: BaseGeometry,
     fractions: float | Sequence[float],
-    direction: Literal["vertical", "horizontal"] = "vertical",
+    direction: Direction = "vertical",
     alternate: bool = True,
     strategy: Literal["sequential", "treemap", "radial", "radial_treemap"] = "sequential",
     treemap_reference: Sequence[float] | None = None,
@@ -636,15 +655,21 @@ def split(
           Values should be non-negative and sum to approximately 1.0.
           A zero fraction gives a polygon collapsed to a point (zero area) in the corresponding position.
           Example: [0.3, 0.2, 0.5] creates 3 parts with 30%, 20%, 50% of total area.
-    direction : {'vertical', 'horizontal'}, default='vertical'
-        Initial direction of the splitting line:
+    direction : {'vertical', 'horizontal'} or float, default='vertical'
+        Direction of the first cut, for the sequential and treemap strategies:
 
-        - **'vertical'**: Split along vertical lines (constant x-coordinate)
-        - **'horizontal'**: Split along horizontal lines (constant y-coordinate)
+        - **'vertical'**: Split along vertical lines (constant x-coordinate); the parts follow from left to right.
+        - **'horizontal'**: Split along horizontal lines (constant y-coordinate); the parts follow from bottom to
+          top.
+        - **a number**: the direction in which the parts follow each other, in degrees counterclockwise from the
+          x axis; the lines run across it. 0 is the same as 'vertical', 90 as 'horizontal', and 180 puts the first
+          part on the right.
     alternate : bool, default=True
-        For sequential strategy only. Whether to alternate between vertical and
-        horizontal directions for each subsequent split. If False, all splits
-        use the same direction. Ignored for treemap strategy (which always alternates).
+        For sequential strategy only. Whether to alternate the direction for each
+        subsequent split: between 'vertical' and 'horizontal', or between an angle
+        and the one at a right angle to it, such that 0 alternates with 90 and 30
+        with 120. If False, all splits use the same direction.
+        Ignored for treemap strategy (which always alternates).
     strategy : {'sequential', 'treemap', 'radial', 'radial_treemap'}, default='sequential'
         Splitting strategy for N-way splits:
 
@@ -680,7 +705,8 @@ def split(
 
         - **'treemap'**: before each cut the parts are sorted along the longer side of the piece and the piece
           is cut across that side, so that the parts on one side of a cut are those with the lower positions.
-          ``direction`` does not apply.
+          With ``direction`` as a number, the cuts and the sides are turned by that angle; which part comes
+          first follows from the positions.
         - **'radial'**: the slices are in the order of the compass directions of the points from their mean,
           and each points about where its point is. The distance from the center has no effect.
         - **'radial_treemap'**: a cut by angle keeps the order of the compass directions, and a cut by ring puts
@@ -721,7 +747,14 @@ def split(
     >>> parts = split(rect, 0.3, direction='vertical')
     >>> len(parts)  # 2 parts
     2
-    >>> print(f"Areas: {[round(p.area, 1) for p in parts]}")  # [15.0, 35.0]
+    >>> [round(p.area, 1) for p in parts]
+    [15.0, 35.0]
+
+    Strips at 45 degrees:
+
+    >>> parts = split(rect, [0.5, 0.3, 0.2], direction=45, alternate=False)
+    >>> [round(p.area, 1) for p in parts]
+    [25.0, 15.0, 10.0]
 
     Sequential strategy (default):
 
@@ -773,6 +806,8 @@ def split(
         """Create an empty geometry."""
         return geom.buffer(1e-10).buffer(-1e10)
 
+    directions = _directions(direction)
+
     # Validate strategy
     if strategy not in ("sequential", "treemap", "radial", "radial_treemap"):
         raise ValueError(f"strategy must be 'sequential', 'treemap', 'radial' or 'radial_treemap', got '{strategy}'")
@@ -802,7 +837,7 @@ def split(
 
     # Handle single fraction (binary split)
     if isinstance(fractions, (int, float)):
-        part1, part2 = _split_binary(geom, float(fractions), direction=direction)
+        part1, part2 = _split_binary(geom, float(fractions), directions[0])
         return [part1, part2]
 
     # Convert to list for easier manipulation
@@ -847,17 +882,17 @@ def split(
         return _split_radial_treemap(geom, frac_list, points, cuts, first_cut)
     if strategy == "treemap":
         if points is not None:
-            return _split_treemap_ordered(geom, frac_list, points)
+            frame = 0.0 if isinstance(direction, str) else directions[0] % 90
+            return _split_treemap_ordered(geom, frac_list, points, frame)
         if treemap_reference is not None:
-            structure = _build_treemap_structure(list(treemap_reference), direction)
+            structure = _build_treemap_structure(list(treemap_reference), directions)
             return _split_with_fixed_structure(geom, frac_list, structure)
-        return _split_treemap(geom, frac_list, direction)
+        return _split_treemap(geom, frac_list, directions)
 
     # Sequential N-way splitting (default)
     parts: list[BaseGeometry] = []
     remaining = geom
     remaining_fraction = 1.0
-    current_dir: Literal["vertical", "horizontal"] = direction
 
     for target_frac in frac_list[:-1]:  # Process all but last fraction
         # Handle near-zero fractions - produce empty part
@@ -874,7 +909,7 @@ def split(
             if relative_frac >= 1 - 1e-9:  # nothing is left for the later parts
                 part, remaining = remaining, _make_empty()
             else:
-                part, remaining = _split_binary(remaining, relative_frac, direction=current_dir)
+                part, remaining = _split_binary(remaining, relative_frac, directions[0])
             parts.append(part)
             remaining_fraction -= target_frac
         except (ValueError, TypeError) as e:
@@ -884,7 +919,7 @@ def split(
 
         # Alternate direction if requested
         if alternate:
-            current_dir = "horizontal" if current_dir == "vertical" else "vertical"
+            directions = directions[::-1]
 
     # Add the last remaining part
     parts.append(remaining)

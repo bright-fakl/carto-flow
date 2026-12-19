@@ -527,6 +527,10 @@ The breaking changes below make the next release 3.0.0. The
 - **`shrink` is faster**, up to 3.5 times on detailed outlines. It estimates the width of each shell from a grid of
   distances to the outline and corrects it with `buffer`. The shells still match their areas within `tol`, but can
   differ within that tolerance from those of earlier versions.
+  Convex polygons with a circle that touches every side, such as circles, squares and hexagons, get exact scaled
+  copies, about 7 times faster on symbol cartograms.
+- **Radial slices are computed directly** for polygons of one ring whose outline nowhere faces away from the
+  centroid, such as circles, squares and hexagons, 3 to 5 times faster. The parts are the same.
 - **`tile_map_cartogram` uses the tiles layout.** The hexagons are placed by `TileLayout(tiling="hexagon")` instead of
   the grid layout; the signature is unchanged and the tile choice differs.
 - **The README, the tutorial, the how-to guides and the gallery use the tiles layout** (`layout="tiles"`) instead of the

@@ -6,8 +6,9 @@ import pytest
 import shapely
 from shapely.geometry import Point, box
 
+from carto_flow.geo_utils.plane import RADIUS, to_plane
 from carto_flow.symbol_cartogram import TileLayout, create_layout, create_symbol_cartogram
-from carto_flow.symbol_cartogram.layouts._points import point_cells
+from carto_flow.symbol_cartogram.layouts._points import point_cells, point_cells_on_sphere
 
 BOUNDARY = box(0, 0, 10, 10)
 LAYOUTS = ["packing", "centroid", "tiles"]
@@ -125,11 +126,6 @@ class TestCoordinateSystems:
         area = result.symbols.to_crs(6933).area.sum()
         assert area == pytest.approx(outline.to_crs(6933).area.sum(), rel=0.1)
 
-    def test_sphere_raises(self):
-        outline = gpd.GeoSeries([box(5, 50, 8, 53)], crs=4326)
-        with pytest.raises(ValueError, match="point input"):
-            _create(_points(((6, 51),), crs=4326), boundary=outline, projection="sphere")
-
     def test_crs_on_one_side_only_raises(self):
         with pytest.raises(ValueError, match="both have a coordinate system"):
             _create(_points(), boundary=gpd.GeoSeries([BOUNDARY], crs=3857))
@@ -157,3 +153,86 @@ class TestInvalid:
     def test_pre_scale(self):
         with pytest.raises(ValueError, match="pre_scale"):
             _create(_points(), pre_scale=True)
+
+
+WORLD = ((139.7, 35.7), (77.2, 28.6), (-46.6, -23.5), (31.2, 30.0), (-74.0, 40.7), (-0.1, 51.5), (151.2, -33.9))
+PACIFIC = ((178, -18), (-172, -14), (175, -37), (-176, -30))
+ARCTIC = ((0, 75), (90, 70), (180, 80), (-90, 65), (20, 89))
+
+
+def _earth_share(cells):
+    plane = to_plane(gpd.GeoDataFrame(geometry=cells, crs=4326))
+    return plane.area.to_numpy() / (4 * np.pi * RADIUS**2)
+
+
+class TestSphere:
+    def test_cells_hold_the_points_closest_by_great_circle(self):
+        xy = np.array(WORLD, dtype=float)
+        cells = point_cells_on_sphere(xy, box(-180, -90, 180, 90))
+        assert _earth_share(cells).sum() == pytest.approx(1)
+
+        def vectors(lon, lat):
+            lon, lat = np.radians(lon), np.radians(lat)
+            return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+        rng = np.random.default_rng(0)
+        lon, lat = rng.uniform(-180, 180, 500), np.degrees(np.arcsin(rng.uniform(-1, 1, 500)))
+        nearest = np.argmax(vectors(lon, lat) @ vectors(*xy.T).T, axis=1)
+        assert all(cells[i].intersects(Point(x, y)) for i, x, y in zip(nearest, lon, lat, strict=True))
+
+    def test_coincident_points_get_their_own_cells(self):
+        cells = point_cells_on_sphere(np.array([[10.0, 50.0]] * 3 + [[100.0, 0.0]]), box(-180, -90, 180, 90))
+        assert (_earth_share(cells) > 0).all()
+        assert _earth_share(cells).sum() == pytest.approx(1)
+
+    @pytest.mark.parametrize("layout", ["packing", "centroid"])
+    def test_whole_earth_without_boundary(self, layout):
+        gdf = _points(WORLD, crs=4326, value=range(1, 8))
+        result = create_symbol_cartogram(
+            gdf, "value", layout=layout, projection="sphere", size_normalization="max", show_progress=False
+        )
+        out = result.to_geodataframe()
+        assert result.projection == "sphere"
+        assert out.crs == gdf.crs
+        # the largest symbol has the area of a mean cell
+        assert _earth_share(out.geometry.values).max() == pytest.approx(1 / 7, rel=0.01)
+
+    def test_auto_takes_points_spread_over_the_earth_to_the_sphere(self):
+        gdf = _points(WORLD, crs=4326, value=range(1, 8))
+        with pytest.warns(UserWarning, match="on the sphere"):
+            result = create_symbol_cartogram(gdf, "value", size_normalization="max", show_progress=False)
+        assert result.projection == "sphere"
+
+    def test_compact_points_need_a_boundary(self):
+        with pytest.warns(UserWarning, match="equal-area"), pytest.raises(ValueError, match="needs a boundary"):
+            create_symbol_cartogram(_points(((6, 51), (7, 52)), crs=4326), show_progress=False)
+
+    @pytest.mark.parametrize(
+        ("points", "boundary"),
+        [(PACIFIC, box(150, -45, 210, 0)), (ARCTIC, box(-180, 60, 180, 90))],
+        ids=["antimeridian", "pole"],
+    )
+    def test_boundary_sets_the_scale(self, points, boundary):
+        result = _create(_points(points, crs=4326), boundary=boundary, projection="sphere")
+        outline = shapely.union_all(
+            [box(150, -45, 180, 0), box(-180, -45, -150, 0)] if boundary.bounds[2] == 210 else [boundary]
+        )
+        assert len(result.symbols) == len(points)
+        total = _earth_share(result.to_geodataframe().geometry.values).sum()
+        assert total == pytest.approx(_earth_share([shapely.segmentize(outline, 90)]).sum(), rel=0.01)
+
+    def test_projected_points(self):
+        gdf = _points(WORLD, crs=4326).to_crs(8857)
+        result = create_symbol_cartogram(gdf, projection="sphere", layout="centroid", show_progress=False)
+        assert result.to_geodataframe().crs == gdf.crs
+
+    def test_points_outside_the_boundary_are_ignored(self):
+        with pytest.warns(UserWarning, match="Ignoring 1 of 3 points"):
+            result = _create(
+                _points(((6, 51), (7, 52), (100, 0)), crs=4326), boundary=box(5, 50, 8, 53), projection="sphere"
+            )
+        assert len(result.symbols) == 2
+
+    def test_one_point_on_the_whole_earth_raises(self):
+        with pytest.raises(ValueError, match="pass a boundary"):
+            create_symbol_cartogram(_points(((6, 51),), crs=4326), projection="sphere", show_progress=False)

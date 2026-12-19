@@ -108,6 +108,21 @@ symbols = create_symbol_cartogram(load_world(), "pop_est", projection="sphere")
 plot_globe(symbols, "pop_est", view=(90, 25))
 ```
 
+Points, such as cities, are input as well. Without a `boundary` their area is the whole earth; each point stands for
+the part of it that is closest along great circles, which gives the neighbors. A `boundary` polygon restricts the area
+and sets the scale of the symbols.
+
+```python
+from carto_flow.data import load_sample_cities
+
+cities = create_symbol_cartogram(load_sample_cities(), "pop_max", projection="sphere", size_normalization="max")
+
+plot_globe(cities, "pop_max", view=(90, 25))
+```
+
+Symbols sized for the whole earth cover a large part of it. With similar sizes they cannot be separated and a
+`UserWarning` reports the overlapping pairs.
+
 - The input needs a coordinate system. `to_geodataframe()` returns the coordinate system of the input;
   `symbols.symbols` is in longitude and latitude, split at longitude 180; `_symbol_x` and `_symbol_y` are longitude and
   latitude, `_symbol_size` and `_displacement` are meters.

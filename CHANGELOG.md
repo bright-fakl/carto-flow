@@ -721,6 +721,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **A `GeometryCollection` is read as the polygons in it** by the cartogram functions, `split`, `shrink`,
+  `partition_geometries`, `generate_dot_density` and `compact_coverage`; lines and points in it are left out. Before,
+  some raised an unclear error, the non-contiguous cartogram returned collections, and `split` gave one part all of
+  the area for a nested collection.
+
 - `split` with `strategy="treemap"` no longer divides by zero when a whole group of the shares is zero, such as
   `[0.6, 0.4, 0, 0]`, and a list holding a single share of 1 returns the whole geometry.
 - A weighted `create_voronoi_cartogram` reaches its target areas when the weights differ by orders of magnitude.

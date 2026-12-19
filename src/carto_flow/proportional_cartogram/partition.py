@@ -20,6 +20,7 @@ from ..geo_utils.local import LocalProjections
 from ..geo_utils.projection import resolve_projection
 from ..geo_utils.validity import (
     collapsed_indices,
+    collections_to_polygons,
     invalid_indices,
     reject_empty,
     reject_points_with_value,
@@ -328,6 +329,7 @@ def partition_geometries(
         gdf = gpd.GeoDataFrame(gdf, geometry="geometry")
 
     reject_empty(gdf)
+    gdf = collections_to_polygons(gdf)
     resolution = resolve_projection(gdf, projection)
     local = None
     if resolution.sphere:

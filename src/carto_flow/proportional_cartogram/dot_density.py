@@ -19,7 +19,7 @@ import pandas as pd
 from .._plot_params import deprecated_palette, deprecated_params
 from ..geo_utils.local import LocalProjections
 from ..geo_utils.projection import resolve_projection
-from ..geo_utils.validity import reject_empty, reject_points_with_value
+from ..geo_utils.validity import collections_to_polygons, reject_empty, reject_points_with_value
 from ..style import resolve_style, styled
 
 if TYPE_CHECKING:
@@ -270,6 +270,7 @@ def generate_dot_density(
     # --- Sample dots ---
     rng = np.random.default_rng(seed)
 
+    gdf = collections_to_polygons(gdf)
     resolution = resolve_projection(gdf, projection)
     local = LocalProjections(gdf) if resolution.sphere else None
     gdf = local.frame if local is not None else resolution.forward(gdf)

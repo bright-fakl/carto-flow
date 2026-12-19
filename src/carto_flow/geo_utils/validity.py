@@ -10,6 +10,7 @@ from typing import Any, Literal
 import numpy as np
 import shapely
 from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry.base import BaseGeometry
 
 from .sphere import area_distortion
 
@@ -95,6 +96,38 @@ def _polygon_parts(geometry: Any) -> list[Polygon]:
     if isinstance(geometry, MultiPolygon) or hasattr(geometry, "geoms"):
         return [part for member in geometry.geoms for part in _polygon_parts(member)]
     return []
+
+
+def collections_to_polygons(data: Any) -> Any:
+    """*data* with every ``GeometryCollection`` replaced by the union of the polygons in it, however deeply nested.
+
+    Lines and points of such a collection are left out. A collection without a polygon, and every other geometry, is
+    returned as it is.
+
+    Parameters
+    ----------
+    data : shapely geometry, GeoSeries, GeoDataFrame or None
+        It is returned itself if there is nothing to replace.
+    """
+    if data is None:
+        return None
+    if isinstance(data, BaseGeometry):
+        if data.geom_type != "GeometryCollection":
+            return data
+        parts = _polygon_parts(data)
+        return shapely.union_all(parts) if parts else data
+    values = np.asarray(data.geometry.values, dtype=object)
+    collections = np.flatnonzero(shapely.get_type_id(values) == shapely.GeometryType.GEOMETRYCOLLECTION)
+    if not len(collections):
+        return data
+    values = values.copy()
+    values[collections] = [collections_to_polygons(geometry) for geometry in values[collections]]
+    series = type(data.geometry)(values, index=data.index, crs=data.crs)
+    if not hasattr(data, "set_geometry"):
+        return series.rename(data.name)
+    out = data.copy()
+    out[data.geometry.name] = series
+    return out
 
 
 def repair_polygons(geometries: Sequence[Any], indices: Sequence[int] | np.ndarray | None = None) -> list[Any]:

@@ -16,7 +16,7 @@ from shapely import affinity
 
 from ..geo_utils.local import LocalProjections
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
-from ..geo_utils.validity import check_input, point_polygon, reject_points_with_value
+from ..geo_utils.validity import check_input, collections_to_polygons, point_polygon, reject_points_with_value
 from .result import NoncontiguousCartogram
 
 if TYPE_CHECKING:
@@ -110,6 +110,7 @@ def create_noncontiguous_cartogram(
     >>> cartogram = create_noncontiguous_cartogram(states, "Population")
     >>> _ = cartogram.plot()
     """
+    gdf = collections_to_polygons(gdf)
     resolution = resolve_projection(gdf, projection)
     source = gdf
     local = None

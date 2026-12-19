@@ -19,7 +19,7 @@ import shapely
 from numpy.typing import NDArray
 
 from .sphere import DEFAULT_DENSIFY, _Inverse, _OutsideProjection, _unit_vectors, area_distortion, to_lonlat
-from .validity import _AREA_DISTORTION_WARNING
+from .validity import _AREA_DISTORTION_WARNING, repair_collapsed
 
 __all__ = ["Resolution", "resolve_projection"]
 
@@ -80,7 +80,8 @@ class Resolution:
             return out
         if data.crs.is_geographic:
             out = _join_at_180(data, out)
-        geometries = np.asarray(out.geometry.values, dtype=object).copy()
+        # reprojecting alone can close a thin hole, which has to be repaired before vertices are added
+        geometries = repair_collapsed(out.geometry.values, data.geometry.values)
         # a polygon collapsed to a point has no edges
         edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
         edges &= ~shapely.is_missing(geometries)
@@ -145,17 +146,10 @@ def measured_on_earth(projection: Any, frame: Any) -> bool:
 
 
 def _snap_to_grid(geometries: NDArray, grid: float) -> NDArray:
-    """Round the coordinates to multiples of *grid*, keeping valid polygons valid.
-
-    Rounding can collapse a ring that is thinner than the grid. GEOS operations on such a polygon can fail or turn all
-    of it into a line (``segmentize`` does), so the polygons that become invalid are repaired: collapsed holes and
-    parts are removed.
-    """
+    """Round the coordinates to multiples of *grid*, keeping valid polygons valid."""
     geometries = np.asarray(geometries, dtype=object)
     snapped = shapely.transform(geometries, lambda coordinates: np.round(coordinates / grid) * grid)
-    broken = shapely.is_valid(geometries) & ~shapely.is_valid(snapped)
-    snapped[broken] = shapely.make_valid(snapped[broken], method="structure", keep_collapsed=False)
-    return snapped
+    return repair_collapsed(snapped, geometries)
 
 
 def _join_at_180(source: Any, projected: Any) -> Any:

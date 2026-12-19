@@ -138,3 +138,16 @@ def test_point_polygons_are_regions_without_area(longitude):
         assert geometry.area == 0 and not geometry.is_empty
         np.testing.assert_allclose(shapely.get_coordinates(geometry)[0], [longitude, -10], atol=1e-9)
     assert len(generate_dot_density(regions, "value", n_dots=50, seed=0, projection="sphere"))
+
+
+def test_a_hole_that_the_local_projection_collapses_is_removed():
+    """A thin hole of the dissolved Africa, in a box whose local projection closes it."""
+    hole = [(33.96339279539857, 9.464285200657349), (33.8249635, 9.4840608), (33.96339279539857, 9.464285200657347)]
+    x, y = hole[0]
+    shell = shapely.segmentize(box(x - 5, y - 5, x + 25, y + 25), 1.0).exterior
+    region = Polygon(shell, [hole])
+    assert region.is_valid
+    frame = gpd.GeoDataFrame({"v": [1.0]}, geometry=[region], crs="EPSG:4326")
+
+    result = create_noncontiguous_cartogram(frame, "v", projection="sphere").to_geodataframe().geometry.iloc[0]
+    assert result.is_valid and result.geom_type == "Polygon" and not result.interiors

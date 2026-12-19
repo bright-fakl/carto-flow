@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 from shapely.geometry.base import BaseGeometry
 
 from .sphere import DEFAULT_DENSIFY, _check_hemisphere, _convert, ellipsoid_parameters, to_lonlat
+from .validity import repair_collapsed
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -140,6 +141,7 @@ def _inverse(projection: pyproj.Proj) -> Callable[[NDArray], NDArray]:
 def _forward(geometry: BaseGeometry, projection: pyproj.Proj) -> BaseGeometry:
     """*geometry* in the local projection, joined where it is split at the antimeridian."""
     projected = shapely.transform(geometry, lambda c: np.column_stack(projection(c[:, 0], c[:, 1])))
+    projected = repair_collapsed(np.array([projected]), np.array([geometry]))[0]
     if projected.area == 0:
         return projected
     west, _, east, _ = geometry.bounds

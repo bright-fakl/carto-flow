@@ -84,9 +84,11 @@ Create a population cartogram:
 >>> from carto_flow.flow_cartogram import create_flow_cartogram, MorphOptions
 >>> gdf = gpd.read_file("regions.geojson")
 >>> cartogram = create_flow_cartogram(gdf, "population", options=MorphOptions.preset_balanced())
->>> cartogram.plot()
+>>> _ = cartogram.plot()
 >>> print(f"Status: {cartogram.status}")
+Status: converged
 >>> print(f"Error: {cartogram.get_errors().mean_error_pct:.1f}%")
+Error: ...%
 
 Multi-resolution morphing for better convergence:
 
@@ -102,7 +104,7 @@ Custom configuration:
 ...     dt=0.5,
 ...     mean_tol=0.01,
 ...     max_tol=0.1,
-...     save_history=True,
+...     snapshot_every=1,
 ...     show_progress=True,
 ... )
 
@@ -110,9 +112,9 @@ Using CartogramWorkflow for iterative refinement:
 
 >>> from carto_flow.flow_cartogram import CartogramWorkflow
 >>> workflow = CartogramWorkflow(gdf, column="population")
->>> workflow.morph()                    # Initial morphing
->>> workflow.morph(mean_tol=0.01)       # Refine with tighter tolerance
->>> workflow.pop()                      # Undo last refinement
+>>> _ = workflow.morph()                    # Initial morphing
+>>> _ = workflow.morph(mean_tol=0.01)       # Refine with tighter tolerance
+>>> _ = workflow.pop()                      # Undo last refinement
 >>> workflow.reset()                    # Reset to original geometries
 
 Accessing sub-modules:

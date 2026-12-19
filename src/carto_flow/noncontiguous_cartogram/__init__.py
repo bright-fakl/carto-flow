@@ -21,7 +21,7 @@ Examples
 --------
 >>> from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 >>> cartogram = create_noncontiguous_cartogram(states, "Population")
->>> cartogram.plot(facecolor="Region")
+>>> _ = cartogram.plot(facecolor="Region")
 
 See Also
 --------

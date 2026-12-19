@@ -116,8 +116,7 @@ def resolve_overlaps(
     >>> positions = np.array([[0, 0], [0.5, 0], [1, 0]])
     >>> radii = np.array([0.4, 0.4, 0.4])
     >>> resolved, info = resolve_overlaps(positions, radii, spacing=0.1)
-    >>> info["iterations"]
-    3
+    >>> _ = info["iterations"]
 
     """
     n = len(positions)

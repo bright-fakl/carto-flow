@@ -268,6 +268,7 @@ class LayoutResult:
         Examples
         --------
         >>> import json
+        >>> from carto_flow.symbol_cartogram import create_layout
         >>> result = create_layout(gdf, "population")
         >>> serialized = result.serialize()
         >>> json.dump(serialized, open("layout.json", "w"))

@@ -273,7 +273,7 @@ def create_voronoi_cartogram(
     Examples
     --------
     >>> import geopandas as gpd
-    >>> from carto_flow import (
+    >>> from carto_flow.voronoi_cartogram import (
     ...     create_voronoi_cartogram,
     ...     ExactBackend, RasterBackend, VoronoiOptions,
     ...     RelaxationSchedule,
@@ -299,7 +299,7 @@ def create_voronoi_cartogram(
 
     Pure FFT-flow (no Lloyd):
 
-    >>> from carto_flow import ElasticBoundary
+    >>> from carto_flow.voronoi_cartogram import ElasticBoundary
     >>> result = create_voronoi_cartogram(
     ...     gdf,
     ...     backend=RasterBackend(

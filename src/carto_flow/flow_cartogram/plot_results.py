@@ -10,6 +10,7 @@ Examples
 >>> cr = cartogram.plot(column="population")
 >>> cr.collections[0].set_edgecolor("black")
 
+>>> from carto_flow.flow_cartogram.visualization import plot_convergence, plot_density_field
 >>> conv = plot_convergence(cartogram)
 >>> if conv.max_line:
 ...     conv.max_line.set_linewidth(3)

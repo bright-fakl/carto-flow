@@ -618,6 +618,7 @@ class GeometryCoordinateInfo:
         --------
         >>> areas = coord_info.compute_areas(use_parallel=True)
         >>> print(f"Total area: {areas.sum():.2f}")
+        Total area: ...
         """
         if use_cache and self._cached_areas is not None:
             return self._cached_areas
@@ -745,6 +746,7 @@ class GeometryCoordinateInfo:
         --------
         >>> stats = coord_info.get_statistics()
         >>> print(f"Processing {stats['n_polygons']} polygons")
+        Processing ... polygons
         """
         geom_types: dict[str, int] = {}
         n_polygons = 0

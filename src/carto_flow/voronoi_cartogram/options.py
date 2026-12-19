@@ -134,11 +134,11 @@ class VoronoiOptions:
 
     Examples
     --------
-    >>> from carto_flow import create_voronoi_cartogram, RasterBackend, VoronoiOptions
+    >>> from carto_flow.voronoi_cartogram import create_voronoi_cartogram, RasterBackend, VoronoiOptions
     >>> result = create_voronoi_cartogram(
     ...     gdf,
     ...     backend=RasterBackend(resolution=300),
-    ...     options=VoronoiOptions(n_iter=50, show_progress=True),
+    ...     options=VoronoiOptions(n_iter=50),
     ... )
     >>> # Record history every 5 iterations
     >>> result = create_voronoi_cartogram(
@@ -146,7 +146,7 @@ class VoronoiOptions:
     ...     options=VoronoiOptions(record_history=5),
     ... )
     >>> # Topology repair every 10 iterations, adjacency stage only
-    >>> from carto_flow import TopologyRepair
+    >>> from carto_flow.voronoi_cartogram import TopologyRepair
     >>> result = create_voronoi_cartogram(
     ...     gdf,
     ...     options=VoronoiOptions(

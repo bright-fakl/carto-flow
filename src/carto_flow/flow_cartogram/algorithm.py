@@ -561,7 +561,9 @@ def morph_geometries(
     >>> result = morph_geometries(polygons, values, options=options)
     >>> morphed = result.best.geometry
     >>> print(f"Status: {result.status}")
+    Status: converged
     >>> print(f"Converged in {result.niterations} iterations")
+    Converged in ... iterations
 
     >>> # Compute displacement field
     >>> # Create regular grid of coordinates for displacement field

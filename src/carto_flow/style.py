@@ -14,9 +14,9 @@ set_style, style_context
 Examples
 --------
 >>> from carto_flow import PlotStyle, style_context
->>> cartogram.plot(facecolor="Population", style="dark")
+>>> _ = cartogram.plot(facecolor="population", style="dark")
 >>> with style_context(PlotStyle.default().copy_with(rc_update={"xtick.labelsize": 20})):
-...     cartogram.plot(facecolor="Population")
+...     _ = cartogram.plot(facecolor="population")
 """
 
 from __future__ import annotations

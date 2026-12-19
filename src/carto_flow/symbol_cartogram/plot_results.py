@@ -9,8 +9,9 @@ Examples
 >>> pr = result.plot(facecolor="population", cmap="Reds")
 >>> pr.collections[0].set_alpha(0.5)
 >>> pr.colorbar.set_label("Population (restyled)")
->>> pr.ax.set_title("Custom title")
+>>> _ = pr.ax.set_title("Custom title")
 
+>>> from carto_flow.symbol_cartogram.visualization import plot_adjacency
 >>> ar = plot_adjacency(result, original_gdf=gdf, show_original=True)
 >>> k = next(k for k, (i, j) in enumerate(ar.edge_pairs) if {i, j} == {0, 1})
 >>> lws = ar.edges.get_linewidths()

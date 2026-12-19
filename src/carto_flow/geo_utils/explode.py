@@ -122,14 +122,14 @@ def explode_geodataframe(
     --------
     Separate region blobs directly:
 
-    >>> exploded = explode_geodataframe(result.regions, distance=tile_size)
-    >>> exploded.plot()
+    >>> exploded = explode_geodataframe(result.to_geodataframe(), distance=tile_size)
+    >>> _ = exploded.plot()
 
     Separate regions while keeping individual tile boundaries visible:
 
     >>> tiles_gdf = result.to_geodataframe()
     >>> exploded = explode_geodataframe(tiles_gdf, distance=tile_size, group_by="STATE")
-    >>> exploded.plot()
+    >>> _ = exploded.plot()
     """
     import math
     import warnings

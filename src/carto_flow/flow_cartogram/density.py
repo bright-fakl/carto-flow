@@ -90,8 +90,8 @@ def compute_density_field(
     Examples
     --------
     >>> import geopandas as gpd
-    >>> from carto_flow.density import compute_density_field
-    >>> from carto_flow.grid import Grid
+    >>> from carto_flow.flow_cartogram.density import compute_density_field
+    >>> from carto_flow.flow_cartogram.grid import Grid
     >>>
     >>> # Create sample data
     >>> gdf = gpd.GeoDataFrame({
@@ -106,6 +106,7 @@ def compute_density_field(
     >>> # Compute density field
     >>> density = compute_density_field(gdf, 'population', grid)
     >>> print(f"Density grid shape: {density.shape}")
+    Density grid shape: (..., ...)
     """
 
     rho = np.zeros_like(grid.X)
@@ -569,8 +570,9 @@ class DensityBorderExtension(DensityModulator):
 
     Examples
     --------
-    >>> DensityBorderExtension(extension_width=5, transition_width=20)
-    >>> DensityBorderExtension(extension_width=10) + DensitySmooth(sigma=2)
+    >>> from carto_flow.flow_cartogram import DensityBorderExtension, DensitySmooth
+    >>> _ = DensityBorderExtension(extension_width=5, transition_width=20)
+    >>> _ = DensityBorderExtension(extension_width=10) + DensitySmooth(sigma=2)
     """
 
     def __init__(self, extension_width: float = 10.0, transition_width: float = 10.0, smooth: float | None = None):
@@ -624,7 +626,8 @@ class Smooth(DensityModulator):
 
     Examples
     --------
-    >>> DensitySmooth(sigma=3)
+    >>> from carto_flow.flow_cartogram import DensitySmooth
+    >>> _ = DensitySmooth(sigma=3)
     """
 
     def __init__(self, sigma: float = 1.0):

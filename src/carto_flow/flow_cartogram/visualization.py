@@ -21,8 +21,8 @@ Examples
 >>> from carto_flow.flow_cartogram import create_flow_cartogram, MorphOptions
 >>> from carto_flow.flow_cartogram.visualization import plot_comparison, plot_convergence
 >>> cartogram = create_flow_cartogram(gdf, "population", options=MorphOptions.preset_fast())
->>> plot_comparison(gdf, cartogram)
->>> plot_convergence(cartogram.snapshots)
+>>> _ = plot_comparison(gdf, cartogram)
+>>> _ = plot_convergence(cartogram)
 """
 
 import dataclasses
@@ -655,8 +655,8 @@ def plot_cartogram(
     >>> from carto_flow import create_flow_cartogram
     >>> from carto_flow.flow_cartogram.visualization import plot_cartogram
     >>> cartogram = create_flow_cartogram(gdf, 'population')
-    >>> plot_cartogram(cartogram)
-    >>> plot_cartogram(cartogram, facecolor='population', cmap='Blues')
+    >>> _ = plot_cartogram(cartogram)
+    >>> _ = plot_cartogram(cartogram, facecolor='population', cmap='Blues')
     """
     st = resolve_style(style)
     with st.rc_context():
@@ -767,12 +767,12 @@ def plot_comparison(
     >>> from carto_flow.flow_cartogram.visualization import plot_comparison
     >>> cartogram = create_flow_cartogram(gdf, 'population')
     >>> # Compare original GeoDataFrame with cartogram result
-    >>> plot_comparison(gdf, cartogram)
-    >>> plot_comparison(gdf, cartogram, facecolor='population')
+    >>> _ = plot_comparison(gdf, cartogram)
+    >>> _ = plot_comparison(gdf, cartogram, facecolor='population')
     >>> # Compare two cartograms (e.g., different parameters)
     >>> cartogram_fast = create_flow_cartogram(gdf, 'population', options=MorphOptions.preset_fast())
-    >>> cartogram_quality = create_flow_cartogram(gdf, 'population', options=MorphOptions.preset_quality())
-    >>> plot_comparison(cartogram_fast, cartogram_quality)
+    >>> cartogram_quality = create_flow_cartogram(gdf, 'population', options=MorphOptions.preset_high_quality())
+    >>> _ = plot_comparison(cartogram_fast, cartogram_quality)
     """
     import numpy as np
 
@@ -904,8 +904,8 @@ def plot_convergence(
     >>> from carto_flow import create_flow_cartogram
     >>> from carto_flow.flow_cartogram.visualization import plot_convergence
     >>> cartogram = create_flow_cartogram(gdf, 'population')
-    >>> plot_convergence(cartogram)
-    >>> plot_convergence(cartogram, show_recompute=True)
+    >>> _ = plot_convergence(cartogram)
+    >>> _ = plot_convergence(cartogram, show_recompute=True)
     """
     if ax is None:
         _, ax = plt.subplots(1, 1, figsize=(10, 6))
@@ -1131,25 +1131,25 @@ def plot_density_field(
     >>> from carto_flow import create_flow_cartogram, MorphOptions
     >>> from carto_flow.flow_cartogram.visualization import plot_density_field, DensityPlotOptions
     >>> cartogram = create_flow_cartogram(gdf, 'pop', options=MorphOptions(save_internals=True))
-    >>> plot_density_field(cartogram)
+    >>> _ = plot_density_field(cartogram)
 
     >>> # Clip to original data bounds (no margin)
-    >>> plot_density_field(cartogram, bounds="data")
+    >>> _ = plot_density_field(cartogram, bounds="data")
 
     >>> # Show density difference from equilibrium (centered at 0)
-    >>> plot_density_field(cartogram, density=DensityPlotOptions(normalize="difference"))
+    >>> _ = plot_density_field(cartogram, density=DensityPlotOptions(normalize="difference"))
 
     >>> # Clip outliers to [2nd, 98th] percentiles for difference mode
-    >>> plot_density_field(cartogram, density=DensityPlotOptions(normalize="difference", clip_percentile=2))
+    >>> _ = plot_density_field(cartogram, density=DensityPlotOptions(normalize="difference", clip_percentile=2))
 
     >>> # Show density ratio to equilibrium (centered at 1)
-    >>> plot_density_field(cartogram, density=DensityPlotOptions(normalize="ratio"))
+    >>> _ = plot_density_field(cartogram, density=DensityPlotOptions(normalize="ratio"))
 
     >>> # Compare first and last iterations with consistent color scale
     >>> fig, (ax1, ax2) = plt.subplots(1, 2)
     >>> opts = DensityPlotOptions(normalize="ratio", max_scale=4)
-    >>> plot_density_field(cartogram, iteration=0, ax=ax1, density=opts)
-    >>> plot_density_field(cartogram, ax=ax2, density=opts)
+    >>> _ = plot_density_field(cartogram, iteration=1, ax=ax1, density=opts)
+    >>> _ = plot_density_field(cartogram, ax=ax2, density=opts)
     """
     opts = density or DensityPlotOptions()
 
@@ -1277,22 +1277,22 @@ def plot_velocity_field(
     >>> from carto_flow import create_flow_cartogram, MorphOptions
     >>> from carto_flow.flow_cartogram.visualization import plot_velocity_field, VelocityPlotOptions
     >>> cartogram = create_flow_cartogram(gdf, 'pop', options=MorphOptions(save_internals=True))
-    >>> plot_velocity_field(cartogram)
+    >>> _ = plot_velocity_field(cartogram)
 
     >>> # Color by magnitude
-    >>> plot_velocity_field(cartogram, velocity=VelocityPlotOptions(color_by="magnitude", cmap="plasma"))
+    >>> _ = plot_velocity_field(cartogram, velocity=VelocityPlotOptions(color_by="magnitude", cmap="plasma"))
 
     >>> # Color by direction (uses cyclic colormap by default)
-    >>> plot_velocity_field(cartogram, velocity=VelocityPlotOptions(color_by="direction"))
+    >>> _ = plot_velocity_field(cartogram, velocity=VelocityPlotOptions(color_by="direction"))
 
     >>> # Transparency by magnitude (fade out weak velocities)
-    >>> plot_velocity_field(cartogram, velocity=VelocityPlotOptions(alpha_by_magnitude=True))
+    >>> _ = plot_velocity_field(cartogram, velocity=VelocityPlotOptions(alpha_by_magnitude=True))
 
     >>> # Compare two velocity fields with consistent arrow scaling
     >>> fig, (ax1, ax2) = plt.subplots(1, 2)
     >>> opts = VelocityPlotOptions(velocity_scale=1.0, ref_magnitude=0.5)
-    >>> plot_velocity_field(cartogram, iteration=0, ax=ax1, velocity=opts)
-    >>> plot_velocity_field(cartogram, ax=ax2, velocity=opts)
+    >>> _ = plot_velocity_field(cartogram, iteration=1, ax=ax1, velocity=opts)
+    >>> _ = plot_velocity_field(cartogram, ax=ax2, velocity=opts)
     """
     opts = _with_arrow_color(velocity or VelocityPlotOptions())
 
@@ -1434,14 +1434,14 @@ def plot_workflow_convergence(
     Examples
     --------
     >>> workflow = CartogramWorkflow(gdf, 'population')
-    >>> workflow.morph_multiresolution(levels=3)
-    >>> plot_workflow_convergence(workflow)
+    >>> _ = workflow.morph_multiresolution(levels=3)
+    >>> _ = plot_workflow_convergence(workflow)
 
     >>> # Show only mean error with custom colors
-    >>> plot_workflow_convergence(workflow, metric="mean", cmap="Set2")
+    >>> _ = plot_workflow_convergence(workflow, metric="mean", cmap="Set2")
 
     >>> # Show log2 errors instead of percentage
-    >>> plot_workflow_convergence(workflow, use_pct=False)
+    >>> _ = plot_workflow_convergence(workflow, use_pct=False)
     """
     if metric not in ("mean", "max", "both"):
         raise ValueError(f"metric must be 'mean', 'max', or 'both', got {metric!r}")

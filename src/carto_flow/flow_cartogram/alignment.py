@@ -100,6 +100,7 @@ def align_vertices(sources: Any) -> list[np.ndarray]:
     >>> a = create_flow_cartogram(gdf, "pop_2010", options=options)
     >>> b = create_flow_cartogram(gdf, "pop_2020", options=options)
     >>> frames = [gdf.assign(geometry=geometry) for geometry in align_vertices([a, b])]
+    >>> from carto_flow.flow_cartogram.animation import animate_geometry_keyframes
     >>> anim = animate_geometry_keyframes(frames, interpolation="linear")
     """
     sources = list(sources)

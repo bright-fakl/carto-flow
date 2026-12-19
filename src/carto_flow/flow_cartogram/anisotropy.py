@@ -46,13 +46,13 @@ Examples
 >>> import numpy as np
 >>>
 >>> # Uniform 30° tilt
->>> DirectionalTensor(theta=np.pi / 6, Dpar=2.0, Dperp=0.5)
+>>> _ = DirectionalTensor(theta=np.pi / 6, Dpar=2.0, Dperp=0.5)
 >>>
 >>> # Radially outward from a fixed center
->>> DirectionalTensor.radial(center=(500_000, 200_000), Dpar=2.0)
+>>> _ = DirectionalTensor.radial(center=(500_000, 200_000), Dpar=2.0)
 >>>
 >>> # Tangential (counter-clockwise vortex)
->>> DirectionalTensor.tangential(center=(500_000, 200_000), Dpar=2.0)
+>>> _ = DirectionalTensor.tangential(center=(500_000, 200_000), Dpar=2.0)
 >>>
 >>> # Direction field from control points, blended with boundary decay
 >>> seeds = [(1e5, 2e5, 0), (4e5, 5e5, np.pi / 2)]
@@ -166,8 +166,8 @@ class BoundaryDecay(VelocityModulator):
 
     Examples
     --------
-    >>> BoundaryDecay(decay_length=5, damping_floor=0.1)
-    >>> BoundaryDecay(decay_length=10) + Smooth(sigma=2)
+    >>> _ = BoundaryDecay(decay_length=5, damping_floor=0.1)
+    >>> _ = BoundaryDecay(decay_length=10) + Smooth(sigma=2)
     """
 
     def __init__(
@@ -234,8 +234,8 @@ class BoundaryNormalDecay(VelocityModulator):
 
     Examples
     --------
-    >>> BoundaryNormalDecay(decay_length=5)
-    >>> BoundaryNormalDecay(decay_length=3, damping_floor=0.1, smooth=1.0)
+    >>> _ = BoundaryNormalDecay(decay_length=5)
+    >>> _ = BoundaryNormalDecay(decay_length=3, damping_floor=0.1, smooth=1.0)
     """
 
     def __init__(
@@ -318,8 +318,8 @@ class Smooth(VelocityModulator):
 
     Examples
     --------
-    >>> Smooth(sigma=2)
-    >>> BoundaryDecay(decay_length=5) + Smooth(sigma=1)
+    >>> _ = Smooth(sigma=2)
+    >>> _ = BoundaryDecay(decay_length=5) + Smooth(sigma=1)
     """
 
     def __init__(self, sigma: float = 3.0):
@@ -354,11 +354,11 @@ class Multiplicative(VelocityModulator):
     --------
     Suppress horizontal flow everywhere:
 
-    >>> Multiplicative(fx=0.0, fy=1.0)
+    >>> _ = Multiplicative(fx=0.0, fy=1.0)
 
     Spatially varying x-suppression based on grid position:
 
-    >>> Multiplicative(fx=lambda g: np.clip(g.X / g.X.max(), 0, 1), fy=1.0)
+    >>> _ = Multiplicative(fx=lambda g: np.clip(g.X / g.X.max(), 0, 1), fy=1.0)
     """
 
     def __init__(self, fx, fy):
@@ -408,7 +408,7 @@ class Tensor(VelocityModulator):
 
     >>> import numpy as np
     >>> c, s = np.cos(np.pi / 4), np.sin(np.pi / 4)
-    >>> Tensor(Axx=c, Axy=-s, Ayx=s, Ayy=c)
+    >>> _ = Tensor(Axx=c, Axy=-s, Ayx=s, Ayy=c)
     """
 
     def __init__(self, Axx, Axy, Ayx, Ayy):
@@ -466,18 +466,18 @@ class DirectionalTensor(VelocityModulator):
     --------
     Uniform 45° tilt with double amplification along that axis:
 
-    >>> DirectionalTensor(theta=np.pi / 4, Dpar=2.0, Dperp=0.5)
+    >>> _ = DirectionalTensor(theta=np.pi / 4, Dpar=2.0, Dperp=0.5)
 
     Flow aligned radially outward from the domain center:
 
-    >>> DirectionalTensor(
+    >>> _ = DirectionalTensor(
     ...     theta=lambda g: np.arctan2(g.Y - g.Y.mean(), g.X - g.X.mean()),
     ...     Dpar=2.0,
     ... )
 
     Direction field from an external raster (e.g. slope aspect) — auto-resized:
 
-    >>> DirectionalTensor(theta=aspect_array, Dpar=3.0, Dperp=0.5)
+    >>> _ = DirectionalTensor(theta=aspect_array, Dpar=3.0, Dperp=0.5)
     """
 
     def __init__(self, theta, Dpar: float = 2.0, Dperp: float = 1.0):
@@ -532,8 +532,8 @@ class DirectionalTensor(VelocityModulator):
 
         Examples
         --------
-        >>> DirectionalTensor.radial(center=(500_000, 200_000), Dpar=3.0, Dperp=0.5)
-        >>> DirectionalTensor.radial(inward=True)          # toward domain centroid
+        >>> _ = DirectionalTensor.radial(center=(500_000, 200_000), Dpar=3.0, Dperp=0.5)
+        >>> _ = DirectionalTensor.radial(inward=True)          # toward domain centroid
         """
         sign = -1.0 if inward else 1.0
         if center is not None:
@@ -571,7 +571,7 @@ class DirectionalTensor(VelocityModulator):
 
         Examples
         --------
-        >>> DirectionalTensor.tangential(center=(500_000, 200_000), Dpar=2.0)
+        >>> _ = DirectionalTensor.tangential(center=(500_000, 200_000), Dpar=2.0)
         """
         # Counter-clockwise tangent of radial angle θ is θ + π/2;
         # clockwise tangent is θ - π/2.
@@ -620,7 +620,7 @@ class DirectionalTensor(VelocityModulator):
         ...     (400_000, 500_000, np.pi / 2),  # flow north at this point
         ...     (700_000, 150_000, np.pi / 4),  # flow north-east at this point
         ... ]
-        >>> DirectionalTensor.from_seeds(seeds, Dpar=3.0, Dperp=0.5)
+        >>> _ = DirectionalTensor.from_seeds(seeds, Dpar=3.0, Dperp=0.5)
         """
         pts = np.asarray(seeds, dtype=float)
         if pts.ndim != 2 or pts.shape[1] != 3:
@@ -710,11 +710,11 @@ class LocalizedTensor(VelocityModulator):
     --------
     Isotropic influence zone:
 
-    >>> LocalizedTensor([dict(x=500_000, y=200_000, theta=np.pi/4, sigma=80_000)])
+    >>> _ = LocalizedTensor([dict(x=500_000, y=200_000, theta=np.pi/4, sigma=80_000)])
 
     Elliptical zone aligned with flow (3× wider along flow than across):
 
-    >>> LocalizedTensor([
+    >>> _ = LocalizedTensor([
     ...     dict(x=500_000, y=200_000, theta=np.pi/4,
     ...          sigma=(120_000, 40_000), Dpar=3.0, Dperp=0.5),
     ... ])
@@ -725,7 +725,7 @@ class LocalizedTensor(VelocityModulator):
     >>> c, s = np.cos(theta), np.sin(theta)
     >>> Sigma = (120_000**2 * np.outer([c, s], [c, s])
     ...        + 40_000**2 * np.outer([-s, c], [-s, c]))
-    >>> LocalizedTensor([dict(x=500_000, y=200_000, sigma=Sigma, Dpar=3.0)])
+    >>> _ = LocalizedTensor([dict(x=500_000, y=200_000, sigma=Sigma, Dpar=3.0)])
     """
 
     def __init__(self, seeds, default_Dpar: float = 2.0, default_Dperp: float = 1.0):
@@ -1093,14 +1093,14 @@ def preview_modulator(
 
     Examples
     --------
-    >>> from carto_flow.flow_cartogram import preview_modulator, DirectionalTensor
+    >>> from carto_flow.flow_cartogram import preview_velocity_modulator, DirectionalTensor
     >>> mod = DirectionalTensor.radial(center=(500_000, 200_000), Dpar=3.0)
-    >>> result = preview_modulator(mod, gdf)
+    >>> result = preview_velocity_modulator(mod, gdf)
     >>> result.arrows.set_alpha(0.8)
     >>> result.colorbar.set_label("strength")
 
     >>> # Density-based velocity:
-    >>> result = preview_modulator(mod, gdf, column="population", show_vectors=True)
+    >>> result = preview_velocity_modulator(mod, gdf, column="population", show_vectors=True)
     """
     import matplotlib.pyplot as plt
     import shapely

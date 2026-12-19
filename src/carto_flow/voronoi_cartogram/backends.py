@@ -253,7 +253,7 @@ class ExactBackend:
 
     Examples
     --------
-    >>> from carto_flow import create_voronoi_cartogram, ExactBackend, VoronoiOptions
+    >>> from carto_flow.voronoi_cartogram import create_voronoi_cartogram, ExactBackend, VoronoiOptions
     >>> result = create_voronoi_cartogram(
     ...     gdf,
     ...     backend=ExactBackend(),
@@ -429,7 +429,7 @@ class RasterBackend:
 
     Examples
     --------
-    >>> from carto_flow import create_voronoi_cartogram, RasterBackend
+    >>> from carto_flow.voronoi_cartogram import create_voronoi_cartogram, RasterBackend
     >>> result = create_voronoi_cartogram(gdf, backend=RasterBackend(resolution=300))
     >>> result = create_voronoi_cartogram(
     ...     gdf, backend=RasterBackend(resolution=300, distance_mode="geodesic")

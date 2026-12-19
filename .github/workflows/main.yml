@@ -177,6 +177,18 @@ jobs:
           print(f"{len(loaders)} loader(s) verified from {carto_flow.__file__}")
           PY
 
+  docstring-examples:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+
+      - name: Set up the environment
+        uses: ./.github/actions/setup-python-env
+
+      - name: Run the examples in the docstrings
+        run: uv run python -m pytest --doctest-modules src/carto_flow --no-cov
+
   check-docs:
     runs-on: ubuntu-latest
     steps:

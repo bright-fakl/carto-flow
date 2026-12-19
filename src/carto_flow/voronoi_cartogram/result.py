@@ -1161,7 +1161,7 @@ class VoronoiCartogram:
         Examples
         --------
         >>> pr = result.plot()
-        >>> pr.ax.set_title("Equal-area Voronoi")
+        >>> _ = pr.ax.set_title("Equal-area Voronoi")
 
         >>> pr = result.plot(facecolor="population", cmap="Blues", legend=True)
 

@@ -17,8 +17,10 @@ Examples
 >>>
 >>> cartogram = create_flow_cartogram(gdf, 'population')
 >>> print(f"Status: {cartogram.status}")
+Status: converged
 >>> print(f"Mean error: {cartogram.get_errors().mean_error_pct:.1f}%")
->>> cartogram.plot()
+Mean error: ...%
+>>> _ = cartogram.plot()
 >>> gdf_result = cartogram.to_geodataframe()
 """
 
@@ -124,8 +126,10 @@ class Cartogram:
     --------
     >>> cartogram = create_flow_cartogram(gdf, 'population')
     >>> print(f"Status: {cartogram.status}")
+    Status: converged
     >>> print(f"Mean error: {cartogram.get_errors().mean_error_pct:.1f}%")
-    >>> cartogram.plot()
+    Mean error: ...%
+    >>> _ = cartogram.plot()
     >>> gdf_result = cartogram.to_geodataframe()
     """
 
@@ -718,7 +722,7 @@ class Cartogram:
         --------
         >>> cartogram = create_flow_cartogram(gdf, 'population')
         >>> result_gdf = cartogram.to_geodataframe()
-        >>> result_gdf.plot(column='_morph_error_pct', cmap='RdYlGn_r')
+        >>> _ = result_gdf.plot(column='_morph_error_pct', cmap='RdYlGn_r')
         """
         output = self._computed_geodataframe(iteration, include_errors, include_density, repair)
         if self._resolution is not None and self._converted():
@@ -864,8 +868,8 @@ class Cartogram:
 
         Examples
         --------
-        >>> cartogram.plot()
-        >>> cartogram.plot(facecolor='population', cmap='Blues')
+        >>> _ = cartogram.plot()
+        >>> _ = cartogram.plot(facecolor='population', cmap='Blues')
         """
         from .visualization import plot_cartogram
 

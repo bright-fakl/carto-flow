@@ -404,7 +404,7 @@ def save_workflow(
     Examples
     --------
     >>> workflow = CartogramWorkflow(gdf, 'population')
-    >>> workflow.morph()
+    >>> _ = workflow.morph()
     >>> save_workflow(workflow, 'checkpoint.pkl')
     """
     path = Path(path)
@@ -428,7 +428,7 @@ def load_workflow(path: str | Path) -> "CartogramWorkflow":
     Examples
     --------
     >>> workflow = load_workflow('checkpoint.pkl')
-    >>> workflow.morph()  # Continue refinement
+    >>> _ = workflow.morph()  # Continue refinement
     """
     path = Path(path)
     with open(path, "rb") as f:

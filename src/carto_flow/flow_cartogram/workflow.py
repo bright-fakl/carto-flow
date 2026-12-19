@@ -16,13 +16,13 @@ Examples
 >>> from carto_flow import CartogramWorkflow, MorphOptions
 >>>
 >>> workflow = CartogramWorkflow(gdf, 'population')
->>> workflow.morph()                      # Initial morph
->>> workflow.morph(mean_tol=0.01)         # Refine with tighter tolerance
+>>> _ = workflow.morph()                      # Initial morph
+>>> _ = workflow.morph(mean_tol=0.01)         # Refine with tighter tolerance
 >>>
 >>> # Access results
->>> workflow.original                     # Initial unmorphed state
->>> workflow.last                         # Most recent result
->>> workflow[1]                           # First morph result
+>>> _ = workflow.original                     # Initial unmorphed state
+>>> _ = workflow.last                         # Most recent result
+>>> _ = workflow[1]                           # First morph result
 >>>
 >>> # Export
 >>> gdf_result = workflow.to_geodataframe()
@@ -160,16 +160,17 @@ class CartogramWorkflow:
     Examples
     --------
     >>> workflow = CartogramWorkflow(gdf, 'population')
-    >>> workflow.morph()                      # Initial morph
-    >>> workflow.morph(mean_tol=0.01)         # Refine
+    >>> _ = workflow.morph()                      # Initial morph
+    >>> _ = workflow.morph(mean_tol=0.01)         # Refine
     >>>
     >>> # With density in people per km²
     >>> workflow = CartogramWorkflow(gdf, 'population', density_per='km2')
+    >>> _ = workflow.morph()
     >>>
     >>> # Access results
-    >>> workflow.original                     # Initial state
-    >>> workflow.last                         # Most recent
-    >>> workflow[1]                           # First morph result
+    >>> _ = workflow.original                     # Initial state
+    >>> _ = workflow.last                         # Most recent
+    >>> _ = workflow[1]                           # First morph result
     >>>
     >>> # Export
     >>> gdf_result = workflow.to_geodataframe()
@@ -321,9 +322,9 @@ class CartogramWorkflow:
 
         Examples
         --------
-        >>> workflow.morph()  # Use default/previous options
-        >>> workflow.morph(options=MorphOptions.preset_fast())
-        >>> workflow.morph(mean_tol=0.01, n_iter=200)
+        >>> _ = workflow.morph()  # Use default/previous options
+        >>> _ = workflow.morph(options=MorphOptions.preset_fast())
+        >>> _ = workflow.morph(mean_tol=0.01, n_iter=200)
         """
         effective_options = self._effective_options(options, overrides)
         spec = effective_options.grid_spec
@@ -502,9 +503,12 @@ class CartogramWorkflow:
 
         Examples
         --------
-        >>> workflow.morph_multiresolution(min_resolution=128, levels=3)
+        >>> _ = workflow.morph_multiresolution(min_resolution=128, levels=3)
         >>> for cartogram in workflow:
         ...     print(cartogram.status, cartogram.get_errors().mean_error_pct)
+        original ...
+        converged ...
+        converged ...
         """
         if self._domain == "sphere":
             raise ValueError(

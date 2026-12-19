@@ -24,8 +24,8 @@ Examples
 >>> from carto_flow.voronoi_cartogram import create_voronoi_cartogram
 >>> from carto_flow.voronoi_cartogram.visualization import plot_comparison, plot_convergence
 >>> result = create_voronoi_cartogram(gdf)
->>> plot_comparison(gdf, result)
->>> plot_convergence(result)
+>>> _ = plot_comparison(gdf, result)
+>>> _ = plot_convergence(result)
 """
 
 from __future__ import annotations

@@ -24,6 +24,7 @@ Examples
 >>> result = create_flow_cartogram(gdf, 'population')
 >>> comparison = compare_results(gdf, result)
 >>> print(f"Mean displacement: {comparison.mean_displacement:.2f}")
+Mean displacement: ...
 """
 
 from dataclasses import dataclass
@@ -67,8 +68,9 @@ class ComparisonResult:
     --------
     >>> comparison = compare_results(gdf, result)
     >>> print(f"Mean displacement: {comparison.mean_displacement:.2f}")
+    Mean displacement: ...
     >>> df = comparison.to_dataframe()
-    >>> df.sort_values('displacement', ascending=False).head(10)
+    >>> _ = df.sort_values('displacement', ascending=False).head(10)
     """
 
     centroid_shifts: np.ndarray
@@ -93,9 +95,9 @@ class ComparisonResult:
         --------
         >>> df = comparison.to_dataframe()
         >>> # Find geometries that moved the most
-        >>> df.nlargest(5, 'displacement')
+        >>> _ = df.nlargest(5, 'displacement')
         >>> # Find geometries that grew the most
-        >>> df.nlargest(5, 'area_change')
+        >>> _ = df.nlargest(5, 'area_change')
 
         Join with original GeoDataFrame to see which regions changed:
 
@@ -104,7 +106,7 @@ class ComparisonResult:
         >>> # Join metrics with original data (same row order)
         >>> gdf_with_metrics = gdf.join(df)
         >>> # Now filter/sort by any column
-        >>> gdf_with_metrics.nlargest(5, 'displacement')[['name', 'population', 'displacement']]
+        >>> _ = gdf_with_metrics.nlargest(5, 'displacement')[['name', 'population', 'displacement']]
         """
         displacements = np.sqrt(self.centroid_shifts[:, 0] ** 2 + self.centroid_shifts[:, 1] ** 2)
         return pd.DataFrame({
@@ -141,6 +143,7 @@ def compare_results(
     >>> result = create_flow_cartogram(gdf, 'population')
     >>> comparison = compare_results(gdf, result)
     >>> print(f"Mean displacement: {comparison.mean_displacement:.2f}")
+    Mean displacement: ...
 
     Compare two different morphing results:
 
@@ -195,8 +198,10 @@ def compute_displacement_vectors(
     Examples
     --------
     >>> vectors = compute_displacement_vectors(gdf, result)
-    >>> for i, (dx, dy) in enumerate(vectors):
+    >>> for i, (dx, dy) in enumerate(vectors[:2]):
     ...     print(f"Geometry {i}: moved ({dx:.2f}, {dy:.2f})")
+    Geometry ...: moved (..., ...)
+    Geometry ...: moved (..., ...)
     """
     return compute_centroid_shifts(original, morphed.get_geometry())
 

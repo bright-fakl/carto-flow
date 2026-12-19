@@ -15,12 +15,13 @@ Examples
 >>>
 >>> # Simple usage
 >>> cartogram = create_flow_cartogram(gdf, 'population')
->>> cartogram.plot()
+>>> _ = cartogram.plot()
 >>> gdf_result = cartogram.to_geodataframe()
 >>>
 >>> # A ladder of resolutions, chosen from the data
 >>> cartogram = create_flow_cartogram(gdf, 'population', options=MorphOptions(grid="auto"))
 >>> print(f"Status: {cartogram.status}")
+Status: converged
 """
 
 from typing import Any, Literal
@@ -102,7 +103,7 @@ def create_flow_cartogram(
     --------
     >>> # Basic usage
     >>> cartogram = create_flow_cartogram(gdf, 'population')
-    >>> cartogram.plot()
+    >>> _ = cartogram.plot()
     >>>
     >>> # A ladder of resolutions, chosen from the data
     >>> cartogram = create_flow_cartogram(gdf, 'population', options=MorphOptions(grid="auto"))
@@ -119,7 +120,9 @@ def create_flow_cartogram(
     >>>
     >>> # Access metadata
     >>> print(f"Status: {cartogram.status}")
+    Status: converged
     >>> print(f"Error: {cartogram.get_errors().mean_error_pct:.1f}%")
+    Error: ...%
     >>>
     >>> # Save to file
     >>> cartogram.save('output/cartogram.gpkg')

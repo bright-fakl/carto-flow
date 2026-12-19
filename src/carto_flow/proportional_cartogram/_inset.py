@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import shapely
 from scipy.ndimage import distance_transform_edt
@@ -50,11 +52,32 @@ class _Inset:
         def grid_area(d: float) -> float:
             return total * (len(ordered) - np.searchsorted(ordered, d)) / max(len(ordered), 1)
 
+        estimate = float(np.quantile(ordered, 1 - target / total)) if len(ordered) else self.upper / 2
+        if self.simplify:
+            detail = min(self.simplify, estimate / 5)
+            source = self.geom.simplify(detail)
+            core, error, width = self._search(source, target, tolerance, piece, estimate, grid_area)
+            # A ring not much wider than the detail that was removed needs the full outline
+            if abs(error) <= tolerance and width >= 2 * detail:
+                return core, error
+        core, error, _ = self._search(self.geom, target, tolerance, piece, estimate, grid_area)
+        return core, error
+
+    def _search(
+        self,
+        source: BaseGeometry,
+        target: float,
+        tolerance: float,
+        piece: BaseGeometry | None,
+        estimate: float,
+        grid_area: Callable[[float], float],
+    ) -> tuple[BaseGeometry, float, float]:
+        """Internal: Correct the *estimate* of the width by buffering *source*. Also returns the width."""
+        total = self.geom.area if piece is None else piece.area
         low, high = 0.0, self.upper
-        d = float(np.quantile(ordered, 1 - target / total)) if len(ordered) else high / 2
-        source = self.geom.simplify(min(self.simplify, d / 5)) if self.simplify else self.geom
+        d = estimate
         previous: tuple[float, float] | None = None
-        best_core, best_error = self.geom, total - target
+        best_core, best_error, best_width = self.geom, total - target, 0.0
         for _ in range(60):
             if not low < d < high:
                 d = (low + high) / 2
@@ -67,7 +90,7 @@ class _Inset:
             area = core.area if piece is None else piece.intersection(core).area
             error = area - target
             if abs(error) <= abs(best_error):
-                best_core, best_error = core, error
+                best_core, best_error, best_width = core, error, d
             if abs(error) <= tolerance or high - low <= 1e-12 * self.upper:
                 break
             low, high = (d, high) if error > 0 else (low, d)
@@ -82,4 +105,4 @@ class _Inset:
                 slope = (area**0.5 - previous[1] ** 0.5) / (d - previous[0])
             previous = (d, area)
             d = d - (area**0.5 - target**0.5) / slope if slope < 0 else low
-        return best_core, best_error
+        return best_core, best_error, best_width

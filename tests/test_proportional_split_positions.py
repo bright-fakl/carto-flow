@@ -191,3 +191,13 @@ def test_slivers_of_rounding_are_dropped():
     square = shapely.box(0, 0, 10, 10)
     sliver = shapely.Polygon([(100, 0), (100.001, 0), (100, 1e-9)])
     assert _polygons_of(shapely.MultiPolygon([square, sliver])).equals(square)
+
+
+@pytest.mark.parametrize("share", [0.002, 0.0005, 0.0002])
+def test_thin_ring_on_a_detailed_outline(share):
+    # a coastline with teeth finer than the simplification of a ring cut
+    teeth = [(x, 100 + (x % 2) * 0.05) for x in range(100, -1, -1)]
+    shape = shapely.Polygon([(0, 0), (100, 0), *teeth])
+    inner, ring = split(shape, [1 - share, share], strategy="radial_treemap", first_cut="ring")
+    assert ring.area == pytest.approx(share * shape.area, rel=1e-3)
+    assert inner.area == pytest.approx((1 - share) * shape.area, rel=1e-3)

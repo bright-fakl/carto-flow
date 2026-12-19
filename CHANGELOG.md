@@ -721,6 +721,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **A region with a very thin hole keeps its area when projected.** A hole that the projected coordinates cannot
+  resolve turned the whole polygon into a line, so that for example the Voronoi cartogram of the dissolved continents
+  of the world raised `AttributeError` in an equal-area projection, and other cartograms computed without most of
+  Africa. Such holes are now removed.
+
 - `split` with `strategy="treemap"` no longer divides by zero when a whole group of the shares is zero, such as
   `[0.6, 0.4, 0, 0]`, and a list holding a single share of 1 returns the whole geometry.
 - A weighted `create_voronoi_cartogram` reaches its target areas when the weights differ by orders of magnitude.

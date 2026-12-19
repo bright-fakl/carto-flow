@@ -87,10 +87,7 @@ class Resolution:
         unit = self.crs.axis_info[0].unit_conversion_factor
         # The vertices added to an edge that two regions share differ by rounding errors between the two; rounding the
         # coordinates to millimeters makes them equal again.
-        geometries[edges] = shapely.transform(
-            shapely.segmentize(geometries[edges], DEFAULT_DENSIFY / unit),
-            lambda coordinates: np.round(coordinates * unit, 3) / unit,
-        )
+        geometries[edges] = _snap_to_grid(shapely.segmentize(geometries[edges], DEFAULT_DENSIFY / unit), 0.001 / unit)
         return _with_geometries(out, geometries)
 
     def backward(self, data: Any) -> Any:
@@ -147,6 +144,20 @@ def measured_on_earth(projection: Any, frame: Any) -> bool:
     return projection is not None and frame.crs != projection
 
 
+def _snap_to_grid(geometries: NDArray, grid: float) -> NDArray:
+    """Round the coordinates to multiples of *grid*, keeping valid polygons valid.
+
+    Rounding can collapse a ring that is thinner than the grid. GEOS operations on such a polygon can fail or turn all
+    of it into a line (``segmentize`` does), so the polygons that become invalid are repaired: collapsed holes and
+    parts are removed.
+    """
+    geometries = np.asarray(geometries, dtype=object)
+    snapped = shapely.transform(geometries, lambda coordinates: np.round(coordinates / grid) * grid)
+    broken = shapely.is_valid(geometries) & ~shapely.is_valid(snapped)
+    snapped[broken] = shapely.make_valid(snapped[broken], method="structure", keep_collapsed=False)
+    return snapped
+
+
 def _join_at_180(source: Any, projected: Any) -> Any:
     """Join, in *projected*, the parts of regions that *source* splits at longitude 180."""
     bounds = shapely.bounds(np.asarray(source.geometry.values, dtype=object))
@@ -155,10 +166,7 @@ def _join_at_180(source: Any, projected: Any) -> Any:
         return projected
     # all regions go to the grid, so that the joined ones still share their borders with the others
     unit = projected.crs.axis_info[0].unit_conversion_factor
-    geometries = shapely.transform(
-        np.asarray(projected.geometry.values, dtype=object),
-        lambda coordinates: np.round(coordinates * unit / _SEAM_GRID) * _SEAM_GRID / unit,
-    )
+    geometries = _snap_to_grid(projected.geometry.values, _SEAM_GRID / unit)
     # a tiny part can collapse on the grid; it has no edges and is dropped
     for i, geometry in enumerate(geometries):
         parts = shapely.get_parts(geometry)

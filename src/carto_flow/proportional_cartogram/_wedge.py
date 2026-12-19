@@ -11,6 +11,20 @@ from shapely.geometry.polygon import orient
 _TURN = 2 * np.pi
 
 
+def _edges(geom: BaseGeometry) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Internal: Both ends of every side of the polygons of *geom*.
+
+    Shells run counterclockwise and holes clockwise, so that sums over the sides count holes as negative.
+    """
+    polygons = [orient(part, 1.0) for part in shapely.get_parts(geom) if part.geom_type == "Polygon"]
+    rings = [ring for polygon in polygons for ring in (polygon.exterior, *polygon.interiors)]
+    points = [np.asarray(ring.coords)[:, :2] for ring in rings]
+    start = np.concatenate([p[:-1] for p in points] or [np.empty((0, 2))])
+    stop = np.concatenate([p[1:] for p in points] or [np.empty((0, 2))])
+    return start, stop
+
+
 class _Wedge:
     """
     Internal: The area of a polygonal geometry between two angles around a point.
@@ -21,12 +35,7 @@ class _Wedge:
     """
 
     def __init__(self, geom: BaseGeometry, center: np.ndarray) -> None:
-        # Counterclockwise shells and clockwise holes, so that the triangles add up to the area
-        polygons = [orient(part, 1.0) for part in shapely.get_parts(geom) if part.geom_type == "Polygon"]
-        rings = [ring for polygon in polygons for ring in (polygon.exterior, *polygon.interiors)]
-        points = [np.asarray(ring.coords)[:, :2] - center for ring in rings]
-        self.start = np.concatenate([p[:-1] for p in points] or [np.empty((0, 2))])
-        self.stop = np.concatenate([p[1:] for p in points] or [np.empty((0, 2))])
+        self.start, self.stop = (ends - center for ends in _edges(geom))
         first = np.arctan2(self.start[:, 1], self.start[:, 0])
         turn = np.mod(np.arctan2(self.stop[:, 1], self.stop[:, 0]) - first + np.pi, _TURN) - np.pi
         self.low = first + np.minimum(turn, 0.0)  # the edge covers the angles from low to low + width

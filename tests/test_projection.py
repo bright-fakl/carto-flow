@@ -348,3 +348,12 @@ def test_expansion_is_used_on_the_sphere():
         warnings.filterwarnings("ignore", message="projection='auto'")
         result = create_symbol_cartogram(gdf, "v", layout=PackingLayout(expansion=0.5), show_progress=False)
     assert result.projection == "sphere"
+
+
+def test_a_hole_that_the_reprojection_closes_is_removed():
+    """The dissolved Africa has a hole of a few square millimeters, which EPSG:5070 closes before any rounding."""
+    world = load_world()
+    africa = world[world.continent == "Africa"][["continent", "geometry"]].dissolve("continent")
+    projected = resolve_projection(africa, "EPSG:5070").forward(africa).geometry.iloc[0]
+    assert projected.geom_type == "MultiPolygon" and projected.is_valid
+    assert projected.area == pytest.approx(africa.to_crs("EPSG:5070").area.iloc[0], rel=1e-6)

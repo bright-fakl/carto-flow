@@ -126,6 +126,19 @@ def repair_polygons(geometries: Sequence[Any], indices: Sequence[int] | np.ndarr
     return out
 
 
+def repair_collapsed(geometries: np.ndarray, before: np.ndarray) -> np.ndarray:
+    """Repair what a change of coordinates, such as a projection or rounding, collapsed.
+
+    Such a change can close a ring that is too thin for the new coordinates. GEOS operations on the polygon that results
+    can fail or turn all of it into a line (``segmentize`` does). The geometries that are invalid and were valid in
+    *before* are made valid; collapsed holes and parts are removed.
+    """
+    out = np.array(geometries, dtype=object)
+    broken = shapely.is_valid(before) & ~shapely.is_valid(out)
+    out[broken] = shapely.make_valid(out[broken], method="structure", keep_collapsed=False)
+    return out
+
+
 MAX_LISTED_ROWS = 5
 """Rows named in the message of an issue; the rest is counted."""
 

@@ -644,7 +644,7 @@ def split(
     Parameters
     ----------
     geom : shapely.geometry.base.BaseGeometry
-        Input geometry to split. Should be a Polygon or MultiPolygon.
+        Input geometry to split. Should be a Polygon or MultiPolygon. Of a GeometryCollection the polygons are used.
     fractions : float or Sequence[float]
         Target area fractions for the resulting parts.
 

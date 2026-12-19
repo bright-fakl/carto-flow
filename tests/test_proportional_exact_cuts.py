@@ -55,3 +55,31 @@ def test_equal_halves_come_left_or_lower_first(direction):
         geom = affinity.rotate(SHAPES["circle"], angle)
         first, second = split(geom, [0.5, 0.5], direction=direction)
         assert first.bounds[axis] < second.bounds[axis]
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"alternate": False}, {}, {"strategy": "treemap"}], ids=["strips", "steps", "treemap"]
+)
+@pytest.mark.parametrize(
+    "shares",
+    [
+        [1e-6, 1 - 1e-6],
+        [0.5, 1e-5, 0.5 - 1e-5],
+        [1 - 2e-6, 1e-6, 1e-6],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.6, 0.4, 0.0],
+    ],
+    ids=str,
+)
+def test_small_and_zero_shares_keep_their_areas(kwargs, shares):
+    geom = SHAPES["circle"]
+    parts = split(geom, shares, **kwargs)
+    np.testing.assert_allclose([p.area / geom.area for p in parts], shares, atol=1e-9)
+
+
+def test_small_shares_with_a_reference_layout():
+    geom = SHAPES["square"]
+    shares = [0.0, 1e-6, 0.5, 0.5 - 1e-6]
+    parts = split(geom, shares, strategy="treemap", treemap_reference=[0.25] * 4)
+    np.testing.assert_allclose([p.area for p in parts], shares, atol=1e-9)

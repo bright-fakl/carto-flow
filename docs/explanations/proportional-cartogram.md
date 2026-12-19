@@ -78,7 +78,6 @@ At each step the fraction is expressed relative to the current remaining area: `
 | `direction` | `'vertical'` | Initial cut direction (`'vertical'` or `'horizontal'`) |
 | `alternate` | `True` | (Sequential only) Flip cut direction at each step |
 | `strategy` | `'sequential'` | `'sequential'`, `'treemap'`, `'radial'` or `'radial_treemap'` |
-| `tol` | `0.01` | No effect; every cut is computed to give the requested area |
 | `treemap_reference` | `None` | (Treemap only) Reference fractions for a fixed spatial layout |
 | `positions` | `None` | (Treemap, radial and radial treemap) One point per part; the parts are arranged like the points |
 | `cuts` | `'shape'` | (Radial treemap) `'shape'`, `'alternate'` or `'positions'` |

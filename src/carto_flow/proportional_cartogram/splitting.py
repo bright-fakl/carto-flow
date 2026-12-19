@@ -122,7 +122,6 @@ def _split_treemap(
 
         total = fractions[0] + fractions[1]
         split_frac = fractions[0] / total
-        split_frac = max(0.001, min(0.999, split_frac))
         try:
             part1, part2 = _split_binary(geom, split_frac, direction=direction)
         except (ValueError, TypeError):
@@ -159,17 +158,17 @@ def _split_treemap(
     left_sum = sum(left_fractions)
     right_sum = sum(right_fractions)
 
-    # A group without any share gets empty parts, and the other group the whole geometry
-    if right_sum <= 0:
+    # A group without any share gets empty parts, and the other group the whole geometry. A share that vanishes
+    # next to the other counts as none.
+    if right_sum <= 1e-12 * total:
         left = _split_treemap(geom, [f / left_sum for f in left_fractions], direction)
         return left + [_make_empty() for _ in right_fractions]
-    if left_sum <= 0:
+    if left_sum <= 1e-12 * total:
         right = _split_treemap(geom, [f / right_sum for f in right_fractions], direction)
         return [_make_empty() for _ in left_fractions] + right
 
     # Split geometry at left_sum / total
     split_frac = left_sum / total
-    split_frac = max(0.001, min(0.999, split_frac))
 
     try:
         left_geom, right_geom = _split_binary(geom, split_frac, direction=direction)
@@ -581,10 +580,15 @@ def _split_with_fixed_structure(
         empty = geom.buffer(1e-10).buffer(-1e10)
         return [empty] * (len(left_indices) + len(right_indices))
 
-    split_frac = max(0.001, min(0.999, left_sum / total))
+    split_frac = left_sum / total
 
     try:
-        left_geom, right_geom = _split_binary(geom, split_frac, direction=direction)
+        if split_frac <= 1e-12:
+            left_geom, right_geom = geom.buffer(1e-10).buffer(-1e10), geom
+        elif split_frac >= 1 - 1e-12:
+            left_geom, right_geom = geom, geom.buffer(1e-10).buffer(-1e10)
+        else:
+            left_geom, right_geom = _split_binary(geom, split_frac, direction=direction)
     except (ValueError, TypeError):
         return [geom] * (len(left_indices) + len(right_indices))
 
@@ -600,7 +604,6 @@ def split(
     direction: Literal["vertical", "horizontal"] = "vertical",
     alternate: bool = True,
     strategy: Literal["sequential", "treemap", "radial", "radial_treemap"] = "sequential",
-    tol: float = 0.01,
     treemap_reference: Sequence[float] | None = None,
     positions: Any = None,
     cuts: Literal["shape", "positions", "alternate"] = "shape",
@@ -659,8 +662,6 @@ def split(
           by angle, into two sectors around the centroid, or by ring, into an inner part that lies deeper inside
           the outline and the rest. See ``cuts`` and ``first_cut``. ``direction`` and ``alternate`` do not apply.
           With many small parts the rings get thin.
-    tol : float, default=0.01
-        Has no effect: every cut is computed to give the requested area.
     treemap_reference : Sequence[float], optional
         Only used when ``strategy='treemap'``. When provided, the tree grouping
         structure (which fraction indices go left vs right at each recursive level)
@@ -869,11 +870,11 @@ def split(
         # if we want 0.2 of total and have 0.7 remaining, split at 0.2/0.7 ≈ 0.286
         relative_frac = target_frac / remaining_fraction
 
-        # Clamp to valid range
-        relative_frac = max(0.001, min(0.999, relative_frac))
-
         try:
-            part, remaining = _split_binary(remaining, relative_frac, direction=current_dir)
+            if relative_frac >= 1 - 1e-9:  # nothing is left for the later parts
+                part, remaining = remaining, _make_empty()
+            else:
+                part, remaining = _split_binary(remaining, relative_frac, direction=current_dir)
             parts.append(part)
             remaining_fraction -= target_frac
         except (ValueError, TypeError) as e:

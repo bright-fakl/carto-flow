@@ -253,6 +253,17 @@ row.
 |---|---|
 | `cartogram.to_geodataframe()` | `cartogram.to_geodataframe().reset_index(drop=True)` for the numbering of 2.x |
 
+## Splitting
+
+Every cut of `split` gives the requested area, so there is no tolerance to set. With two equal halves the left or lower
+one comes first.
+
+| 2.x | 3.0 |
+|---|---|
+| `split(geom, fractions, tol=0.001)` | `split(geom, fractions)` |
+
+Arguments after `strategy` that were passed by position, such as `treemap_reference`, move up by one; pass them by name.
+
 ## Neighbors
 
 The symbol pipeline and the tile layout use one neighbor test. `compute_adjacency` (the arguments `adjacency_mode` and
@@ -458,3 +469,4 @@ with tempfile.TemporaryDirectory() as folder:
 12. Recompute stored symbol cartograms; do not reuse tile indices of 2.x.
 13. Give `landmarks` as a dict of named GeoDataFrames, and take a set by its name from the result's `landmarks`.
 14. Join the result of a symbol cartogram to other data by the index of the input, not by row number.
+15. Remove `tol` from calls of `split`, and pass the arguments after `strategy` by name.

@@ -164,8 +164,8 @@ def partition_geometries(
         - **'shell'**: Fractions represent shell thickness ratios (squared for area)
     tol : float, optional
         Tolerance passed to the method. For 'shrink', the relative error of
-        each part's area (default 0.01, see :func:`shrink`). It has no effect
-        for 'split', whose cuts are computed to give the requested areas.
+        each part's area (default 0.01, see :func:`shrink`). Not used by
+        'split', whose cuts are computed to give the requested areas.
     direction : {'vertical', 'horizontal'}, default='vertical'
         Initial direction for splitting (only used with 'split' method).
     alternate : bool, default=True

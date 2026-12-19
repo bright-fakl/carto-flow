@@ -14,6 +14,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **`split` has no `tol` argument.** Every cut gives the requested area. Arguments after `strategy` that were passed by
+  position move up by one.
 - **`SymbolCartogram.to_geodataframe` keeps the index of the input**, as the other cartograms do; it numbered the rows
   from 0 before. A row with several tiles has its label on every tile, and with `level="group"` a group has the label
   of its first row.
@@ -526,10 +528,10 @@ The breaking changes below make the next release 3.0.0. The
 
 - **Straight cuts of `split` are computed instead of searched**, in the `sequential` and `treemap` strategies and in
   `partition_geometries(method="split")`. The position of a cut follows from the sides of the outline, so each part has
-  the requested area (a share below 0.1 % of the piece that is cut is still rounded up to that); before, `tol` bounded
-  the position of the line in coordinate units. It is about twice as fast on detailed outlines, and
+  the requested area, however small; before, `tol` bounded the position of the line in coordinate units, and a share
+  below 0.1 % of the piece that was cut was rounded up to that. It is about twice as fast on detailed outlines, and
   parts can differ slightly from those of earlier versions. The first part of a cut is now always the left or
-  lower one, also between two equal halves. `tol` has no effect on `split`.
+  lower one, also between two equal halves.
 - **`shrink` is faster**, up to 3.5 times on detailed outlines. It estimates the width of each shell from a grid of
   distances to the outline and corrects it with `buffer`. The shells still match their areas within `tol`, but can
   differ within that tolerance from those of earlier versions.

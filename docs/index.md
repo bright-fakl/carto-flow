@@ -14,6 +14,7 @@ Carto-flow provides tools to transform geographic data into meaningful cartograp
 - **Symbol cartograms**: Represent regions as proportional symbols (circles, squares, hexagons) or custom tile maps
 - **Voronoi cartograms**: Represent regions as Voronoi cells whose areas are proportional to a data variable
 - **Non-contiguous cartograms**: Scale every region about its own center to an area proportional to a data variable
+- **Grouped cartograms**: A cartogram of groups of regions with the regions moved along, and shapes filled with their members
 - **Proportional cartograms**: Split and shrink shapes to show proportions within regions
 - **Compaction**: Make the regions of a map or cartogram rounder while each keeps its area
 - **Dot density cartograms**: Visualize data through randomly distributed points

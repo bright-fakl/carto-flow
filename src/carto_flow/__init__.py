@@ -126,11 +126,6 @@ from .globe import plot_globe, to_globe_html
 from .grouped_cartogram import GroupedCartogram, create_grouped_cartogram, subdivide
 
 # ============================================================================
-# Nested Cartogram
-# ============================================================================
-from .nested_cartogram import Compact, Explode, Level, NestedCartogram, create_nested_cartogram
-
-# ============================================================================
 # Proportional Cartogram Partitioning
 # ============================================================================
 from .proportional_cartogram import (
@@ -168,18 +163,14 @@ __all__ = [
     "CartogramWorkflow",
     "Channel",
     # Nested cartogram
-    "Compact",
     "CompactedCoverage",
-    "Explode",
     # Geometry optimization
     "GeometryCoordinateInfo",
     "GridSpec",
     "GroupedCartogram",
     "LadderSpec",
-    "Level",
     "MorphOptions",
     "MorphStatus",
-    "NestedCartogram",
     "Palettes",
     "PlotStyle",
     "SymbolCartogram",
@@ -191,7 +182,6 @@ __all__ = [
     "compute_polygon_area_numba",
     "create_flow_cartogram",
     "create_grouped_cartogram",
-    "create_nested_cartogram",
     "create_symbol_cartogram",
     "density",
     "displacement",

@@ -1,4 +1,4 @@
-"""Grouped cartograms and subdivision (test implementation of the proposal for issue 209)."""
+"""Cartograms of groups of regions, and the subdivision of shapes."""
 
 from __future__ import annotations
 
@@ -11,13 +11,11 @@ import numpy as np
 import pandas as pd
 import shapely
 
+from ..geo_utils.coverage import as_coverage
 from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometries
 from ..geo_utils.landmarks import place_landmarks
 from ..geo_utils.projection import resolve_projection
 from ..geo_utils.validity import check_landmarks
-
-# TODO: move to geo_utils when the nested cartogram is removed
-from ..nested_cartogram.api import _as_coverage
 
 Method = Literal["flow", "voronoi", "symbol", "noncontiguous"]
 
@@ -119,7 +117,31 @@ def create_grouped_cartogram(
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points, polygons or multipolygons in the coordinate system of ``gdf``, moved like the members.
     **options
-        Passed to the cartogram function.
+        Passed to the cartogram function, such as ``projection`` or ``options``.
+
+    Returns
+    -------
+    GroupedCartogram
+        The cartogram of the groups, the groups, and the members, lower levels and landmarks moved along.
+
+    Raises
+    ------
+    ValueError
+        For an unknown method, a missing column or group, columns in ``by`` that do not nest, or sizes that are not
+        positive numbers.
+
+    Notes
+    -----
+    The members move along as landmarks of the cartogram of the groups. On the sphere, which ``projection="auto"``
+    chooses for data that covers much of the earth, only the flow cartogram supports landmarks: for the other methods
+    pass an equal-area coordinate system as ``projection``.
+
+    Examples
+    --------
+    >>> from carto_flow import create_grouped_cartogram, subdivide
+    >>> result = create_grouped_cartogram("voronoi", gdf, by="region", size="population")
+    >>> _ = result.groups.plot()
+    >>> _ = result.members.plot()
     """
     from ..flow_cartogram import create_flow_cartogram
     from ..noncontiguous_cartogram import create_noncontiguous_cartogram
@@ -245,6 +267,21 @@ def subdivide(
     -------
     (GeoDataFrame, dict of str to GeoDataFrame or None)
         The children with their new geometry, and the moved landmarks. The first can be the parents of a next call.
+
+    Raises
+    ------
+    ValueError
+        For an unknown method, a child whose parent is not in ``parents``, sizes that are not positive numbers, or
+        data that covers too much of the earth for one local projection.
+
+    Examples
+    --------
+    >>> from carto_flow import create_grouped_cartogram, subdivide
+    >>> result = create_grouped_cartogram("voronoi", gdf, by="region", size="population")
+    >>> filled, _ = subdivide(result.groups, result.members, by="region", size="population")
+    >>> filled, _ = subdivide(
+    ...     result.groups, result.members, by="region", method="proportional", by_position=True
+    ... )
     """
     if method not in ("voronoi", "proportional"):
         raise ValueError(f"method must be 'voronoi' or 'proportional', got {method!r}")
@@ -288,7 +325,7 @@ def subdivide(
                 arguments["positions"] = shapely.get_coordinates(shapely.point_on_surface(old_geometry[rows]))
             new[rows] = split(shape, list(fractions), **arguments)
 
-    new = _as_coverage(new)
+    new = as_coverage(new)
 
     def output(table: gpd.GeoDataFrame, geometries: np.ndarray) -> gpd.GeoDataFrame:
         series = gpd.GeoSeries(geometries, index=table.index, crs=shapes.crs)

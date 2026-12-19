@@ -9,13 +9,12 @@ splitting strategies.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import shapely
-from scipy.optimize import brentq
 from shapely.geometry import box
 
 if TYPE_CHECKING:
@@ -295,6 +294,14 @@ def _split_treemap(
     left_sum = sum(left_fractions)
     right_sum = sum(right_fractions)
 
+    # A group without any share gets empty parts, and the other group the whole geometry
+    if right_sum <= 0:
+        left = _split_treemap(geom, [f / left_sum for f in left_fractions], direction, tol)
+        return left + [_make_empty() for _ in right_fractions]
+    if left_sum <= 0:
+        right = _split_treemap(geom, [f / right_sum for f in right_fractions], direction, tol)
+        return [_make_empty() for _ in left_fractions] + right
+
     # Split geometry at left_sum / total
     split_frac = left_sum / total
     split_frac = max(0.001, min(0.999, split_frac))
@@ -391,6 +398,41 @@ def _center_and_radius(geom: BaseGeometry) -> tuple[np.ndarray, float]:
     return np.array(geom.centroid.coords[0]), 2 * float(np.hypot(max_x - min_x, max_y - min_y))
 
 
+def _angle_for_area(
+    area_of: Callable[[float], float],
+    target: float,
+    low: float,
+    low_area: float,
+    high: float,
+    high_area: float,
+    tolerance: float,
+) -> float:
+    """
+    Internal: The angle between *low* and *high* at which ``area_of``, which grows with the angle, is *target*.
+
+    The areas at both ends are given. The search is a regula falsi (Illinois), and stops once the area is within
+    *tolerance* of the target.
+    """
+    below, above = low_area - target, high_area - target
+    angle, side = low, 0
+    for _ in range(100):
+        angle = (low * above - high * below) / (above - below) if above > below else (low + high) / 2
+        if not low < angle < high:
+            angle = (low + high) / 2
+        error = area_of(angle) - target
+        if abs(error) <= tolerance or high - low <= 1e-10:
+            break
+        if error < 0:
+            low, below = angle, error
+            above = above / 2 if side < 0 else above
+            side = -1
+        else:
+            high, above = angle, error
+            below = below / 2 if side > 0 else below
+            side = 1
+    return angle
+
+
 def _slice_angles(
     geom: BaseGeometry, values: np.ndarray, positions: np.ndarray | None
 ) -> tuple[np.ndarray, list[float]]:
@@ -416,21 +458,27 @@ def _slice_angles(
 
     def cut_angles(start: float) -> list[float]:
         angles = [start]
-        for share in shares[:-1]:
+        previous_target = 0.0
+        for i, share in enumerate(shares[:-1]):
             target = share * geom.area
             if target <= 0 or target >= geom.area:
                 angles.append(start if target <= 0 else start + 2 * np.pi)
                 continue
-            angles.append(
-                brentq(
-                    lambda a, t=target: geom.intersection(_sector(center, radius, start, a)).area - t
-                    if a > start
-                    else -t,
-                    start,
-                    start + 2 * np.pi,
-                    xtol=1e-10,
-                )
+            # within a millionth of the smaller of the two slices that meet here
+            neighbors = values[order[i : i + 2]]
+            tolerance = 1e-7 * geom.area * min(neighbors[neighbors > 0], default=values.max())
+            low = angles[-1] if target > previous_target else start
+            angle = _angle_for_area(
+                lambda a: geom.intersection(_sector(center, radius, start, a)).area,
+                target,
+                low,
+                previous_target if target > previous_target else 0.0,
+                start + 2 * np.pi,
+                geom.area,
+                tolerance,
             )
+            angles.append(angle)
+            previous_target = target
         angles.append(start + 2 * np.pi)
         return angles
 
@@ -514,11 +562,9 @@ def _split_radial_treemap(
             def sector(a: float) -> BaseGeometry:
                 return _sector(center, radius, end - a, end - start)
 
-            middle = brentq(
-                lambda a: piece.intersection(sector(a)).area - target if a > start else -target,
-                start,
-                stop,
-                xtol=1e-10,
+            tolerance = 1e-7 * min(target, piece.area - target)
+            middle = _angle_for_area(
+                lambda a: piece.intersection(sector(a)).area, target, start, 0.0, stop, piece.area, tolerance
             )
             first = _polygons_of(piece.intersection(sector(middle)))
             second = _polygons_of(piece.difference(sector(middle)))
@@ -526,7 +572,7 @@ def _split_radial_treemap(
             recurse(second, high, middle, stop, by_angle)
         else:
             nonlocal inset
-            inset = inset or _Inset(geom)
+            inset = inset or _Inset(geom, simplify=np.sqrt(geom.area) / 300)
             # within 0.001% of the smaller of the two parts
             core = inset.core(target, 1e-5 * min(target, piece.area - target), piece)[0]
             recurse(_polygons_of(piece.intersection(core)), low, start, stop, by_angle)
@@ -855,6 +901,11 @@ def split(
         if treemap_reference is not None:
             raise ValueError("positions and treemap_reference both say where the parts go; give one of them")
 
+    if not isinstance(fractions, (int, float)) and len(fractions) == 1:
+        if abs(fractions[0] - 1.0) < 1e-9:
+            return [geom]  # one part, which is the whole
+        fractions = float(fractions[0])
+
     # A single fraction is a split in two, which the other ways of arranging the parts treat like any other
     if isinstance(fractions, (int, float)) and (strategy.startswith("radial") or positions is not None):
         fractions = [float(fractions), 1.0 - float(fractions)]
@@ -879,10 +930,6 @@ def split(
         points = points.astype(float)
         if points.shape != (len(frac_list), 2) or not np.isfinite(points).all():
             raise ValueError(f"positions must hold one point for each of the {len(frac_list)} fractions")
-
-    if len(frac_list) == 1 and not strategy.startswith("radial") and points is None:
-        # Single fraction in sequence means binary split
-        return split(geom, frac_list[0], direction=direction, alternate=alternate, strategy=strategy, tol=tol)
 
     for i, f in enumerate(frac_list):
         if f < 0.0:

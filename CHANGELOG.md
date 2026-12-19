@@ -707,6 +707,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `split` with `strategy="treemap"` no longer divides by zero when a whole group of the shares is zero, such as
+  `[0.6, 0.4, 0, 0]`, and a list holding a single share of 1 returns the whole geometry.
 - A weighted `create_voronoi_cartogram` reaches its target areas when the weights differ by orders of magnitude.
   With the default 30 relaxation steps, some generators ended up with empty power cells, and the offset solve either
   failed to restore them or, for generators on separate landmasses, could not change their areas. The solve now

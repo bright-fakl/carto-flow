@@ -136,3 +136,26 @@ def test_partition_geometries_radial_treemap():
     )
     np.testing.assert_allclose(result["geometry_a"].area, [50, 75], rtol=1e-3)
     assert len(result["geometry_b"].iloc[0].interiors) == 1
+
+
+@pytest.mark.parametrize("strategy", ["sequential", "treemap", "radial", "radial_treemap"])
+def test_one_share_in_a_list(strategy):
+    square = shapely.box(0, 0, 10, 10)
+    (whole,) = split(square, [1.0], strategy=strategy)
+    assert whole.equals(square)
+    parts = split(square, [0.3], strategy=strategy)
+    assert [part.area for part in parts] == pytest.approx([30, 70], rel=1e-2)
+
+
+def test_one_share_with_its_position():
+    square = shapely.box(0, 0, 10, 10)
+    (whole,) = split(square, [1.0], strategy="treemap", positions=[(1, 1)])
+    assert whole.equals(square)
+
+
+@pytest.mark.parametrize("fractions", [[0.6, 0.4, 0, 0], [0, 0, 0.6, 0.4], [0.5, 0, 0, 0.5], [0, 0, 0, 1]])
+@pytest.mark.parametrize("strategy", ["sequential", "treemap", "radial", "radial_treemap"])
+def test_zero_shares(strategy, fractions):
+    square = shapely.box(0, 0, 10, 10)
+    parts = split(square, fractions, strategy=strategy)
+    assert [part.area for part in parts] == pytest.approx([100 * f for f in fractions], abs=0.5)

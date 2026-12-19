@@ -85,7 +85,9 @@ def _points_for_zero_parts(func):
         if geom is None or geom.is_empty:
             raise ValueError("geom is empty; it has no position and no area to divide")
         values = [float(fractions)] if isinstance(fractions, (int, float)) else [float(f) for f in fractions]
-        if len(values) == 1:
+        # A list holding the whole as its only share is one part for split
+        whole = func.__name__ == "split" and not isinstance(fractions, (int, float)) and abs(sum(values) - 1.0) < 1e-9
+        if len(values) == 1 and not whole:
             values = [values[0], 1.0 - values[0]]
         if is_point_polygon(geom):
             return [geom] * len(values)

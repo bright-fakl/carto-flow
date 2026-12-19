@@ -19,8 +19,13 @@ class _Inset:
     estimate. The grid is computed once and serves every search on the same geometry.
     """
 
-    def __init__(self, geom: BaseGeometry) -> None:
+    def __init__(self, geom: BaseGeometry, simplify: float = 0.0) -> None:
+        """
+        With *simplify*, a length, the outline is simplified by at most that before it is buffered, and by at most a
+        fifth of the width, which makes the buffer much faster on detailed outlines.
+        """
         self.geom = geom
+        self.simplify = simplify
         x0, y0, x1, y1 = geom.bounds
         # A buffer by half the shorter side of the bounding box leaves nothing
         self.upper = min(x1 - x0, y1 - y0) / 2
@@ -46,12 +51,13 @@ class _Inset:
 
         low, high = 0.0, self.upper
         d = float(np.quantile(ordered, 1 - target / total)) if len(ordered) else high / 2
+        source = self.geom.simplify(min(self.simplify, d / 5)) if self.simplify else self.geom
         previous: tuple[float, float] | None = None
         best_core, best_error = self.geom, total - target
         for _ in range(60):
             if not low < d < high:
                 d = (low + high) / 2
-            core = self.geom.buffer(-d)
+            core = source.buffer(-d)
             area = core.area if piece is None else piece.intersection(core).area
             error = area - target
             if abs(error) <= abs(best_error):

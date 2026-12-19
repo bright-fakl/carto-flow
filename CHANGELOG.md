@@ -181,6 +181,8 @@ The breaking changes below make the next release 3.0.0. The
   without overlap across longitude 180 and the poles, each drawn with its area on the earth, in longitude and latitude.
   `compactness` pulls along great circles toward the weighted mean direction. `expansion` applies when the symbols
   lie within a hemisphere.
+- **Landmarks in symbol and Voronoi cartograms on the sphere.** `landmarks=` works with `projection="sphere"`, and with
+  `"auto"` for data that is computed on the sphere, across longitude 180 and the poles.
 - **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
   shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
   collapsed to a point stays a point and moves with the region around it.

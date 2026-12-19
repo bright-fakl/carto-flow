@@ -147,10 +147,6 @@ class TestInvalid:
         with pytest.raises(ValueError, match="same CRS"):
             create(gdf=regions().set_crs(3035), landmarks=cities()[:5].set_crs(4326))
 
-    def test_sphere(self):
-        with pytest.raises(ValueError, match="sphere"):
-            create(gdf=regions().set_crs(4326), landmarks=cities().set_crs(4326), projection="sphere")
-
 
 def test_polygon_landmarks_in_a_voronoi_cartogram():
     marks = gpd.GeoDataFrame(geometry=[box(2, 2, 8, 8)])

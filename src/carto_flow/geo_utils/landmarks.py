@@ -127,13 +127,16 @@ def _moved_inside(part: Any, cell: Any) -> Any:
     return at(high)
 
 
-def place_landmarks(landmarks: Sequence[Any], regions: Sequence[Any], cells: Sequence[Any]) -> np.ndarray:
+def place_landmarks(
+    landmarks: Sequence[Any], regions: Sequence[Any], cells: Sequence[Any], nearest: bool = False
+) -> np.ndarray:
     """The ``landmarks`` moved from ``regions`` into ``cells``: a landmark of region ``i`` ends in ``cells[i]``.
 
     ``landmarks`` are points, polygons or multipolygons; the result is an array of geometries in the same order.
 
     A point belongs to the region that contains it, and a part of a polygon to the region that contains the part's
-    representative point. What lies outside all regions stays where it is. A point on a part other than the largest one
+    representative point. What lies outside all regions stays where it is, or with ``nearest``, for landmarks that are
+    already known to belong to these regions, goes with the region closest to it. A point on a part other than the largest one
     of its region is placed like the nearest point of the largest part. A polygon on the largest part is moved vertex
     by vertex; a polygon on another part keeps its shape, is scaled like its region, moves with its representative
     point, far enough inward to lie in the cell where it fits. A landmark of a region whose cell is a point goes to that point.
@@ -148,7 +151,9 @@ def place_landmarks(landmarks: Sequence[Any], regions: Sequence[Any], cells: Seq
 
     def owner_of(point: Any) -> int:
         hits = tree.query(point, predicate="intersects")
-        return int(hits.min()) if len(hits) else -1
+        if len(hits):
+            return int(hits.min())
+        return int(tree.query_nearest(point).min()) if nearest else -1
 
     is_point = shapely.get_type_id(geometries) == shapely.GeometryType.POINT
     out = geometries.copy()

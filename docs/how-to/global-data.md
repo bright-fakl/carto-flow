@@ -112,6 +112,8 @@ cartogram = create_flow_cartogram(world, "pop_est")  # cartogram.projection == "
   earth raise a `ValueError`; compact them in a plane, after `to_crs(equal_area_crs())`.
 - Voronoi cells are computed on the sphere (see [`SphereBackend`][carto_flow.voronoi_cartogram.sphere.SphereBackend]
   for its settings).
+- Voronoi and symbol cartograms take `landmarks=`: each region and its cell or symbol are mapped in equal-area
+  projections centered on them. The landmarks of a region that covers more than half of the earth stay where they are.
 
 See [Draw Cartograms on a Globe](globe-views.md) to show the results.
 

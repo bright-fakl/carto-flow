@@ -114,14 +114,13 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
     return morph, list(geoms)
 
 
-def _not_on_sphere(backend, options, group_by, premorph, landmarks, boundary) -> list[str]:
+def _not_on_sphere(backend, options, group_by, premorph, boundary) -> list[str]:
     """Names of the given arguments and options that the method on the sphere does not support."""
     names = [
         name
         for name, given in (
             ("group_by", group_by is not None),
             ("premorph", premorph not in (None, False)),
-            ("landmarks", landmarks is not None),
             (f"{type(backend).__name__}", backend is not None and not isinstance(backend, SphereBackend)),
             (f"boundary={boundary!r}", isinstance(boundary, str) and boundary not in ("union", "bbox")),
         )
@@ -235,7 +234,9 @@ def create_voronoi_cartogram(
         at an approximately similar position: toward the north of the region stays toward the north of the cell. The
         shapes of region and cell differ, so distances and directions change, the more the less alike the two are.
         A polygon belongs to the region that contains its representative point. A landmark outside all regions stays
-        where it is.
+        where it is. On the sphere every region and its cell are mapped in equal-area projections centered on them,
+        with directions carried along the great circle between them; the landmarks of a region that covers more than
+        half of the earth stay where they are, with a warning.
     validate : bool, default True
         Check the input first (:func:`carto_flow.geo_utils.validate_geometries`): invalid, empty or null geometries and weights that are not finite or are
         negative raise a ValueError that names the rows; overlapping polygons and geographic coordinates give a warning.
@@ -247,7 +248,7 @@ def create_voronoi_cartogram(
         projection centered on it, and larger data on the sphere. An equal-area CRS computes in that system, and None
         on the coordinates as given. On the sphere the cells reach across longitude 180 and the poles, and
         :class:`~carto_flow.voronoi_cartogram.sphere.SphereBackend` sets up the method. The sphere does not support
-        ``group_by``, ``premorph``, ``landmarks``, another backend, a boundary other than ``"union"``, ``"bbox"`` or a
+        ``group_by``, ``premorph``, another backend, a boundary other than ``"union"``, ``"bbox"`` or a
         polygon, or the options ``record_history``, ``record_cells``, ``fix_topology``, ``prescale_components`` and
         ``simplify_tol``: with ``"auto"`` and with ``"sphere"`` such a call raises an error. ``"auto"`` chooses from the
         data alone and warns about its choice where that is not the coordinates as given.
@@ -315,15 +316,22 @@ def create_voronoi_cartogram(
     resolution = resolve_projection(
         gdf,
         projection,
-        unsupported=_not_on_sphere(backend, options, group_by, premorph, landmarks, boundary),
+        unsupported=_not_on_sphere(backend, options, group_by, premorph, boundary),
         method="the Voronoi cartogram",
     )
+    landmarks = check_sets(landmarks)
+    for frame in (landmarks or {}).values():
+        check_landmarks(frame, gdf, polygons=True)
+
     if resolution.sphere:
         if not isinstance(boundary, str) and resolution.input_crs is not None and resolution.input_crs.is_projected:
             boundary = to_lonlat(boundary, resolution.input_crs)
         sphere_backend = backend if isinstance(backend, SphereBackend) else SphereBackend()
         result = _sphere_voronoi(gdf, weights, sphere_backend, options or VoronoiOptions(), boundary, validate)
         result._resolution = resolution
+        if landmarks is not None:
+            result._source_landmarks = landmarks
+            result._place_landmarks()
         return result
     if isinstance(backend, SphereBackend):
         raise ValueError(  # noqa: TRY004
@@ -332,10 +340,7 @@ def create_voronoi_cartogram(
         )
 
     # the computation runs in the coordinates of the resolution
-    landmarks = check_sets(landmarks)
     source_landmarks = landmarks
-    for frame in (landmarks or {}).values():
-        check_landmarks(frame, gdf, polygons=True)
     if resolution.reprojected:
         if not isinstance(boundary, str):
             boundary = resolution.forward(gpd.GeoSeries([boundary], crs=resolution.input_crs)).iloc[0]

@@ -14,6 +14,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **`split` has no `tol` argument.** Every cut gives the requested area. Arguments after `strategy` that were passed by
+  position move up by one.
 - **`SymbolCartogram.to_geodataframe` keeps the index of the input**, as the other cartograms do; it numbered the rows
   from 0 before. A row with several tiles has its label on every tile, and with `level="group"` a group has the label
   of its first row.
@@ -139,6 +141,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`split` and `partition_geometries` cut at any angle.** `direction` also takes a number: the direction in degrees,
+  counterclockwise from the x axis, in which the parts follow each other. 0 is `"vertical"` and 90 `"horizontal"`.
+- **`split` can arrange the parts like given points, and cut slices.** `positions=`, one point per part, orders a treemap
+  split so that parts stay on the side of each other that their points are. `strategy="radial"` (also in
+  `partition_geometries`) cuts slices around the centroid, like a pie chart. `strategy="radial_treemap"` is a treemap
+  in polar form that cuts by angle and by ring, with `cuts=` and `first_cut=`.
 - **`position_colors` colors regions by where they are.** One color per region, blended from four corner colors, to plot
   a cartogram of the same rows and see where each region went; `by=` colors each group on its own.
 - **Nested cartograms.** `create_nested_cartogram` makes a cartogram of groups, such as states, and inside each group a
@@ -520,6 +528,19 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Changed
 
+- **Straight cuts of `split` are computed instead of searched**, in the `sequential` and `treemap` strategies and in
+  `partition_geometries(method="split")`. The position of a cut follows from the sides of the outline, so each part has
+  the requested area, however small; before, `tol` bounded the position of the line in coordinate units, and a share
+  below 0.1 % of the piece that was cut was rounded up to that. It is about twice as fast on detailed outlines, and
+  parts can differ slightly from those of earlier versions. The first part of a cut is now always the left or
+  lower one, also between two equal halves.
+- **`shrink` is faster**, up to 3.5 times on detailed outlines. It estimates the width of each shell from a grid of
+  distances to the outline and corrects it with `buffer`. The shells still match their areas within `tol`, but can
+  differ within that tolerance from those of earlier versions.
+  Convex polygons with a circle that touches every side, such as circles, squares and hexagons, get exact scaled
+  copies, about 7 times faster on symbol cartograms.
+- **Radial slices are computed directly** for polygons of one ring whose outline nowhere faces away from the
+  centroid, such as circles, squares and hexagons, 3 to 5 times faster. The parts are the same.
 - **`tile_map_cartogram` uses the tiles layout.** The hexagons are placed by `TileLayout(tiling="hexagon")` instead of
   the grid layout; the signature is unchanged and the tile choice differs.
 - **The README, the tutorial, the how-to guides and the gallery use the tiles layout** (`layout="tiles"`) instead of the
@@ -700,6 +721,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- `split` with `strategy="treemap"` no longer divides by zero when a whole group of the shares is zero, such as
+  `[0.6, 0.4, 0, 0]`, and a list holding a single share of 1 returns the whole geometry.
 - A weighted `create_voronoi_cartogram` reaches its target areas when the weights differ by orders of magnitude.
   With the default 30 relaxation steps, some generators ended up with empty power cells, and the offset solve either
   failed to restore them or, for generators on separate landmasses, could not change their areas. The solve now

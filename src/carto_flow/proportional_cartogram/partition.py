@@ -26,7 +26,7 @@ from ..geo_utils.validity import (
     repair_polygons,
 )
 from .shrinking import shrink
-from .splitting import split
+from .splitting import Direction, split
 
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
@@ -46,10 +46,12 @@ def _process_single_geometry(
     tol: float | None,
     isotropic: bool,
     # split params
-    direction: Literal["vertical", "horizontal"],
+    direction: Direction,
     alternate: bool,
-    strategy: Literal["sequential", "treemap"],
+    strategy: Literal["sequential", "treemap", "radial", "radial_treemap"],
     treemap_reference: list[float] | None = None,
+    cuts: Literal["shape", "alternate"] = "shape",
+    first_cut: Literal["angle", "ring"] = "angle",
 ) -> tuple[list[BaseGeometry], BaseGeometry | None]:
     """
     Process a single geometry with shrink or split method.
@@ -78,8 +80,9 @@ def _process_single_geometry(
                 direction=direction,
                 alternate=alternate,
                 strategy=strategy,
-                tol=0.05 if tol is None else tol,
                 treemap_reference=treemap_reference,
+                cuts=cuts,
+                first_cut=first_cut,
             )
     except Exception:
         # Fallback: first column gets original, others get empty
@@ -100,9 +103,9 @@ def partition_geometries(
     simplify: float | None = None,
     mode: Literal["area", "shell"] = "area",
     tol: float | None = None,
-    direction: Literal["vertical", "horizontal"] = "vertical",
+    direction: Direction = "vertical",
     alternate: bool = True,
-    strategy: Literal["sequential", "treemap"] = "sequential",
+    strategy: Literal["sequential", "treemap", "radial", "radial_treemap"] = "sequential",
     treemap_reference: Literal["mean", "equal"] | Sequence[float] | None = None,
     invert: bool = False,
     copy: bool = True,
@@ -110,6 +113,8 @@ def partition_geometries(
     progress: bool = False,
     isotropic: bool = False,
     projection: Any = "auto",
+    cuts: Literal["shape", "alternate"] = "shape",
+    first_cut: Literal["angle", "ring"] = "angle",
 ) -> gpd.GeoDataFrame:
     """
     Process geometries in a GeoDataFrame using either shrinking or splitting methods.
@@ -159,18 +164,21 @@ def partition_geometries(
         - **'shell'**: Fractions represent shell thickness ratios (squared for area)
     tol : float, optional
         Tolerance passed to the method. For 'shrink', the relative error of
-        each part's area (default 0.01, see :func:`shrink`). For 'split', the
-        absolute tolerance on the cut position (default 0.05).
-    direction : {'vertical', 'horizontal'}, default='vertical'
-        Initial direction for splitting (only used with 'split' method).
+        each part's area (default 0.01, see :func:`shrink`). Not used by
+        'split', whose cuts are computed to give the requested areas.
+    direction : {'vertical', 'horizontal'} or float, default='vertical'
+        Direction of the first cut, or the direction in degrees in which the parts follow each other (only used
+        with 'split' method, see :func:`split`).
     alternate : bool, default=True
         Whether to alternate direction for sequential splits (only used with
         'split' method and strategy='sequential').
-    strategy : {'sequential', 'treemap'}, default='sequential'
+    strategy : {'sequential', 'treemap', 'radial', 'radial_treemap'}, default='sequential'
         Splitting strategy for N-way splits (only used with 'split' method):
 
         - **'sequential'**: Parts are carved off one-by-one from edges.
         - **'treemap'**: Recursive binary partitioning for grid-like patterns.
+        - **'radial'**: Slices around the centroid of each geometry, like a pie chart.
+        - **'radial_treemap'**: A treemap in polar form, with cuts by angle and by ring (see :func:`split`).
     treemap_reference : {'mean', 'equal'} or Sequence[float], optional
         Only used when ``method='split'`` and ``strategy='treemap'``. Fixes the
         tree grouping structure so all geometries share the same spatial layout:
@@ -210,6 +218,10 @@ def partition_geometries(
         projection centered on it, and larger data on the sphere: each region in its own equal-area
         projection, so that the areas are those on the earth. Each region must be smaller than a hemisphere. An equal-area CRS computes in that system,
         and None on the coordinates as given. The result is in the coordinate system of the input.
+    cuts : {'shape', 'alternate'}, default='shape'
+        For ``strategy='radial_treemap'``, how a cut after the first is chosen (see :func:`split`).
+    first_cut : {'angle', 'ring'}, default='angle'
+        For ``strategy='radial_treemap'``, the first cut.
 
     Returns
     -------
@@ -256,6 +268,12 @@ def partition_geometries(
     >>> import geopandas as gpd
     >>> from carto_flow.proportional_cartogram import partition_geometries
     >>>
+    >>> from shapely.geometry import box
+    >>> gdf = gpd.GeoDataFrame(
+    ...     {'population': [1, 3], 'agriculture': [1, 2], 'industry': [2, 1], 'services': [1, 1],
+    ...      'cat_a': [1, 2], 'cat_b': [2, 1]},
+    ...     geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+    ... )
     >>> result = partition_geometries(gdf, 'population', normalization='sum')
     >>> # Output columns: geometry_population, geometry_complement
 
@@ -287,11 +305,16 @@ def partition_geometries(
     >>> result = partition_geometries(
     ...     gdf,
     ...     columns='population',
+    ...     normalization='sum',
     ...     n_jobs=-1,      # Use all CPU cores
     ...     progress=True   # Show progress bar
     ... )
     """
     # --- Input validation ---
+    if cuts not in ("shape", "alternate"):
+        raise ValueError(f"cuts must be 'shape' or 'alternate', got {cuts!r}")
+    if first_cut not in ("angle", "ring"):
+        raise ValueError(f"first_cut must be 'angle' or 'ring', got {first_cut!r}")
     if method not in ["shrink", "split"]:
         raise ValueError(f"Invalid method '{method}'. Must be 'shrink' or 'split'.")
 
@@ -476,6 +499,8 @@ def partition_geometries(
             alternate=alternate,
             strategy=strategy,
             treemap_reference=ref_fracs_for_split,
+            cuts=cuts,
+            first_cut=first_cut,
         )
 
     # Process geometries (parallel or sequential)

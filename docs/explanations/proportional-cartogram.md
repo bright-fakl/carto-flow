@@ -60,20 +60,32 @@ At each step the fraction is expressed relative to the current remaining area: `
 
 **Fixed-structure variant**: When `treemap_reference` is provided, the tree structure is built once from the reference fractions and reused across all geometries. This guarantees that fraction index $i$ occupies the same relative spatial position in every geometry — important for consistent visual encoding in multi-geometry maps.
 
+**Arranging the parts**: With `positions`, one point per part, the parts on one side of a cut are those whose points are on that side. Before each cut the parts are sorted along the longer side of the piece, the sorted list is halved by total fraction, and the piece is cut across that side. Without `positions` the order of the fractions decides which parts share a side, and the cuts alternate between vertical and horizontal.
+
+### Radial Strategy
+
+`strategy='radial'` cuts slices around the centroid of the geometry, like a pie chart. Each angle is solved so that the slice has its area; a slice of a fraction is therefore wider where the outline is close to the center. The slices follow each other clockwise from twelve o'clock. With `positions`, they are in the order of the compass directions of the points from their mean (weighted by the fractions), and the whole is turned so that each slice points about where its point is. The distance of a point from the center has no effect.
+
+### Radial Treemap Strategy
+
+`strategy='radial_treemap'` halves the list of fractions as the treemap does, and divides the piece in polar form: **by angle**, into two sectors around the centroid of the geometry, or **by ring**, into the part that lies more than some distance inside the outline and the rest. `first_cut` sets the first cut. `cuts` says how the later ones are chosen: `'shape'` cuts by angle if the piece is at least as long along the circle as it is deep, `'alternate'` takes angle and ring in turn, and `'positions'` cuts along the direction, angle or distance from the center, in which the points of the piece differ more. A cut by ring gives the inner part to the parts listed first, or with `positions` to those nearer the center. It suits a few parts; with many small ones the rings get thin.
+
 ### Parameters
 
 | Parameter | Default | Description |
 |---|---|---|
 | `fractions` | required | Area fractions; a single float gives a binary split, a list gives N parts |
-| `direction` | `'vertical'` | Initial cut direction (`'vertical'` or `'horizontal'`) |
+| `direction` | `'vertical'` | (Sequential and treemap) `'vertical'`, `'horizontal'`, or the direction in degrees in which the parts follow each other |
 | `alternate` | `True` | (Sequential only) Flip cut direction at each step |
-| `strategy` | `'sequential'` | `'sequential'` or `'treemap'` |
-| `tol` | `0.01` | Absolute area tolerance for root finding |
+| `strategy` | `'sequential'` | `'sequential'`, `'treemap'`, `'radial'` or `'radial_treemap'` |
 | `treemap_reference` | `None` | (Treemap only) Reference fractions for a fixed spatial layout |
+| `positions` | `None` | (Treemap, radial and radial treemap) One point per part; the parts are arranged like the points |
+| `cuts` | `'shape'` | (Radial treemap) `'shape'`, `'alternate'` or `'positions'` |
+| `first_cut` | `'angle'` | (Radial treemap) `'angle'` or `'ring'` |
 
 ### Limitations
 
-- Splits are always axis-aligned. Non-rectangular shapes may produce visually irregular strips.
+- Cuts are straight lines. Non-rectangular shapes may produce visually irregular strips.
 - Sequential mode can produce very thin slivers when many small fractions are specified.
 - The treemap balancing is based on cumulative-sum midpoints, not the geometry's spatial extent; heavily skewed fraction distributions may produce odd layouts.
 - Root finding requires SciPy.

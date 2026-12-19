@@ -15,13 +15,15 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import shapely
-from scipy.optimize import brentq
 from shapely.geometry.polygon import orient
 
 from ..geo_utils.validity import is_point_polygon, point_polygon
+from ._inset import _incircle_center, _Inset
 
 if TYPE_CHECKING:
-    from shapely.geometry.base import BaseGeometry
+    from shapely.geometry import Polygon
+from shapely.geometry import Polygon
+from shapely.geometry.base import BaseGeometry
 
 __all__ = ["shrink"]
 
@@ -74,29 +76,65 @@ def _isotropic_frame(geom: BaseGeometry) -> tuple[np.ndarray, np.ndarray, np.nda
     return origin + mean, forward, inverse
 
 
-def _points_for_zero_parts(func):
+def _points_for_zero_parts(*, one_share_list_is_whole: bool):
     """Return parts of fraction zero as polygons collapsed to a point, for :func:`shrink` and ``split``.
 
     A geometry that is itself such a point has no area to divide: every part is a point. An empty geometry raises.
+
+    A single fraction is a division in two. With *one_share_list_is_whole*, a list holding only the fraction 1 is
+    instead one part, which is the whole.
     """
 
-    @functools.wraps(func)
-    def wrapper(geom, fractions, *args, **kwargs):
-        if geom is None or geom.is_empty:
-            raise ValueError("geom is empty; it has no position and no area to divide")
-        values = [float(fractions)] if isinstance(fractions, (int, float)) else [float(f) for f in fractions]
-        if len(values) == 1:
-            values = [values[0], 1.0 - values[0]]
-        if is_point_polygon(geom):
-            return [geom] * len(values)
-        parts = func(geom, fractions, *args, **kwargs)
-        total = sum(values)
-        return [
-            point_polygon(geom) if (total == 0 or value / total < 1e-9) and not part.area > 0 else part
-            for part, value in zip(parts, values, strict=True)
-        ]
+    def decorate(func):
+        @functools.wraps(func)
+        def wrapper(geom, fractions, *args, **kwargs):
+            if geom is None or geom.is_empty:
+                raise ValueError("geom is empty; it has no position and no area to divide")
+            single = isinstance(fractions, (int, float))
+            values = [float(fractions)] if single else [float(f) for f in fractions]
+            whole = one_share_list_is_whole and not single and abs(sum(values) - 1.0) < 1e-9
+            if len(values) == 1 and not whole:
+                values = [values[0], 1.0 - values[0]]
+            if is_point_polygon(geom):
+                return [geom] * len(values)
+            parts = func(geom, fractions, *args, **kwargs)
+            total = sum(values)
+            return [
+                point_polygon(geom) if (total == 0 or value / total < 1e-9) and not part.area > 0 else part
+                for part, value in zip(parts, values, strict=True)
+            ]
 
-    return wrapper
+        return wrapper
+
+    return decorate
+
+
+def _scaled_rings(
+    geom: BaseGeometry, center: np.ndarray, fractions: list[float], mode: Literal["area", "shell"]
+) -> list[BaseGeometry]:
+    """
+    Internal: The core and shells of a geometry with an incircle around *center*, all at once.
+
+    Every ring between two parts is the outline scaled about the center. *fractions* are those of the parts from
+    the core outwards and sum to 1.
+    """
+    outline = shapely.get_coordinates(orient(geom, 1.0).exterior)
+    shares = np.minimum(np.cumsum(fractions), 1.0)
+    factors = shares if mode == "shell" else np.sqrt(shares)
+    parts: list[BaseGeometry] = []
+    inner: np.ndarray | None = None
+    for fraction, factor in zip(fractions, factors, strict=True):
+        if fraction < 1e-9:
+            parts.append(geom.buffer(1e-10).buffer(-1e10))  # empty
+            continue
+        whole = factor > 1 - 1e-12
+        ring = outline if whole else center + factor * (outline - center)
+        if inner is None:
+            parts.append(geom if whole else Polygon(ring))
+        else:
+            parts.append(Polygon(ring, [inner[::-1]]))
+        inner = ring
+    return parts
 
 
 def _shrink_single(
@@ -106,11 +144,12 @@ def _shrink_single(
     mode: Literal["area", "shell"] = "area",
     tol: float = 0.01,
     isotropic: bool = False,
+    scaled: bool = True,
 ) -> tuple[BaseGeometry, BaseGeometry]:
     """
     Internal: Shrink a geometry to a specified area fraction.
 
-    Uses negative buffer with root finding optimization. Called by shrink() for
+    Uses an inward buffer of the width found by _Inset. Called by shrink() for
     single-fraction operations.
 
     Parameters
@@ -127,6 +166,8 @@ def _shrink_single(
         Relative tolerance on the area of the shrunken geometry.
     isotropic : bool
         Erode in a frame where the geometry has equal spread in all directions.
+    scaled : bool, optional
+        False where *geom* is known to have no incircle, so that it is not tested for one.
 
     Returns
     -------
@@ -183,41 +224,24 @@ def _shrink_single(
     # Compute target area
     target_area = fraction * solve_geom.area
 
-    # Erosion by half the shortest bounding-box side removes the whole geometry
-    xmin, ymin, xmax, ymax = solve_geom.bounds
-    shortest_edge = min(xmax - xmin, ymax - ymin)
-
-    # Bracketed solve on the relative area residual, which is -1 for a collapsed
-    # geometry and 1/fraction - 1 > 0 at zero buffer. The residual is reported
-    # as 0 once it is below tol, which ends the solve at that buffer distance.
-    best_residual = float("inf")
-    best_geom = solve_geom
-
-    def residual(buffer: float) -> float:
-        nonlocal best_residual, best_geom
-        candidate = solve_geom.buffer(buffer)
-        value = candidate.area / target_area - 1.0
-        if abs(value) < abs(best_residual):
-            best_residual, best_geom = value, candidate
-        return 0.0 if abs(value) < tol else value
-
-    brentq(residual, -shortest_edge / 2.0, 0.0, xtol=shortest_edge * 1e-12)
-    if abs(best_residual) >= tol:
+    # The buffer is accepted once its relative area error is below tol
+    shrunken, error = _Inset(solve_geom, scaled=scaled).core(target_area, tol * target_area)
+    if abs(error) > tol * target_area:
         warnings.warn(
-            f"shrink reached area error {best_residual:+.2e} for fraction {fraction}, above tol={tol}.",
+            f"shrink reached area error {error / target_area:+.2e} for fraction {fraction}, above tol={tol}.",
             UserWarning,
             stacklevel=3,
         )
 
-    shrunken_geom = best_geom
+    shrunken_geom = shrunken
     if frame is not None:
         center, _, inverse = frame
-        shrunken_geom = shapely.transform(best_geom, lambda points: points @ inverse.T + center)
+        shrunken_geom = shapely.transform(shrunken, lambda points: points @ inverse.T + center)
     shell_geom = working_geom.difference(shrunken_geom)
     return shrunken_geom, shell_geom
 
 
-@_points_for_zero_parts
+@_points_for_zero_parts(one_share_list_is_whole=False)
 def shrink(
     geom: BaseGeometry,
     fractions: float | Sequence[float],
@@ -300,8 +324,10 @@ def shrink(
     >>> parts = shrink(square, 0.5)
     >>> len(parts)  # [core, shell]
     2
-    >>> print(f"Core area: {parts[0].area:.1f}")  # 50.0
-    >>> print(f"Shell area: {parts[1].area:.1f}")  # 50.0
+    >>> print(f"Core area: {parts[0].area:.1f}")
+    Core area: 50.0
+    >>> print(f"Shell area: {parts[1].area:.1f}")
+    Shell area: 50.0
 
     Create concentric shells with equal fractions:
 
@@ -309,13 +335,15 @@ def shrink(
     >>> parts = shrink(square, [0.25, 0.25, 0.25, 0.25])
     >>> len(parts)  # 4 parts
     4
-    >>> print(f"Areas: {[round(p.area, 1) for p in parts]}")  # [25.0, 25.0, 25.0, 25.0]
+    >>> [round(p.area, 1) for p in parts]
+    [25.0, 25.0, 25.0, 25.0]
 
     Unequal shells (core first):
 
     >>> # Core 20%, middle shell 30%, outer shell 50%
     >>> parts = shrink(square, [0.2, 0.3, 0.5])
-    >>> print(f"Core area: {parts[0].area:.1f}")  # 20.0
+    >>> print(f"Core area: {parts[0].area:.1f}")
+    Core area: 20.0
 
     Shell mode for thickness-based shrinking:
 
@@ -328,10 +356,19 @@ def shrink(
         return geom.buffer(1e-10).buffer(-1e10)
 
     # Handle single fraction (binary shrink)
+    # A shape with an incircle has all its rings at once; with simplify or isotropic the shape that is shrunk is
+    # not the one given
+    plain = simplify is None and not isotropic
+
     if isinstance(fractions, (int, float)):
         fraction = float(fractions)
+        center = _incircle_center(geom) if plain else None
+        if center is not None and 0.0 <= fraction <= 1.0:
+            return _scaled_rings(geom, center, [fraction, 1.0 - fraction], mode)
         # _shrink_single returns (shrunken_core, shell)
-        core, shell = _shrink_single(geom, fraction, simplify=simplify, mode=mode, tol=tol, isotropic=isotropic)
+        core, shell = _shrink_single(
+            geom, fraction, simplify=simplify, mode=mode, tol=tol, isotropic=isotropic, scaled=not plain
+        )
         # Return [core, shell] - core has area fraction, shell has area (1-fraction)
         return [core, shell]
 
@@ -364,6 +401,10 @@ def shrink(
 
     # Normalize fractions to sum to 1
     frac_list = [f / total for f in frac_list]
+
+    center = _incircle_center(geom) if plain else None
+    if center is not None:
+        return _scaled_rings(geom, center, frac_list, mode)
 
     # Fractions are ordered core-first (innermost to outermost).
     # The internal algorithm peels shells from outside in, so reverse the
@@ -402,7 +443,13 @@ def shrink(
 
         try:
             shrunken, shell = _shrink_single(
-                current_geom, shrink_to_frac, simplify=simplify, mode=mode, tol=tol, isotropic=isotropic
+                current_geom,
+                shrink_to_frac,
+                simplify=simplify,
+                mode=mode,
+                tol=tol,
+                isotropic=isotropic,
+                scaled=not plain,
             )
             parts.append(shell)
             current_geom = shrunken

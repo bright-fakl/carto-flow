@@ -63,3 +63,17 @@ for ax, (title, options) in zip(axes, arranged.items(), strict=True):
     draw(ax, split(shape, fractions, positions=positions, **options), title)
 plt.tight_layout()
 plt.show()
+
+# %%
+# ``direction`` sets the angle of the straight cuts: the direction, in degrees counterclockwise from east, in which
+# the parts follow each other. ``"vertical"`` is 0 and ``"horizontal"`` is 90. The default strategy with
+# ``alternate=False`` cuts parallel strips; the treemap takes turns between the angle and the one at a right angle
+# to it.
+
+angles = [0, 30, 60]
+fig, axes = plt.subplots(2, len(angles), figsize=(11, 8.5))
+for column, angle in enumerate(angles):
+    draw(axes[0, column], split(shape, fractions, direction=angle, alternate=False), f"strips, {angle} degrees")
+    draw(axes[1, column], split(shape, fractions, direction=angle, strategy="treemap"), f"treemap, {angle} degrees")
+plt.tight_layout()
+plt.show()

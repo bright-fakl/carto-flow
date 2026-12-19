@@ -79,9 +79,12 @@ def count_overlaps(positions: NDArray, radii: NDArray) -> int:
 def sphere_data(
     data: LayoutData, collapse_group: float, distance_tolerance: float | None, adjacency_mode: AdjacencyMode
 ) -> LayoutData:
-    """Layout data prepared in the plane, with positions on the sphere and the neighbors across longitude 180."""
+    """Layout data prepared in the plane, with positions on the sphere and the neighbors across longitude 180.
+
+    The position of a region is its middle; for point input, whose regions are the cells of the points, it is the point.
+    """
     regions = np.asarray(data.source_gdf.geometry.values, dtype=object)
-    centers = _region_centers(regions)
+    centers = _from_plane(np.asarray(data.geometry_positions)) if data.point_input else _region_centers(regions)
     vectors = _unit_vectors(centers[:, 0], centers[:, 1])
     source = data.source_indices if data.source_indices is not None else np.arange(len(regions))
     positions = vectors[source]

@@ -132,9 +132,8 @@ def create_grouped_cartogram(
 
     Notes
     -----
-    The members move along as landmarks of the cartogram of the groups. On the sphere, which ``projection="auto"``
-    chooses for data that covers much of the earth, only the flow and non-contiguous cartograms support landmarks: for
-    the other methods pass an equal-area coordinate system as ``projection``.
+    The members move along as landmarks of the cartogram of the groups, with every method also on the sphere, which
+    ``projection="auto"`` chooses for data that covers much of the earth.
 
     Examples
     --------

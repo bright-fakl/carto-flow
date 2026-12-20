@@ -721,6 +721,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **A region with a very thin hole keeps its area when projected.** Projected coordinates were rounded (to 1 mm, and
+  to 1 m when some region was split at longitude 180), which could turn a polygon with a very thin hole into a line, so
+  that for example the Voronoi cartogram of the dissolved continents of the world raised `AttributeError` in an
+  equal-area projection. Coordinates are no longer rounded: neighbors get the same added vertices on a shared edge, and
+  the two sides of a region split at longitude 180 are joined only where the projection puts them in the same place.
 - **Neighbors in `load_world` share their borders exactly.** Vertices lay up to a few millimeters off the border of a
   neighbor, which left a hole almost without width in the dissolved Africa; in an equal-area projection the Voronoi
   cartogram of the dissolved continents raised `AttributeError`.

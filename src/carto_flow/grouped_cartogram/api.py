@@ -15,7 +15,7 @@ from ..geo_utils.coverage import as_coverage
 from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometries
 from ..geo_utils.landmarks import place_landmarks
 from ..geo_utils.projection import resolve_projection
-from ..geo_utils.validity import check_landmarks
+from ..geo_utils.validity import check_landmarks, collections_to_polygons
 
 Method = Literal["flow", "voronoi", "symbol", "noncontiguous"]
 
@@ -164,6 +164,7 @@ def create_grouped_cartogram(
             raise ValueError(f"Column {column!r} (by) has no value in {int(gdf[column].isna().sum())} rows")
     if size is not None and data is None:
         _check_values(gdf, size, "the input")
+    gdf = collections_to_polygons(gdf)
     landmarks = check_sets(landmarks)
     for frame in (landmarks or {}).values():
         check_landmarks(frame, gdf, polygons=True)
@@ -295,6 +296,7 @@ def subdivide(
     if by_position and method == "proportional" and "positions" in options:
         raise ValueError("by_position and positions both say where the children go; give one of them")
 
+    parents, children = collections_to_polygons(parents), collections_to_polygons(children)
     resolution = resolve_projection(parents, projection, method="subdivide", has_sphere=False)
     shapes = resolution.forward(parents) if resolution.reprojected else parents
     old = resolution.forward(children) if resolution.reprojected else children

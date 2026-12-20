@@ -47,7 +47,13 @@ from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometr
 from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.sphere import to_lonlat
-from ..geo_utils.validity import check_input, check_landmarks, collapsed_indices, reject_points_with_value
+from ..geo_utils.validity import (
+    check_input,
+    check_landmarks,
+    collapsed_indices,
+    collections_to_polygons,
+    reject_points_with_value,
+)
 from .engine import compact
 from .points import carry, mesh_parts
 from .result import CompactedCoverage
@@ -240,6 +246,7 @@ def compact_coverage(
         if values.shape != (len(gdf),):
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
     landmarks = check_sets(landmarks)
+    gdf = collections_to_polygons(gdf)
     source = gdf
     unsupported = []
     if landmarks is not None:

@@ -14,7 +14,13 @@ from carto_flow._history import History
 from carto_flow.geo_utils.landmark_sets import check_sets
 from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
 from carto_flow.geo_utils.sphere import to_lonlat
-from carto_flow.geo_utils.validity import check_input, check_landmarks, collapsed_indices, point_polygon
+from carto_flow.geo_utils.validity import (
+    check_input,
+    check_landmarks,
+    collapsed_indices,
+    collections_to_polygons,
+    point_polygon,
+)
 
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
 from .history import VoronoiSnapshot
@@ -312,6 +318,7 @@ def create_voronoi_cartogram(
     """
     from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
+    gdf = collections_to_polygons(gdf)
     resolution = resolve_projection(
         gdf,
         projection,

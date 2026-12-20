@@ -4,8 +4,9 @@ name: Notify visual checks
 # merged or closed. Without the secret the step is skipped, and the hourly
 # rebuild in carto-flow-dev picks the change up instead.
 on:
-  # pull_request_target also runs for PRs from forks; nothing from the PR is checked out.
-  pull_request_target:
+  # Not pull_request_target, which GitHub blocks in public repositories. PRs from forks get no secret, so
+  # the step is skipped for them.
+  pull_request:
     types: [closed]
 
 permissions: {}

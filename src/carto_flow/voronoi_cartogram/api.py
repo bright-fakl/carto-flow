@@ -95,7 +95,7 @@ def _premorph(
     """
     import shapely
 
-    from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
+    from carto_flow.flow_cartogram import MorphOptions, MorphStatus, create_flow_cartogram
 
     from .fields._base import _keep_polygonal
 
@@ -125,6 +125,16 @@ def _premorph(
     morph = create_flow_cartogram(
         source, column, options=morph_options, validate=False, projection="sphere" if sphere else None
     )
+    if morph.status != MorphStatus.CONVERGED:
+        warnings.warn(
+            f"The premorph flow cartogram did not converge (status {str(morph.status.value)!r} after "
+            f"{morph.niterations} of {morph_options.n_iter} iterations), so the Voronoi run starts from regions whose areas "
+            "differ from their weights. Pass premorph=MorphOptions.preset_balanced().copy_with(n_iter=1500, "
+            "show_progress=False) for more iterations; for regions on separate landmasses also try "
+            "component_scaling='prescale' or 'flow'. result.premorph.get_errors() shows the remaining errors.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
     # the geometries in the coordinates of the morph, which on the sphere is its equal-area plane
     computed = morph._computed_geodataframe(include_errors=False, include_density=False).geometry.values
     geoms = np.asarray(from_plane(computed) if sphere else computed, dtype=object)
@@ -256,7 +266,7 @@ def create_voronoi_cartogram(
         ``0.25``, which keeps each region near its morphed location (see
         ``RasterBackend.generator_anchor``).  The flow-cartogram result is
         stored in ``result.premorph``; its ``to_geodataframe()`` has the
-        columns of *gdf*.  On the sphere the morph runs on the sphere too,
+        columns of *gdf*.  A ``RuntimeWarning`` names the status and the remedies when the morph does not converge.  On the sphere the morph runs on the sphere too,
         ``SphereBackend.generator_anchor`` anchors the generators in the same
         way, *boundary* ``"bbox"`` or a polygon is not
         changed by the morph, and a ``MorphOptions`` may not use an option that

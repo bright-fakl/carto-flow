@@ -159,6 +159,14 @@ def test_premorph_reaches_the_weights_of_the_continents(world):
     assert result.metrics["converged"] and result.metrics["max_area_error_pct"] < 1
 
 
+def test_premorph_warns_when_the_morph_does_not_converge(landmasses):
+    unfinished = MorphOptions(grid=64, n_iter=2, show_progress=False)
+    with pytest.warns(RuntimeWarning, match="premorph flow cartogram did not converge.*component_scaling"):
+        create_voronoi_cartogram(
+            landmasses, weights="value", projection="sphere", premorph=unfinished, backend=SphereBackend(resolution=100)
+        )
+
+
 def test_premorph_of_separate_landmasses(landmasses, tmp_path):
     with pytest.warns(RuntimeWarning, match="premorph=True"):
         create_voronoi_cartogram(landmasses, weights="value", projection="sphere")

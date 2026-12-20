@@ -13,7 +13,7 @@ is the archived source: 177 rows in EPSG:4326 with columns ``name``,
 What this script does
 ---------------------
 It repairs the geometries so the dataset is valid as shipped and stays valid
-when reprojected, and rewrites the parquet in place. Three steps, in order:
+when reprojected, and rewrites the parquet in place. Four steps, in order:
 
 1. ``set_precision(1e-7)`` -- snaps coordinates to a ~1.1 cm grid, removing
    near-duplicate vertices that are distinct in degrees but collapse into
@@ -30,6 +30,11 @@ when reprojected, and rewrites the parquet in place. Three steps, in order:
    exact in EPSG:4326 -- it only inserts collinear vertices -- but it does
    change reprojected areas, because the densified outline follows the
    projected curve instead of cutting the chord.
+4. ``snap`` (``SNAP_TOLERANCE``) -- moves the vertices and edges of each country
+   onto the vertices of its neighbors within ~11 cm. Where the source has a
+   vertex of two countries just off the edge of a third, the union of the three
+   has a hole with almost no width, which can collapse to an invalid ring when
+   reprojected, and neighbors do not share their border exactly.
 
 The operations are idempotent: running this script on an already-repaired file
 leaves the geometries unchanged in shape. ``set_precision`` normalizes its
@@ -52,6 +57,7 @@ from pathlib import Path
 
 PRECISION_GRID = 1e-7  # degrees, ~1.1 cm
 MAX_SEGMENT_LENGTH = 1.0  # degrees
+SNAP_TOLERANCE = 1e-6  # degrees, ~11 cm
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "src" / "carto_flow" / "data"
 OUT_PATH = DATA_DIR / "world.parquet"
@@ -63,7 +69,19 @@ def repair(geometry):
 
     geometry = shapely.set_precision(geometry, PRECISION_GRID)
     geometry = shapely.make_valid(geometry)
-    return shapely.segmentize(geometry, MAX_SEGMENT_LENGTH)
+    return snap_neighbors(shapely.segmentize(geometry, MAX_SEGMENT_LENGTH))
+
+
+def snap_neighbors(geometry):
+    """Snap each geometry to the vertices of the geometries within ``SNAP_TOLERANCE``, one after the other."""
+    import shapely
+
+    out = geometry.copy()
+    tree = shapely.STRtree(geometry)
+    for i, j in zip(*tree.query(geometry, predicate="dwithin", distance=SNAP_TOLERANCE), strict=True):
+        if i != j:
+            out[i] = shapely.snap(out[i], out[j], SNAP_TOLERANCE)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

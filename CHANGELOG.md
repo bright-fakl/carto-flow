@@ -726,6 +726,9 @@ The breaking changes below make the next release 3.0.0. The
   that for example the Voronoi cartogram of the dissolved continents of the world raised `AttributeError` in an
   equal-area projection. Coordinates are no longer rounded: neighbors get the same added vertices on a shared edge, and
   the two sides of a region split at longitude 180 are joined only where the projection puts them in the same place.
+- **Neighbors in `load_world` share their borders exactly.** Vertices lay up to a few millimeters off the border of a
+  neighbor, which left a hole almost without width in the dissolved Africa; in an equal-area projection the Voronoi
+  cartogram of the dissolved continents raised `AttributeError`.
 
 - `split` with `strategy="treemap"` no longer divides by zero when a whole group of the shares is zero, such as
   `[0.6, 0.4, 0, 0]`, and a list holding a single share of 1 returns the whole geometry.

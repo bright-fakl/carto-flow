@@ -11,7 +11,16 @@ from typing import Any
 import geopandas as gpd
 import numpy as np
 
-__all__ = ["check_sets", "is_transient", "join_geometries", "set_slices", "split_geometries"]
+from .sphere import to_lonlat
+
+__all__ = [
+    "check_sets",
+    "is_transient",
+    "join_geometries",
+    "landmark_sets_to_lonlat",
+    "set_slices",
+    "split_geometries",
+]
 
 
 def check_sets(landmarks: Any) -> dict[str, gpd.GeoDataFrame] | None:
@@ -56,4 +65,18 @@ def split_geometries(sets: Mapping[str, gpd.GeoDataFrame], geometries: Any) -> d
         column = frame.geometry.name
         frame[column] = gpd.GeoSeries(values[rows], index=frame.index, crs=frame.crs)
         out[name] = frame
+    return out
+
+
+def landmark_sets_to_lonlat(sets: Mapping[str, gpd.GeoDataFrame], crs: Any) -> dict[str, gpd.GeoDataFrame]:
+    """Every set in longitude and latitude, in the geographic coordinate system ``crs``.
+
+    Projected sets are converted; a set without a coordinate system is taken to be in longitude and latitude.
+    """
+    out = {}
+    for name, frame in sets.items():
+        if frame.crs is None:
+            out[name] = frame.set_crs(crs)
+        else:
+            out[name] = to_lonlat(frame) if frame.crs.is_projected else frame.to_crs(crs)
     return out

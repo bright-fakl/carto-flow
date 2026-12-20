@@ -576,11 +576,18 @@ class VoronoiCartogram:
 
     def _place_landmarks(self) -> None:
         """Set :attr:`landmarks` from the source landmarks and the present cells."""
-        from ..geo_utils.landmark_sets import join_geometries, split_geometries
+        from ..geo_utils.landmark_sets import join_geometries, landmark_sets_to_lonlat, split_geometries
         from ..geo_utils.landmarks import place_landmarks
 
         source, regions = self._source_landmarks, self._source_gdf
         if source is None or regions is None:
+            return
+        if self.projection == "sphere":
+            from ..geo_utils.sphere_landmarks import place_landmarks_on_sphere
+
+            here = landmark_sets_to_lonlat(source, regions.crs)
+            placed = place_landmarks_on_sphere(join_geometries(here), regions.geometry, list(self.cells), regions.crs)
+            self.landmarks = {name: self._in_input_crs(frame) for name, frame in split_geometries(here, placed).items()}
             return
         placed = place_landmarks(join_geometries(source), list(regions.geometry.values), list(self.cells))
         self.landmarks = {name: self._in_input_crs(frame) for name, frame in split_geometries(source, placed).items()}

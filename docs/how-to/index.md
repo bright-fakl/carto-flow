@@ -55,6 +55,11 @@ Separate layout computation from styling: map data columns to colors, shapes, op
 ### [Create a Tile-Count Map](tile-count-maps.ipynb)
 Use `tile_count` with the tiles layout to give each region an integer number of tiles (e.g. parliamentary seats), see how regions on small land masses are placed, and hold a group's tiles together with `group_by`.
 
+## Grouped Cartogram
+
+### [Make a Cartogram of Groups and Their Members](grouped-cartograms.ipynb)
+Make a cartogram of groups, such as states, move their members along, and fill each group with its members, sized within it.
+
 ## Compaction
 
 ### [Compact the Regions of a Map](compact-regions.ipynb)

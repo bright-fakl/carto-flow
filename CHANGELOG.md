@@ -149,9 +149,12 @@ The breaking changes below make the next release 3.0.0. The
   in polar form that cuts by angle and by ring, with `cuts=` and `first_cut=`.
 - **`position_colors` colors regions by where they are.** One color per region, blended from four corner colors, to plot
   a cartogram of the same rows and see where each region went; `by=` colors each group on its own.
-- **Nested cartograms.** `create_nested_cartogram` makes a cartogram of groups, such as states, and inside each group a
-  cartogram of its members, such as counties. The levels and the stages `Explode` and `Compact` are given as a list of
-  steps; one of the two levels can be left out. This version supports Voronoi levels.
+- **Grouped cartograms.** `create_grouped_cartogram` makes a flow, Voronoi, symbol or non-contiguous cartogram of
+  groups of regions, such as states, and moves the regions, lower levels and landmarks along with their group.
+- **`subdivide` fills every shape with its children**, as a weighted Voronoi cartogram or a proportional split, with
+  `by_position=True` arranged like the input. Its output can be the parents of a next call.
+- **Landmarks in non-contiguous cartograms and `explode_geodataframe`.** `landmarks={name: GeoDataFrame}` is scaled
+  or moved with its region.
 - **Point input for symbol cartograms.** `create_symbol_cartogram` and `create_layout` take point geometries with a
   `boundary`, the area to work in. Symbol sizes are normalized to the area of the boundary, and the tiles layout takes
   its tile size and its tiles from it.
@@ -722,7 +725,7 @@ The breaking changes below make the next release 3.0.0. The
 ### Fixed
 
 - **A `GeometryCollection` is read as the polygons in it** by the cartogram functions, `split`, `shrink`,
-  `partition_geometries`, `generate_dot_density` and `compact_coverage`; lines and points in it are left out. Before,
+  `subdivide`, `partition_geometries`, `generate_dot_density` and `compact_coverage`; lines and points in it are left out. Before,
   some raised an unclear error, the non-contiguous cartogram returned collections, and `split` gave one part all of
   the area for a nested collection.
 - **A region with a very thin hole keeps its area when projected.** Projected coordinates were rounded (to 1 mm, and

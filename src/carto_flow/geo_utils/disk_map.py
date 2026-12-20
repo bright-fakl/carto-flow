@@ -26,6 +26,7 @@ def _signed_area(P: np.ndarray) -> float:
 
 
 TURN = 2 * np.pi
+_MAX_MESH_GROWTH = 20  # a mesh that needs more times its boundary points than this to keep every edge is given up
 
 
 def _boundary_points(rings: list, phases: list, h: float) -> tuple:
@@ -43,6 +44,10 @@ def _boundary_points(rings: list, phases: list, h: float) -> tuple:
         phases_on.append(t[index] + f * (ahead_t - t)[index])
         ring_of.append(np.full(len(index), k))
     return np.concatenate(boundary), np.concatenate(phases_on), np.concatenate(ring_of)
+
+
+class _MeshTooLarge(Exception):
+    """The boundary of a polygon cannot be meshed without a runaway growth of the number of points."""
 
 
 def _interior_points(polygon: Any, h: float) -> np.ndarray:
@@ -64,8 +69,11 @@ def _triangulate(
     Boundary edges are halved until all are edges of the Delaunay triangulation. Returns the vertices (the boundary
     points first), the triangles, and the phases and ring numbers of the boundary points.
     """
+    start = len(B)
     for attempt in range(30):
         n = len(B)
+        if n > max(_MAX_MESH_GROWTH * start, start + 1000):
+            raise _MeshTooLarge
         P = np.concatenate([B, inner])
         delaunay = Delaunay(P)
         tri = delaunay.simplices.copy()
@@ -331,8 +339,11 @@ def through_disk(points: np.ndarray, part: Any, rings: list, h: float) -> np.nda
     h_after = min(h, np.sqrt(abs(_signed_area(output_rings[0]))) / 20)
     if not (h_before > 0 and h_after > 0):
         return None
-    before = _Domain(input_rings, input_phases, h_before)
-    after = _Domain(output_rings, output_phases, h_after)
+    try:
+        before = _Domain(input_rings, input_phases, h_before)
+        after = _Domain(output_rings, output_phases, h_after)
+    except _MeshTooLarge:
+        return None
     # slits join the pairs of mesh vertices of a hole and the outer ring that are closest in the input
     slits = []
     taken: set = set()

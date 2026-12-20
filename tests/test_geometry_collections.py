@@ -9,6 +9,7 @@ from shapely.geometry import GeometryCollection, LineString, MultiPolygon, box
 from carto_flow import compact_coverage
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 from carto_flow.geo_utils.validity import collections_to_polygons
+from carto_flow.grouped_cartogram import create_grouped_cartogram, subdivide
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries, shrink, split
 from carto_flow.symbol_cartogram import create_symbol_cartogram
@@ -66,6 +67,37 @@ def test_split_and_shrink_divide_the_polygons_of_a_collection(divide, collection
     parts = divide(collection, [0.5, 0.5])
 
     assert [part.area for part in parts] == pytest.approx([2.5, 2.5], rel=0.01)
+
+
+def _groups(geometry) -> gpd.GeoDataFrame:
+    """Two groups of two regions; the first region is *geometry*, the others are squares to its right."""
+    others = [box(x, 0, x + 1, 1) for x in (6, 8, 10)]
+    table = {"g": ["a", "a", "b", "b"], "v": [2.0, 1.0, 1.0, 2.0]}
+    return gpd.GeoDataFrame(table, geometry=[geometry, *others], crs="EPSG:5070")
+
+
+@pytest.mark.parametrize("collection", COLLECTIONS.values(), ids=COLLECTIONS)
+@pytest.mark.parametrize("method", ["flow", "voronoi", "symbol", "noncontiguous"])
+def test_grouped_cartograms_take_a_collection_as_its_polygons(method, collection):
+    result = create_grouped_cartogram(method, _groups(collection), by="g", size="v")
+    expected = create_grouped_cartogram(method, _groups(MultiPolygon(SQUARES)), by="g", size="v")
+
+    assert "GeometryCollection" not in set(result.members.geom_type)
+    assert result.members.area.to_numpy() == pytest.approx(expected.members.area.to_numpy(), rel=1e-6)
+
+
+@pytest.mark.parametrize("collection", COLLECTIONS.values(), ids=COLLECTIONS)
+@pytest.mark.parametrize("method", ["voronoi", "proportional"])
+def test_subdivide_takes_a_collection_as_its_polygons(method, collection):
+    def filled(geometry):
+        children = _groups(geometry)
+        parents = gpd.GeoDataFrame(index=["a", "b"], geometry=[geometry, box(6, 0, 11, 1)], crs=children.crs)
+        return subdivide(parents, children, "g", size="v", method=method)[0]
+
+    result, expected = filled(collection), filled(MultiPolygon(SQUARES))
+
+    assert "GeometryCollection" not in set(result.geom_type)
+    assert result.area.to_numpy() == pytest.approx(expected.area.to_numpy(), rel=1e-6)
 
 
 def test_other_input_is_returned_as_it_is():

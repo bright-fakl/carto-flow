@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from functools import partial
 from typing import Any
 
 import geopandas as gpd
@@ -12,6 +13,7 @@ from shapely.ops import unary_union
 
 from carto_flow._history import History
 from carto_flow.geo_utils.landmark_sets import check_sets
+from carto_flow.geo_utils.plane import from_plane
 from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
 from carto_flow.geo_utils.sphere import to_lonlat
 from carto_flow.geo_utils.validity import (
@@ -71,7 +73,14 @@ def _make_outer_boundary(geometries, spec, *, _union=None):
     raise ValueError(f"boundary must be 'union', 'bbox', 'convex_hull', 'circle', or a shapely Geometry; got {spec!r}")
 
 
-def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph: Any, prescale: bool = False):
+def _premorph(
+    gdf: gpd.GeoDataFrame,
+    weights: str | np.ndarray | None,
+    premorph: Any,
+    prescale: bool = False,
+    *,
+    sphere: bool = False,
+):
     """Flow-cartogram morph of *gdf* by *weights*; returns the morph result and repaired geometries.
 
     A weights column is morphed directly; weights given as an array, or no
@@ -81,6 +90,8 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
     only the polygonal parts.  With *prescale* (``VoronoiOptions.prescale_components``) the morph pre-scales the connected
     components of the regions, unless ``premorph`` is a ``MorphOptions`` that sets ``component_scaling`` itself.
     With ``component_scaling="flow"`` the morph sizes the components, and Voronoi's own pre-scaling is skipped.
+    Without *sphere* the morph runs on the coordinates of *gdf* and the geometries are in those. With *sphere* it runs
+    on the sphere and the geometries are in longitude and latitude, split at longitude 180.
     """
     import shapely
 
@@ -111,8 +122,12 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
         else:
             values = gdf[weights].to_numpy(dtype=float)
         source[column] = np.where(point, 0.0, values)
-    morph = create_flow_cartogram(source, column, options=morph_options, validate=False, projection=None)
-    geoms = np.asarray(morph.to_geodataframe(include_errors=False, include_density=False).geometry, dtype=object)
+    morph = create_flow_cartogram(
+        source, column, options=morph_options, validate=False, projection="sphere" if sphere else None
+    )
+    # the geometries in the coordinates of the morph, which on the sphere is its equal-area plane
+    computed = morph._computed_geodataframe(include_errors=False, include_density=False).geometry.values
+    geoms = np.asarray(from_plane(computed) if sphere else computed, dtype=object)
     invalid = ~shapely.is_valid(geoms)
     invalid[collapsed_indices(geoms)] = False  # still points, not rings to repair
     if invalid.any():
@@ -121,23 +136,31 @@ def _premorph(gdf: gpd.GeoDataFrame, weights: str | np.ndarray | None, premorph:
 
 
 def _not_on_sphere(backend, options, group_by, premorph, boundary) -> list[str]:
-    """Names of the given arguments and options that the method on the sphere does not support."""
+    """Names of the given arguments and options that the method on the sphere does not support.
+
+    ``options.prescale_components`` is supported through the pre-morph, which then scales the components; the sphere
+    method has no scaling of its own.
+    """
+    from carto_flow.flow_cartogram import MorphOptions
+
+    morph_options = premorph if isinstance(premorph, MorphOptions) else None
+    scaled_by_morph = premorph is True or (morph_options is not None and morph_options.component_scaling != "none")
     names = [
         name
         for name, given in (
             ("group_by", group_by is not None),
-            ("premorph", premorph not in (None, False)),
             (f"{type(backend).__name__}", backend is not None and not isinstance(backend, SphereBackend)),
             (f"boundary={boundary!r}", isinstance(boundary, str) and boundary not in ("union", "bbox")),
         )
         if given
     ]
+    if morph_options is not None:
+        names += [f"the premorph option {name}" for name in morph_options._unsupported_on_sphere()]
     if options is not None:
-        names += [
-            f"the option {name}"
-            for name in ("record_history", "record_cells", "fix_topology", "prescale_components", "simplify_tol")
-            if getattr(options, name) not in (None, False)
-        ]
+        unsupported = ["record_history", "record_cells", "fix_topology", "simplify_tol"]
+        if not scaled_by_morph:
+            unsupported.append("prescale_components")
+        names += [f"the option {name}" for name in unsupported if getattr(options, name) not in (None, False)]
     return names
 
 
@@ -233,7 +256,15 @@ def create_voronoi_cartogram(
         ``0.25``, which keeps each region near its morphed location (see
         ``RasterBackend.generator_anchor``).  The flow-cartogram result is
         stored in ``result.premorph``; its ``to_geodataframe()`` has the
-        columns of *gdf*.  ``None`` or ``False`` (default): no morph.
+        columns of *gdf*.  On the sphere the morph runs on the sphere too,
+        ``SphereBackend.generator_anchor`` anchors the generators in the same
+        way, *boundary* ``"bbox"`` or a polygon is not
+        changed by the morph, and a ``MorphOptions`` may not use an option that
+        the flow cartogram does not support there. The morph grid covers the
+        whole earth (256 cells around the equator by default), so data that
+        covers a small part of it needs a ``MorphOptions`` with a finer
+        ``grid``.  ``None`` or ``False``
+        (default): no morph.
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points or polygons, for example cities or the subdivisions of the regions, to place in the
         cells; in the CRS of *gdf*. ``result.landmarks`` has the same names. A landmark of a region ends in the cell of that region,
@@ -254,9 +285,10 @@ def create_voronoi_cartogram(
         projection centered on it, and larger data on the sphere. An equal-area CRS computes in that system, and None
         on the coordinates as given. On the sphere the cells reach across longitude 180 and the poles, and
         :class:`~carto_flow.voronoi_cartogram.sphere.SphereBackend` sets up the method. The sphere does not support
-        ``group_by``, ``premorph``, another backend, a boundary other than ``"union"``, ``"bbox"`` or a
-        polygon, or the options ``record_history``, ``record_cells``, ``fix_topology``, ``prescale_components`` and
-        ``simplify_tol``: with ``"auto"`` and with ``"sphere"`` such a call raises an error. ``"auto"`` chooses from the
+        ``group_by``, another backend, a boundary other than ``"union"``, ``"bbox"`` or a polygon, or the options
+        ``record_history``, ``record_cells``, ``fix_topology`` and ``simplify_tol``; it supports
+        ``prescale_components`` only with a ``premorph`` whose ``component_scaling`` is not ``"none"``: with
+        ``"auto"`` and with ``"sphere"`` such a call raises an error. ``"auto"`` chooses from the
         data alone and warns about its choice where that is not the coordinates as given.
 
         :meth:`~VoronoiCartogram.to_geodataframe`, ``to_geojson`` and ``landmarks`` are in the coordinate system of the
@@ -334,7 +366,13 @@ def create_voronoi_cartogram(
         if not isinstance(boundary, str) and resolution.input_crs is not None and resolution.input_crs.is_projected:
             boundary = to_lonlat(boundary, resolution.input_crs)
         sphere_backend = backend if isinstance(backend, SphereBackend) else SphereBackend()
-        result = _sphere_voronoi(gdf, weights, sphere_backend, options or VoronoiOptions(), boundary, validate)
+        options = options or VoronoiOptions()
+        morph = None
+        if premorph is not None and premorph is not False:
+            morph = partial(_premorph, gdf, weights, premorph, options.prescale_components, sphere=True)
+        result = _sphere_voronoi(
+            gdf, weights, sphere_backend, options, boundary, validate, morph, PREMORPH_GENERATOR_ANCHOR
+        )
         result._resolution = resolution
         if landmarks is not None:
             result._source_landmarks = landmarks

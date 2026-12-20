@@ -726,6 +726,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **A `GeometryCollection` is read as the polygons in it** by the cartogram functions, `split`, `shrink`,
+  `subdivide`, `partition_geometries`, `generate_dot_density` and `compact_coverage`; lines and points in it are left out. Before,
+  some raised an unclear error, the non-contiguous cartogram returned collections, and `split` gave one part all of
+  the area for a nested collection.
 - **A region with a very thin hole keeps its area when projected.** Projected coordinates were rounded (to 1 mm, and
   to 1 m when some region was split at longitude 180), which could turn a polygon with a very thin hole into a line, so
   that for example the Voronoi cartogram of the dissolved continents of the world raised `AttributeError` in an

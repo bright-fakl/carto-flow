@@ -420,7 +420,7 @@ def create_layout(
 
     """
     from ..geo_utils.projection import resolve_projection
-    from ..geo_utils.validity import reject_empty
+    from ..geo_utils.validity import collections_to_polygons, reject_empty
     from .layouts import check_group_by_support, get_layout, prepare_layout_data
     from .layouts._points import boundary_frame, is_point_input, point_cells, points_inside
     from .layouts._sphere import sphere_data, to_sphere_input, unsupported_options
@@ -434,6 +434,7 @@ def create_layout(
     if size_normalization is None:
         size_normalization = layout.default_size_normalization
 
+    gdf = collections_to_polygons(gdf)
     reject_empty(gdf)
     unsupported = unsupported_options(layout, pre_scale, save_history)
     point_input = is_point_input(gdf)

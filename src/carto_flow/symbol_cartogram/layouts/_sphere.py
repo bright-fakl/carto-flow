@@ -79,21 +79,27 @@ def count_overlaps(positions: NDArray, radii: NDArray) -> int:
 def sphere_data(
     data: LayoutData, collapse_group: float, distance_tolerance: float | None, adjacency_mode: AdjacencyMode
 ) -> LayoutData:
-    """Layout data prepared in the plane, with positions on the sphere and the neighbors across longitude 180."""
+    """Layout data prepared in the plane, with positions on the sphere and the neighbors across longitude 180.
+
+    The position of a region is its middle. Point input has the points as positions and the neighbors of its graph,
+    which follows great circles and so needs no neighbors across longitude 180; the polygons of its points, if any,
+    play no part.
+    """
     regions = np.asarray(data.source_gdf.geometry.values, dtype=object)
-    centers = _region_centers(regions)
+    centers = _from_plane(np.asarray(data.geometry_positions)) if data.point_input else _region_centers(regions)
     vectors = _unit_vectors(centers[:, 0], centers[:, 1])
     source = data.source_indices if data.source_indices is not None else np.arange(len(regions))
     positions = vectors[source]
     if collapse_group > 0 and data.group_ids is not None:
-        areas = shapely.area(regions)[source]
+        areas = data.sizes**2 if data.point_input else shapely.area(regions)[source]
         positions = normalize(_collapse(positions, data.group_ids, areas, collapse_group))
+    adjacency = (
+        data.adjacency
+        if data.point_input
+        else _with_seam_neighbors(data.adjacency, regions, source, distance_tolerance, adjacency_mode)
+    )
     return dataclasses.replace(
-        data,
-        positions=positions,
-        geometry_positions=vectors,
-        adjacency=_with_seam_neighbors(data.adjacency, regions, source, distance_tolerance, adjacency_mode),
-        projection="sphere",
+        data, positions=positions, geometry_positions=vectors, adjacency=adjacency, projection="sphere"
     )
 
 
@@ -185,6 +191,20 @@ def expand_about_mean(positions: NDArray, mean: NDArray, factor: float) -> NDArr
     return np.cos(scaled)[:, None] * center + np.sin(scaled)[:, None] * tangent
 
 
+def seam_shifted(regions: NDArray) -> NDArray:
+    """The regions of the plane with the parts west of longitude 0 moved east by the width of the plane.
+
+    Longitude 180 is then in the middle of the map, so that regions on both sides of it touch.
+    """
+    width = 2.0 * np.pi * RADIUS
+    parts, region = shapely.get_parts(regions, return_index=True)
+    bounds = shapely.bounds(parts)
+    west = bounds[:, 0] + bounds[:, 2] < 0
+    moved = parts.copy()
+    moved[west] = [shapely.transform(p, lambda c: c + np.array([width, 0.0])) for p in parts[west]]
+    return np.array([shapely.multipolygons(moved[region == i]) for i in range(len(regions))], dtype=object)
+
+
 def _with_seam_neighbors(
     adjacency: NDArray,
     regions: NDArray,
@@ -193,14 +213,7 @@ def _with_seam_neighbors(
     mode: AdjacencyMode,
 ) -> NDArray:
     """The adjacency matrix with the regions that touch across longitude 180 added."""
-    width = 2.0 * np.pi * RADIUS
-    parts, region = shapely.get_parts(regions, return_index=True)
-    bounds = shapely.bounds(parts)
-    # with the western half moved east, longitude 180 is in the middle of the map
-    west = bounds[:, 0] + bounds[:, 2] < 0
-    moved = parts.copy()
-    moved[west] = [shapely.transform(p, lambda c: c + np.array([width, 0.0])) for p in parts[west]]
-    moved_regions = gpd.GeoDataFrame(geometry=[shapely.multipolygons(moved[region == i]) for i in range(len(regions))])
+    moved_regions = gpd.GeoDataFrame(geometry=list(seam_shifted(regions)))
     seam = compute_adjacency(moved_regions, mode=mode, distance_tolerance=distance_tolerance)
     # one row per region, then one per symbol; a region is no neighbor of itself
     region_matrix = seam[np.ix_(source, source)]
@@ -211,6 +224,22 @@ def _with_seam_neighbors(
         areas = np.where(out > 0, shapely.area(regions)[None, :], 0.0)
         out = np.divide(areas, areas.sum(axis=1)[:, None], out=np.zeros_like(areas), where=areas > 0)
     return out
+
+
+def around(local: Any, lon: float, lat: float) -> Any:
+    """*local*, in meters from (*lon*, *lat*) in the equal-area projection centered there, in longitude and latitude.
+
+    The result is split at longitude 180.
+    """
+    if local.area > 0:
+        local = shapely.segmentize(local, DEFAULT_DENSIFY)
+    projection = pyproj.Proj(f"+proj=laea +lat_0={lat} +lon_0={lon} +ellps=WGS84 +units=m +no_defs")
+
+    def unproject(xy: NDArray) -> NDArray:
+        x, y = np.resize(xy, (max(len(xy), 2), 2)).T
+        return np.column_stack(projection(x, y, inverse=True))[: len(xy)]
+
+    return _convert(local, unproject, split=True)
 
 
 def to_globe(symbols: Any, regions: NDArray) -> Any:
@@ -245,15 +274,7 @@ def to_globe(symbols: Any, regions: NDArray) -> Any:
             raise ValueError(
                 "projection='sphere': a symbol covers more than a hemisphere; use smaller symbols or split the region"
             )
-        if local.area > 0:
-            local = shapely.segmentize(local, DEFAULT_DENSIFY)
-        projection = pyproj.Proj(f"+proj=laea +lat_0={lat} +lon_0={lon} +ellps=WGS84 +units=m +no_defs")
-
-        def unproject(xy: NDArray, projection: pyproj.Proj = projection) -> NDArray:
-            x, y = np.resize(xy, (max(len(xy), 2), 2)).T
-            return np.column_stack(projection(x, y, inverse=True))[: len(xy)]
-
-        out.append(_convert(local, unproject, split=True))
+        out.append(around(local, lon, lat))
 
     result = symbols.copy()
     result[result.geometry.name] = type(result.geometry)(out, index=result.index, crs=result.crs)

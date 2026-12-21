@@ -307,6 +307,7 @@ def resolve_projection(
     unsupported: Sequence[str] = (),
     method: str = "this method",
     has_sphere: bool = True,
+    auto_sphere: bool = True,
     stacklevel: int = 3,
 ) -> Resolution:
     """The coordinates in which a cartogram of *gdf* is computed.
@@ -323,6 +324,10 @@ def resolve_projection(
         Name of the cartogram type, for messages.
     has_sphere : bool
         Whether the cartogram type has a method for the sphere.
+    auto_sphere : bool
+        Whether ``"auto"`` may choose the sphere, for data that covers too much of the earth for one local
+        projection. With False, ``"auto"`` chooses the Equal Earth projection, and the sphere is used only when
+        asked for with ``"sphere"``. Ignored without *has_sphere*.
     stacklevel : int
         ``stacklevel`` of the warning, counted from this function.
     """
@@ -372,6 +377,13 @@ def resolve_projection(
     wide = "because the data covers too much of the earth for one local projection"
     if not has_sphere:
         _report(f"in the Equal Earth projection (EPSG:8857), {wide} and {reason}", stacklevel + 1)
+        return Resolution(False, pyproj.CRS.from_epsg(8857), input_crs)
+    if not auto_sphere:
+        _report(
+            f"in the Equal Earth projection (EPSG:8857), {wide}; {method} uses the sphere only with "
+            "projection='sphere'",
+            stacklevel + 1,
+        )
         return Resolution(False, pyproj.CRS.from_epsg(8857), input_crs)
     if reason:
         raise ValueError(

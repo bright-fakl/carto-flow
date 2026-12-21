@@ -141,6 +141,16 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Tile layout on the sphere.** `create_symbol_cartogram(..., layout="tiles", projection="sphere")` gives every region
+  one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,
+  of nearly equal area and with edges along great circles. `tile_scale` sets the tile count in steps, `rotation` turns
+  the grid about the polar axis, neighbors across longitude 180 count, and `tiles_gdf` and `regions_gdf` are in longitude
+  and latitude. `tile_count` other than 1, `group_by`, `compactness`, `components` other than `"separate"`, `pre_morph`,
+  `offset`, a tiling other than the hexagon and point input raise `ValueError` on the sphere, and so do `plot_tiling` and
+  `to_tilegram` of the result.
+- **`Layout.sphere_on_auto` and `resolve_projection(auto_sphere=)`.** A layout with `sphere_on_auto = False`, as `TileLayout`
+  has, is computed on the sphere only with `projection="sphere"`; `"auto"` uses the Equal Earth projection for data of
+  the whole earth, as before. The default is `True`.
 - **`split` and `partition_geometries` cut at any angle.** `direction` also takes a number: the direction in degrees,
   counterclockwise from the x axis, in which the parts follow each other. 0 is `"vertical"` and 90 `"horizontal"`.
 - **`split` can arrange the parts like given points, and cut slices.** `positions=`, one point per part, orders a treemap
@@ -164,6 +174,9 @@ The breaking changes below make the next release 3.0.0. The
   `needs_point_polygons = True` (the tiles layout) gets one polygon per point: the part of the boundary closest to the
   point (`"cell"`, default), or with `point_shapes="disk"` a disk around the point. The other layouts get no polygons,
   and `point_shapes` raises for them. The tiles layout takes its tile size from the area of the boundary.
+  With `projection="sphere"` (packing and centroid layouts) the `boundary` is optional and defaults to the whole earth;
+  the positions are the points, the neighbors are the Gabriel graph of the points by great-circle distance limited to
+  the boundary, and `projection="auto"` decides from the extent of the boundary, or of the points without one.
 - **Landmarks in symbol cartograms.** `create_symbol_cartogram(..., landmarks=...)` returns points or polygons, such as
   cities or subdivisions, placed in the symbols of their regions; `result.landmarks` holds them by name. `landmarks` of
   `create_voronoi_cartogram` takes polygons as well as points.
@@ -745,6 +758,11 @@ The breaking changes below make the next release 3.0.0. The
   the mean area error ran to thousands of percent, while `boundary="bbox"` converged. The solve now maximizes the dual
   function of the areas, which has no such stall, and every cell reaches its area within `area_error_tol`. Results that
   converged before stay within the same tolerance; the run is up to about 2 times slower on them.
+
+- **The warning of a Voronoi cartogram on the sphere that misses its areas names a cause that no weights can remove.**
+  Land that is more than 90 degrees from every generator but one stays with that generator, so a region that has to
+  shrink below that land, such as Oceania among the continents, keeps it. The warning names the rows and, without
+  `premorph`, suggests `premorph=True`. The cells do not change.
 - **Centroid layout with squares: symbols with exactly the same center separate along a random axis chosen as in the
   packing layout.** Before, the centroid layout drew its axis in another way. Results change only for squares whose
   centers coincide.

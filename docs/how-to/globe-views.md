@@ -111,7 +111,8 @@ whole earth: for data that covers a small part of it, pass a finer one, as in `p
 ## Symbols on the sphere
 
 `projection="sphere"`, which the default `"auto"` chooses for data of the whole earth, places the symbols on the
-sphere, for the packing layout (the default) and the centroid layout. Overlaps are removed with great-circle distances, so regions on both sides of longitude 180 and across a pole
+sphere, for the packing layout (the default) and the centroid layout (the tile layout also has a sphere mode, which
+`"auto"` does not choose; see [Tiles on the sphere](#tiles-on-the-sphere)). Overlaps are removed with great-circle distances, so regions on both sides of longitude 180 and across a pole
 are neighbors. Each symbol is drawn in the equal-area projection centered on it, so it keeps its shape and area at
 every latitude.
 
@@ -123,6 +124,23 @@ symbols = create_symbol_cartogram(load_world(), "pop_est", projection="sphere")
 plot_globe(symbols, "pop_est", view=(90, 25))
 ```
 
+Points, such as cities, are input as well. The positions are the points. Without a `boundary` the symbols cover the
+whole earth; a `boundary` polygon restricts the area and sets the scale of the symbols. Two points are neighbors when
+no other point lies in the spherical disk that has the great-circle arc between them as its diameter and the arc lies
+in the boundary, so points on either side of longitude 180 or of a pole are neighbors where their arc is shortest. See
+[Symbol Cartograms of Points](point-input.md).
+
+```python
+from carto_flow.data import load_sample_cities
+
+cities = create_symbol_cartogram(load_sample_cities(), "pop_max", projection="sphere", size_normalization="max")
+
+plot_globe(cities, "pop_max", view=(90, 25))
+```
+
+Symbols sized for the whole earth cover a large part of it. With similar sizes they cannot be separated and a
+`UserWarning` reports the overlapping pairs.
+
 - The input needs a coordinate system. `to_geodataframe()` returns the coordinate system of the input;
   `symbols.symbols` is in longitude and latitude, split at longitude 180; `_symbol_x` and `_symbol_y` are longitude and
   latitude, `_symbol_size` and `_displacement` are meters.
@@ -133,12 +151,43 @@ plot_globe(symbols, "pop_est", view=(90, 25))
   has no direction (its length is below 0.1); a `UserWarning` is issued and `compactness` has no effect.
 - `PackingLayout`: `expansion` multiplies the arc of every symbol from that mean direction. If the symbols do not lie
   within a hemisphere around it, as on a map of the world, a `UserWarning` is issued and `expansion` has no effect.
-- `shape="square"`, `pre_scale`, `save_history` with the centroid layout, and the tile and flow density layouts raise
-  a `ValueError`, and so does a symbol that would cover more than a hemisphere. With `"auto"`, the tile and flow density
-  layouts use the Equal Earth projection, with a warning; the arguments still raise for data computed on the sphere.
+- `shape="square"`, `pre_scale`, `save_history` with the centroid layout, and the flow density layout raise
+  a `ValueError`, and so does a symbol that would cover more than a hemisphere. With `"auto"`, the flow density
+  layout uses the Equal Earth projection, with a warning; the arguments still raise for data computed on the sphere.
 - `adjacency_mode` applies to regions that touch across longitude 180 as it does elsewhere.
 - `distance_tolerance` is in meters.
 - The packing layout compares all pairs of symbols; its run time grows with the square of their number.
+
+## Tiles on the sphere
+
+The tile layout gives every region one tile of a hexagon grid of the whole earth when asked for with
+`projection="sphere"`. `"auto"` computes the tiles of the whole earth in the Equal Earth projection, as before.
+
+```python
+tiles = create_symbol_cartogram(load_world(), "pop_est", layout="tiles", projection="sphere")
+
+plot_globe(tiles, "pop_est", view=(90, 25))
+```
+
+- The grid is the dual of a subdivision of the icosahedron. It has `10 * (m * m + m * n + n * n) + 2` tiles for whole
+  numbers `m >= n >= 0`: 12 pentagons, with one centered on each pole, and hexagons. The tiles cover the earth with edges
+  along great circles. The areas are not exactly equal: the largest tile has up to 105 percent of the mean area and the
+  smallest 70 to 100 percent, less for larger grids.
+- `tile_scale` sets the size of the tiles as in the plane. The grid has the fewest tiles that is at least one per region
+  and at least the number of tiles of that area that the earth holds, so the tile count changes in steps and a tile can
+  be smaller than `tile_scale` asks for. The grid covers the whole earth and the tile size follows the mean area of
+  the regions, so regions that cover only a small part of the earth need a grid of more than 6,000 tiles and raise a `ValueError`. For regions in one
+  part of the earth use `projection="auto"`, which computes the tiles in a local equal-area projection, or pass a larger
+  `tile_scale`: fewer, larger tiles, with more space between regions.
+- `rotation` turns the grid about the polar axis. The grid has no other orientation: pentagons, whose tiles have five
+  neighbors, are at fixed places.
+- Regions are assigned to tiles as in the plane, from great-circle distances, with neighbors across longitude 180, and
+  without the coast term and the push along straight lines of the lattice.
+- `layout_result.tiles_gdf` holds the used tiles and `layout_result.regions_gdf` the tile of every region, in longitude
+  and latitude and split at longitude 180. Each symbol is drawn in the equal-area projection centered on its tile.
+- `tile_count` other than 1, `group_by`, `compactness`, `components` other than `"separate"`, `pre_morph`, `offset`, a
+  tiling other than the hexagon, point input and `pre_scale` raise a `ValueError`. So do `plot_tiling` and
+  `to_tilegram` of the result: draw `layout_result.tiles_gdf` with `plot_globe` instead.
 
 ## Layers
 

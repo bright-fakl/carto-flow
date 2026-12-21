@@ -177,6 +177,24 @@ def group_by_layouts() -> list[str]:
     return names
 
 
+def sphere_layouts() -> list[str]:
+    """Return the registered layout names that can place symbols on the sphere.
+
+    Returns
+    -------
+    list[str]
+        Registered names, one per supporting layout class (aliases dropped).
+
+    """
+    names: list[str] = []
+    seen: set[type] = set()
+    for name, cls in sorted(_LAYOUT_REGISTRY.items()):
+        if getattr(cls, "supports_sphere", False) and cls not in seen:
+            seen.add(cls)
+            names.append(name)
+    return names
+
+
 def check_group_by_support(layout: Layout, has_group_by: bool) -> None:
     """Raise if ``group_by`` was requested for a layout that ignores it.
 
@@ -220,7 +238,7 @@ def check_sphere_support(layout: Layout) -> None:
     if not layout.supports_sphere:
         raise ValueError(
             f"Layout {type(layout).__name__} does not support projection='sphere'. "
-            "Use the packing or the centroid layout."
+            f"Layouts with a sphere mode: {', '.join(sphere_layouts()) or 'none'}."
         )
     options = getattr(layout, "_options", None)
     if getattr(options, "shape", None) == "square":
@@ -243,6 +261,10 @@ class Layout(ABC):
         the result for styling leave it False, and ``group_by`` then raises.
     supports_sphere : bool
         Whether the layout can place symbols on the sphere (``projection="sphere"``).
+    sphere_on_auto : bool
+        Whether ``projection="auto"`` places the symbols on the sphere for data that covers too much of the earth
+        for one local projection, when the layout supports the sphere. A layout with ``False`` is then computed in
+        the Equal Earth projection, and uses the sphere only when asked for with ``projection="sphere"``.
     default_size_normalization : {"max", "total"}
         Which ``size_normalization`` the pipeline applies when the caller
         does not pass one. Class-level flag; layouts that set their own
@@ -257,6 +279,7 @@ class Layout(ABC):
 
     supports_group_by: ClassVar[bool] = False
     supports_sphere: ClassVar[bool] = False
+    sphere_on_auto: ClassVar[bool] = True
     default_size_normalization: ClassVar[Literal["max", "total"]] = "total"
     needs_point_polygons: ClassVar[bool] = False
 

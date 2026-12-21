@@ -219,12 +219,20 @@ def _island_groups(geometries: list, part: NDArray[np.intp], step: float) -> NDA
     """
     main = int(np.argmax(np.bincount(part)))  # land mass with the most regions
     small = [j for j in range(int(part.max()) + 1) if j != main]
-    out = np.full(len(part), -1, dtype=np.intp)
     if not small:
-        return out
+        return np.full(len(part), -1, dtype=np.intp)
     shapes = [shapely.union_all([geometries[i] for i in np.flatnonzero(part == j)]) for j in small]
     near = np.array([[a.distance(b) <= _NEAR * step for b in shapes] for a in shapes])
-    # Land masses linked by a chain of "near" relations belong to one group.
+    return _group_islands(part, small, near)
+
+
+def _group_islands(part: NDArray[np.intp], small: list[int], near: NDArray[np.bool_]) -> NDArray[np.intp]:
+    """Group of every region from the *small* land masses and which of them are near each other.
+
+    ``near[a, b]`` says whether the land masses ``small[a]`` and ``small[b]`` are near. Land masses linked by a chain
+    of near relations belong to one group. Regions of other land masses get -1.
+    """
+    out = np.full(len(part), -1, dtype=np.intp)
     labels = connected_components(csr_array(near), directed=False)[1]
     for j, group in zip(small, labels.tolist(), strict=True):
         out[part == j] = group
@@ -300,6 +308,10 @@ class _Problem:
 
     *links*, a symmetric matrix of strengths in [0, 1], replaces the neighbor
     pairs derived from the geometries; its nonzero entries are the pairs.
+
+    The methods ``_positions``, ``_bordering``, ``_nearby``, ``_islands``, ``_coasts`` and ``_cover`` describe how the
+    input geometries relate to each other and to the tiles. Those defined here are for geometries and tiles in a plane;
+    a problem on another surface overrides them and gives positions as 3D points, as the lattice does.
     """
 
     def __init__(
@@ -314,14 +326,14 @@ class _Problem:
     ) -> None:
         n = self.n = len(geometries)
         self.lattice, self.step, self.part = lattice, step, part
-        self.position = lift(np.array([g.centroid.coords[0] for g in geometries], dtype=float))
+        self.position = self._positions(geometries)
 
         # 1. Neighbor pairs and the strength of each, from 0 to 1. Geometric neighbors are regions
         #    with a long enough shared border; the strength is the share of the shorter outline
         #    that the border takes, reaching 1 at a share of _FULL_SHARE. A supplied matrix gives
         #    the pairs and strengths directly.
         if links is None:
-            bordering = find_neighbor_pairs(list(geometries))
+            bordering = self._bordering(geometries)
             self.pairs = [(int(a), int(b)) for a, b, _ in bordering]
             outline = np.array([g.length for g in geometries])
             self.strength = [min(w / min(outline[a], outline[b]) / _FULL_SHARE, 1.0) for a, b, w in bordering]
@@ -334,15 +346,14 @@ class _Problem:
         #    regions closer than half a tile. A contact of regions that are 3 or more hops apart is
         #    a false contact: the input has nothing between them.
         near = self.neighbor.copy()
-        i, j = shapely.STRtree(geometries).query(geometries, predicate="dwithin", distance=_NEAR * step)
+        i, j = self._nearby(geometries, _NEAR * step)
         near[i, j] = True
         np.fill_diagonal(near, False)
         self.hops = shortest_path(csr_array(near), unweighted=True, directed=False)
 
         # 3. Groups of nearby small land masses, and the coast of each region.
-        self.islands = _island_groups(geometries, part, step)
-        self.coast_share, direction = _coasts(geometries, step)
-        self.coast_direction = lift(direction)
+        self.islands = self._islands(geometries, part, step)
+        self.coast_share, self.coast_direction = self._coasts(geometries, step)
 
         # 4. Cost of each tile for each region (the matrix of the linear assignment and the first
         #    terms of the energy): the squared distance, in tile steps, from the tile center to the
@@ -350,17 +361,42 @@ class _Problem:
         #    mass of the region and `other` the share over other land masses. The land term is
         #    -_LAND for a tile wholly over its own land, +_LAND over water and +3 * _LAND over
         #    another land mass: own land is rewarded and foreign land costs most.
+        cover = self._cover(working, part, polygons)  # (land mass, tile)
+        own = cover[part]
+        other = cover.sum(axis=0)[None, :] - own
+        target = self._positions(working)
+        distance = lattice.squared_distance(target) / step**2
+        self.cost = distance + _LAND * (1.0 - 2.0 * own + 2.0 * other)
+        self.land_share = np.minimum(cover.sum(axis=0), 1.0)  # share of each tile over any land
+
+    def _positions(self, geometries: list) -> NDArray[np.float64]:
+        """Position of each geometry, its centroid, as 3D points of shape ``(n, 3)``."""
+        return lift(np.array([g.centroid.coords[0] for g in geometries], dtype=float))
+
+    def _bordering(self, geometries: list) -> list[tuple[int, int, float]]:
+        """Neighbors in the input as ``(a, b, shared border length)`` with ``a < b``."""
+        return find_neighbor_pairs(list(geometries))
+
+    def _nearby(self, geometries: list, distance: float) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+        """Pairs of geometries, as two arrays of indices, that lie within *distance* of each other."""
+        return shapely.STRtree(geometries).query(geometries, predicate="dwithin", distance=distance)
+
+    def _islands(self, geometries: list, part: NDArray[np.intp], step: float) -> NDArray[np.intp]:
+        """Group of nearby small land masses of each region, -1 for the others; see :func:`_island_groups`."""
+        return _island_groups(geometries, part, step)
+
+    def _coasts(self, geometries: list, step: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Share of the outline of each region that is coast, and the outward direction of it as 3D vectors."""
+        share, direction = _coasts(geometries, step)
+        return share, lift(direction)
+
+    def _cover(self, working: list, part: NDArray[np.intp], polygons: Sequence) -> NDArray[np.float64]:
+        """Share of each tile over each land mass, shape ``(land masses, tiles)``; *polygons* are the tile outlines."""
         tiles = np.asarray(polygons, dtype=object)
         lands = [
             shapely.union_all([working[i] for i in np.flatnonzero(part == j_)]) for j_ in range(int(part.max()) + 1)
         ]
-        cover = np.array([covered_share(tiles, land) for land in lands])  # (land mass, tile)
-        own = cover[part]
-        other = cover.sum(axis=0)[None, :] - own
-        target = lift(np.array([g.centroid.coords[0] for g in working], dtype=float))
-        distance = lattice.squared_distance(target) / step**2
-        self.cost = distance + _LAND * (1.0 - 2.0 * own + 2.0 * other)
-        self.land_share = np.minimum(cover.sum(axis=0), 1.0)  # share of each tile over any land
+        return np.array([covered_share(tiles, land) for land in lands])
 
     def contact_weights(self) -> NDArray[np.float64]:
         """Cost of a contact of each two regions; 0 for neighbors and for a region with itself.
@@ -489,7 +525,14 @@ def assign_single(
     NDArray[np.intp]
         Tile of each region.
     """
-    problem = _Problem(geometries, working, part, lattice, polygons, step, links)
+    return solve_problem(_Problem(geometries, working, part, lattice, polygons, step, links), usable)
+
+
+def solve_problem(problem: _Problem, usable: NDArray[np.bool_] | None = None) -> NDArray[np.intp]:
+    """Tile of each region of *problem*: the linear assignment, then the best of the annealing runs.
+
+    *usable* is as for :func:`assign_single`.
+    """
     if usable is not None:
         # Tiles a region may not use get a very high cost, so that stage 1 gives it a usable tile.
         problem.cost = problem.cost + np.where(usable, 0.0, _UNUSABLE)

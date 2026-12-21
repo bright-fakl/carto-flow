@@ -433,8 +433,8 @@ class TileLayout(Layout):
     lattice. Each symbol is drawn in the equal-area projection centered on its
     tile, and ``tiles_gdf`` and ``regions_gdf`` are in longitude and latitude.
     ``tile_count`` other than 1, ``group_by``, ``compactness``, ``components``
-    other than ``"separate"``, ``pre_morph``, ``offset``, a tiling other than
-    the hexagon, and point input raise ``ValueError``, and so do
+    other than ``"separate"``, ``pre_morph``, ``offset`` and a tiling other than
+    the hexagon raise ``ValueError``, and so do
     ``plot_tiling`` and ``to_tilegram`` of the result.
     """
 

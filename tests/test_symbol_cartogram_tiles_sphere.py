@@ -348,12 +348,22 @@ def test_a_tile_count_of_one_everywhere_is_one_tile_per_region(belt):
     assert len(result.symbols) == 12
 
 
-def test_point_input_and_pre_scale_raise(belt):
+def test_point_input_gives_one_tile_per_point(belt):
     points = gpd.GeoDataFrame({"v": [1.0, 2.0]}, geometry=[Point(0, 0), Point(10, 10)], crs="EPSG:4326")
-    with pytest.raises(ValueError, match="point input"):
-        create_symbol_cartogram(
-            points, "v", layout="tiles", projection="sphere", boundary=box(-20, -20, 20, 20), show_progress=False
+    for shape in ("cell", "disk"):
+        result = create_symbol_cartogram(
+            points,
+            "v",
+            layout="tiles",
+            projection="sphere",
+            boundary=box(-20, -20, 20, 20),
+            point_shapes=shape,
+            show_progress=False,
         )
+        assert len(result.symbols) == 2
+
+
+def test_pre_scale_raises(belt):
     with pytest.raises(ValueError, match="pre_scale"):
         _tiles(belt, pre_scale=True)
 

@@ -770,6 +770,11 @@ The breaking changes below make the next release 3.0.0. The
   added vertices to a shared border at slightly different places from its two sides, so that neighboring regions no
   longer matched. The vertices are now the same from both sides.
 - **A hole around a pole** was lost by `to_lonlat(split=False)`.
+- **A vertex on a pole** gave the wrong longitudes in `to_lonlat`, in results computed on the sphere and in compaction:
+  a vertex on a pole has no longitude of its own, and it took an arbitrary one (0 in most projections), so that a
+  polygon with a corner on a pole was bounded by the wrong meridians. The vertex now has the longitude of each of its
+  two edges, so the polygon is bounded by the meridians of its edges at both poles. A hole that touches a pole is
+  subtracted also with `split=False`.
 - **`compact_coverage` with data on a spherical earth model** (such as `+proj=longlat +R=6371000`) raised an error about
   the ellipsoid.
 - **`equal_area_crs`** returns projections with names instead of `unknown`, and raises a `ValueError` for

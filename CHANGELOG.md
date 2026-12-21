@@ -739,6 +739,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **The warning of a Voronoi cartogram on the sphere that misses its areas names a cause that no weights can remove.**
+  Land that is more than 90 degrees from every generator but one stays with that generator, so a region that has to
+  shrink below that land, such as Oceania among the continents, keeps it. The warning names the rows and, without
+  `premorph`, suggests `premorph=True`. The cells do not change.
 - **Centroid layout with squares: symbols with exactly the same center separate along a random axis chosen as in the
   packing layout.** Before, the centroid layout drew its axis in another way. Results change only for squares whose
   centers coincide.

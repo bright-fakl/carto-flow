@@ -7,6 +7,7 @@ matplotlib.use("Agg")
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import pytest
 import shapely
 from shapely.geometry import box
@@ -152,11 +153,42 @@ def _premorphed(frame, weights="value", **kwargs):
     return create_voronoi_cartogram(frame, weights=weights, projection="sphere", premorph=True, **kwargs)
 
 
-def test_premorph_reaches_the_weights_of_the_continents(world):
+@pytest.fixture(scope="module")
+def continents(world):
     world = world[(world.pop_est > 0) & ~world.continent.isin(["Antarctica", "Seven seas (open ocean)"])]
-    continents = world[["continent", "pop_est", "geometry"]].dissolve("continent", aggfunc="sum").reset_index()
+    return world[["continent", "pop_est", "geometry"]].dissolve("continent", aggfunc="sum").reset_index()
+
+
+def test_premorph_reaches_the_weights_of_the_continents(continents):
     result = _premorphed(continents, weights="pop_est")
     assert result.metrics["converged"] and result.metrics["max_area_error_pct"] < 1
+
+
+def test_land_that_only_one_generator_reaches_is_named_when_the_areas_are_missed(continents):
+    # Oceania has to shrink to a twelfth of its land, but the land far from the other generators stays with it
+    with pytest.warns(RuntimeWarning, match=r"90 degrees from every generator but one.*row\(s\) 4.*premorph=True"):
+        result = create_voronoi_cartogram(
+            continents, weights="pop_est", projection="sphere", backend=SphereBackend(resolution=200)
+        )
+    assert not result.metrics["converged"]
+    assert result.area_errors.argmax() == 4
+
+
+def test_sole_claims_are_the_land_within_90_degrees_of_one_generator_only():
+    from carto_flow.voronoi_cartogram.sphere import _sole_claims
+
+    # two opposite generators: every place is within 90 degrees of exactly one of them
+    samples = np.random.default_rng(0).standard_normal((4000, 3))
+    samples /= np.linalg.norm(samples, axis=1, keepdims=True)
+    generators = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])
+    index = pd.Index(["a", "b"])
+    present = np.array([0, 1])
+    text = _sole_claims(samples, generators, np.array([0.3, 0.7]), present, index, 0.01, advise=False)
+    assert "row(s) 'a'" in text and "premorph" not in text
+    assert _sole_claims(samples, generators, np.array([0.5, 0.5]), present, index, 0.05, advise=True) == ""
+    # three generators in a plane share the places near their directions: some are within 90 degrees of two
+    around = np.array([[1.0, 0.0, 0.0], [-0.5, 0.866, 0.0], [-0.5, -0.866, 0.0]])
+    assert _sole_claims(samples, around, np.full(3, 1 / 3), np.arange(3), pd.RangeIndex(3), 0.01, advise=True) == ""
 
 
 def test_premorph_warns_when_the_morph_does_not_converge(landmasses):

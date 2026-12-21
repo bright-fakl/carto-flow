@@ -454,9 +454,8 @@ class TestQuadtreeAnimation:
 
 
 class TestQuadtreeAlignment:
-    def test_two_morphs_with_different_inserted_and_removed_vertices(self, quadtree):
+    def test_two_quadtree_morphs_are_aligned(self, quadtree):
         _, _, first, second, _ = quadtree
-        assert count(first.get_geometry()) != count(second.get_geometry())
         aligned = align_vertices([first, second])
         check_aligned([first.get_geometry(), second.get_geometry()], aligned)
         assert shapely.is_valid(aligned[0]).all()

@@ -752,6 +752,15 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Voronoi cartogram on the sphere: the cells of regions with a tiny weight reach their areas.** The solve for the
+  cell areas now maximizes the concave dual function of the optimal transport of the land to the generators with the
+  cost `-log(cos)`, whose gradient is the area deficit, and sets the offset of each cell off its target to the maximum
+  of that function along it, which is where its area equals the target. Before, the cells of regions that hold a
+  millionth of the land or less kept up to several hundred times their area, and with them the cells of large regions
+  near them. For the 177 countries with a population, `premorph=True` gave 21 cells more than 10 % off, and now gives
+  none; without `premorph` the solve also reaches the targets. A solve that already converged takes about as long as
+  before, and one that has to resolve tiny targets takes longer. Weights that no cells can follow
+  (see `SphereBackend`) are still reported with a warning.
 - **The warning of a Voronoi cartogram on the sphere that misses its areas names a cause that no weights can remove.**
   Land that is more than 90 degrees from every generator but one stays with that generator, so a region that has to
   shrink below that land, such as Oceania among the continents, keeps it. The warning names the rows and, without

@@ -960,6 +960,61 @@ class TestWeightedPowerCells:
         assert fit.converged
         assert np.abs(fit.areas / targets - 1.0).max() <= 0.01
 
+    @pytest.mark.parametrize("seed", range(6))
+    def test_fit_on_an_outline_of_separate_parts_with_weights_over_four_orders_of_magnitude(self, seed):
+        """Generators drawn uniformly on one large and several small landmasses."""
+        from shapely import Point, contains_xy, union_all
+
+        from carto_flow.voronoi_cartogram.fields._power import ClippedPowerDiagram
+
+        rng = np.random.default_rng(seed)
+        boundary = union_all(
+            [Point(0.0, 0.0).buffer(1.0, 16)]
+            + [Point(*rng.uniform(-3.0, 3.0, 2)).buffer(rng.uniform(0.05, 0.5), 8) for _ in range(8)]
+        )
+        assert len(boundary.geoms) > 2
+        minx, miny, maxx, maxy = boundary.bounds
+        points = rng.uniform([minx, miny], [maxx, maxy], (4000, 2))
+        points = points[contains_xy(boundary, points[:, 0], points[:, 1])][:40]
+        weights = 10 ** rng.uniform(0.0, 4.0, len(points))
+        targets = weights / weights.sum() * boundary.area
+        fit = ClippedPowerDiagram(boundary).fit(points, targets, want_cells=False)
+        assert fit.converged
+        assert (fit.areas > 0).all()
+        assert np.abs(fit.areas / targets - 1.0).max() <= 0.01
+
+    def test_second_moment_of_cells_gives_the_dual_gradient(self):
+        """The dual function increases by ``(target - area) * delta`` for a small change of one offset."""
+        from shapely.geometry import box as _box
+        from shapely.ops import unary_union
+
+        from carto_flow.voronoi_cartogram.fields._power import ClippedPowerDiagram
+
+        boundary = unary_union([_box(0, 0, 1, 1), _box(1.3, 0, 1.5, 0.2)]).difference(_box(0.4, 0.4, 0.6, 0.6))
+        points = np.array([[0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8], [0.5, 0.3], [1.4, 0.1]])
+        targets = np.full(6, boundary.area / 6)
+        diagram = ClippedPowerDiagram(boundary)
+        lam = np.zeros(6)
+        d = diagram._diagram(points, lam)
+        delta = 1e-5
+        lam2 = lam.copy()
+        lam2[1] += delta
+        d2 = diagram._diagram(points, lam2)
+        change = diagram._dual(lam2, targets, d2) - diagram._dual(lam, targets, d)
+        assert change == pytest.approx((targets[1] - d.areas[1]) * delta, rel=1e-3)
+
+    def test_countries_of_europe_reach_their_weights_on_the_union_outline(self):
+        import shapely
+
+        from carto_flow.data import load_world
+
+        world = load_world()
+        europe = world[(world.continent == "Europe") & (world.pop_est > 0)].to_crs(3035).reset_index(drop=True)
+        europe["geometry"] = shapely.make_valid(europe.geometry.values)
+        result = create_voronoi_cartogram(europe, weights="pop_est", projection=None)
+        assert result.metrics["max_area_error_pct"] < 100.0 * VoronoiOptions().area_error_tol
+        assert not result.degenerate_cells
+
     def test_texas_counties_by_population_with_default_iterations(self):
         from carto_flow.data import load_us_census
 
@@ -1149,7 +1204,6 @@ class TestPrescaleComponents:
         assert err[abbr.index("AK")] <= 0.02
         assert err[abbr.index("HI")] <= 0.02
 
-    def test_prescale_is_what_fixes_the_areas(self, states_with_alaska_hawaii):
-        _, off = self._run(states_with_alaska_hawaii, prescale=False)
-        _, on = self._run(states_with_alaska_hawaii, prescale=True)
-        assert off.mean() > 10 * on.mean()
+    def test_areas_reach_their_weights_without_prescale(self, states_with_alaska_hawaii):
+        _, err = self._run(states_with_alaska_hawaii, prescale=False)
+        assert err.max() <= VoronoiOptions().area_error_tol

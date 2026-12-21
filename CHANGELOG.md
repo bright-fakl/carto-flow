@@ -739,6 +739,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Weighted Voronoi cartograms fit their areas on an outline of separate parts.** With the default `boundary="union"`
+  and an outline of several landmasses (countries of the world, the United States with Alaska and Hawaii, Europe), the
+  offset solve of `RasterBackend` stalled for weights that differ by orders of magnitude: dozens of cells collapsed and
+  the mean area error ran to thousands of percent, while `boundary="bbox"` converged. The solve now maximizes the dual
+  function of the areas, which has no such stall, and every cell reaches its area within `area_error_tol`. Results that
+  converged before stay within the same tolerance; the run is up to about 2 times slower on them.
 - **Centroid layout with squares: symbols with exactly the same center separate along a random axis chosen as in the
   packing layout.** Before, the centroid layout drew its axis in another way. Results change only for squares whose
   centers coincide.

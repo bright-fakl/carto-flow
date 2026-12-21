@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..symbols import CircleSymbol, Symbol
-from ._pairs import ASPECT_SHAPES, BOX_SHAPES
+from ._pairs import BOX_SHAPES
 from .data_prep import LayoutData
 from .layout_result import LayoutResult, Transform
 
@@ -242,8 +242,10 @@ def aspect_layouts() -> list[str]:
 
 
 def check_aspect_support(layout: Layout, aspect: Any) -> None:
-    """Raise if *aspect* does not fit *layout*: the layout has no symbols with a ratio, or its ``shape`` has none,
-    or the shape needs a ratio and there is none.
+    """Raise if *aspect* does not fit *layout*, the one rule for every layout.
+
+    An aspect of 1 fits every layout and shape. Another value needs a layout that declares ``supports_aspect`` and the
+    shape ``"rectangle"``: ``"square"`` is a rectangle with the aspect 1, and circles have no aspect.
 
     Parameters
     ----------
@@ -255,24 +257,23 @@ def check_aspect_support(layout: Layout, aspect: Any) -> None:
     Raises
     ------
     ValueError
-        If *aspect* is given and the layout does not support it, or the options of the layout say that its symbols
-        have no ratio; or if the shape of the layout needs a ratio and *aspect* is None.
+        If *aspect* is not 1 and the layout does not support it, or its ``shape`` is ``"square"`` or ``"circle"``.
 
     """
-    if aspect is not None and not layout.supports_aspect:
+    if aspect is None or aspect == 1:
+        return
+    if not layout.supports_aspect:
         raise ValueError(
             f"Layout {type(layout).__name__} does not support aspect: its symbols have no aspect ratio. "
             f"Layouts that take an aspect: {', '.join(aspect_layouts()) or 'none'}."
         )
     shape = getattr(getattr(layout, "_options", None), "shape", None)
-    if not layout.supports_aspect:
-        return
-    if shape in ASPECT_SHAPES and aspect is None:
-        raise ValueError(f"shape={shape!r} needs an aspect ratio: pass aspect=<width / height>")
-    if shape not in ASPECT_SHAPES and aspect is not None:
+    if shape == "square":
         raise ValueError(
-            f"aspect is the ratio of the symbols of shape {' or '.join(map(repr, ASPECT_SHAPES))}, not of shape={shape!r}"
+            f"shape='square' has the aspect 1, got aspect={aspect!r}; use shape='rectangle' for other ratios"
         )
+    if shape == "circle":
+        raise ValueError(f"circles have no aspect, got aspect={aspect!r}; use shape='rectangle' (ellipses are planned)")
 
 
 def check_sphere_support(layout: Layout) -> None:
@@ -318,8 +319,8 @@ class Layout(ABC):
         Whether the layout can place symbols on the sphere (``projection="sphere"``).
     supports_aspect : bool
         Whether the symbols of the layout have an aspect ratio, given with ``aspect`` of ``create_layout``. Class-level
-        flag; the ratio applies to the shapes that have one (``shape="rectangle"``), and ``aspect`` raises for the
-        others.
+        flag; the ratio applies to ``shape="rectangle"``. ``shape="square"`` is a rectangle with the aspect 1; an
+        aspect other than 1 raises for it, for circles and for layouts without the flag.
     sphere_on_auto : bool
         Whether ``projection="auto"`` places the symbols on the sphere for data that covers too much of the earth
         for one local projection, when the layout supports the sphere. A layout with ``False`` is then computed in

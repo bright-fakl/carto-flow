@@ -161,14 +161,14 @@ class PackingLayoutOptions:
         distance of a pair is the larger axis offset, overlaps and contacts are resolved along that axis, and squares
         touch along flat edges and slide along each other. The layout's canonical symbol is then a square.
         ``"rectangle"`` packs axis-aligned rectangles with the same area and the width / height ratio ``aspect`` of
-        `create_layout`, which is required then and not allowed for the other shapes; the canonical symbol is a
-        `RectangleSymbol`. Default: "circle"
+        `create_layout` (default 1); the canonical symbol is a `RectangleSymbol`. ``"square"`` is the rectangle with the
+        aspect 1 under its own name: it raises for another ``aspect``, and so does ``"circle"``. Default: "circle"
     push_rule : {"axis", "axis_min", "line"}
-        For ``"square"`` and ``"rectangle"``: the line along which two overlapping or touching symbols are pushed
-        apart. ``"axis"`` uses the coordinate axis on which the offset between the centers is largest relative to
+        The line along which two overlapping or touching symbols are pushed apart, for ``"square"`` and
+        ``"rectangle"``; circles ignore it. ``"axis"`` uses the coordinate axis on which the offset between the centers is largest relative to
         the extent of the pair, which keeps the side on which a neighbor lies. ``"axis_min"`` uses the axis with the
-        smaller penetration. ``"line"`` uses the line between the centers. The three are the same for circles, and
-        ``"axis"`` and ``"axis_min"`` are the same for squares. Default: "axis"
+        smaller penetration. ``"line"`` uses the line between the centers. ``"axis"`` and ``"axis_min"`` are the same for
+        squares. Default: "axis"
     spacing : float
         Minimum gap between symbols as fraction of average radius. Default: 0.05
 

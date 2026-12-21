@@ -241,7 +241,7 @@ class TopologyPreservingSimulator:
         resolved along the line that *push_rule* says, so that boxes touch along flat edges and slide along each
         other. Default: "circle"
     aspect : float, optional
-        Width / height of the rectangles; required for ``shape="rectangle"``. *radii* are then the half-sides of
+        Width / height of the rectangles; default 1. *radii* are then the half-sides of
         the squares with the same areas.
     push_rule : {"axis", "axis_min", "line"}
         Line along which boxes touch and are pushed apart, see `PackingLayoutOptions`. Default: "axis"

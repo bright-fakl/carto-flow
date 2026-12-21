@@ -93,7 +93,7 @@ def resolve_overlaps(
         symbols as axis-aligned boxes, so that edges can touch, and separate them as *push_rule* says. Default:
         "circle"
     aspect : float, optional
-        Width / height of the rectangles; required for ``shape="rectangle"``.
+        Width / height of the rectangles; default 1.
     push_rule : {"axis", "axis_min", "line"}
         Line along which overlapping boxes are pushed apart, see `CentroidLayoutOptions`. Default: "axis"
     spacing : float

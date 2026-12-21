@@ -84,8 +84,10 @@ def create_symbol_cartogram(
     aspect : float, optional
         Width divided by height of the symbols, the same for all, for layouts with ``shape="rectangle"``
         (``Layout.supports_aspect``): a symbol of area A has the width ``sqrt(A * aspect)`` and the height
-        ``sqrt(A / aspect)``. Finite and positive. Required with ``shape="rectangle"``, and ``ValueError`` for layouts
-        and shapes without an aspect ratio. Raises with ``projection="sphere"``, as the other boxes do.
+        ``sqrt(A / aspect)``. Finite and positive; the default for rectangles is 1. An aspect of 1 is accepted
+        for every layout and shape (``shape="square"`` is the rectangle with the aspect 1); another value raises
+        ``ValueError`` for layouts without ``supports_aspect`` and for the shapes ``"square"`` and ``"circle"``.
+        Raises with ``projection="sphere"``, as the other boxes do.
     layout : Layout or str
         Layout instance or string shorthand, e.g. "packing", "tiles",
         or "centroid". Defaults to "packing".

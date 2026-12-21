@@ -74,9 +74,9 @@ class TestPairs:
         radii = np.array([1.0, 2.0, 0.5])
         assert np.array_equal(symbol_extents(radii, "rectangle", 1.0), symbol_extents(radii, "square"))
 
-    def test_rectangle_needs_an_aspect(self):
-        with pytest.raises(ValueError, match="aspect"):
-            symbol_extents(np.ones(2), "rectangle")
+    def test_rectangle_without_aspect_is_the_square(self):
+        radii = np.ones(2)
+        assert np.array_equal(symbol_extents(radii, "rectangle"), symbol_extents(radii, "square"))
 
     def test_axis_rules_choose_their_axis(self):
         reach = np.array([[4.0, 1.0]])
@@ -227,14 +227,16 @@ def test_the_mirror_is_exact_at_aspect_one(rule):
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)
-@pytest.mark.parametrize("rule", ["axis", "axis_min"])
-def test_aspect_one_gives_the_positions_of_squares(layout, rule):
+@pytest.mark.parametrize("rule", RULES)
+def test_a_square_is_the_rectangle_with_aspect_one(layout, rule):
     squares = create_layout(cluster(), "v", layout=layout(shape="square", push_rule=rule), show_progress=False)
-    rects = create_layout(
-        cluster(), "v", aspect=1.0, layout=layout(shape="rectangle", push_rule=rule), show_progress=False
-    )
-    assert np.array_equal(positions(squares), positions(rects))
-    assert np.array_equal(squares.sizes, rects.sizes)
+    for aspect in (1.0, 1, None):  # the default of a rectangle is 1
+        rects = create_layout(
+            cluster(), "v", aspect=aspect, layout=layout(shape="rectangle", push_rule=rule), show_progress=False
+        )
+        assert np.array_equal(positions(squares), positions(rects))
+        assert np.array_equal(squares.sizes, rects.sizes)
+        assert rects.canonical_symbol.unit_polygon().equals(squares.canonical_symbol.unit_polygon())
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)
@@ -297,16 +299,36 @@ class TestValidation:
         assert aspect_layouts() == ["centroid", "packing"]
         assert not TileLayout.supports_aspect
 
-    def test_a_rectangle_needs_an_aspect(self):
-        for layout in LAYOUTS:
-            with pytest.raises(ValueError, match="needs an aspect"):
-                create_layout(cluster(), "v", layout=layout(shape="rectangle"), show_progress=False)
+    @pytest.mark.parametrize("layout", LAYOUTS)
+    def test_a_rectangle_without_aspect_is_a_square(self, layout):
+        result = create_layout(cluster(), "v", layout=layout(shape="rectangle"), show_progress=False)
+        assert result.canonical_symbol.aspect == 1.0
 
-    @pytest.mark.parametrize("shape", ["circle", "square"])
-    def test_other_shapes_do_not_take_an_aspect(self, shape):
-        for layout in LAYOUTS:
-            with pytest.raises(ValueError, match="aspect is the ratio"):
-                create_layout(cluster(), "v", aspect=2.0, layout=layout(shape=shape), show_progress=False)
+    @pytest.mark.parametrize("layout", LAYOUTS)
+    def test_a_square_keeps_its_symbol_and_serialized_name(self, layout):
+        result = create_layout(cluster(), "v", aspect=1, layout=layout(shape="square"), show_progress=False)
+        assert type(result.canonical_symbol) is SquareSymbol
+        data = result.serialize()
+        assert data["canonical_symbol"] == {"class": "SquareSymbol", "params": {}}
+        assert type(LayoutResult.from_serialized(data).canonical_symbol) is SquareSymbol
+
+    @pytest.mark.parametrize("layout", LAYOUTS)
+    def test_aspect_one_is_accepted_for_every_shape(self, layout):
+        for shape in ("circle", "square", "rectangle"):
+            create_layout(cluster(n=8), "v", aspect=1.0, layout=layout(shape=shape), show_progress=False)
+
+    @pytest.mark.parametrize("layout", LAYOUTS)
+    def test_square_with_another_aspect_points_to_rectangle(self, layout):
+        with pytest.raises(ValueError, match="shape='rectangle'"):
+            create_layout(cluster(), "v", aspect=2.0, layout=layout(shape="square"), show_progress=False)
+
+    @pytest.mark.parametrize("layout", LAYOUTS)
+    def test_circle_with_another_aspect_raises(self, layout):
+        with pytest.raises(ValueError, match="circles have no aspect"):
+            create_layout(cluster(), "v", aspect=2.0, layout=layout(shape="circle"), show_progress=False)
+
+    def test_aspect_one_is_accepted_by_a_layout_without_an_aspect(self):
+        create_layout(cluster(n=8), "v", aspect=1, layout="flow_density", show_progress=False)
 
     @pytest.mark.parametrize("layout", ["tiles", "flow_density"])
     def test_layouts_without_an_aspect_raise(self, layout):

@@ -39,8 +39,6 @@ from ..symbols import CircleSymbol, RectangleSymbol, SquareSymbol, Symbol
 
 #: Shapes that separate as axis-aligned boxes.
 BOX_SHAPES = ("square", "rectangle")
-#: Shapes whose symbols have an aspect ratio.
-ASPECT_SHAPES = ("rectangle",)
 #: Values of the push rule of boxes.
 PUSH_RULES = ("axis", "axis_min", "line")
 PushRule = Literal["axis", "axis_min", "line"]
@@ -64,15 +62,12 @@ def shape_symbol(shape: str, aspect: float | None = None) -> Symbol:
 def symbol_extents(radii: NDArray[np.floating], shape: str, aspect: float | None = None) -> NDArray[np.floating]:
     """Half-extents of symbols: the radii, shape ``(n,)``, for circles; one column per axis, shape ``(n, 2)``, for
     boxes. For boxes *radii* are the half-sides of the squares with the same areas; a rectangle with the ratio
-    *aspect* (width / height) has the half-width ``sqrt(aspect)`` and the half-height ``1 / sqrt(aspect)`` times
-    that."""
-    if shape == "square":
-        return np.repeat(radii[:, None], 2, axis=1)
-    if shape == "rectangle":
-        if aspect is None:
-            raise ValueError("a rectangle needs an aspect ratio")
-        return radii[:, None] * np.array([np.sqrt(aspect), 1.0 / np.sqrt(aspect)])
-    return radii
+    *aspect* (width / height, default 1) has the half-width ``sqrt(aspect)`` and the half-height ``1 / sqrt(aspect)``
+    times that. A square is the rectangle with the aspect 1."""
+    if shape not in BOX_SHAPES:
+        return radii
+    ratio = 1.0 if shape == "square" or aspect is None else float(aspect)
+    return radii[:, None] * np.array([np.sqrt(ratio), 1.0 / np.sqrt(ratio)])
 
 
 def pair_reach(extents: NDArray[np.floating], i: NDArray[np.intp], j: NDArray[np.intp]) -> NDArray[np.floating]:

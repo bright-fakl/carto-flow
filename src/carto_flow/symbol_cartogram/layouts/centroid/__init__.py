@@ -39,15 +39,16 @@ class CentroidLayoutOptions:
         ``"square"`` separates axis-aligned squares with the same area as the circles, so that their edges can touch
         (with ``spacing=0`` they sit flush); the layout's canonical symbol is then a square, and drawing squares on it
         leaves no gaps and no overlaps. ``"rectangle"`` separates axis-aligned rectangles with the same area and
-        the width / height ratio ``aspect`` of `create_layout`, which is required then and not allowed for the other
-        shapes; the canonical symbol is a `RectangleSymbol`.
+        the width / height ratio ``aspect`` of `create_layout` (default 1); the canonical symbol is a
+        `RectangleSymbol`. ``"square"`` is the rectangle with the aspect 1 under its own name: it raises for another
+        ``aspect``, and so does ``"circle"``.
     push_rule : {"axis", "axis_min", "line"}
-        For ``"square"`` and ``"rectangle"``: the line along which two overlapping symbols are pushed apart.
+        The line along which two overlapping symbols are pushed apart, for ``"square"`` and ``"rectangle"``; circles
+        ignore it.
         ``"axis"`` (default) uses the coordinate axis on which the offset between the centers is largest relative to
         the extent of the pair, which keeps the side on which a neighbor lies. ``"axis_min"`` uses the axis with the
         smaller penetration, which moves the symbols least along one axis. ``"line"`` uses the line between the
-        centers. The three are the same for circles, which separate along that line, and ``"axis"`` and
-        ``"axis_min"`` are the same for squares.
+        centers. ``"axis"`` and ``"axis_min"`` are the same for squares.
     spacing : float
         Gap between symbols as fraction of average symbol size. Default: 0.05
     remove_overlap : bool

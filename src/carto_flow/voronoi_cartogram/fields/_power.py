@@ -168,7 +168,19 @@ class ClippedPowerDiagram:
         return out
 
     def _diagram(self, points: np.ndarray, offsets: np.ndarray) -> _Diagram:
-        """Power diagram via the lower convex hull of the lifted generators."""
+        """Power diagram with the areas, moments and edge lengths inside the boundary."""
+        raw, a, b, ends = self._hull(points, offsets)
+        edge_len = self._measure(sh.linestrings(ends), _length)[0] if len(a) else np.zeros(0)
+        areas, moment = self._measure(raw, _area, _second_moment, centers=points)
+        return _Diagram(raw, areas, a, b, edge_len, moment)
+
+    def _areas_of(self, points: np.ndarray, offsets: np.ndarray, which: np.ndarray) -> np.ndarray:
+        """Areas inside the boundary of the power cells ``which`` only."""
+        raw = self._hull(points, offsets)[0]
+        return self._measure(raw[which], _area)[0]
+
+    def _hull(self, points: np.ndarray, offsets: np.ndarray):
+        """Unclipped cells and the generator pairs and end points of their shared edges, via the lower convex hull of the lifted generators."""
         n = len(points)
         s = self._scale
         p = (points - self._center) / s
@@ -195,15 +207,22 @@ class ClippedPowerDiagram:
         order = np.argsort(owner, kind="stable")
         owner, facet = owner[order], facet[order]
         starts = np.searchsorted(owner, np.arange(n + 1))
-        raw = np.empty(n, dtype=object)
-        for i in range(n):
-            f = facet[starts[i] : starts[i + 1]]
-            if len(f) < 3:
-                raw[i] = sh.Polygon()
-                continue
-            v = vertices[f]
-            m = v.mean(axis=0)
-            raw[i] = sh.Polygon(v[np.argsort(np.arctan2(v[:, 1] - m[1], v[:, 0] - m[0]))])
+        counts = np.diff(starts)
+        real_owner = owner < n
+        owner, facet = owner[real_owner], facet[real_owner]
+        v = vertices[facet]
+        mean = (
+            np.column_stack([np.bincount(owner, weights=v[:, k], minlength=n) for k in (0, 1)])
+            / np.maximum(counts, 1)[:, None]
+        )
+        angle = np.arctan2(v[:, 1] - mean[owner, 1], v[:, 0] - mean[owner, 0])
+        order = np.lexsort((angle, owner))
+        v, owner = v[order], owner[order]
+        keep = counts[owner] >= 3
+        raw = np.full(n, sh.Polygon(), dtype=object)
+        full = np.where(counts >= 3)[0]
+        if len(full):
+            raw[full] = sh.polygons(sh.linearrings(v[keep], indices=np.searchsorted(full, owner[keep])))
 
         # Edge between generators a and b: the segment joining the vertices of
         # the two lower facets that share the hull edge (a, b).
@@ -218,13 +237,17 @@ class ClippedPowerDiagram:
         b = tri[np.arange(len(tri)), (k_idx + 2) % 3]
         real = (a < n) & (b < n)
         a, b, f_idx, g_idx = a[real], b[real], f_idx[real], g_idx[real]
-        if len(a):
-            lines = sh.linestrings(np.stack([vertices[f_idx], vertices[g_idx]], axis=1))
-            edge_len = self._measure(lines, _length)[0]
-        else:
-            edge_len = np.zeros(0)
-        areas, moment = self._measure(raw, _area, _second_moment, centers=points)
-        return _Diagram(raw, areas, a, b, edge_len, moment)
+        return raw, a, b, np.stack([vertices[f_idx], vertices[g_idx]], axis=1)
+
+    def _land_vertices(self, raw: np.ndarray) -> np.ndarray:
+        """Vertices of the cells inside the boundary (of the boundary tiles they overlap; every one lies on land)."""
+        inside = sh.contains_properly(self.boundary, raw)
+        out = [sh.get_coordinates(raw[inside])]
+        idx = np.where(~inside)[0]
+        if len(idx):
+            gi, ti = self._tree.query(raw[idx], predicate="intersects")
+            out.append(sh.get_coordinates(sh.intersection(raw[idx][gi], self._tiles[ti])))
+        return np.vstack(out)
 
     def _clip(self, raw: np.ndarray) -> np.ndarray:
         inside = sh.contains_properly(self.boundary, raw)
@@ -299,27 +322,31 @@ class ClippedPowerDiagram:
             empty = np.where(d.areas <= 0.0)[0]
             if not len(empty):
                 break
-            verts = sh.get_coordinates(self._clip(d.raw))
+            verts = self._land_vertices(d.raw)
             others = np.setdiff1d(np.arange(len(points)), empty)
             level = np.full(len(empty), np.inf)
+            centre = points.mean(axis=0)
+            shifted = points - centre
+            sq = (shifted**2).sum(axis=1)
             for start in range(0, len(verts), 20000):
                 v = verts[start : start + 20000]
-                d2 = ((v[:, None, :] - points[None, :, :]) ** 2).sum(axis=2)
+                d2 = ((v - centre) ** 2).sum(axis=1)[:, None] + sq[None, :] - 2.0 * (v - centre) @ shifted.T
                 nearest = (d2[:, others] - lam[None, others]).min(axis=1)
                 level = np.minimum(level, (d2[:, empty] - nearest[:, None]).min(axis=0))
             gap = level - lam[empty]
             frac = np.full(len(empty), 0.5)
-            trial_lam, trial = lam, d
+            trial_lam = lam
             for _ in range(40):
                 trial_lam = lam.copy()
                 trial_lam[empty] = level + frac * gap
-                trial = self._diagram(points, trial_lam)
-                over = trial.areas[empty] > targets[empty]
+                area = self._areas_of(points, trial_lam, empty)
+                over = area > targets[empty]
                 if not over.any():
                     break
                 # A cell's area grows about quadratically with its offset above the level.
-                frac[over] *= np.minimum(0.5, 0.7 * np.sqrt(targets[empty][over] / trial.areas[empty][over]))
-            lam, d = trial_lam, trial
+                frac[over] *= np.minimum(0.5, 0.7 * np.sqrt(targets[empty][over] / area[over]))
+            lam = trial_lam
+            d = self._diagram(points, lam)
         return lam, d
 
     def _solve(

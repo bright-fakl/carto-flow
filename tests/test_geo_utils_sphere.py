@@ -162,3 +162,77 @@ def test_world_round_trip(projection):
     error = np.abs(geodesic_area(result) / projected.area - 1)
     assert error.max() < 0.0022
     assert error.mean() < 0.00009
+
+
+def _back(result, crs):
+    """The converted polygons in the plane again, with vertices added in longitude and latitude."""
+    result = result.set_geometry(result.geometry.segmentize(0.05))
+    return shapely.union_all(result.to_crs(crs).geometry.values)
+
+
+def _polar(pole, geometry, holes=()):
+    crs = sphere_crs(f"laea +lat_0={pole}")
+    if holes:
+        geometry = Polygon(geometry, holes)
+    return crs, gpd.GeoDataFrame(geometry=[geometry], crs=crs)
+
+
+POLE_SHAPES = {
+    "corner": box(0, 0, 1e6, 1e6),
+    "corner_other_quadrant": box(-1e6, -1e6, 0, 0),
+    "edge": Polygon([(-1e6, 0), (1e6, 0), (1e6, 1e6), (-1e6, 1e6)]),
+    "edge_off_vertex": Polygon([(-1e6 - 7, 0), (1e6 + 13, 0), (1e6, 1e6), (-1e6, 1e6)]),
+    "wedge": Polygon([(0, 0), (1e6, 0), (1e6, 1e5)]),
+    "reflex": Polygon([(0, 0), (1e6, 0), (1e6, 1e6), (-1e6, 1e6), (-1e6, -1e6), (0, -1e6)]),
+    "repeated_vertex": Polygon([(0, 0), (0, 0), (1e6, 0), (1e6, 1e6), (0, 1e6), (0, 0)]),
+    "later_vertex": Polygon([(1e6, 0), (1e6, 1e6), (0, 1e6), (0, 0)]),
+    "multi": MultiPolygon([box(0, 0, 1e6, 1e6), box(-1e6, -1e6, -5e5, -5e5)]),
+    "hole": Polygon([(-2e6, -2e6), (2e6, -2e6), (2e6, 2e6), (-2e6, 2e6)], [[(0, 0), (0, 5e5), (5e5, 5e5)]]),
+    "around_the_pole": box(-1e6, -1e6, 1e6, 1e6),
+}
+
+
+ENCLOSING = ["hole", "around_the_pole"]
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("pole", [90, -90])
+@pytest.mark.parametrize("shape", list(POLE_SHAPES))
+def test_polygon_touching_a_pole(shape, pole, split):
+    crs, source = _polar(pole, POLE_SHAPES[shape])
+    original = source.geometry.iloc[0]
+    result = to_lonlat(source, split=split)
+    assert result.geometry.iloc[0].is_valid
+    # the same polygon on the earth: converted back, it covers the same area of the plane
+    back = _back(result, crs)
+    assert shapely.symmetric_difference(back, original).area < 1e-3 * original.area
+    assert geodesic_area(result, SPHERE)[0] == pytest.approx(original.area, rel=2e-3)
+    if not split and shape not in ENCLOSING:
+        # A ring around the pole is closed along it, which is a spike in the plane, and the cut at longitude 180 adds
+        # vertices; a polygon that stays in one piece without a pole inside has neither.
+        assert shapely.hausdorff_distance(back, original) < 3e4
+
+
+def test_vertex_on_a_pole_has_the_longitudes_of_its_edges():
+    # The corner of the square is on the pole; the square lies between the meridians 90 and 180.
+    _, source = _polar(90, box(0, 0, 1e6, 1e6))
+    lon_min, _, lon_max, lat_max = to_lonlat(source).total_bounds
+    assert (lon_min, lon_max, lat_max) == pytest.approx((90, 180, 90))
+    # at the south pole the same square lies between the meridians -90 and 0
+    _, source = _polar(-90, box(0, 0, 1e6, 1e6))
+    lon_min, lat_min, lon_max, _ = to_lonlat(source).total_bounds
+    assert lon_max - lon_min == pytest.approx(90)
+    assert lat_min == pytest.approx(-90)
+
+
+def test_pole_on_a_line_keeps_the_longitudes_of_its_vertices():
+    # In a cylindrical projection the pole is a line, and each point on it has a longitude.
+    crs = equal_area_crs()
+    y = pyproj.Transformer.from_crs(SPHERE, crs, always_xy=True).transform(0, 90)[1]
+    x = pyproj.Transformer.from_crs(SPHERE, crs, always_xy=True).transform(30, 0)[0]
+    polygon = Polygon([(x, y), (2 * x, y), (2 * x, y - 1e6), (x, y - 1e6)])
+    result = to_lonlat(polygon, crs)
+    assert result.is_valid
+    assert result.bounds[0] == pytest.approx(30)
+    assert result.bounds[2] == pytest.approx(60)
+    assert len(result.exterior.coords) == len(to_lonlat(polygon, crs, split=False).exterior.coords)

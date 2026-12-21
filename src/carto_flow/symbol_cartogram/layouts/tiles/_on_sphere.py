@@ -51,7 +51,6 @@ def unsupported_options(options: Any, data: LayoutData) -> list[str]:
     given = [
         ("tile_count", counts is not None and bool(np.any(counts != 1))),
         ("group_by", data.group_ids_G is not None),
-        ("point input", data.point_input),
         ("compactness", options.compactness is not None),
         ("components other than 'separate'", options.components != "separate"),
         ("pre_morph", options.pre_morph),

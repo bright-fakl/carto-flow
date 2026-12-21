@@ -225,6 +225,19 @@ def test_vertex_on_a_pole_has_the_longitudes_of_its_edges():
     assert lat_min == pytest.approx(-90)
 
 
+@pytest.mark.parametrize(
+    ("epsg", "lon_min", "lon_max"),
+    [(3995, 90, 180), (3031, 0, 90)],
+    ids=["arctic_polar_stereographic", "antarctic_polar_stereographic"],
+)
+def test_corner_on_the_pole_in_a_polar_stereographic_projection(epsg, lon_min, lon_max):
+    # A projection whose inverse returns longitude 0 at the pole: the square lies between the two meridians of its
+    # edges. (The Lambert equal-area projections of the tests above return the right longitudes there already.)
+    source = gpd.GeoDataFrame(geometry=[box(0, 0, 1e6, 1e6)], crs=f"EPSG:{epsg}")
+    bounds = to_lonlat(source).total_bounds
+    assert (bounds[0], bounds[2]) == pytest.approx((lon_min, lon_max))
+
+
 def test_pole_on_a_line_keeps_the_longitudes_of_its_vertices():
     # In a cylindrical projection the pole is a line, and each point on it has a longitude.
     crs = equal_area_crs()

@@ -158,8 +158,12 @@ The breaking changes below make the next release 3.0.0. The
 - **Landmarks in non-contiguous cartograms on the sphere.** `landmarks=` works with `projection="sphere"`, and with
   `"auto"` for data that is computed on the sphere; so do grouped cartograms with `"noncontiguous"`.
 - **Point input for symbol cartograms.** `create_symbol_cartogram` and `create_layout` take point geometries with a
-  `boundary`, the area to work in. Symbol sizes are normalized to the area of the boundary, and the tiles layout takes
-  its tile size and its tiles from it.
+  `boundary`, the area to work in. The positions are the points, the neighbors are the Gabriel graph of the points
+  limited to the boundary, and symbol sizes are normalized to the area of the boundary and the number of points.
+  Neither the sizes nor `collapse_group` depend on the areas of Voronoi cells. A layout with the class attribute
+  `needs_point_polygons = True` (the tiles layout) gets one polygon per point: the part of the boundary closest to the
+  point (`"cell"`, default), or with `point_shapes="disk"` a disk around the point. The other layouts get no polygons,
+  and `point_shapes` raises for them. The tiles layout takes its tile size from the area of the boundary.
 - **Landmarks in symbol cartograms.** `create_symbol_cartogram(..., landmarks=...)` returns points or polygons, such as
   cities or subdivisions, placed in the symbols of their regions; `result.landmarks` holds them by name. `landmarks` of
   `create_voronoi_cartogram` takes polygons as well as points.

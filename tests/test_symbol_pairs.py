@@ -3,7 +3,14 @@
 import numpy as np
 import pytest
 
-from carto_flow.symbol_cartogram.layouts._pairs import directions, measure, pair_axis, pair_reach, symbol_extents
+from carto_flow.symbol_cartogram.layouts._pairs import (
+    directions,
+    measure,
+    pair_axis,
+    pair_reach,
+    random_directions,
+    symbol_extents,
+)
 
 RADII = np.array([1.0, 2.0, 0.5])
 FIRST, SECOND = np.array([0, 0, 1]), np.array([1, 2, 2])
@@ -89,3 +96,22 @@ def test_box_directions_follow_the_axis_of_the_pair():
     reach = np.ones((2, 2))
     dist, _ = measure(diff, reach, 0.0)
     assert np.array_equal(directions(diff, dist, reach, 0.0), [[1.0, 0.0], [0.0, -1.0]])
+
+
+def test_both_layouts_use_the_same_direction_for_the_same_coincident_pair():
+    from carto_flow.symbol_cartogram.layouts.centroid._placement import resolve_overlaps
+    from carto_flow.symbol_cartogram.layouts.packing._simulator import TopologyPreservingSimulator
+
+    positions = np.zeros((2, 2))
+    half = np.array([0.5, 0.5])
+    # the centroid layout draws its directions from the default generator with seed 42; the packing simulator does too
+    expected = random_directions(np.full((1, 2), 1.0), 2, 0.0, np.random.default_rng(42))[0]
+    assert np.count_nonzero(expected) == 1
+    centroid, _ = resolve_overlaps(
+        positions, half, shape="square", spacing=0.0, max_iterations=1, global_step_fraction=0.0
+    )
+    sim = TopologyPreservingSimulator(positions=positions, radii=half, spacing=0.0, shape="square")
+    packing = sim._random_directions(sim.all_reach)[0]
+    assert np.array_equal(packing, expected)
+    offset = centroid[1] - centroid[0]
+    assert np.array_equal(np.sign(offset), expected)

@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .._pairs import directions as pair_directions
-from .._pairs import measure, pair_reach, symbol_extents
+from .._pairs import measure, pair_reach, random_directions, symbol_extents
 
 
 def compact_initial_positions(
@@ -162,16 +162,6 @@ def resolve_overlaps(
     # Precompute upper triangular indices for vectorized operations
     i_idx, j_idx = np.triu_indices(n, k=1)
     all_reach = pair_reach(symbol_extents(radii_norm, shape), i_idx, j_idx)  # (m,) or (m, 2)
-    boxes = all_reach.ndim == 2
-
-    def random_directions(k: int) -> NDArray[np.floating]:
-        """Directions for coincident pairs: any direction for circles, along an axis for boxes."""
-        if not boxes:
-            dirs = rng.standard_normal((k, dim))
-            return dirs / np.linalg.norm(dirs, axis=1, keepdims=True)
-        out = np.zeros((k, 2))
-        out[np.arange(k), rng.integers(0, 2, k)] = rng.choice([-1.0, 1.0], k)
-        return out
 
     def weighted_centroid() -> NDArray[np.floating]:
         """Compute area-weighted centroid.
@@ -226,7 +216,7 @@ def resolve_overlaps(
             )
 
         if np.any(~valid_dist):
-            directions[~valid_dist] = random_directions(int(np.sum(~valid_dist)))
+            directions[~valid_dist] = random_directions(reach_overlap[~valid_dist], dim, spacing_norm, rng)
 
         shifts = step_fraction * 0.5 * overlap_vals[:, None] * directions
 

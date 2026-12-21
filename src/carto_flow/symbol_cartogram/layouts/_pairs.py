@@ -114,3 +114,13 @@ def directions(
     out = np.zeros_like(diff)
     out[rows, axis] = np.sign(diff[rows, axis])
     return out
+
+
+def random_directions(
+    reach: NDArray[np.floating], dim: int, spacing: float, rng: np.random.Generator
+) -> NDArray[np.floating]:
+    """Directions along which pairs with coincident centers separate, one per row of *reach*: a random unit vector,
+    turned into the axis of the pair for boxes."""
+    dirs = rng.standard_normal((len(reach), dim))
+    dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+    return directions(dirs, np.ones(len(reach)), reach, spacing) if reach.ndim == 2 else dirs

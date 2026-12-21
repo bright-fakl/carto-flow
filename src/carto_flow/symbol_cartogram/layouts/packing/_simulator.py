@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tqdm import tqdm
 
-from .._pairs import directions, measure, pair_reach, symbol_extents
+from .._pairs import directions, measure, pair_reach, random_directions, symbol_extents
 
 _MAX_EXPANSION_FACTOR = 2.0
 
@@ -446,9 +446,7 @@ class TopologyPreservingSimulator:
 
     def _random_directions(self, reach: NDArray[np.floating]) -> NDArray[np.floating]:
         """Directions for pairs with coincident centers, one per row of *reach*."""
-        dirs = self._rng.standard_normal((len(reach), self.dim))
-        dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
-        return self._unit_directions(dirs, np.ones(len(reach)), reach) if self.boxes else dirs
+        return random_directions(reach, self.dim, self.spacing, self._rng)
 
     def _weighted_centroid(self) -> NDArray[np.floating]:
         """Compute area-weighted centroid."""

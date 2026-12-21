@@ -166,13 +166,18 @@ The breaking changes below make the next release 3.0.0. The
   one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,
   of nearly equal area and with edges along great circles. `tile_scale` sets the tile count in steps, `rotation` turns
   the grid about the polar axis, neighbors across longitude 180 count, and `tiles_gdf` and `regions_gdf` are in longitude
-  and latitude. `components` other than `"separate"`, `pre_morph`, `offset` and a tiling other than the hexagon raise
+  and latitude. `components` other than `"separate"`, `offset` and a tiling other than the hexagon raise
   `ValueError` on the sphere, and so do `plot_tiling` and `to_tilegram` of the result.
 - **`tile_count`, `group_by` and `compactness` for the tile layout on the sphere.** More than one tile per region and
   groups of regions work as on the plane: the allocation, the transport of tiles to the parts of a region or group and
   the repair of split groups are the planar ones, with great-circle distances. A region or group of several separate
   parts gets tiles near each part, also across longitude 180. `components` other than `"separate"` still raises on the
   sphere.
+- **`pre_morph` for the tile layout on the sphere.** `TileLayout(pre_morph=True)` deforms the regions by a flow cartogram
+  on the sphere, with the area of each in proportion to its tile count, and assigns tiles by the deformed regions, as on
+  the plane; the land masses and the usable tiles follow the input. If the morph fails or returns an empty shape, a
+  warning says so and the input regions are used. `TileMetrics.pre_morphed` is set. Results without `pre_morph` and on
+  the plane are unchanged.
 - **`Layout.sphere_on_auto` and `resolve_projection(auto_sphere=)`.** A layout with `sphere_on_auto = False`, as `TileLayout`
   has, is computed on the sphere only with `projection="sphere"`; `"auto"` uses the Equal Earth projection for data of
   the whole earth, as before. The default is `True`.

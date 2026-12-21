@@ -68,7 +68,6 @@ def unsupported_options(options: Any, data: LayoutData) -> list[str]:
 
     given = [
         ("components other than 'separate'", options.components != "separate"),
-        ("pre_morph", options.pre_morph),
         ("offset", tuple(float(v) for v in options.offset) != (0.0, 0.0)),
         ("a tiling other than 'hexagon'", type(resolve_tiling(options.tiling)) is not type(resolve_tiling("hexagon"))),
     ]
@@ -166,8 +165,9 @@ def _fan_samples(grid: SphereGrid) -> tuple[NDArray, NDArray]:
 class _SphereProblem(_Problem):
     """The problem of the solver for regions on the sphere.
 
-    *geometries* and *working* are the regions in the cylindrical equal-area plane, *vectors* their positions on the
-    sphere, and *grid* the tiles. Distances between regions are great-circle distances in radians, as the step is.
+    *geometries* are the regions in the cylindrical equal-area plane and *vectors* their positions on the sphere;
+    *working* are the shapes the tiles are drawn to (the regions by default, or their pre-morphed versions), and
+    *grid* the tiles. Distances between regions are great-circle distances in radians, as the step is.
     """
 
     def __init__(
@@ -177,14 +177,18 @@ class _SphereProblem(_Problem):
         grid: SphereGrid,
         links: NDArray[np.float64] | None,
         vectors: NDArray[np.float64],
+        working: list | None = None,
     ) -> None:
         self._vectors = vectors
+        self._input = geometries
         self._grid = grid
         self._near: NDArray[np.bool_] = np.zeros((len(geometries),) * 2, dtype=bool)
-        super().__init__(geometries, geometries, part, grid.lattice(), [], grid.step, links)
+        super().__init__(
+            geometries, geometries if working is None else working, part, grid.lattice(), [], grid.step, links
+        )
 
     def _positions(self, geometries: list) -> NDArray[np.float64]:
-        return self._vectors
+        return self._vectors if geometries is self._input else _centers_of(geometries)
 
     def _bordering(self, geometries: list) -> list[tuple[int, int, float]]:
         """Neighbors, also across longitude 180: a pair keeps the longer of its borders in the two maps."""
@@ -328,6 +332,44 @@ def _centers_of(shapes: Sequence) -> NDArray:
 
     lonlat = _region_centers(np.asarray(shapes, dtype=object))
     return _unit(lonlat)
+
+
+def morph_pieces(
+    pieces: Sequence, capacity: NDArray[np.intp], morph_options: Any, show_progress: bool
+) -> tuple[list, bool]:
+    """The pieces deformed by a flow cartogram on the sphere, with areas in proportion to their tile counts.
+
+    Returns the shapes in the plane and whether they are morphed. If the morph fails or returns an empty shape, the
+    pieces are returned as they are, with a warning. A piece of zero area has no area to grow: it enters with a count
+    of zero and stays a point.
+    """
+    from ....flow_cartogram import create_flow_cartogram
+    from ....flow_cartogram.options import MorphOptions
+    from ....geo_utils.plane import from_plane
+
+    if len(pieces) < 2:
+        return list(pieces), False
+    options = morph_options or MorphOptions(n_iter=100, show_progress=show_progress)
+    if show_progress:
+        print("[tiles] pre-morph")
+    flat = shapely.area(np.asarray(pieces, dtype=object)) == 0
+    # the flow cartogram takes polygons only: a collapsed piece (a point) goes in as a polygon of one point
+    shapes = [
+        shapely.Polygon([g.bounds[:2]] * 4) if is_flat else g for g, is_flat in zip(pieces, flat.tolist(), strict=True)
+    ]
+    lonlat = gpd.GeoDataFrame(
+        {"count": np.where(flat, 0.0, capacity.astype(np.float64))}, geometry=from_plane(shapes), crs=_WGS84
+    )
+    try:
+        best = create_flow_cartogram(lonlat, "count", projection="sphere", options=options, validate=False).best
+        morphed = None if best is None else list(shapely.make_valid(np.asarray(best.geometry, dtype=object)))
+    except Exception as error:  # the layout falls back to the input geometries
+        warnings.warn(f"pre_morph failed ({error}); using the input geometries", UserWarning, stacklevel=4)
+        return list(pieces), False
+    if morphed is None or any(g is None or g.is_empty for g in morphed):
+        warnings.warn("pre_morph returned no usable geometry; using the input geometries", UserWarning, stacklevel=4)
+        return list(pieces), False
+    return morphed, True
 
 
 def _angles(a: NDArray, b: NDArray) -> NDArray:
@@ -514,15 +556,18 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         piece_geom = regions
         capacity: NDArray[np.intp] = np.ones(n_geoms, dtype=np.intp)
         piece_unit_arr: NDArray[np.intp] = np.arange(n_geoms, dtype=np.intp)
-        position: NDArray[np.float64] = vectors
     else:
         piece_geom, piece_cap, piece_unit = _split_into_pieces(
             unit_geom, unit_cap, unit_order, step, _close_parts(step)
         )
         capacity = np.array(piece_cap, dtype=np.intp)
         piece_unit_arr = np.array(piece_unit, dtype=np.intp)
-        position = _centers_of(piece_geom)
     n_pieces = len(piece_geom)
+    working, morphed = (
+        morph_pieces(piece_geom, capacity, options.morph_options, show_progress)
+        if options.pre_morph
+        else (piece_geom, False)
+    )
     piece_array = np.asarray(piece_geom, dtype=object)
     piece_part = land_masses(piece_array)
     need = np.bincount(piece_part, weights=capacity, minlength=int(piece_part.max()) + 1).astype(np.intp)
@@ -530,7 +575,8 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
     rank = np.empty_like(order)
     rank[order] = np.arange(len(order))
     piece_part, need = rank[piece_part], need[order]
-    outlines = [shapely.union_all(piece_array[piece_part == j]).buffer(0) for j in range(len(need))]
+    working_array = np.asarray(working, dtype=object)
+    outlines = [shapely.union_all(working_array[piece_part == j]).buffer(0) for j in range(len(need))]
 
     # --- 4. Choose the tiles --------------------------------------------------------------------
     if show_progress:
@@ -546,7 +592,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         allowed = allocation.tiles
     cost: NDArray[np.float64] | None
     if plain:
-        problem = _SphereProblem(regions, piece_part, grid, links, vectors)
+        problem = _SphereProblem(regions, piece_part, grid, links, vectors, working)
         usable = None
         if compactness > 0:
             usable = np.zeros((n_geoms, n_tiles), dtype=bool)
@@ -560,7 +606,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         _warn_dense(n_pieces, len(allowed), n_tiles)
         cost = np.full((n_pieces, n_tiles), FORBIDDEN)
         foreign = allocation.part_of_tile[allowed][None, :] != piece_part[:, None]
-        cost[:, allowed] = _piece_cost(piece_geom, position, grid.centers[allowed], step) + foreign * FORBIDDEN
+        cost[:, allowed] = _piece_cost(working, _centers_of(working), grid.centers[allowed], step) + foreign * FORBIDDEN
         label = assign_groups(cost, capacity, allowed, lattice, step)
         land_share = np.minimum(land_cover(grid, piece_geom, piece_part).sum(axis=0), 1.0)
     warn_defects(label, cost, n_pieces, lattice.nbrs, stacklevel=4)
@@ -641,6 +687,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
             n_tiles=n_tiles,
             n_allowed=len(allowed),
             n_parts=len(need),
+            pre_morphed=morphed,
             regions_correct=regions_correct,
             regions_total=n_geoms,
             n_split_groups=n_split,

@@ -177,7 +177,8 @@ class TileLayoutOptions:
         Morph the geometries into a flow cartogram with equal area per tile
         before the assignment, and assign by the morphed geometries. The land
         masses and the usable tiles still follow the input geometries.
-        Recommended when region sizes differ widely. Default False.
+        Recommended when region sizes differ widely. Default False. On the
+        sphere the morph is the flow cartogram on the sphere.
     morph_options : MorphOptions or None
         Options for the pre-morph. None gives ``MorphOptions(n_iter=100)``.
     spacing : float
@@ -455,9 +456,11 @@ class TileLayout(Layout):
     tile per region, and for point input, is 0. Each symbol is drawn in the
     equal-area projection centered on its tile, and ``tiles_gdf`` and
     ``regions_gdf`` are in longitude and latitude. ``components`` other than
-    ``"separate"``, ``pre_morph``, ``offset`` and a tiling other than the
-    hexagon raise ``ValueError``, and so do ``plot_tiling`` and
-    ``to_tilegram`` of the result.
+    ``"separate"``, ``offset`` and a tiling other than the hexagon raise
+    ``ValueError``, and so do ``plot_tiling`` and ``to_tilegram`` of the
+    result. ``pre_morph`` deforms the regions by a flow cartogram on the sphere
+    (``projection="sphere"`` of the flow cartogram), with each region's area
+    in proportion to its tile count, before the assignment.
 
     Tiles for the population of European countries, in units of 20 million
     people, on the sphere:

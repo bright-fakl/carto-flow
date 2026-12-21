@@ -427,7 +427,7 @@ class LayoutResult:
         # Saved grid and mosaic results load as tile results; ``layout_type`` keeps the name of the layout.
         result_cls = TileLayoutResult if layout_type in ("grid", "mosaic", "tiles") else LayoutResult
 
-        return result_cls(
+        result = result_cls(
             canonical_symbol=canonical_symbol,
             transforms=transforms,
             projection=data.get("projection"),
@@ -442,6 +442,11 @@ class LayoutResult:
             source_indices=source_indices,
             group_ids=group_ids,
         )
+        if "tile_symbols" in data and isinstance(result, TileLayoutResult):
+            from ..symbols import _CenteredTileSymbol
+
+            result.tile_symbols = [_CenteredTileSymbol(Polygon(c), (0.0, 0.0)) for c in data["tile_symbols"]]
+        return result
 
 
 @dataclass
@@ -501,6 +506,12 @@ class TiledLayoutResult(LayoutResult):
         if tile_alpha is None:
             tile_alpha = st.reference_alpha if st.reference_alpha is not None else 0.5
 
+        if self.projection == "sphere":
+            raise ValueError(
+                "plot_tiling draws the tiles of a lattice in a plane, and the tiles of a layout on the sphere "
+                "(projection='sphere') are not one. Draw them with plot_globe(layout_result.tiles_gdf), or compute the "
+                "layout in a plane for plot_tiling."
+            )
         if self.tiling_result is None:
             raise ValueError("Tiling data not available (result was deserialized without tiling).")
 
@@ -623,7 +634,10 @@ class TileLayoutResult(TiledLayoutResult):
         # A result built from a document is rebuilt from it.
         if self.document is not None:
             return {"layout_type": self.layout_type, "tilegram": self.document}
-        return super().serialize()
+        data = super().serialize()
+        if self.tile_symbols is not None:  # tiles that differ in shape, as on the sphere
+            data["tile_symbols"] = [[list(c) for c in s.unit_polygon().exterior.coords] for s in self.tile_symbols]
+        return data
 
     @deprecated_params(assigned_facecolor="assigned_color", unassigned_facecolor="unassigned_color")
     @styled

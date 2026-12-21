@@ -141,6 +141,16 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Tile layout on the sphere.** `create_symbol_cartogram(..., layout="tiles", projection="sphere")` gives every region
+  one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,
+  of nearly equal area and with edges along great circles. `tile_scale` sets the tile count in steps, `rotation` turns
+  the grid about the polar axis, neighbors across longitude 180 count, and `tiles_gdf` and `regions_gdf` are in longitude
+  and latitude. `tile_count` other than 1, `group_by`, `compactness`, `components` other than `"separate"`, `pre_morph`,
+  `offset`, a tiling other than the hexagon and point input raise `ValueError` on the sphere, and so do `plot_tiling` and
+  `to_tilegram` of the result.
+- **`Layout.sphere_on_auto` and `resolve_projection(auto_sphere=)`.** A layout with `sphere_on_auto = False`, as `TileLayout`
+  has, is computed on the sphere only with `projection="sphere"`; `"auto"` uses the Equal Earth projection for data of
+  the whole earth, as before. The default is `True`.
 - **`split` and `partition_geometries` cut at any angle.** `direction` also takes a number: the direction in degrees,
   counterclockwise from the x axis, in which the parts follow each other. 0 is `"vertical"` and 90 `"horizontal"`.
 - **`split` can arrange the parts like given points, and cut slices.** `positions=`, one point per part, orders a treemap

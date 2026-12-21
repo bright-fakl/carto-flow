@@ -63,6 +63,13 @@ def tile_data_to_dict(result: TileLayoutResult) -> dict[str, Any]:
         metrics = dataclasses.asdict(result.metrics)
         metrics["algorithm"] = {k: _plain(v) for k, v in (metrics["algorithm"] or {}).items()}
         data["metrics"] = {k: _plain(v) for k, v in metrics.items()}
+    if tiling is None and result.tiles_gdf is not None:  # tiles that are not those of a lattice, as on the sphere
+        tiles = result.tiles_gdf
+        data["tiles"] = {
+            "geometry_id": tiles["geometry_id"].tolist(),
+            "geometries": [g.__geo_interface__ for g in tiles.geometry],
+            "crs": tiles.crs.to_string() if tiles.crs is not None else None,
+        }
     if result.regions_gdf is not None:
         regions = result.regions_gdf
         data["regions"] = {
@@ -74,21 +81,22 @@ def tile_data_to_dict(result: TileLayoutResult) -> dict[str, Any]:
     return data
 
 
-def restore_tile_data(result: TileLayoutResult, tiling: TilingResult, data: dict[str, Any]) -> None:
+def restore_tile_data(result: TileLayoutResult, tiling: TilingResult | None, data: dict[str, Any]) -> None:
     """Put the data of :func:`tile_data_to_dict` back onto *result* and *tiling*.
 
-    *result* must already hold its ``assignments`` and ``source_indices``.
+    *result* must already hold its ``assignments`` and ``source_indices``. Without a *tiling* the data holds the
+    outlines of the tiles that the result uses.
     """
     import geopandas as gpd
     from isotile import IsohedralTiling
 
     from . import TileMetrics
 
-    n_tiles = tiling.n_tiles
-    if "adjacency" in data:
+    if tiling is not None and "adjacency" in data:
+        n_tiles = tiling.n_tiles
         tiling.adjacency = _sparse_from_dict(data["adjacency"], n_tiles)
         tiling.vertex_adjacency = _sparse_from_dict(data["vertex_adjacency"], n_tiles)
-    if "tile_set" in data:
+    if tiling is not None and "tile_set" in data:
         saved = data["tile_set"]
         tiling.tile_set = IsohedralTiling.from_dict(saved["tiling"]).tiles(saved["cell"], saved["aspect"])
     if "counts" in data:
@@ -109,7 +117,14 @@ def restore_tile_data(result: TileLayoutResult, tiling: TilingResult, data: dict
             index=_decode_index(saved, len(saved["geometries"])),
             crs=saved["crs"],
         )
-        if result.assignments is not None and result.source_indices is not None:
+        if tiling is None and "tiles" in data:
+            saved_tiles = data["tiles"]
+            result.tiles_gdf = gpd.GeoDataFrame(
+                {"geometry_id": saved_tiles["geometry_id"]},
+                geometry=[shape(g) for g in saved_tiles["geometries"]],
+                crs=saved_tiles["crs"],
+            )
+        elif tiling is not None and result.assignments is not None and result.source_indices is not None:
             result.tiles_gdf = gpd.GeoDataFrame(
                 {"geometry_id": result.source_indices.tolist()},
                 geometry=[tiling.polygons[t] for t in result.assignments.tolist()],

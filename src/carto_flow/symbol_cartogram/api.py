@@ -134,9 +134,11 @@ def create_symbol_cartogram(
         Where the symbols are placed. ``"auto"`` (default) computes data without a coordinate system or in a
         projection that is equal-area over it as given; projects other data that fits in a circle of radius 80
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
-        coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing and the centroid
-        layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
+        coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing, the centroid and the
+        tiles layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
+        projection centered on it. The tiles layout gives every region one tile of a hexagon grid of the earth, and
+        uses the sphere only when asked for (``"auto"`` computes it in the Equal Earth projection for data of the
+        whole earth). ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
         the weighted mean direction of the symbols; if the symbols have no such direction, or for ``expansion`` do not
         lie within a hemisphere around it, a warning says that the option has no effect. ``save_history`` with the
         centroid layout, ``shape="square"`` and ``pre_scale`` raise with ``"sphere"``, and with ``"auto"`` for data
@@ -376,9 +378,11 @@ def create_layout(
         Where the symbols are placed. ``"auto"`` (default) computes data without a coordinate system or in a
         projection that is equal-area over it as given; projects other data that fits in a circle of radius 80
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
-        coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing and the centroid
-        layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
+        coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing, the centroid and the
+        tiles layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
+        projection centered on it. The tiles layout gives every region one tile of a hexagon grid of the earth, and
+        uses the sphere only when asked for (``"auto"`` computes it in the Equal Earth projection for data of the
+        whole earth). ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
         the weighted mean direction of the symbols; if the symbols have no such direction, or for ``expansion`` do not
         lie within a hemisphere around it, a warning says that the option has no effect. ``save_history`` with the
         centroid layout, ``shape="square"`` and ``pre_scale`` raise with ``"sphere"``, and with ``"auto"`` for data
@@ -455,6 +459,7 @@ def create_layout(
         unsupported=unsupported,
         method=type(layout).__name__,
         has_sphere=layout.supports_sphere,
+        auto_sphere=layout.sphere_on_auto,
         stacklevel=3,
     )
     gdf = to_sphere_input(gdf) if resolution.sphere else resolution.forward(gdf)

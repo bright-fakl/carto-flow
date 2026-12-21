@@ -20,7 +20,8 @@ With `"auto"`:
 - data without a coordinate system, and data in a projection that is equal-area over the data, is computed as given;
 - other data that fits in a circle of radius 80 degrees on the earth (a country, a continent) is projected to a Lambert
   azimuthal equal-area projection centered on it;
-- larger data uses the sphere.
+- larger data uses the sphere, except for a layout that is computed on the sphere only when asked for: the tile layout
+  of a symbol cartogram uses the Equal Earth projection, with a warning, and the sphere with `projection="sphere"`.
 
 The choice depends on the data alone. Where it is not the coordinates as given, a warning says what was chosen. If the
 sphere method does not support an argument or option of the call, the call raises an error that names it: leave it out,

@@ -1,0 +1,461 @@
+"""The tile layout on the sphere (``projection="sphere"``): the hexagon grid and one tile per region."""
+
+from __future__ import annotations
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import warnings
+
+import geopandas as gpd
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+import shapely
+from shapely.geometry import Point, box
+
+from carto_flow import create_symbol_cartogram, plot_globe
+from carto_flow.data import load_world
+from carto_flow.geo_utils import geodesic_area
+from carto_flow.geo_utils.plane import RADIUS, to_plane
+from carto_flow.geo_utils.projection import resolve_projection
+from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout, SymbolCartogram, TileLayout
+from carto_flow.symbol_cartogram.layouts import Layout
+from carto_flow.symbol_cartogram.layouts.tiles import _on_sphere, _sphere_grid
+from carto_flow.symbol_cartogram.layouts.tiles._sphere_grid import SphereLattice, build_grid, grid_indices, tile_count
+
+# ---------------------------------------------------------------------------
+# The grid
+# ---------------------------------------------------------------------------
+
+GRIDS = [(1, 0), (1, 1), (2, 0), (3, 2), (6, 3)]
+
+
+def _degrees(grid):
+    return np.array([len(around) for around in grid.neighbors])
+
+
+@pytest.mark.parametrize(("m", "n"), GRIDS)
+def test_grid_has_the_count_of_a_goldberg_polyhedron_with_twelve_pentagons(m, n):
+    grid = build_grid(m, n)
+    assert len(grid.centers) == tile_count(m, n) == 10 * (m * m + m * n + n * n) + 2
+    degree = _degrees(grid)
+    assert (degree == 5).sum() == 12
+    assert (degree == 6).sum() == len(grid.centers) - 12
+
+
+@pytest.mark.parametrize(("m", "n"), GRIDS)
+def test_grid_tiles_cover_the_sphere_once_and_neighbors_are_symmetric(m, n):
+    grid = build_grid(m, n)
+    np.testing.assert_allclose(np.linalg.norm(grid.centers, axis=1), 1.0)
+    assert grid.areas.sum() == pytest.approx(4 * np.pi)
+    for t, around in enumerate(grid.neighbors):
+        assert t not in around
+        assert all(t in grid.neighbors[u] for u in around)
+        assert len(grid.corners[t]) == len(around)  # an edge for every neighbor
+
+
+def test_lloyd_relaxation_makes_the_areas_nearly_equal():
+    grid = build_grid(6, 3)
+    relative = grid.areas / grid.areas.mean()
+    assert relative.min() > 0.8 and relative.max() < 1.05
+    unrelaxed = _sphere_grid._centers(6, 3)
+    polygons, _, _ = _sphere_grid._cells(unrelaxed)
+    before = np.array([_sphere_grid._fan_areas(c, p).sum() for c, p in zip(unrelaxed, polygons, strict=True)])
+    assert np.ptp(before / before.mean()) > 2 * np.ptp(relative)
+
+
+@pytest.mark.parametrize("rotation", [0.0, 25.0, 180.0])
+def test_a_pentagon_is_centered_on_each_pole_and_rotation_keeps_it(rotation):
+    grid = build_grid(6, 3, rotation)
+    for pole in ((0.0, 0.0, 1.0), (0.0, 0.0, -1.0)):
+        t = int(np.argmax(grid.centers @ np.array(pole)))
+        np.testing.assert_allclose(grid.centers[t], pole, atol=1e-9)
+        assert len(grid.neighbors[t]) == 5
+
+
+def test_rotation_turns_the_grid_about_the_polar_axis():
+    plain, turned = build_grid(3, 2), build_grid(3, 2, 30.0)
+    assert turned.neighbors == plain.neighbors
+    np.testing.assert_allclose(turned.centers[:, 2], plain.centers[:, 2], atol=1e-12)
+    lon = np.degrees(
+        np.arctan2(turned.centers[:, 1], turned.centers[:, 0]) - np.arctan2(plain.centers[:, 1], plain.centers[:, 0])
+    )
+    off_pole = np.abs(plain.centers[:, 2]) < 1 - 1e-9
+    np.testing.assert_allclose(np.mod(lon[off_pole] + 180, 360) - 180, 30.0, atol=1e-6)
+
+
+def test_tiles_are_neighbors_across_longitude_180():
+    grid = build_grid(6, 3)
+    lon = np.degrees(np.arctan2(grid.centers[:, 1], grid.centers[:, 0]))
+    across = [(t, u) for t, around in enumerate(grid.neighbors) for u in around if lon[t] > 150 and lon[u] < -150]
+    assert across
+
+
+def test_grid_indices_are_the_smallest_grid_with_enough_tiles():
+    for minimum in (1, 12, 13, 100, 632, 633, 2000):
+        m, n = grid_indices(minimum)
+        assert tile_count(m, n) >= minimum
+        assert not any(minimum <= tile_count(a, b) < tile_count(m, n) for a in range(1, 40) for b in range(a + 1))
+    assert grid_indices(12) == (1, 0)
+    assert grid_indices(13) == (1, 1)
+    # a mirror-symmetric grid is preferred where two grids have the same count (912: (9, 1) and (6, 5))
+    assert tile_count(9, 1) == tile_count(6, 5)
+    assert grid_indices(912) == (9, 1)
+
+
+def test_the_lattice_measures_great_circle_angles():
+    grid = build_grid(2, 0)
+    lattice = grid.lattice()
+    assert isinstance(lattice, SphereLattice)
+    np.testing.assert_array_equal(lattice.normals, lattice.centers)
+    angle = lattice.squared_distance(lattice.centers[:3]) ** 0.5
+    expected = np.arccos(np.clip(lattice.centers[:3] @ lattice.centers.T, -1, 1))
+    np.testing.assert_allclose(angle, expected, atol=1e-6)
+
+
+def test_the_grid_is_kept_between_calls():
+    assert build_grid(3, 2) is build_grid(3, 2)
+
+
+# ---------------------------------------------------------------------------
+# The layout
+# ---------------------------------------------------------------------------
+
+
+def _regions(boxes, values=None):
+    geometry = gpd.GeoSeries([box(*b) for b in boxes], crs="EPSG:4326").segmentize(1)
+    return gpd.GeoDataFrame({"value": values or [1.0] * len(boxes)}, geometry=geometry)
+
+
+def _tiles(gdf, size="value", **kwargs):
+    layout = kwargs.pop("layout", TileLayout())
+    return create_symbol_cartogram(gdf, size, layout=layout, projection="sphere", show_progress=False, **kwargs)
+
+
+@pytest.fixture(scope="module")
+def belt():
+    """Twelve regions side by side along the equator, the last two across longitude 180."""
+    return _regions([(-180 + 30 * i, -10, -150 + 30 * i, 10) for i in range(12)])
+
+
+@pytest.fixture(scope="module")
+def belt_result(belt):
+    return _tiles(belt)
+
+
+@pytest.fixture(scope="module")
+def world():
+    return load_world()
+
+
+@pytest.fixture(scope="module")
+def world_result(world):
+    return _tiles(world, "pop_est")
+
+
+def _grid_of(result):
+    return build_grid(*grid_indices(result.layout_result.metrics.algorithm.n_tiles))
+
+
+def test_every_region_gets_one_tile_of_the_grid(belt_result):
+    layout = belt_result.layout_result
+    assert layout.projection == "sphere"
+    assert len(layout.assignments) == 12 == len(set(layout.assignments.tolist()))
+    assert len(belt_result.symbols) == 12
+    assert layout.metrics.algorithm.n_tiles >= 12
+    assert layout.metrics.converged
+
+
+def test_tiles_and_regions_are_in_longitude_and_latitude(belt_result):
+    layout = belt_result.layout_result
+    for frame in (layout.tiles_gdf, layout.regions_gdf):
+        assert frame.crs == "EPSG:4326"
+        assert len(frame) == 12
+        assert frame.geometry.is_valid.all()
+        assert np.abs(shapely.bounds(np.asarray(frame.geometry.values, dtype=object))).max() <= 180.0 + 1e-9
+    assert layout.tiles_gdf["geometry_id"].tolist() == list(range(12))
+    assert layout.regions_gdf["tile_count"].tolist() == [1] * 12
+    assert layout.regions_gdf["target_count"].tolist() == [1] * 12
+
+
+def test_tiles_do_not_overlap_and_have_nearly_equal_areas(world_result):
+    tiles = world_result.layout_result.tiles_gdf
+    area = np.asarray(geodesic_area(tiles))
+    assert area.max() / area.min() < 1.4
+    union = shapely.union_all(np.asarray(tiles.geometry.values, dtype=object))
+    assert float(geodesic_area(gpd.GeoSeries([union], crs=tiles.crs))[0]) == pytest.approx(area.sum(), rel=1e-6)
+
+
+def test_symbols_fill_their_tiles_in_their_own_projection(belt):
+    result = _tiles(belt, None)  # no size: every symbol fills its tile
+    tiles = result.layout_result.tiles_gdf
+    area = np.asarray(geodesic_area(result.symbols))
+    np.testing.assert_allclose(area, np.asarray(geodesic_area(tiles)) / 1.05**2, rtol=2e-2)
+    assert (result.symbols["_symbol_y"].abs() <= 90).all()
+    assert (result.symbols["_symbol_x"].abs() <= 180).all()
+
+
+def test_symbols_follow_the_sizes_as_on_the_plane(belt):
+    sizes = belt.assign(value=np.arange(1.0, 13.0))
+    result = _tiles(sizes)
+    area = np.asarray(geodesic_area(result.symbols))
+    tile = np.asarray(geodesic_area(result.layout_result.tiles_gdf))
+    share = area / tile
+    assert share.max() == pytest.approx(1 / 1.05**2, rel=3e-2)  # the largest symbol fills its tile
+    np.testing.assert_allclose(share / share.max(), sizes["value"] / 12.0, rtol=3e-2)
+
+
+def test_neighbors_across_longitude_180_get_neighboring_tiles(belt_result):
+    layout = belt_result.layout_result
+    grid = _grid_of(belt_result)
+    tile = layout.assignments
+    assert layout.adjacency[0, 11] > 0 or layout.adjacency[11, 0] > 0
+    for a, b in ((0, 11), (3, 4), (7, 8)):
+        assert tile[b] in grid.neighbors[tile[a]]
+
+
+def test_the_tiles_of_the_world_keep_most_neighbors_and_the_land_under_them(world, world_result):
+    layout = world_result.layout_result
+    grid = _grid_of(world_result)
+    tile = layout.assignments
+    pairs = np.argwhere(np.triu(np.maximum(layout.adjacency, layout.adjacency.T) > 0, 1))
+    kept = sum(int(tile[b] in grid.neighbors[tile[a]]) for a, b in pairs)
+    assert kept / len(pairs) > 0.6
+    # the mean distance of a tile from its region is a small multiple of the distance between tiles
+    assert world_result.symbols["_displacement"].mean() < 2.0 * grid.step * RADIUS
+    assert layout.metrics.algorithm.regions_correct == len(world)
+
+
+def test_tile_scale_sets_the_grid(belt):
+    fine = _tiles(belt, layout=TileLayout(tile_scale=0.5)).layout_result.metrics.algorithm.n_tiles
+    coarse = _tiles(belt, layout=TileLayout(tile_scale=2.0)).layout_result.metrics.algorithm.n_tiles
+    assert fine > coarse >= 12
+
+
+def test_a_grid_of_too_many_tiles_raises():
+    small = _regions([(0, 0, 0.5, 0.5), (1, 0, 1.5, 0.5), (2, 0, 2.5, 0.5)])
+    with pytest.raises(ValueError, match="at most 6000"):
+        _tiles(small)
+
+
+def test_rotation_turns_the_grid_and_keeps_every_region_placed(belt):
+    result = _tiles(belt, layout=TileLayout(rotation=15.0))
+    assert len(set(result.layout_result.assignments.tolist())) == 12
+    assert result.layout_result.tiles_gdf.geometry.is_valid.all()
+
+
+def test_the_result_is_the_same_for_the_same_input(belt, belt_result):
+    again = _tiles(belt)
+    np.testing.assert_array_equal(again.layout_result.assignments, belt_result.layout_result.assignments)
+
+
+def test_a_supplied_adjacency_is_used(belt, belt_result):
+    adjacency = np.zeros((12, 12))
+    adjacency[0, 2] = adjacency[2, 0] = 1.0
+    grid = _grid_of(belt_result)
+    tile = belt_result.layout_result.assignments
+    assert tile[2] not in grid.neighbors[tile[0]]
+    tile = _tiles(belt, adjacency=adjacency).layout_result.assignments
+    assert tile[2] in grid.neighbors[tile[0]]
+
+
+def test_islands_on_both_sides_of_longitude_180_are_placed():
+    islands = _regions([
+        (170, -5, 175, 0),
+        (176, -5, 179.9, 0),
+        (-179.9, -5, -176, 0),
+        (-175, -5, -170, 0),
+        (0, 0, 5, 5),
+    ])
+    result = _tiles(islands)
+    layout = result.layout_result
+    grid = _grid_of(result)
+    tile = layout.assignments
+    assert len(set(tile.tolist())) == 5
+    # the islands on the two sides of 180 are 0.2 degrees apart: their tiles are near each other
+    angle = np.arccos(np.clip(grid.centers[tile[1]] @ grid.centers[tile[2]], -1, 1))
+    assert angle < 2.5 * grid.step
+    assert result.layout_result.tiles_gdf.geometry.is_valid.all()
+
+
+def test_regions_at_the_poles():
+    regions = _regions([(-180, 70, 180, 90), (-180, -90, 180, -60), (0, -10, 10, 10), (40, 0, 60, 20)])
+    result = _tiles(regions)
+    layout = result.layout_result
+    assert layout.tiles_gdf.geometry.is_valid.all()
+    assert result.symbols.geometry.is_valid.all()
+    tile = layout.assignments
+    grid = _grid_of(result)
+    # the polar regions take the tiles centered on the poles
+    assert grid.centers[tile[0]][2] > 0.95
+    assert grid.centers[tile[1]][2] < -0.95
+
+
+def test_land_masses_join_regions_across_longitude_180():
+    plane = np.asarray(
+        to_plane(_regions([(170, -5, 180, 5), (-180, -5, -170, 5), (0, 0, 10, 10)])).geometry.values, dtype=object
+    )
+    part = _on_sphere.land_masses(plane)
+    assert part[0] == part[1] != part[2]
+    assert part[0] == 0  # the mass of two regions comes first
+
+
+def test_near_regions_are_found_over_the_sphere():
+    from carto_flow.symbol_cartogram.layouts.tiles._sphere_grid import build_grid
+
+    # two squares on either side of longitude 180 with a gap, one far away
+    regions = _regions([(170, -2, 179, 2), (-179, -2, -170, 2), (0, 0, 9, 4)])
+    plane = list(to_plane(regions).geometry.values)
+    grid = build_grid(6, 3)
+    problem = _on_sphere._SphereProblem.__new__(_on_sphere._SphereProblem)
+    problem.step = grid.step
+    problem._near = np.zeros((3, 3), dtype=bool)
+    i, j = problem._nearby(plane, 0.5 * grid.step)
+    assert set(zip(i.tolist(), j.tolist(), strict=True)) == {(0, 1), (1, 0)}
+
+
+# ---------------------------------------------------------------------------
+# Options and results that the layout does not support on the sphere
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("layout", "name"),
+    [
+        (TileLayout(compactness=0.5), "compactness"),
+        (TileLayout(components="connected"), "components"),
+        (TileLayout(pre_morph=True), "pre_morph"),
+        (TileLayout(offset=(0.5, 0.0)), "offset"),
+        (TileLayout(tiling="square"), "tiling"),
+    ],
+)
+def test_options_without_a_sphere_method_raise(belt, layout, name):
+    with pytest.raises(ValueError, match=f"does not support.*{name}"):
+        _tiles(belt, layout=layout)
+
+
+def test_a_tile_count_above_one_and_a_group_raise(belt):
+    with pytest.raises(ValueError, match="tile_count"):
+        _tiles(belt.assign(n=[2] + [1] * 11), tile_count="n")
+    with pytest.raises(ValueError, match="group_by"):
+        _tiles(belt.assign(g=list("aabbccddeeff")), group_by="g")
+
+
+def test_a_tile_count_of_one_everywhere_is_one_tile_per_region(belt):
+    result = _tiles(belt.assign(n=1), tile_count="n")
+    assert len(result.symbols) == 12
+
+
+def test_point_input_and_pre_scale_raise(belt):
+    points = gpd.GeoDataFrame({"v": [1.0, 2.0]}, geometry=[Point(0, 0), Point(10, 10)], crs="EPSG:4326")
+    with pytest.raises(ValueError, match="point input"):
+        create_symbol_cartogram(
+            points, "v", layout="tiles", projection="sphere", boundary=box(-20, -20, 20, 20), show_progress=False
+        )
+    with pytest.raises(ValueError, match="pre_scale"):
+        _tiles(belt, pre_scale=True)
+
+
+def test_plot_tiling_and_the_tilegram_raise_for_a_result_on_the_sphere(belt_result):
+    with pytest.raises(ValueError, match=r"plot_tiling.*sphere.*plot_globe"):
+        belt_result.layout_result.plot_tiling(belt_result)
+    with pytest.raises(ValueError, match=r"tilegram.*plane.*sphere"):
+        belt_result.to_tilegram()
+    plt.close("all")
+
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+
+
+def test_the_result_can_be_drawn_on_a_globe_and_restyled(belt_result):
+    plot_globe(belt_result, "value", view=(180, 0))
+    plt.close("all")
+    restyled = belt_result.restyle(symbol="circle", scale=0.8)
+    assert len(restyled.symbols) == 12 and restyled.symbols.geometry.is_valid.all()
+    gdf = belt_result.to_geodataframe()
+    assert gdf.crs == "EPSG:4326" and len(gdf) == 12
+
+
+def test_save_and_load_keep_the_tiles_and_the_shapes_of_the_symbols(belt_result, tmp_path):
+    belt_result.save(tmp_path / "tiles.json")
+    loaded = SymbolCartogram.load(tmp_path / "tiles.json")
+    before, after = belt_result.layout_result, loaded.layout_result
+    assert after.projection == "sphere"
+    np.testing.assert_array_equal(after.assignments, before.assignments)
+    np.testing.assert_array_equal(after.counts, before.counts)
+    assert after.metrics.algorithm.n_tiles == before.metrics.algorithm.n_tiles
+    assert after.tiles_gdf.geometry.geom_equals_exact(before.tiles_gdf.geometry, 1e-9).all()
+    assert after.regions_gdf.geometry.geom_equals_exact(before.regions_gdf.geometry, 1e-9).all()
+    for old, new in zip(belt_result.symbols.geometry, loaded.restyle().symbols.geometry, strict=True):
+        assert old.equals_exact(new, 1e-6)
+    with pytest.raises(ValueError, match="sphere"):
+        loaded.to_tilegram()
+
+
+def test_landmarks_are_placed_in_the_tiles(belt):
+    landmarks = {"points": gpd.GeoDataFrame(geometry=[Point(-175, 0), Point(5, 0)], crs="EPSG:4326")}
+    result = create_symbol_cartogram(
+        belt, "value", layout="tiles", projection="sphere", landmarks=landmarks, show_progress=False
+    )
+    placed = result.landmarks["points"]
+    for point, region in zip(placed.geometry, (0, 6), strict=True):
+        assert result.symbols.geometry[region].buffer(1e-6).contains(point)
+
+
+# ---------------------------------------------------------------------------
+# projection="auto"
+# ---------------------------------------------------------------------------
+
+
+def test_layouts_declare_whether_auto_chooses_the_sphere():
+    assert Layout.sphere_on_auto is True
+    assert PackingLayout.sphere_on_auto is True
+    assert CentroidLayout.sphere_on_auto is True
+    assert TileLayout.sphere_on_auto is False
+    assert TileLayout.supports_sphere
+
+
+def _wide():
+    return _regions([(-180, -60, 0, 60), (0, -60, 180, 60)])
+
+
+def test_auto_picks_the_sphere_only_if_the_layout_allows_it():
+    assert resolve_projection(_wide(), auto_sphere=True).sphere
+    with pytest.warns(UserWarning, match="projection='auto'.*Equal Earth.*only with projection='sphere'"):
+        resolution = resolve_projection(_wide(), auto_sphere=False, method="TileLayout")
+    assert not resolution.sphere and resolution.crs.to_epsg() == 8857
+    # an explicit request needs only the sphere method
+    assert resolve_projection(_wide(), "sphere", auto_sphere=False).sphere
+
+
+def test_data_that_a_local_projection_covers_does_not_depend_on_it():
+    local = _regions([(0, 0, 10, 10), (10, 0, 20, 10)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert not resolve_projection(local, auto_sphere=False).sphere
+
+
+def test_auto_keeps_the_tiles_of_the_world_planar_and_the_other_layouts_on_the_sphere(world):
+    with pytest.warns(UserWarning, match="only with projection='sphere'"):
+        tiles = create_symbol_cartogram(world, "pop_est", layout="tiles", show_progress=False)
+    assert tiles.projection.to_epsg() == 8857
+    assert tiles.layout_result.projection is None
+    centroid = create_symbol_cartogram(world, "pop_est", layout="centroid", show_progress=False)
+    assert centroid.projection == "sphere"
+
+
+def test_the_call_reads_the_attribute_and_not_the_name_of_a_layout(world):
+    class QuietCentroid(CentroidLayout):
+        sphere_on_auto = False
+
+    with pytest.warns(UserWarning, match="QuietCentroid uses the sphere only with projection='sphere'"):
+        planar = create_symbol_cartogram(world, "pop_est", layout=QuietCentroid(), show_progress=False)
+    assert planar.projection != "sphere"
+    on_request = create_symbol_cartogram(
+        world, "pop_est", layout=QuietCentroid(), projection="sphere", show_progress=False
+    )
+    assert on_request.projection == "sphere"

@@ -185,6 +185,20 @@ def expand_about_mean(positions: NDArray, mean: NDArray, factor: float) -> NDArr
     return np.cos(scaled)[:, None] * center + np.sin(scaled)[:, None] * tangent
 
 
+def seam_shifted(regions: NDArray) -> NDArray:
+    """The regions of the plane with the parts west of longitude 0 moved east by the width of the plane.
+
+    Longitude 180 is then in the middle of the map, so that regions on both sides of it touch.
+    """
+    width = 2.0 * np.pi * RADIUS
+    parts, region = shapely.get_parts(regions, return_index=True)
+    bounds = shapely.bounds(parts)
+    west = bounds[:, 0] + bounds[:, 2] < 0
+    moved = parts.copy()
+    moved[west] = [shapely.transform(p, lambda c: c + np.array([width, 0.0])) for p in parts[west]]
+    return np.array([shapely.multipolygons(moved[region == i]) for i in range(len(regions))], dtype=object)
+
+
 def _with_seam_neighbors(
     adjacency: NDArray,
     regions: NDArray,
@@ -193,14 +207,7 @@ def _with_seam_neighbors(
     mode: AdjacencyMode,
 ) -> NDArray:
     """The adjacency matrix with the regions that touch across longitude 180 added."""
-    width = 2.0 * np.pi * RADIUS
-    parts, region = shapely.get_parts(regions, return_index=True)
-    bounds = shapely.bounds(parts)
-    # with the western half moved east, longitude 180 is in the middle of the map
-    west = bounds[:, 0] + bounds[:, 2] < 0
-    moved = parts.copy()
-    moved[west] = [shapely.transform(p, lambda c: c + np.array([width, 0.0])) for p in parts[west]]
-    moved_regions = gpd.GeoDataFrame(geometry=[shapely.multipolygons(moved[region == i]) for i in range(len(regions))])
+    moved_regions = gpd.GeoDataFrame(geometry=list(seam_shifted(regions)))
     seam = compute_adjacency(moved_regions, mode=mode, distance_tolerance=distance_tolerance)
     # one row per region, then one per symbol; a region is no neighbor of itself
     region_matrix = seam[np.ix_(source, source)]

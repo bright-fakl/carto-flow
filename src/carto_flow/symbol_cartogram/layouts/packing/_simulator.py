@@ -9,6 +9,8 @@ import numpy as np
 from numpy.typing import NDArray
 from tqdm import tqdm
 
+from .._pairs import directions, measure, pair_reach, symbol_extents
+
 _MAX_EXPANSION_FACTOR = 2.0
 
 
@@ -283,7 +285,7 @@ class TopologyPreservingSimulator:
         # points in 3-D are unit vectors on the sphere and radii are angles
         self.dim = positions.shape[1]
         self.sphere = self.dim == 3
-        self.square = shape == "square"
+        self.shape = shape
 
         # Handle None original_positions
         if original_positions is None:
@@ -363,7 +365,9 @@ class TopologyPreservingSimulator:
         # reshape keeps the (m, 2) shape when there are no adjacent pairs at all
         self.adj_pairs = np.array(self.adjacency_pairs, dtype=np.intp).reshape(-1, 2)  # (m, 2)
         self.adj_weights = np.array(self._adj_weight_list, dtype=float)  # (m,)
-        self.radii_sum = self.radii[self.adj_pairs[:, 0]] + self.radii[self.adj_pairs[:, 1]]  # (m,)
+        self.extents = symbol_extents(self.radii, shape)
+        self.boxes = self.extents.ndim == 2
+        self.adj_reach = pair_reach(self.extents, self.adj_pairs[:, 0], self.adj_pairs[:, 1])  # (m,) or (m, 2)
 
         # Precompute static topology data (original_positions never changes)
         if self.topology_weight > 0 and len(self.adj_pairs) > 0:
@@ -395,7 +399,7 @@ class TopologyPreservingSimulator:
         i_idx, j_idx = np.triu_indices(self.n, k=1)
         self.all_pairs_i = i_idx  # (m,)
         self.all_pairs_j = j_idx  # (m,)
-        self.all_radii_sum = self.radii[i_idx] + self.radii[j_idx]  # (m,)
+        self.all_reach = pair_reach(self.extents, i_idx, j_idx)  # (m,) or (m, 2)
 
     def _retract(self) -> None:
         """Put the points back on the sphere after they have moved."""
@@ -428,31 +432,23 @@ class TopologyPreservingSimulator:
         )
         self._disp_stats: ExponentialMovingStats | None = None
 
-    def _gap_distance(self, diff: NDArray[np.floating], euclidean: NDArray[np.floating]) -> NDArray[np.floating]:
-        """Distance of pairs that is compared with the sum of the radii: the Euclidean distance *euclidean* of the
-        offsets *diff* for circles, the larger axis offset for squares."""
-        if self.sphere:  # arc length from the chord
-            return 2.0 * np.arcsin(np.clip(euclidean / 2.0, 0.0, 1.0))
-        return np.abs(diff).max(axis=1) if self.square else euclidean
+    def _measure(
+        self, diff: NDArray[np.floating], reach: NDArray[np.floating], euclidean: NDArray[np.floating] | None = None
+    ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
+        """Center distance of pairs and the reach to compare it with, see `measure`."""
+        return measure(diff, reach, self.spacing, sphere=self.sphere, euclidean=euclidean)
 
-    def _unit_directions(self, diff: NDArray[np.floating], euclidean: NDArray[np.floating]) -> NDArray[np.floating]:
-        """Directions along which pairs separate and touch: the line between the centers for circles, the axis of the
-        larger offset for squares. The offsets must not be zero."""
-        if self.sphere:  # *euclidean* holds arcs there
-            return diff / np.linalg.norm(diff, axis=1)[:, None]
-        if not self.square:
-            return diff / euclidean[:, None]
-        rows = np.arange(len(diff))
-        axis = np.abs(diff).argmax(axis=1)
-        out = np.zeros_like(diff)
-        out[rows, axis] = np.sign(diff[rows, axis])
-        return out
+    def _unit_directions(
+        self, diff: NDArray[np.floating], dist: NDArray[np.floating], reach: NDArray[np.floating]
+    ) -> NDArray[np.floating]:
+        """Directions along which pairs separate and touch, see `directions`. The offsets must not be zero."""
+        return directions(diff, dist, reach, self.spacing, sphere=self.sphere)
 
-    def _random_directions(self, k: int) -> NDArray[np.floating]:
-        """Directions for pairs with coincident centers."""
-        dirs = self._rng.standard_normal((k, self.dim))
+    def _random_directions(self, reach: NDArray[np.floating]) -> NDArray[np.floating]:
+        """Directions for pairs with coincident centers, one per row of *reach*."""
+        dirs = self._rng.standard_normal((len(reach), self.dim))
         dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
-        return self._unit_directions(dirs, np.ones(k)) if self.square else dirs
+        return self._unit_directions(dirs, np.ones(len(reach)), reach) if self.boxes else dirs
 
     def _weighted_centroid(self) -> NDArray[np.floating]:
         """Compute area-weighted centroid."""
@@ -461,8 +457,8 @@ class TopologyPreservingSimulator:
     def _count_overlaps(self) -> int:
         """Count number of overlapping circle pairs."""
         diff = self.positions[self.all_pairs_j] - self.positions[self.all_pairs_i]
-        dist = self._gap_distance(diff, np.linalg.norm(diff, axis=1))
-        min_dist = self.all_radii_sum + self.spacing
+        dist, touch = self._measure(diff, self.all_reach)
+        min_dist = touch + self.spacing
         return int(np.sum(dist < min_dist))
 
     def _separate_overlapping_pairs(self, max_iter: int = 30) -> float:
@@ -473,10 +469,10 @@ class TopologyPreservingSimulator:
         for _ in range(max_iter):
             # Compute pairwise differences using precomputed indices
             diff = self.positions[self.all_pairs_j] - self.positions[self.all_pairs_i]  # (m, 2)
-            dist = self._gap_distance(diff, np.linalg.norm(diff, axis=1))  # (m,)
+            dist, touch = self._measure(diff, self.all_reach)  # (m,)
 
-            # Compute min distances and overlaps using precomputed radii_sum
-            min_dist = self.all_radii_sum + self.spacing
+            # Compute min distances and overlaps
+            min_dist = touch + self.spacing
             overlap = min_dist - dist  # (m,)
 
             # Find overlapping pairs
@@ -496,6 +492,7 @@ class TopologyPreservingSimulator:
             idx = np.where(overlap_mask)[0]
             diff_overlap = diff[idx]  # (k, 2)
             dist_overlap = dist[idx]  # (k,)
+            reach_overlap = self.all_reach[idx]  # (k,) or (k, 2)
             overlap_vals = overlap[idx]  # (k,)
 
             # Compute directions for overlapping pairs
@@ -504,11 +501,13 @@ class TopologyPreservingSimulator:
 
             # For pairs with valid distance, use computed direction
             if np.any(valid_dist):
-                directions[valid_dist] = self._unit_directions(diff_overlap[valid_dist], dist_overlap[valid_dist])
+                directions[valid_dist] = self._unit_directions(
+                    diff_overlap[valid_dist], dist_overlap[valid_dist], reach_overlap[valid_dist]
+                )
 
             # For coincident pairs, use random directions
             if np.any(~valid_dist):
-                directions[~valid_dist] = self._random_directions(int(np.sum(~valid_dist)))
+                directions[~valid_dist] = self._random_directions(reach_overlap[~valid_dist])
 
             # Compute shifts
             shifts = 0.5 * overlap_vals[:, None] * directions  # (k, 2)
@@ -530,8 +529,8 @@ class TopologyPreservingSimulator:
         Returns 1.0 if no overlaps exist.
         """
         diff = self.positions[self.all_pairs_j] - self.positions[self.all_pairs_i]
-        d = self._gap_distance(diff, np.linalg.norm(diff, axis=1))
-        d_min = self.all_radii_sum + self.spacing
+        d, touch = self._measure(diff, self.all_reach)
+        d_min = touch + self.spacing
 
         valid = (d > 1e-10) & (d < d_min)
         if not np.any(valid):
@@ -559,8 +558,8 @@ class TopologyPreservingSimulator:
 
         """
         diff = self.positions[self.all_pairs_j] - self.positions[self.all_pairs_i]
-        d = self._gap_distance(diff, np.linalg.norm(diff, axis=1))
-        d_min = self.all_radii_sum + self.spacing
+        d, touch = self._measure(diff, self.all_reach)
+        d_min = touch + self.spacing
         overlap = d_min - d
 
         overlap_mask = overlap > 0
@@ -572,16 +571,19 @@ class TopologyPreservingSimulator:
         idx = np.where(overlap_mask)[0]
         diff_overlap = diff[idx]
         d_overlap = d[idx]
+        reach_overlap = self.all_reach[idx]
         overlap_vals = overlap[idx]
 
         valid_dist = d_overlap > 1e-10
         directions = np.zeros((len(idx), self.dim))
 
         if np.any(valid_dist):
-            directions[valid_dist] = self._unit_directions(diff_overlap[valid_dist], d_overlap[valid_dist])
+            directions[valid_dist] = self._unit_directions(
+                diff_overlap[valid_dist], d_overlap[valid_dist], reach_overlap[valid_dist]
+            )
 
         if np.any(~valid_dist):
-            directions[~valid_dist] = self._random_directions(int(np.sum(~valid_dist)))
+            directions[~valid_dist] = self._random_directions(reach_overlap[~valid_dist])
 
         shifts = step_fraction * 0.5 * overlap_vals[:, None] * directions
 
@@ -626,8 +628,8 @@ class TopologyPreservingSimulator:
             Maximum overlap seen at the start of this pass (before corrections).
         """
         diff = self.positions[self.all_pairs_j] - self.positions[self.all_pairs_i]
-        d = self._gap_distance(diff, np.linalg.norm(diff, axis=1))
-        d_min = self.all_radii_sum + self.spacing
+        d, touch = self._measure(diff, self.all_reach)
+        d_min = touch + self.spacing
         overlap = d_min - d
 
         # Process in descending overlap order; stop when overlap becomes non-positive
@@ -642,23 +644,17 @@ class TopologyPreservingSimulator:
             i, j = int(self.all_pairs_i[k]), int(self.all_pairs_j[k])
             # Recompute live distance — positions may have changed earlier in this pass
             delta = self.positions[j] - self.positions[i]
-            chord = float(np.linalg.norm(delta))
-            dist = float(np.abs(delta).max()) if self.square else chord
-            if self.sphere:
-                dist = 2.0 * float(np.arcsin(min(chord / 2.0, 1.0)))
-            d_min_k = float(self.radii[i] + self.radii[j] + self.spacing)
+            reach_k = self.all_reach[k : k + 1]
+            dist_k, touch_k = self._measure(delta[None], reach_k)
+            dist = float(dist_k[0])
+            d_min_k = float(touch_k[0] + self.spacing)
             ov = d_min_k - dist
             if ov <= 0:
                 continue
             if dist > 1e-10:
-                if self.square:
-                    direction = np.zeros(2)
-                    axis = int(np.abs(delta).argmax())
-                    direction[axis] = np.sign(delta[axis])
-                else:
-                    direction = delta / chord
+                direction = self._unit_directions(delta[None], dist_k, reach_k)[0]
             else:
-                direction = self._random_directions(1)[0]
+                direction = self._random_directions(reach_k)[0]
             shift = self.local_step_fraction * ov * direction
             self.positions[i] -= shift
             self.positions[j] += shift
@@ -740,7 +736,8 @@ class TopologyPreservingSimulator:
             valid = self.topo_valid & (d > 1e-10)
             if np.any(valid):
                 # Compute gap (same definition as neighbor force: distance - sum of radii - spacing)
-                gap = self._gap_distance(v, d)[valid] - self.radii_sum[valid] - self.spacing
+                dist, touch = self._measure(v, self.adj_reach, d)
+                gap = dist[valid] - touch[valid] - self.spacing
 
                 # Smooth decay weight: w=1 for gap<=0, w=0 for gap>topology_gate_distance, smooth decay in between
                 w = np.clip(1 - gap / self.topology_gate_distance, 0, 1) ** 2  # (k,)
@@ -768,8 +765,9 @@ class TopologyPreservingSimulator:
             d = np.linalg.norm(dx, axis=1)  # (m,)
 
             # Compute target distance and gap
-            target = self.radii_sum + self.spacing
-            gap = self._gap_distance(dx, d) - target
+            dist, touch = self._measure(dx, self.adj_reach, d)
+            target = touch + self.spacing
+            gap = dist - target
 
             # Positive gap mask (pull together) - also handles d <= 1e-10 since gap would be negative
             gap_mask = gap > 0
@@ -915,22 +913,23 @@ class TopologyPreservingSimulator:
             if not np.any(valid):
                 continue
 
-            # Compute radii sums and contact tolerance using precomputed radii_sum
-            r_sum = self.all_radii_sum + self.spacing
+            # Contact distance and tolerance
+            dist, touch = self._measure(dx, self.all_reach, d)
+            r_sum = touch + self.spacing
             tol = self.contact_tolerance * r_sum
 
             # Contact mask
-            contact_mask = valid & (self._gap_distance(dx, d) < r_sum + tol)
+            contact_mask = valid & (dist < r_sum + tol)
             if not np.any(contact_mask):
                 continue
 
             # Get indices of contacting pairs
             idx = np.where(contact_mask)[0]
             dx_contact = dx[idx]  # (k, 2)
-            d_contact = d[idx]  # (k,)
+            dist_contact = dist[idx]  # (k,)
 
             # Unit directions
-            n_ij = self._unit_directions(dx_contact, d_contact)  # (k, 2)
+            n_ij = self._unit_directions(dx_contact, dist_contact, self.all_reach[idx])  # (k, 2)
             n_ji = -n_ij  # Direction from j to i
 
             # Compute compressive components
@@ -1225,7 +1224,7 @@ class TopologyPreservingSimulator:
         # would let the dense clusters expand and rearrange.
         tol = self.overlap_tolerance * self.avg_radius
         cleanup_iters = 0
-        for _cleanup_iters in range(self.expansion_max_iterations * (SQUARE_CLEANUP_FACTOR if self.square else 1)):
+        for _cleanup_iters in range(self.expansion_max_iterations * (SQUARE_CLEANUP_FACTOR if self.boxes else 1)):
             max_overlap = self._separate_overlapping_pairs_sequential()
             if max_overlap < tol:
                 break

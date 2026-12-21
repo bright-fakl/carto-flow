@@ -215,6 +215,13 @@ The breaking changes below make the next release 3.0.0. The
   projection that was used.
 - **`projection=` on plots and animations.** Results are drawn in an equal-area projection by default (the one of the
   computation, or Equal Earth for the sphere); another coordinate system or `None` (that of the input) can be given.
+- **`premorph` in Voronoi cartograms on the sphere.** `create_voronoi_cartogram(..., premorph=True)` and a
+  `MorphOptions` work with `projection="sphere"` and with `"auto"` for data computed on the sphere: the flow cartogram
+  runs on the sphere and the cells start from the morphed regions. `VoronoiOptions.prescale_components` works with it.
+  `SphereBackend.generator_anchor` holds the generators near their starting positions, as
+  `RasterBackend.generator_anchor` does; `None` is 0.25 with `premorph` and 0 otherwise. A `premorph` whose flow
+  cartogram does not converge, on the sphere or in a plane, warns and suggests more iterations or a
+  `component_scaling`.
 - **Cartograms on the sphere.** With `projection="sphere"`, or with `"auto"` for data of the whole earth, the flow
   cartogram, the Voronoi cartogram and the compaction are computed on the sphere, across longitude 180 and the poles;
   the noncontiguous cartogram, partitions and dot density maps treat each region in its own equal-area projection.

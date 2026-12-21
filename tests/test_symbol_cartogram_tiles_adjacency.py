@@ -11,6 +11,7 @@ from shapely.geometry import box
 
 from carto_flow.symbol_cartogram import TileLayout, create_symbol_cartogram
 from carto_flow.symbol_cartogram.layouts.tiles import _links, _single
+from carto_flow.symbol_cartogram.layouts.tiles._lattice import Lattice
 
 
 def _grid(nx: int, ny: int) -> list:
@@ -175,7 +176,8 @@ def test_tiles_of_a_group_do_not_depend_on_pairs_that_nothing_can_change():
 
 def test_arranging_without_pairs_changes_nothing():
     tile_of = np.array([0, 1])
-    got = _links.arrange_members(tile_of, np.zeros(2), np.zeros((2, 2)), np.zeros((2, 2)), np.zeros((3, 2)), [[]], 1.0)
+    lattice = Lattice.planar(np.zeros((3, 2)), [[]])
+    got = _links.arrange_members(tile_of, np.zeros(2), np.zeros((2, 2)), np.zeros((2, 3)), lattice, 1.0)
     assert np.array_equal(got, tile_of)
 
 

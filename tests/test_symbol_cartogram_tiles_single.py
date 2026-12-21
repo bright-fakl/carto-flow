@@ -16,6 +16,7 @@ from shapely.geometry import box
 from carto_flow.symbol_cartogram import HexagonTiling, SquareTiling, TileLayout, create_symbol_cartogram
 from carto_flow.symbol_cartogram.layouts.tiles import _anneal, _single
 from carto_flow.symbol_cartogram.layouts.tiles._assignment import enclosed_tiles, neighbor_lists
+from carto_flow.symbol_cartogram.layouts.tiles._lattice import Lattice
 
 
 def _grid(nx: int, ny: int, x0: float = 0.0, y0: float = 0.0) -> list:
@@ -119,7 +120,9 @@ def _problem(geoms, tiling) -> _single._Problem:
     nbrs = neighbor_lists(result.adjacency)
     centers = np.asarray(result.centers)
     step = float(np.linalg.norm(centers[nbrs[0][0]] - centers[0]))
-    return _single._Problem(geoms, geoms, np.zeros(len(geoms), dtype=np.intp), centers, nbrs, result.polygons, step)
+    return _single._Problem(
+        geoms, geoms, np.zeros(len(geoms), dtype=np.intp), Lattice.planar(centers, nbrs), result.polygons, step
+    )
 
 
 def _energy(terms: _anneal.Terms, tiles: np.ndarray) -> float:
@@ -170,7 +173,7 @@ def test_pieces_of_scattered_land_masses_are_counted_right(seed):
     terms = problem.terms()
     part = np.repeat(np.arange(2), 6)
     terms = terms._replace(part=part, members=np.arange(12), first=np.array([0, 6, 12]))
-    start = np.random.default_rng(seed).choice(len(problem.nbrs), problem.n, replace=False)
+    start = np.random.default_rng(seed).choice(len(problem.lattice), problem.n, replace=False)
     anywhere = np.ones_like(terms.cost, dtype=bool)
     for moves in (200, 2_000, 50_000):
         found, energy = _anneal.anneal(terms, start, anywhere, moves, 30.0, 0.15, seed)
@@ -182,11 +185,11 @@ def test_the_lost_part_of_a_border_grows_with_the_angle(angle, part):
     problem = _problem(_grid(2, 1), HexagonTiling())
     terms = problem.terms()
     # two touching tiles whose offset makes the given angle with the direction from region 0 to region 1
-    a = len(problem.nbrs) // 2
-    b = problem.nbrs[a][0]
+    a = len(problem.lattice) // 2
+    b = problem.lattice.nbrs[a][0]
     offset = terms.centers[b] - terms.centers[a]
     turn = np.arctan2(offset[1], offset[0]) - np.radians(angle)
-    terms = terms._replace(position=np.array([[0.0, 0.0], [np.cos(turn), np.sin(turn)]]))
+    terms = terms._replace(position=np.array([[0.0, 0.0, 0.0], [np.cos(turn), np.sin(turn), 0.0]]))
     assert _anneal._lost(terms, 0, 1, np.array([a, b])) == pytest.approx(part, abs=0.02)
 
 
@@ -202,7 +205,7 @@ def test_regions_stay_within_reach_of_their_start():
 def test_straight_directions_of_a_hexagon_lattice():
     result = HexagonTiling().generate(bounds=(0, 0, 8, 8), tile_size=1.0)
     nbrs = neighbor_lists(result.adjacency)
-    ahead = _single._straight(np.asarray(result.centers), nbrs)
+    ahead = Lattice.planar(np.asarray(result.centers), nbrs).ahead
     assert ahead.shape == (len(nbrs), 6)
     assert [sorted(row[row >= 0].tolist()) for row in ahead] == [sorted(x) for x in nbrs]
 

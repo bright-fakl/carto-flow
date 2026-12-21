@@ -15,6 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._anneal import Terms
+from ._lattice import Lattice
 from ._single import _FULL_SHARE, _best_of_runs, _lattice_terms, _pair_terms
 
 
@@ -55,8 +56,7 @@ def arrange_members(
     group: NDArray[np.intp],
     links: NDArray[np.float64],
     position: NDArray[np.float64],
-    centers: NDArray[np.floating],
-    nbrs: list[list[int]],
+    lattice: Lattice,
     step: float,
 ) -> NDArray[np.intp]:
     """Exchange the tiles of the members of each group to keep neighbor pairs in contact.
@@ -76,11 +76,9 @@ def arrange_members(
     links : NDArray[np.float64]
         Symmetric strengths in [0, 1] of the neighbor pairs, shape ``(n, n)``.
     position : NDArray[np.float64]
-        Position of each region in the input, shape ``(n, 2)``; directions come from these.
-    centers : NDArray[np.floating]
-        Tile centers, shape ``(m, 2)``.
-    nbrs : list of list of int
-        Neighbors of each tile.
+        Position of each region in the input, shape ``(n, 3)``; directions come from these.
+    lattice : Lattice
+        Tile centers, normals and neighbors.
     step : float
         Distance between neighboring tile centers.
 
@@ -89,7 +87,7 @@ def arrange_members(
     NDArray[np.intp]
         New tile of each region.
     """
-    n, m = len(tile_of), len(centers)
+    n, m = len(tile_of), len(lattice)
     pairs = [(int(a), int(b)) for a, b in zip(*np.nonzero(np.triu(links, 1)), strict=True)]
     if n < 2 or not pairs:
         return tile_of
@@ -98,14 +96,13 @@ def arrange_members(
     group_of_tile[start] = group
     # Cost of a region on a tile: squared distance in tile steps from its starting tile. This
     # keeps the members near where the matching put them unless a pair gains from a move.
-    offset = centers[start][:, None, :] - centers[None, :, :]
     # The annealing code is reused from the one-tile-per-region case. The tiles of a group stay the
     # same set, so the terms on unused tiles, coasts, other contacts and land masses are constant
     # and left at zero; only the neighbor pairs and the displacement cost remain.
     terms = Terms(
-        **_lattice_terms(centers, nbrs),
+        **_lattice_terms(lattice),
         **_pair_terms(n, pairs, [float(links[a, b]) for a, b in pairs]),
-        cost=np.ascontiguousarray((offset**2).sum(axis=2) / step**2),
+        cost=np.ascontiguousarray(lattice.squared_distance(lattice.centers[start]) / step**2),
         position=np.ascontiguousarray(position, dtype=np.float64),
         contact=np.zeros((n, n)),
         side=np.full((n, m), -1, dtype=np.int64),

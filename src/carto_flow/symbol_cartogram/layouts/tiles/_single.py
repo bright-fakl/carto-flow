@@ -41,6 +41,7 @@ from scipy.sparse.csgraph import connected_components, shortest_path
 
 from ...adjacency import find_neighbor_pairs
 from ._anneal import Terms, anneal
+from ._lattice import Lattice, lift
 
 # Weights of the energy, in units of one squared tile step of displacement.
 # A "land mass" is a connected piece of the map (a mainland or an island group).
@@ -230,31 +231,6 @@ def _island_groups(geometries: list, part: NDArray[np.intp], step: float) -> NDA
     return out
 
 
-def _straight(centers: NDArray[np.floating], nbrs: list[list[int]]) -> NDArray[np.int64]:
-    """Tile one step along each direction that occurs between neighbors of the lattice, or -1.
-
-    Row ``t``, column ``k`` holds the tile next to ``t`` in the k-th direction
-    of the lattice (4 directions on squares counting both ways, 6 on hexagons),
-    or -1 at the edge of the lattice. A move that pushes a region along a straight
-    line uses this table to find the next tile in line.
-    """
-    directions: list[float] = []  # distinct angles found, in radians
-    found: list[tuple[int, int, int]] = []
-    for t, around in enumerate(nbrs):
-        for u in around:
-            offset = centers[u] - centers[t]
-            angle = math.atan2(offset[1], offset[0])
-            # Same direction as a known one if the angles differ by less than about 2.5 degrees.
-            k = next((i for i, other in enumerate(directions) if math.cos(angle - other) > 0.999), len(directions))
-            if k == len(directions):
-                directions.append(angle)
-            found.append((t, k, u))
-    out = np.full((len(nbrs), len(directions)), -1, dtype=np.int64)
-    for t, k, u in found:
-        out[t, k] = u
-    return out
-
-
 def _best_of_runs(terms: Terms, start: NDArray[np.int64], reach: NDArray[np.bool_]) -> NDArray[np.int64]:
     """Tiles of the run with the lowest energy among independent seeded runs of the annealing.
 
@@ -270,17 +246,18 @@ def _best_of_runs(terms: Terms, start: NDArray[np.int64], reach: NDArray[np.bool
         return min(runs, key=lambda x: x[1])[0]  # the first of equals
 
 
-def _lattice_terms(centers: NDArray[np.floating], nbrs: list[list[int]]) -> dict:
+def _lattice_terms(lattice: Lattice) -> dict:
     """Arrays and constants of the energy that follow from the lattice.
 
     ``nbr`` lists the neighbor tiles of each tile (padded with -1), ``touching``
     says for any two tiles whether they touch, and ``ahead`` is the table of
-    :func:`_straight`. ``right`` and ``wrong`` are cosines of angles that judge
+    straight lines of the lattice. ``right`` and ``wrong`` are cosines of angles that judge
     the direction in which two regions touch: a touching pair costs nothing
     while the angle between the direction of its tiles and the direction of its
     centroids is below ``right`` and counts as lost from ``wrong``.
     """
-    m, degree = len(centers), max(len(x) for x in nbrs)
+    nbrs = lattice.nbrs
+    m, degree = len(lattice), max(len(x) for x in nbrs)
     nbr = np.full((m, degree), -1, dtype=np.int64)
     touching = np.zeros((m, m), dtype=bool)
     for t, around in enumerate(nbrs):
@@ -289,8 +266,9 @@ def _lattice_terms(centers: NDArray[np.floating], nbrs: list[list[int]]) -> dict
     return {
         "nbr": nbr,
         "touching": touching,
-        "ahead": _straight(centers, nbrs),
-        "centers": np.ascontiguousarray(centers, dtype=np.float64),
+        "ahead": lattice.ahead,
+        "centers": np.ascontiguousarray(lattice.centers, dtype=np.float64),
+        "normals": np.ascontiguousarray(lattice.normals, dtype=np.float64),
         # no lattice does better than half the angle between its directions
         "right": math.cos(math.radians(180.0 / degree + 0.5)),
         "wrong": math.cos(math.radians(_WRONG_ANGLE)),
@@ -329,15 +307,14 @@ class _Problem:
         geometries: list,
         working: list,
         part: NDArray[np.intp],
-        centers: NDArray[np.floating],
-        nbrs: list[list[int]],
+        lattice: Lattice,
         polygons: Sequence,
         step: float,
         links: NDArray[np.float64] | None = None,
     ) -> None:
         n = self.n = len(geometries)
-        self.centers, self.nbrs, self.step, self.part = centers, nbrs, step, part
-        self.position = np.array([g.centroid.coords[0] for g in geometries], dtype=float)
+        self.lattice, self.step, self.part = lattice, step, part
+        self.position = lift(np.array([g.centroid.coords[0] for g in geometries], dtype=float))
 
         # 1. Neighbor pairs and the strength of each, from 0 to 1. Geometric neighbors are regions
         #    with a long enough shared border; the strength is the share of the shorter outline
@@ -364,7 +341,8 @@ class _Problem:
 
         # 3. Groups of nearby small land masses, and the coast of each region.
         self.islands = _island_groups(geometries, part, step)
-        self.coast_share, self.coast_direction = _coasts(geometries, step)
+        self.coast_share, direction = _coasts(geometries, step)
+        self.coast_direction = lift(direction)
 
         # 4. Cost of each tile for each region (the matrix of the linear assignment and the first
         #    terms of the energy): the squared distance, in tile steps, from the tile center to the
@@ -379,8 +357,8 @@ class _Problem:
         cover = np.array([covered_share(tiles, land) for land in lands])  # (land mass, tile)
         own = cover[part]
         other = cover.sum(axis=0)[None, :] - own
-        target = np.array([g.centroid.coords[0] for g in working], dtype=float)
-        distance = ((target[:, None, :] - centers[None, :, :]) ** 2).sum(axis=2) / step**2
+        target = lift(np.array([g.centroid.coords[0] for g in working], dtype=float))
+        distance = lattice.squared_distance(target) / step**2
         self.cost = distance + _LAND * (1.0 - 2.0 * own + 2.0 * other)
         self.land_share = np.minimum(cover.sum(axis=0), 1.0)  # share of each tile over any land
 
@@ -407,9 +385,9 @@ class _Problem:
 
     def terms(self) -> Terms:
         """Arrays of the energy."""
-        n, m = self.n, len(self.centers)
-        degree = max(len(x) for x in self.nbrs)
-        lattice = _lattice_terms(self.centers, self.nbrs)
+        n, m = self.n, len(self.lattice)
+        nbrs = self.lattice.nbrs
+        degree = max(len(x) for x in nbrs)
         contact = self.contact_weights()
 
         # Coast: the tile next to a coastal region on the side of its coast stays unused.
@@ -419,10 +397,10 @@ class _Problem:
         aligned = math.cos(math.radians(180.0 / degree + 5.0))
         side = np.full((n, m), -1, dtype=np.int64)
         coast = np.where(self.coast_share >= _COAST_SHARE, _COAST * self.coast_share, 0.0)
-        for t, around in enumerate(self.nbrs):
+        for t, around in enumerate(nbrs):
             if not around:
                 continue
-            offset = self.centers[around] - self.centers[t]
+            offset = self.lattice.centers[around] - self.lattice.centers[t]
             # Cosine of the angle between the coast direction of each region and each neighbor.
             cosine = self.coast_direction @ offset.T / np.linalg.norm(offset, axis=1)
             k = np.argmax(cosine, axis=1)  # the neighbor closest to the coast direction
@@ -430,9 +408,9 @@ class _Problem:
             side[facing, t] = np.asarray(around)[k[facing]]
 
         # Only a tile with the full number of neighbors can be enclosed; edge tiles never are.
-        full = np.array([len(x) == degree for x in self.nbrs])
+        full = np.array([len(x) == degree for x in nbrs])
         return Terms(
-            **lattice,
+            **_lattice_terms(self.lattice),
             **_pair_terms(n, self.pairs, self.strength),
             cost=np.ascontiguousarray(self.cost, dtype=np.float64),
             position=np.ascontiguousarray(self.position),
@@ -453,11 +431,11 @@ class _Problem:
         the search small and stops regions from drifting far from their position on the
         map. The sets grow outward one ring of neighbor tiles at a time.
         """
-        out = np.zeros((self.n, len(self.centers)), dtype=bool)
+        out = np.zeros((self.n, len(self.lattice)), dtype=bool)
         for r in range(self.n):
             seen = front = {int(start[r])}
             for _ in range(_REACH):
-                front = {u for t in front for u in self.nbrs[t]} - seen
+                front = {u for t in front for u in self.lattice.nbrs[t]} - seen
                 seen = seen | front
             out[r, list(seen)] = True
         return out
@@ -467,8 +445,7 @@ def assign_single(
     geometries: list,
     working: list,
     part: NDArray[np.intp],
-    centers: NDArray[np.floating],
-    nbrs: list[list[int]],
+    lattice: Lattice,
     polygons: Sequence,
     step: float,
     links: NDArray[np.float64] | None = None,
@@ -492,10 +469,8 @@ def assign_single(
         Geometries that the regions are placed by.
     part : NDArray[np.intp]
         Land mass of each region.
-    centers : NDArray[np.floating]
-        Tile centers, shape ``(m, 2)``.
-    nbrs : list of list of int
-        Neighbors of each tile.
+    lattice : Lattice
+        Tile centers, normals and neighbors.
     polygons : sequence of shapely polygons
         Tile outlines.
     step : float
@@ -514,7 +489,7 @@ def assign_single(
     NDArray[np.intp]
         Tile of each region.
     """
-    problem = _Problem(geometries, working, part, centers, nbrs, polygons, step, links)
+    problem = _Problem(geometries, working, part, lattice, polygons, step, links)
     if usable is not None:
         # Tiles a region may not use get a very high cost, so that stage 1 gives it a usable tile.
         problem.cost = problem.cost + np.where(usable, 0.0, _UNUSABLE)

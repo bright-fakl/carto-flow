@@ -71,8 +71,9 @@ class Terms(NamedTuple):
 
     cost: NDArray[np.float64]  # (n, m) cost of a tile for a region
     nbr: NDArray[np.int64]  # (m, d) neighbors of a tile, padded with -1 at the end
-    centers: NDArray[np.float64]  # (m, 2)
-    position: NDArray[np.float64]  # (n, 2) position of each region in the input
+    centers: NDArray[np.float64]  # (m, 3)
+    normals: NDArray[np.float64]  # (m, 3) unit normal of the surface at each tile
+    position: NDArray[np.float64]  # (n, 3) position of each region in the input
     border: NDArray[np.float64]  # (n, n) weight of a lost border; 0 for regions that are not neighbors
     friends: NDArray[np.int64]  # (n, k) neighbors of a region, padded with -1 at the end
     contact: NDArray[np.float64]  # (n, n) weight of a contact
@@ -96,21 +97,33 @@ def _lost(terms, a, b, tiles):
     0 means the pair touches in about the right direction; 1 means it does not
     touch, or touches in a direction that is too far off. In between, the part
     grows linearly with the cosine of the angle between the direction from tile
-    to tile and the direction from centroid to centroid in the input.
+    to tile and the direction from centroid to centroid in the input. Directions
+    are judged in the plane perpendicular to the normals at the two tiles.
     """
     ta = tiles[a]
     tb = tiles[b]
     if not terms.touching[ta, tb]:
         return 1.0
-    # (dx, dy): direction between the two tiles; (px, py): direction between the two regions.
+    # (dx, dy, dz): direction between the two tiles; (px, py, pz): direction between the two regions.
     dx = terms.centers[tb, 0] - terms.centers[ta, 0]
     dy = terms.centers[tb, 1] - terms.centers[ta, 1]
+    dz = terms.centers[tb, 2] - terms.centers[ta, 2]
     px = terms.position[b, 0] - terms.position[a, 0]
     py = terms.position[b, 1] - terms.position[a, 1]
-    norm = np.sqrt((dx * dx + dy * dy) * (px * px + py * py))
+    pz = terms.position[b, 2] - terms.position[a, 2]
+    # Keep only the part of the direction between the regions that is perpendicular to the normal
+    # between the two tiles, so that it is comparable with the direction between the tiles.
+    nx = terms.normals[ta, 0] + terms.normals[tb, 0]
+    ny = terms.normals[ta, 1] + terms.normals[tb, 1]
+    nz = terms.normals[ta, 2] + terms.normals[tb, 2]
+    along = (px * nx + py * ny + pz * nz) / (nx * nx + ny * ny + nz * nz)
+    px -= along * nx
+    py -= along * ny
+    pz -= along * nz
+    norm = np.sqrt((dx * dx + dy * dy + dz * dz) * (px * px + py * py + pz * pz))
     if norm == 0:  # neighbors with one centroid have no direction
         return 0.0
-    cos = (dx * px + dy * py) / norm  # cosine of the angle between the two directions
+    cos = (dx * px + dy * py + dz * pz) / norm  # cosine of the angle between the two directions
     # Cosines at or above `right` cost nothing, at or below `wrong` cost everything.
     return min(max((terms.right - cos) / (terms.right - terms.wrong), 0.0), 1.0)
 

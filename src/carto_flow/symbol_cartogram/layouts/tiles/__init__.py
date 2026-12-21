@@ -469,6 +469,7 @@ class TileLayout(Layout):
             tile_step,
             transport_labels,
         )
+        from ._lattice import Lattice, lift
         from ._links import arrange_members, link_strengths
         from ._metrics import occupancy_metrics
         from ._single import assign_single
@@ -554,6 +555,7 @@ class TileLayout(Layout):
         if show_progress:
             print(f"[tiles] lattice: {n_lattice} tiles for {n} needed")
         nbrs = neighbor_lists(tiling_result.adjacency)  # neighbor tiles of every tile
+        lattice = Lattice.planar(centers, nbrs)
         step = tile_step(centers)  # distance between neighboring tile centers
 
         # --- 3. Pieces and land parts -----------------------------------------------------------
@@ -622,8 +624,7 @@ class TileLayout(Layout):
                 piece_geom,
                 working,
                 piece_part,
-                centers,
-                nbrs,
+                lattice,
                 tiling_result.polygons,
                 step,
                 None if links is None else links[np.ix_(piece_unit_arr, piece_unit_arr)],
@@ -694,9 +695,9 @@ class TileLayout(Layout):
             taken = np.flatnonzero(assignment >= 0)
             tile_of = np.empty(n_geoms, dtype=np.intp)
             tile_of[assignment[taken]] = taken
-            position = np.array([geometries[i].centroid.coords[0] for i in order], dtype=float)
+            position = lift(np.array([geometries[i].centroid.coords[0] for i in order], dtype=float))
             tile_of = arrange_members(
-                tile_of[order], unit_of_geom[order], links[np.ix_(order, order)], position, centers, nbrs, step
+                tile_of[order], unit_of_geom[order], links[np.ix_(order, order)], position, lattice, step
             )
             assignment[tile_of] = order
 

@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import geopandas as gpd
 import numpy as np
-import shapely
 
 from .options import AdjacencyMode
 from .result import SymbolCartogram
@@ -44,6 +43,7 @@ def create_symbol_cartogram(
     pre_scale: bool = False,
     projection: Any = "auto",
     boundary: Any = None,
+    point_shapes: Literal["none", "disk", "cell"] | None = None,
     landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     # Runtime options (passed to create_layout)
     show_progress: bool = True,
@@ -146,12 +146,25 @@ def create_symbol_cartogram(
     boundary : Polygon, MultiPolygon, GeoSeries or GeoDataFrame, optional
         The area to work in for point input, required with points and not used
         with polygons. A shapely geometry is in the coordinate system of
-        ``gdf``. Each point stands for the part of the boundary that is closer
-        to it than to any other point: symbol sizes are normalized to the area
-        of the boundary, neighbors are points whose parts share a border, and
-        the tiles layout takes its tile size and, by default, its tiles from
-        the boundary. Points outside the boundary are ignored, with a warning.
-        Point input is not supported on the sphere or with ``pre_scale``.
+        ``gdf``. The positions are the points. Neighbors are the pairs of points
+        that are joined by an edge of the Gabriel graph (two points with no
+        other point in the disk on the segment between them) that lies in the
+        boundary. Symbol sizes are normalized to the area of the boundary and
+        the number of points: with ``size_normalization="total"`` the symbols
+        together cover the boundary, with ``"max"`` the largest has the area of
+        the boundary divided by the number of points. Points outside the
+        boundary are ignored, with a warning. Point input has binary neighbors
+        (``adjacency_mode="binary"``) and is not supported on the sphere or with
+        ``pre_scale``.
+    point_shapes : {"none", "disk", "cell"}, optional
+        The polygons that the layout reads for point input; not used with
+        polygons. ``"none"``: only the positions and the neighbors. ``"disk"``:
+        a disk around each point, centered on it, with the area of the symbols
+        of that point. ``"cell"``: the part of the boundary that is closer to the
+        point than to any other point. Default: the ``point_shapes`` attribute of
+        the layout, ``"none"`` for the centroid, packing and flow-density layouts
+        and ``"cell"`` for the tiles layout, which needs polygons and accepts
+        ``"disk"`` and ``"cell"``. Other values raise ``ValueError``.
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points or polygons to place in the cartogram, for example
         ``{"cities": cities}``, in the coordinate system of ``gdf``;
@@ -236,6 +249,7 @@ def create_symbol_cartogram(
         pre_scale=pre_scale,
         projection=projection,
         boundary=boundary,
+        point_shapes=point_shapes,
         show_progress=show_progress,
         save_history=save_history,
     )
@@ -297,6 +311,7 @@ def create_layout(
     pre_scale: bool = False,
     projection: Any = "auto",
     boundary: Any = None,
+    point_shapes: Literal["none", "disk", "cell"] | None = None,
     # Runtime options
     show_progress: bool = True,
     save_history: bool = False,
@@ -388,6 +403,8 @@ def create_layout(
     boundary : Polygon, MultiPolygon, GeoSeries or GeoDataFrame, optional
         The area to work in for point input, required with points and not used
         with polygons. See :func:`create_symbol_cartogram`.
+    point_shapes : {"none", "disk", "cell"}, optional
+        The polygons that the layout reads for point input. See :func:`create_symbol_cartogram`.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -414,11 +431,25 @@ def create_layout(
     >>> # Then style the result
     >>> cartogram = result.style(symbol="hexagon", scale=0.9)
 
+    >>> # Points in a boundary; the tiles layout reads disks around the points instead of cells
+    >>> import geopandas as gpd
+    >>> from shapely.geometry import Point, box
+    >>> points = gpd.GeoDataFrame({"n": [1, 2, 3]}, geometry=[Point(2, 2), Point(7, 3), Point(5, 8)])
+    >>> result = create_layout(
+    ...     points, "n", layout="tiles", boundary=box(0, 0, 10, 10), point_shapes="disk", show_progress=False
+    ... )
+
     """
     from ..geo_utils.projection import resolve_projection
     from ..geo_utils.validity import collections_to_polygons, reject_empty
     from .layouts import check_group_by_support, get_layout, prepare_layout_data
-    from .layouts._points import boundary_frame, is_point_input, point_cells, points_inside
+    from .layouts._points import (
+        boundary_frame,
+        build_point_input,
+        is_point_input,
+        point_rows,
+        resolve_point_shapes,
+    )
     from .layouts._sphere import sphere_data, to_sphere_input, unsupported_options
 
     # Resolve layout
@@ -447,6 +478,8 @@ def create_layout(
         unsupported = [*unsupported, "point input"]
     elif boundary is not None:
         raise ValueError("boundary is used with point input; polygon input provides its own outline")
+    elif point_shapes is not None:
+        raise ValueError("point_shapes is used with point input")
 
     # For point input the extent of the computation is that of the boundary
     resolution = resolve_projection(
@@ -461,16 +494,12 @@ def create_layout(
 
     points = inside = None
     if frame is not None:
-        xy = shapely.get_coordinates(np.asarray(gdf.geometry.values, dtype=object))
-        # Rows without a size value are dropped by the preprocessing and get no cell
+        # The extent of the computation, the neighbors and the area to cover come from the points and the boundary
         outline = resolution.forward(frame).geometry.iloc[0]
-        inside = points_inside(xy, outline)
-        keep = inside if size is None or size not in gdf else inside & gdf[size].notna().to_numpy()
-        cells = np.asarray(gdf.geometry.values, dtype=object).copy()
-        if keep.any():
-            cells[keep] = point_cells(xy[keep], outline)
-        gdf = gdf.set_geometry(gpd.GeoSeries(cells, index=gdf.index, crs=gdf.crs))
-        points = xy
+        xy, inside = point_rows(gdf, size, outline)
+        if not inside.any():
+            raise ValueError("No row is left: every point lies outside the boundary or has no value")
+        points = build_point_input(xy[inside], outline, resolve_point_shapes(layout, point_shapes))
 
     # Preprocess
     data = prepare_layout_data(
@@ -487,7 +516,7 @@ def create_layout(
         adjacency_mode=adjacency_mode,
         distance_tolerance=distance_tolerance,
         pre_scale=pre_scale,
-        _points=points,
+        points=points,
         _keep=inside,
     )
 

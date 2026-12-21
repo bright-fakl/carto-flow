@@ -461,14 +461,11 @@ def _solve_exact(
         return moved, state
 
     def after(w: NDArray, state: tuple, moved: NDArray, new: tuple) -> tuple[NDArray, tuple]:
-        # the area of a cell that the step changes by a tenth or more, according to the derivative, is not linear in it
-        _, share, jacobian = state
-        change = np.abs(jacobian @ (moved - w))
-        nonlinear = (change > 0.1 * share) | (np.diag(jacobian) == 0.0)
         current[0] = new
         # F is concave along each offset, so moving an offset to the maximum along it raises F: those cells that are
-        # off their targets are fitted one by one
-        off = np.flatnonzero((np.abs(new[1] / target - 1.0) > tolerance) & nonlinear)
+        # off their targets are fitted one by one (the step of a cell with a small area and derivative is too small to
+        # reach its target)
+        off = np.flatnonzero(np.abs(new[1] / target - 1.0) > tolerance)
         if len(off):
             moved = fit(moved, off, np.diag(new[2]))
             new = evaluate(moved)

@@ -358,6 +358,6 @@ def tiny_regions(world):
 def test_premorph_reaches_the_targets_of_tiny_regions(tiny_regions):
     result = _premorphed(tiny_regions, weights="pop_est")
     errors = np.abs(result.area_errors)
-    assert result.metrics["converged"] and errors.max() < 1
+    assert result.metrics["converged"] and errors.max() < 1, (result.metrics["converged"], np.round(errors, 3))
     smallest = tiny_regions.pop_est.to_numpy().argsort()[:3]
     assert set(tiny_regions.name[smallest]) >= {"Fr. S. Antarctic Lands", "Falkland Is."}

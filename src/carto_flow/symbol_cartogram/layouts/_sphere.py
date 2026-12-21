@@ -24,6 +24,7 @@ from ...geo_utils.plane import RADIUS, plane_crs, to_plane
 from ...geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert, _unit_vectors
 from ..adjacency import compute_adjacency
 from ..options import AdjacencyMode
+from ._pairs import BOX_SHAPES
 from .data_prep import LayoutData, _collapse
 
 _WGS84 = pyproj.CRS.from_epsg(4326)
@@ -38,8 +39,9 @@ def unsupported_options(layout: Any, pre_scale: bool, save_history: bool) -> lis
     """Names of the arguments and options of a layout that its sphere mode does not support."""
     options = getattr(layout, "_options", None)
     names = ["pre_scale"] if pre_scale else []
-    if getattr(options, "shape", None) == "square":
-        names.append("shape='square'")
+    shape = getattr(options, "shape", None)
+    if shape in BOX_SHAPES:
+        names.append(f"shape={shape!r}")
     if save_history and type(layout).__name__ == "CentroidLayout":
         names.append("save_history")
     return names

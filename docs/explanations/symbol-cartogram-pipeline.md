@@ -167,10 +167,12 @@ Four concrete implementations are registered under string keys and can be select
 
 | String key | Class | Description |
 |-----------|-------|-------------|
-| `"packing"` | `PackingLayout` | Two-stage force-based simulation with contact constraints; good topology preservation. The default. `shape="square"` packs axis-aligned squares that touch along flat edges. |
+| `"packing"` | `PackingLayout` | Two-stage force-based simulation with contact constraints; good topology preservation. The default. `shape="square"` packs axis-aligned squares that touch along flat edges, and `shape="rectangle"` with `aspect=` rectangles of one width / height ratio. |
 | `"flow_density"` | `FlowDensityLayout` | Gaussian density-field flow advection; covers full domain without background sink |
 | `"tiles"` | `TileLayout` | Assignment of regions to the tiles of a regular lattice: one tile per region, exactly `tile_count` tiles per region, or one block of tiles for each group of regions (`group_by`); optional flow-morphing pre-step (`pre_morph`) |
-| `"centroid"` | `CentroidLayout` | Symbol at centroid; optional local overlap removal; `shape="square"` separates axis-aligned squares so that their edges can touch |
+| `"centroid"` | `CentroidLayout` | Symbol at centroid; optional local overlap removal; `shape="square"` separates axis-aligned squares so that their edges can touch, and `shape="rectangle"` with `aspect=` rectangles of one width / height ratio |
+
+The centroid and packing layouts take the shape of the symbols they separate: `shape="circle"` (default), `"square"` or `"rectangle"`. A rectangle has the area of the circle it replaces and the width / height ratio `aspect`, an argument of `create_layout` that is the same for all symbols (`Layout.supports_aspect` says which layouts take it). Squares and rectangles are pushed apart along a coordinate axis by default; the option `push_rule` chooses the axis with the smaller penetration (`"axis_min"`) or the line between the centers (`"line"`) instead. Rectangles are not available on the sphere.
 
 Algorithm details are in the [Circle Packing Layout Algorithm](symbol-cartogram-circle-packing.md), [Flow Density Layout Algorithm](symbol-cartogram-flow-density-layout.md), and [Tile Layout Algorithm](symbol-cartogram-tile-layout.md) explanations.
 
@@ -233,6 +235,7 @@ Source: [styling.py](https://github.com/bright-fakl/carto-flow/blob/main/src/car
 |-------------|-------|-------|
 | `"circle"` | `CircleSymbol` | Inscribed radius = 0.5 |
 | `"square"` | `SquareSymbol` | Axis-aligned |
+| — | `RectangleSymbol` | Axis-aligned, area 1, width / height = `aspect`; the canonical symbol of the layouts with `shape="rectangle"` |
 | `"hexagon"` | `HexagonSymbol` | `pointy_top` parameter |
 | `"triangle"` | `TriangleSymbol` | `pointing_up` parameter |
 | `"diamond"` | `DiamondSymbol` | Square rotated 45° |

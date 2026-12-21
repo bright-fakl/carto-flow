@@ -7,6 +7,10 @@ Squares are boxes with equal extents. The array that holds the reach says which 
 
 The layouts add the spacing themselves: a pair overlaps when ``dist < reach + spacing``.
 
+Boxes separate by a *push rule*, which decides along which line a pair touches and is pushed apart: ``"axis"``
+along the coordinate axis with the largest offset relative to the reach, ``"axis_min"`` along the axis with the
+smaller penetration, ``"line"`` along the line between the centers.
+
 Examples
 --------
 >>> import numpy as np
@@ -26,15 +30,48 @@ Examples
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 from numpy.typing import NDArray
 
+from ..symbols import CircleSymbol, RectangleSymbol, SquareSymbol, Symbol
 
-def symbol_extents(radii: NDArray[np.floating], shape: str) -> NDArray[np.floating]:
+#: Shapes that separate as axis-aligned boxes.
+BOX_SHAPES = ("square", "rectangle")
+#: Shapes whose symbols have an aspect ratio.
+ASPECT_SHAPES = ("rectangle",)
+#: Values of the push rule of boxes.
+PUSH_RULES = ("axis", "axis_min", "line")
+PushRule = Literal["axis", "axis_min", "line"]
+
+_COINCIDENT = 1e-10
+
+
+def shape_sizes(sizes: NDArray[np.floating], shape: str) -> NDArray[np.floating]:
+    """Sizes of the symbols of *shape* from the radii of the circles with the same areas: the half-sides of the
+    squares, which a rectangle has as well (see `symbol_extents`)."""
+    return sizes * (np.sqrt(np.pi) / 2) if shape in BOX_SHAPES else sizes
+
+
+def shape_symbol(shape: str, aspect: float | None = None) -> Symbol:
+    """Canonical symbol of a layout that separates symbols as *shape*."""
+    if shape == "rectangle":
+        return RectangleSymbol(1.0 if aspect is None else aspect)
+    return SquareSymbol() if shape == "square" else CircleSymbol()
+
+
+def symbol_extents(radii: NDArray[np.floating], shape: str, aspect: float | None = None) -> NDArray[np.floating]:
     """Half-extents of symbols: the radii, shape ``(n,)``, for circles; one column per axis, shape ``(n, 2)``, for
-    boxes. For squares *radii* are the half-sides."""
+    boxes. For boxes *radii* are the half-sides of the squares with the same areas; a rectangle with the ratio
+    *aspect* (width / height) has the half-width ``sqrt(aspect)`` and the half-height ``1 / sqrt(aspect)`` times
+    that."""
     if shape == "square":
         return np.repeat(radii[:, None], 2, axis=1)
+    if shape == "rectangle":
+        if aspect is None:
+            raise ValueError("a rectangle needs an aspect ratio")
+        return radii[:, None] * np.array([np.sqrt(aspect), 1.0 / np.sqrt(aspect)])
     return radii
 
 
@@ -43,9 +80,13 @@ def pair_reach(extents: NDArray[np.floating], i: NDArray[np.intp], j: NDArray[np
     return extents[i] + extents[j]
 
 
-def pair_axis(diff: NDArray[np.floating], reach: NDArray[np.floating], spacing: float) -> NDArray[np.intp]:
-    """Axis along which pairs of boxes touch and separate: the one with the largest offset relative to the reach
-    plus spacing."""
+def pair_axis(
+    diff: NDArray[np.floating], reach: NDArray[np.floating], spacing: float, rule: PushRule = "axis"
+) -> NDArray[np.intp]:
+    """Axis along which pairs of boxes touch and separate: with ``"axis"`` the one with the largest offset relative
+    to the reach plus spacing, with ``"axis_min"`` the one with the smaller penetration."""
+    if rule == "axis_min":
+        return (np.abs(diff) - reach).argmax(axis=1)
     return (np.abs(diff) / np.maximum(reach + spacing, 1e-300)).argmax(axis=1)
 
 
@@ -56,6 +97,7 @@ def measure(
     *,
     sphere: bool = False,
     euclidean: NDArray[np.floating] | None = None,
+    rule: PushRule = "axis",
 ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
     """Center distance of pairs and the reach to compare it with.
 
@@ -66,20 +108,24 @@ def measure(
     reach : (m,) or (m, 2) array
         Reach of the pairs, see `pair_reach`.
     spacing : float
-        Minimum gap, in the units of the offsets. Only the choice of the axis for boxes reads it; the caller adds
-        it to the reach.
+        Minimum gap, in the units of the offsets. Only the choice of the axis or line for boxes reads it; the caller
+        adds it to the reach.
     sphere : bool
         The offsets are chords on the unit sphere and the distance is the arc. Only for circles.
     euclidean : (m,) array, optional
         ``np.linalg.norm(diff, axis=1)`` if the caller has it.
+    rule : {"axis", "axis_min", "line"}
+        Push rule of boxes, see the module description. Circles ignore it.
 
     Returns
     -------
     dist, touch : (m,) arrays
         The center distance of each pair and the distance at which the pair touches, along the same line: two
         symbols overlap if ``dist < touch + spacing``. For circles the distance is the Euclidean distance (the arc
-        on the sphere) and *touch* is the reach; for boxes both are taken along the axis of the pair, so *touch* is
-        one of the two numbers of the reach. `directions` takes the full reach, not *touch*.
+        on the sphere) and *touch* is the reach. For boxes with the axis rules both are taken along the axis of the
+        pair, so *touch* is one of the two numbers of the reach; with ``"line"`` the distance is Euclidean and
+        *touch* the distance at which the boxes touch along the line between the centers (the smallest one over all
+        directions if the centers coincide). `directions` takes the full reach, not *touch*.
     """
     if reach.ndim == 1:
         if euclidean is None:
@@ -89,8 +135,17 @@ def measure(
         return euclidean, reach
     if sphere:
         raise ValueError("boxes are not supported on the sphere")
+    if rule == "line":
+        if euclidean is None:
+            euclidean = np.linalg.norm(diff, axis=1)
+        sized = euclidean > _COINCIDENT
+        unit = np.abs(diff) / np.where(sized, euclidean, 1.0)[:, None]
+        with np.errstate(divide="ignore"):  # a unit vector along an axis has a zero component
+            along = np.where(unit > 0, (reach + spacing) / np.where(unit > 0, unit, 1.0), np.inf)
+        touch = np.where(sized, along.min(axis=1), (reach + spacing).min(axis=1))
+        return euclidean, touch - spacing
     rows = np.arange(len(diff))
-    axis = pair_axis(diff, reach, spacing)
+    axis = pair_axis(diff, reach, spacing, rule)
     return np.abs(diff)[rows, axis], reach[rows, axis]
 
 
@@ -101,26 +156,31 @@ def directions(
     spacing: float,
     *,
     sphere: bool = False,
+    rule: PushRule = "axis",
 ) -> NDArray[np.floating]:
-    """Unit vectors along which pairs touch and separate: the line between the centers for circles, the axis of the
-    pair for boxes. *dist* is the first result of `measure`, *reach* the full reach of the pairs; the offsets must not
-    be zero."""
+    """Unit vectors along which pairs touch and separate: the line between the centers for circles and with the
+    push rule ``"line"``, the axis of the pair for boxes otherwise. *dist* is the first result of `measure`, *reach*
+    the full reach of the pairs; the offsets must not be zero."""
     if reach.ndim == 1:
         if sphere:  # *dist* holds arcs there
             return diff / np.linalg.norm(diff, axis=1)[:, None]
         return diff / dist[:, None]
+    if rule == "line":
+        return diff / np.linalg.norm(diff, axis=1)[:, None]
     rows = np.arange(len(diff))
-    axis = pair_axis(diff, reach, spacing)
+    axis = pair_axis(diff, reach, spacing, rule)
     out = np.zeros_like(diff)
     out[rows, axis] = np.sign(diff[rows, axis])
     return out
 
 
 def random_directions(
-    reach: NDArray[np.floating], dim: int, spacing: float, rng: np.random.Generator
+    reach: NDArray[np.floating], dim: int, spacing: float, rng: np.random.Generator, rule: PushRule = "axis"
 ) -> NDArray[np.floating]:
     """Directions along which pairs with coincident centers separate, one per row of *reach*: a random unit vector,
-    turned into the axis of the pair for boxes."""
+    turned into the axis of the pair for boxes with an axis rule."""
     dirs = rng.standard_normal((len(reach), dim))
     dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
-    return directions(dirs, np.ones(len(reach)), reach, spacing) if reach.ndim == 2 else dirs
+    if reach.ndim == 2 and rule != "line":
+        return directions(dirs, np.ones(len(reach)), reach, spacing, rule=rule)
+    return dirs

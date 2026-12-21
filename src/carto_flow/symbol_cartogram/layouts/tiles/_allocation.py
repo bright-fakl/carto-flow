@@ -35,7 +35,7 @@ that the allocation lets the assignment use.
 from __future__ import annotations
 
 import heapq
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -368,6 +368,7 @@ def allocate_tiles(
     adjacency: csr_array,
     size: int,
     components: str,
+    rank: Callable[[int, NDArray[np.intp], bool], NDArray[np.intp]] | None = None,
 ) -> Allocation:
     """Choose *size* tiles by the silhouette of the land parts.
 
@@ -394,6 +395,9 @@ def allocate_tiles(
         Number of tiles to choose; at least ``need.sum()``.
     components : {"separate", "connected", "spaced"}
         How the land parts are positioned relative to each other.
+    rank : callable, optional
+        ``rank(part, free, single)`` returns the positions in *free*, the free tiles, in the order in which land part
+        *part* takes them; *single* says that the part needs one tile. The default orders them by the silhouette of the outline in the plane.
 
     Returns
     -------
@@ -434,7 +438,9 @@ def allocate_tiles(
                 seeds.append(seed)
                 free[seed] = False
         free_idx = np.flatnonzero(free)
-        if quota[j] == 1 and not attached:
+        if rank is not None:
+            order = free_idx[rank(j, free_idx, quota[j] == 1 and not attached)]
+        elif quota[j] == 1 and not attached:
             # A part that needs a single tile is smaller than a tile, so a silhouette scale would
             # say little; it takes the free tile nearest to it instead.
             near = shapely.distance(shapely.points(centers[free_idx]), outline)

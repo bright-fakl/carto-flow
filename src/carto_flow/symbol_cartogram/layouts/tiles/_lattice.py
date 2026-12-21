@@ -64,6 +64,16 @@ class Lattice:
         """Squared distance from each of ``k`` points, shape ``(k, 3)``, to each tile center, shape ``(k, m)``."""
         return ((points[:, None, :] - self.centers[None, :, :]) ** 2).sum(axis=2)
 
+    def edge_distance(self, allowed: NDArray[np.intp], step: float) -> NDArray[np.float64]:
+        """Distance, in steps, of each allowed tile from the edge of the set of allowed tiles.
+
+        On a plane the edge is the boundary of the convex hull of the allowed tile centers. Larger values lie deeper
+        inside the set; the tiles at its edge are 0 or close to it.
+        """
+        from ._assignment import hull_cost
+
+        return np.asarray(hull_cost(self.centers[allowed][:, :2], step), dtype=np.float64)
+
 
 def _straight(centers: NDArray[np.floating], nbrs: list[list[int]]) -> NDArray[np.int64]:
     """Tile one step along each direction that occurs between neighbors of a planar lattice, or -1.

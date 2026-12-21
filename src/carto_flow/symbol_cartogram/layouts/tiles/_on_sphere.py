@@ -511,8 +511,10 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
     geom_rank = np.empty(n_geoms, dtype=np.intp)
     geom_rank[_canonical_order(regions, data.bounds)] = np.arange(n_geoms)
     if plain:
-        piece_geom, capacity, piece_unit_arr = regions, np.ones(n_geoms, dtype=np.intp), np.arange(n_geoms)
-        position = vectors
+        piece_geom = regions
+        capacity: NDArray[np.intp] = np.ones(n_geoms, dtype=np.intp)
+        piece_unit_arr: NDArray[np.intp] = np.arange(n_geoms, dtype=np.intp)
+        position: NDArray[np.float64] = vectors
     else:
         piece_geom, piece_cap, piece_unit = _split_into_pieces(
             unit_geom, unit_cap, unit_order, step, _close_parts(step)
@@ -535,13 +537,14 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         print(f"[tiles] assigning {n} tile(s) to {n_geoms} region(s)")
     default_compactness = 0.0 if plain else 0.75
     compactness = default_compactness if options.compactness is None else options.compactness
-    allowed = np.arange(n_tiles, dtype=np.intp)
+    allowed: NDArray[np.intp] = np.arange(n_tiles, dtype=np.intp)
     if compactness > 0 or not plain:
         size = allocation_size(n, n_tiles, compactness)
         allocation = allocate_tiles(
             outlines, need, grid.centers, _neighbors_matrix(grid), size, "separate", _tile_order(outlines, grid, step)
         )
         allowed = allocation.tiles
+    cost: NDArray[np.float64] | None
     if plain:
         problem = _SphereProblem(regions, piece_part, grid, links, vectors)
         usable = None
@@ -549,7 +552,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
             usable = np.zeros((n_geoms, n_tiles), dtype=bool)
             usable[:, allowed] = allocation.part_of_tile[allowed][None, :] == piece_part[:, None]
         tile_of = solve_problem(problem, usable)
-        label = np.full(n_tiles, RESERVE, dtype=np.intp)
+        label: NDArray[np.intp] = np.full(n_tiles, RESERVE, dtype=np.intp)
         label[tile_of] = np.arange(n_geoms)
         land_share = problem.land_share
         cost = None

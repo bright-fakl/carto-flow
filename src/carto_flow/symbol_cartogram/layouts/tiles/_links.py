@@ -134,7 +134,7 @@ def arrange_in_groups(
     """
     order = np.argsort(geom_rank, kind="stable")
     taken = np.flatnonzero(assignment >= 0)
-    tile_of = np.empty(len(order), dtype=np.intp)
+    tile_of: NDArray[np.intp] = np.empty(len(order), dtype=np.intp)
     tile_of[assignment[taken]] = taken
     tile_of = arrange_members(
         tile_of[order], unit_of_geom[order], links[np.ix_(order, order)], position[order], lattice, step

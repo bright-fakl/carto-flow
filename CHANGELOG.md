@@ -756,6 +756,13 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Weighted Voronoi cartograms fit their areas on an outline of separate parts.** With the default `boundary="union"`
+  and an outline of several landmasses (countries of the world, the United States with Alaska and Hawaii, Europe), the
+  offset solve of `RasterBackend` stalled for weights that differ by orders of magnitude: dozens of cells collapsed and
+  the mean area error ran to thousands of percent, while `boundary="bbox"` converged. The solve now maximizes the dual
+  function of the areas, which has no such stall, and every cell reaches its area within `area_error_tol`. Results that
+  converged before stay within the same tolerance; the run is up to about 2 times slower on them.
+
 - **The warning of a Voronoi cartogram on the sphere that misses its areas names a cause that no weights can remove.**
   Land that is more than 90 degrees from every generator but one stays with that generator, so a region that has to
   shrink below that land, such as Oceania among the continents, keeps it. The warning names the rows and, without

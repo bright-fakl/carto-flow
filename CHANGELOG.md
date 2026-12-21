@@ -739,6 +739,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Centroid layout with squares: symbols with exactly the same center separate along a random axis chosen as in the
+  packing layout.** Before, the centroid layout drew its axis in another way. Results change only for squares whose
+  centers coincide.
 - **A `GeometryCollection` is read as the polygons in it** by the cartogram functions, `split`, `shrink`,
   `subdivide`, `partition_geometries`, `generate_dot_density` and `compact_coverage`; lines and points in it are left out. Before,
   some raised an unclear error, the non-contiguous cartogram returned collections, and `split` gave one part all of

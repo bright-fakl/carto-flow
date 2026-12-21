@@ -7,6 +7,9 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from .._pairs import directions as pair_directions
+from .._pairs import measure, pair_reach, random_directions, symbol_extents
+
 
 def compact_initial_positions(
     centroid: NDArray[np.floating],
@@ -158,37 +161,7 @@ def resolve_overlaps(
 
     # Precompute upper triangular indices for vectorized operations
     i_idx, j_idx = np.triu_indices(n, k=1)
-    all_radii_sum = radii_norm[i_idx] + radii_norm[j_idx]
-
-    square = shape == "square"
-
-    def pair_distance(diff: NDArray[np.floating]) -> NDArray[np.floating]:
-        """Center distance of pairs: Euclidean for circles, Chebyshev (the larger axis offset) for squares, the arc
-        on the sphere."""
-        if sphere:
-            return 2.0 * np.arcsin(np.clip(np.linalg.norm(diff, axis=1) / 2.0, 0.0, 1.0))
-        return np.abs(diff).max(axis=1) if square else np.linalg.norm(diff, axis=1)
-
-    def unit_directions(diff: NDArray[np.floating], d: NDArray[np.floating]) -> NDArray[np.floating]:
-        """Directions along which pairs separate: the line between circle centers, the dominant axis of squares."""
-        if sphere:  # *d* holds arcs there
-            return diff / np.linalg.norm(diff, axis=1)[:, None]
-        if not square:
-            return diff / d[:, None]
-        rows = np.arange(len(diff))
-        axis = np.abs(diff).argmax(axis=1)
-        out = np.zeros_like(diff)
-        out[rows, axis] = np.sign(diff[rows, axis])
-        return out
-
-    def random_directions(k: int) -> NDArray[np.floating]:
-        """Directions for coincident pairs."""
-        if not square:
-            dirs = rng.standard_normal((k, dim))
-            return dirs / np.linalg.norm(dirs, axis=1, keepdims=True)
-        out = np.zeros((k, 2))
-        out[np.arange(k), rng.integers(0, 2, k)] = rng.choice([-1.0, 1.0], k)
-        return out
+    all_reach = pair_reach(symbol_extents(radii_norm, shape), i_idx, j_idx)  # (m,) or (m, 2)
 
     def weighted_centroid() -> NDArray[np.floating]:
         """Compute area-weighted centroid.
@@ -205,8 +178,8 @@ def resolve_overlaps(
     def global_expansion_factor() -> float:
         """Compute the exact global expansion factor to resolve all overlaps."""
         diff = positions_norm[j_idx] - positions_norm[i_idx]
-        d = pair_distance(diff)
-        d_min = all_radii_sum + spacing_norm
+        d, touch = measure(diff, all_reach, spacing_norm, sphere=sphere)
+        d_min = touch + spacing_norm
 
         valid = (d > 1e-10) & (d < d_min)
         if not np.any(valid):
@@ -218,8 +191,8 @@ def resolve_overlaps(
     def separate_overlapping_pairs_partial(step_fraction: float = 0.5) -> float:
         """Single pass pushing overlapping circles apart with partial steps."""
         diff = positions_norm[j_idx] - positions_norm[i_idx]
-        d = pair_distance(diff)
-        d_min = all_radii_sum + spacing_norm
+        d, touch = measure(diff, all_reach, spacing_norm, sphere=sphere)
+        d_min = touch + spacing_norm
         overlap = d_min - d
 
         overlap_mask = overlap > 0
@@ -231,16 +204,19 @@ def resolve_overlaps(
         idx = np.where(overlap_mask)[0]
         diff_overlap = diff[idx]
         d_overlap = d[idx]
+        reach_overlap = all_reach[idx]
         overlap_vals = overlap[idx]
 
         valid_dist = d_overlap > 1e-10
         directions = np.zeros((len(idx), dim))
 
         if np.any(valid_dist):
-            directions[valid_dist] = unit_directions(diff_overlap[valid_dist], d_overlap[valid_dist])
+            directions[valid_dist] = pair_directions(
+                diff_overlap[valid_dist], d_overlap[valid_dist], reach_overlap[valid_dist], spacing_norm, sphere=sphere
+            )
 
         if np.any(~valid_dist):
-            directions[~valid_dist] = random_directions(int(np.sum(~valid_dist)))
+            directions[~valid_dist] = random_directions(reach_overlap[~valid_dist], dim, spacing_norm, rng)
 
         shifts = step_fraction * 0.5 * overlap_vals[:, None] * directions
 

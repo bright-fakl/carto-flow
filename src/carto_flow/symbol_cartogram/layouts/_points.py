@@ -158,7 +158,7 @@ def neighbor_graph(positions: NDArray[np.floating], boundary: shapely.Geometry) 
     from scipy.spatial import Delaunay, QhullError
 
     n = len(positions)
-    adjacency = np.zeros((n, n))
+    adjacency: NDArray[np.float64] = np.zeros((n, n))
     if n < 2:
         return adjacency
     # Representative of every location, the others are linked to it afterwards

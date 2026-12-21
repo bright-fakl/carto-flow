@@ -372,7 +372,7 @@ def prepare_layout_data(
 
     # 1. Compute unit cell area from mean geometry area; for points, from the area to cover
     if points is not None:
-        geometry_areas = np.full(n, points.total_area / n)
+        geometry_areas: NDArray[np.floating] = np.full(n, points.total_area / n)
     else:
         geometry_areas = np.array([g.area for g in gdf.geometry])
     mean_area = float(np.mean(geometry_areas))

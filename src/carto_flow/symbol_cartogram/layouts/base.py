@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import numbers
 import warnings
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Literal, NoReturn
@@ -11,6 +12,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..symbols import CircleSymbol, Symbol
+from ._aspect import is_unit_aspect
 from ._pairs import BOX_SHAPES
 from .data_prep import LayoutData
 from .layout_result import LayoutResult, Transform
@@ -244,15 +246,17 @@ def aspect_layouts() -> list[str]:
 def check_aspect_support(layout: Layout, aspect: Any) -> None:
     """Raise if *aspect* does not fit *layout*, the one rule for every layout.
 
-    An aspect of 1 fits every layout and shape. Another value needs a layout that declares ``supports_aspect`` and the
-    shape ``"rectangle"``: ``"square"`` is a rectangle with the aspect 1, and circles have no aspect.
+    An aspect of 1 for every symbol (or none) fits every layout and shape. Anything else (another number, an array
+    with another value, a column or a name derived from the geometry) needs a layout that declares
+    ``supports_aspect`` and the shape ``"rectangle"``: ``"square"`` is a rectangle with the aspect 1, and circles have
+    no aspect.
 
     Parameters
     ----------
     layout : Layout
         Layout that will run.
     aspect : Any
-        The ``aspect`` argument of ``create_layout``; None if not given.
+        The ``aspect`` argument of ``create_layout``, or the ratios of the symbols; None if not given.
 
     Raises
     ------
@@ -260,7 +264,7 @@ def check_aspect_support(layout: Layout, aspect: Any) -> None:
         If *aspect* is not 1 and the layout does not support it, or its ``shape`` is ``"square"`` or ``"circle"``.
 
     """
-    if aspect is None or aspect == 1:
+    if is_unit_aspect(aspect):
         return
     if not layout.supports_aspect:
         raise ValueError(
@@ -268,12 +272,11 @@ def check_aspect_support(layout: Layout, aspect: Any) -> None:
             f"Layouts that take an aspect: {', '.join(aspect_layouts()) or 'none'}."
         )
     shape = getattr(getattr(layout, "_options", None), "shape", None)
+    given = repr(aspect) if isinstance(aspect, (str, numbers.Real)) else "ratios other than 1"
     if shape == "square":
-        raise ValueError(
-            f"shape='square' has the aspect 1, got aspect={aspect!r}; use shape='rectangle' for other ratios"
-        )
+        raise ValueError(f"shape='square' has the aspect 1, got aspect={given}; use shape='rectangle' for other ratios")
     if shape == "circle":
-        raise ValueError(f"circles have no aspect, got aspect={aspect!r}; use shape='rectangle' (ellipses are planned)")
+        raise ValueError(f"circles have no aspect, got aspect={given}; use shape='rectangle' (ellipses are planned)")
 
 
 def check_sphere_support(layout: Layout) -> None:
@@ -436,6 +439,7 @@ def _build_force_layout_result(
     metrics: Any | None = None,
     sim_history: Any | None = None,
     canonical_symbol: Symbol | None = None,
+    aspects: NDArray[np.floating] | None = None,
 ) -> LayoutResult:
     """Build LayoutResult from force-based simulation output.
 
@@ -458,6 +462,8 @@ def _build_force_layout_result(
         Typed per-iteration history for the layout.
     canonical_symbol : Symbol, optional
         Symbol the sizes refer to (the half-extent of its unit polygon scaled by the size). Default: a circle.
+    aspects : (n,) array, optional
+        Width / height of each rectangle, if the symbols differ in it; see ``LayoutResult.aspects``.
 
     Returns
     -------
@@ -491,6 +497,7 @@ def _build_force_layout_result(
 
     return LayoutResult(
         canonical_symbol=canonical_symbol if canonical_symbol is not None else CircleSymbol(),
+        aspects=aspects,
         transforms=transforms,
         base_size=base_size,
         positions=data.geometry_positions if data.geometry_positions is not None else data.positions,

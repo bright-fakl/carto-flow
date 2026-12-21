@@ -343,8 +343,9 @@ class TestValidation:
             (np.nan, ValueError),
             (np.inf, ValueError),
             (True, TypeError),
-            ("wide", TypeError),
-            ([1.0, 2.0], TypeError),
+            ("wide", ValueError),
+            ([1.0, 2.0], ValueError),
+            (["wide"] * 30, TypeError),
         ],
     )
     def test_invalid_aspects_raise(self, aspect, error):

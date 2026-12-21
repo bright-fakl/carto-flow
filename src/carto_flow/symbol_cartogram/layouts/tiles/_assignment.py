@@ -32,6 +32,7 @@ tile.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Iterable, Sequence
 
 import numpy as np
@@ -40,6 +41,8 @@ from numpy.typing import NDArray
 from scipy.optimize import linear_sum_assignment
 from scipy.sparse import csr_array
 from scipy.spatial import cKDTree
+
+from ._lattice import Lattice
 
 #: Cost of a tile that a group may not use (a tile of another land part).
 FORBIDDEN = 1.0e6
@@ -183,16 +186,15 @@ def transport_labels(
     cost: NDArray[np.floating],
     capacity: NDArray[np.intp],
     allowed: NDArray[np.intp],
-    centers: NDArray[np.floating],
-    nbrs: list[list[int]],
+    lattice: Lattice,
     step: float,
     neighbor_iterations: int,
     beta: float = 1.0,
 ) -> tuple[NDArray[np.intp], NDArray[np.floating]]:
-    """Assign the allowed tiles to groups, with unused tiles pushed to the hull.
+    """Assign the allowed tiles to groups, with unused tiles pushed to the edge of the allowed set.
 
-    A tile left unused costs *beta* times its distance to the boundary of the
-    convex hull of the allowed tiles, so surplus tiles end up at the edge of
+    A tile left unused costs *beta* times its distance to the edge of the
+    allowed tiles (``lattice.edge_distance``), so surplus tiles end up at the edge of
     the allowed set instead of as holes inside it. With *neighbor_iterations*
     the assignment is solved again with an added cost of 1 per used neighbor
     of an unused tile, from the previous result.
@@ -205,16 +207,14 @@ def transport_labels(
         Tiles per group.
     allowed : NDArray[np.intp]
         Usable tiles.
-    centers : NDArray[np.floating]
-        Tile centers, shape ``(m, 2)``.
-    nbrs : list of list of int
-        Tile neighbors.
+    lattice : Lattice
+        The tiles.
     step : float
         Distance between neighboring tile centers.
     neighbor_iterations : int
         Number of additional solves with the neighbor term.
     beta : float
-        Weight of the hull term. Default: 1.
+        Weight of the edge term. Default: 1.
 
     Returns
     -------
@@ -223,8 +223,9 @@ def transport_labels(
     reserve_cost : NDArray[np.floating]
         Cost of leaving each lattice tile unused (zero for unusable tiles).
     """
-    m = len(centers)
-    base = beta * hull_cost(centers[allowed], step)  # unused tiles are cheapest at the outer edge
+    m = len(lattice)
+    nbrs = lattice.nbrs
+    base = beta * lattice.edge_distance(allowed, step)  # unused tiles are cheapest at the outer edge
     local_cost = cost[:, allowed]  # only the usable tiles take part
     reserve = base
     label = np.full(m, UNUSABLE, dtype=np.intp)
@@ -240,6 +241,118 @@ def transport_labels(
     reserve_full = np.zeros(m)
     reserve_full[allowed] = reserve
     return label, reserve_full
+
+
+#: Rounds of swap and chain search that repair split groups, while a round still lowers their number.
+REPAIR_ROUNDS = 5
+#: Groups in a chain move.
+CHAIN_DEPTH = 4
+
+
+def assign_groups(
+    cost: NDArray[np.floating],
+    capacity: NDArray[np.intp],
+    allowed: NDArray[np.intp],
+    lattice: Lattice,
+    step: float,
+) -> NDArray[np.intp]:
+    """Group of each lattice tile: the transport of the allowed tiles, then the repair of split groups.
+
+    Swaps and chain moves reconnect groups that the transport left in several pieces; they repeat while a round still
+    reduces the number of split groups. The arguments and results are those of :func:`transport_labels`.
+    """
+    nbrs = lattice.nbrs
+    label, reserve_cost = transport_labels(cost, capacity, allowed, lattice, step, neighbor_iterations=3)
+    for _ in range(REPAIR_ROUNDS):
+        before = split_groups(label, len(capacity), nbrs)
+        label = swap_search(label, cost, reserve_cost, nbrs)
+        label = chain_search(label, cost, reserve_cost, nbrs, depth=CHAIN_DEPTH)
+        if split_groups(label, len(capacity), nbrs) >= before:
+            break
+    return label
+
+
+def hand_to_members(
+    label: NDArray[np.intp],
+    piece_unit: NDArray[np.intp],
+    unit_of_geom: NDArray[np.intp],
+    geom_rank: NDArray[np.intp],
+    fit: Callable[[NDArray[np.intp], NDArray[np.intp]], NDArray[np.intp]],
+) -> NDArray[np.intp]:
+    """Region on each lattice tile, or -1: the tiles of each unit go to its member regions.
+
+    *label* holds the piece of each tile (``RESERVE`` or ``UNUSABLE`` for unused tiles), *piece_unit* the unit of
+    each piece and *unit_of_geom* the unit of each region. A unit is a region or a group of regions. A unit of one
+    region gives it all its tiles; for a group, ``fit(members, tiles)`` returns the member of each of the tiles, with
+    the members in the order of *geom_rank*.
+    """
+    used = np.flatnonzero(label >= 0)
+    assignment = np.full(len(label), -1, dtype=np.intp)
+    for u in range(int(unit_of_geom.max()) + 1):
+        tiles = used[piece_unit[label[used]] == u]
+        members = np.flatnonzero(unit_of_geom == u).astype(np.intp)
+        members = members[np.argsort(geom_rank[members], kind="stable")]
+        if len(tiles) == 0:
+            continue
+        if len(members) == 1:
+            assignment[tiles] = members[0]
+        else:
+            assignment[tiles] = fit(members, tiles)
+    return assignment
+
+
+def warn_defects(
+    label: NDArray[np.intp],
+    cost: NDArray[np.floating] | None,
+    n_groups: int,
+    nbrs: list[list[int]],
+    stacklevel: int,
+) -> None:
+    """Warn about groups in more than one piece, and about tiles on a land mass other than the group's own."""
+    n_split = split_groups(label, n_groups, nbrs)[0]
+    if n_split:
+        warnings.warn(
+            f"{n_split} group(s) are split into more than one piece; contiguity is not guaranteed "
+            "for compactness close to 1",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+    used = np.flatnonzero(label >= 0)
+    if cost is not None and np.any(cost[label[used], used] >= FORBIDDEN / 2):
+        warnings.warn("Some tiles lie outside the land mass of their region", UserWarning, stacklevel=stacklevel)
+
+
+def match_members(
+    members: NDArray[np.intp],
+    counts: NDArray[np.intp],
+    cents: NDArray[np.floating],
+    tile_centers: NDArray[np.floating],
+) -> NDArray[np.intp]:
+    """Member of each tile of a group: centroids of the members fitted to the tiles, then matched.
+
+    The tiles of a group form a blob that is smaller or larger than the
+    group on the map, and shifted. To decide which member gets which tile,
+    the member centroids *cents* are first moved and scaled to cover the blob in the
+    same way (same center, same spread). Each member appears once per tile it
+    needs (``rep``). A linear assignment then gives every tile the member whose
+    fitted centroid is nearest, with no member getting more tiles than it needs.
+    Centroids and tile centers are coordinates in one plane.
+    """
+    rep = np.repeat(np.arange(len(members)), counts[members])  # one entry per tile a member needs
+    weights = counts[members].astype(float)
+    # Centers (weighted means) and spreads (weighted root-mean-square distance from the center)
+    # of the member centroids and of the tile centers.
+    mu_c = (cents * weights[:, None]).sum(0) / weights.sum()
+    mu_t = tile_centers.mean(0)
+    spread_c = float(np.sqrt((weights * ((cents - mu_c) ** 2).sum(1)).sum() / weights.sum()))
+    spread_t = float(np.sqrt(((tile_centers - mu_t) ** 2).sum(1).mean()))
+    scale = spread_t / spread_c if spread_c > 0 else 1.0
+    fitted = (cents[rep] - mu_c) * scale + mu_t  # translate and scale the centroids onto the tiles
+    d = ((fitted[:, None, :] - tile_centers[None, :, :]) ** 2).sum(-1)
+    rows, cols = linear_sum_assignment(d)
+    out = np.empty(len(tile_centers), dtype=np.intp)
+    out[cols] = members[rep[rows]]
+    return out
 
 
 def _extra_components(tiles: Iterable[int], nbrs: list[list[int]]) -> int:

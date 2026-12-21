@@ -116,3 +116,27 @@ def arrange_members(
     # A region may only move to tiles that belong to its own group, so each group keeps its tiles.
     reach = group_of_tile[None, :] == np.asarray(group)[:, None]
     return _best_of_runs(terms, start, reach).astype(np.intp)
+
+
+def arrange_in_groups(
+    assignment: NDArray[np.intp],
+    geom_rank: NDArray[np.intp],
+    unit_of_geom: NDArray[np.intp],
+    links: NDArray[np.float64],
+    position: NDArray[np.float64],
+    lattice: Lattice,
+    step: float,
+) -> None:
+    """Arrange the members of each group by the supplied pairs, in place, with one tile per region.
+
+    *assignment* holds the region on each tile, or -1; *geom_rank* is the canonical order of the regions, *unit_of_geom* the
+    group of each region, *links* the pair strengths and *position* the position of each region, shape ``(n, 3)``.
+    """
+    order = np.argsort(geom_rank, kind="stable")
+    taken = np.flatnonzero(assignment >= 0)
+    tile_of = np.empty(len(order), dtype=np.intp)
+    tile_of[assignment[taken]] = taken
+    tile_of = arrange_members(
+        tile_of[order], unit_of_geom[order], links[np.ix_(order, order)], position[order], lattice, step
+    )
+    assignment[tile_of] = order

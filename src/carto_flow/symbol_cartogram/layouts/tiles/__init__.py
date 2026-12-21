@@ -34,19 +34,20 @@ from __future__ import annotations
 import dataclasses
 import math
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 import numpy as np
 import shapely
 from numpy.typing import NDArray
-from scipy.optimize import linear_sum_assignment
 from shapely.geometry import Polygon
 
 from ....geo_utils.sphere import _Inverse
 from ..base import Layout, _apply_kwargs_to_options, _orient_tiling, _validate_lattice_options
 from ..data_prep import LayoutData
 from ..layout_result import AlgorithmMetrics, LayoutResult, TileLayoutResult
+from ._assignment import match_members
 from ._output import _build_geodataframes, _build_transforms
 
 if TYPE_CHECKING:
@@ -56,8 +57,6 @@ __all__ = ["TileLayout", "TileLayoutOptions", "TileMetrics"]
 
 _COMPONENTS = ("separate", "connected", "spaced")
 _FAR_PART_GAP = 3.0  # gap to the largest part, in tile steps, above which a part counts as far
-_REPAIR_ROUNDS = 5  # swap and chain searches repeated while they reduce the number of split groups
-_CHAIN_DEPTH = 4  # groups in a chain move
 # The transport step builds dense matrices (one number for every pair of tile and group), whose
 # size grows with the square of the number of tiles; above this estimate the user gets a warning.
 _MEMORY_WARNING_BYTES = 2.0e9  # estimated size of the dense matrices above which the layout warns
@@ -242,6 +241,19 @@ def _on_the_map(tiling: TilingResult, crs: Any) -> TilingResult:
     )
 
 
+def _warn_dense(n_pieces: int, n_allowed: int, n_lattice: int) -> None:
+    """Warn if the dense matrices of the transport are large: *n_allowed* usable tiles of *n_lattice* for *n_pieces*."""
+    dense_bytes = 8.0 * (n_pieces * n_lattice + 3.0 * n_allowed**2)
+    if dense_bytes > _MEMORY_WARNING_BYTES:
+        warnings.warn(
+            f"TileLayout builds dense matrices of about {dense_bytes / 1e9:.1f} GB "
+            f"({n_pieces} pieces, {n_allowed} usable of {n_lattice} lattice tiles); "
+            "lower compactness toward 1 or use fewer regions to reduce it",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
 def _part_key(part: shapely.Geometry) -> tuple[float, float, float]:
     """Sort key of a part: largest first, ties by position."""
     c = part.centroid
@@ -311,12 +323,17 @@ def _split_capacity(areas: NDArray[np.floating], k: int) -> NDArray[np.intp]:
 
 
 def _split_into_pieces(
-    unit_geom: list, unit_cap: NDArray[np.intp], order: NDArray[np.intp], step: float
+    unit_geom: list,
+    unit_cap: NDArray[np.intp],
+    order: NDArray[np.intp],
+    step: float,
+    close: Callable[[shapely.Geometry, list], list[bool]] | None = None,
 ) -> tuple[list, list[int], list[int]]:
     """Pieces of the units, in the order of *order*: shape, tile capacity and unit of each piece.
 
     The parts of a unit that receive tiles form its pieces. A part within one tile step of the main part joins it;
-    remote parts receive a share of the unit's tiles that rounds to at least one.
+    remote parts receive a share of the unit's tiles that rounds to at least one. *close(main, parts)* says which of
+    the parts are within one tile step of *main*; the default measures the distance in the plane.
     """
     piece_geom: list = []
     piece_cap: list[int] = []
@@ -327,7 +344,8 @@ def _split_into_pieces(
         parts = sorted(getattr(unit_geom[u], "geoms", [unit_geom[u]]), key=_part_key)
         parts = [p for p in parts if not p.is_empty]
         main = parts[0]
-        core = [p for p in parts if p.distance(main) < step]
+        near = [p.distance(main) < step for p in parts] if close is None else close(main, parts)
+        core = [p for p, is_near in zip(parts, near, strict=True) if is_near]
         remote = [p for p in parts if all(p is not q for q in core)]
         shapes = [shapely.union_all(core), *remote]
         caps = _split_capacity(np.array([s.area for s in shapes]), int(unit_cap[u]))
@@ -422,20 +440,39 @@ class TileLayout(Layout):
     used by ``pre_scale``; they do not change where this layout places symbols.
 
     On the sphere (``projection="sphere"``; ``"auto"`` never chooses it for this
-    layout and computes the tiles in the Equal Earth projection) every region
-    gets one tile of a hexagon grid of the whole earth. The grid has
+    layout and computes the tiles in the Equal Earth projection) the tiles are
+    tiles of a hexagon grid of the whole earth. The grid has
     ``10 * (m * m + m * n + n * n) + 2`` tiles for whole numbers ``m >= n >= 0``:
     12 pentagons, with one on each pole, and hexagons, with edges along great
     circles and nearly equal areas. ``tile_scale`` sets the number of tiles and
-    ``rotation`` turns the grid about the polar axis; the assignment is as in
+    ``rotation`` turns the grid about the polar axis. The assignment is as in
     the plane, with great-circle distances, neighbors across longitude 180, and
     without the coast term and the push of regions along straight lines of the
-    lattice. Each symbol is drawn in the equal-area projection centered on its
-    tile, and ``tiles_gdf`` and ``regions_gdf`` are in longitude and latitude.
-    ``tile_count`` other than 1, ``group_by``, ``compactness``, ``components``
-    other than ``"separate"``, ``pre_morph``, ``offset``, a tiling other than
-    the hexagon, and point input raise ``ValueError``, and so do
-    ``plot_tiling`` and ``to_tilegram`` of the result.
+    lattice. ``tile_count``, ``group_by`` and ``compactness`` work as in the
+    plane; a region or group of several separate parts, such as an island
+    group, gets tiles near each part, and the parts of a region that lie
+    across longitude 180 count as one. The default ``compactness`` with one
+    tile per region, and for point input, is 0. Each symbol is drawn in the
+    equal-area projection centered on its tile, and ``tiles_gdf`` and
+    ``regions_gdf`` are in longitude and latitude. ``components`` other than
+    ``"separate"``, ``pre_morph``, ``offset`` and a tiling other than the
+    hexagon raise ``ValueError``, and so do ``plot_tiling`` and
+    ``to_tilegram`` of the result.
+
+    Tiles for the population of European countries, in units of 20 million
+    people, on the sphere:
+
+    >>> from carto_flow import create_symbol_cartogram
+    >>> from carto_flow.data import load_world
+    >>> world = load_world()
+    >>> europe = world[world["continent"] == "Europe"].copy()
+    >>> europe["tiles"] = (europe["pop_est"] // 20_000_000 + 1).astype(int)
+    >>> result = create_symbol_cartogram(
+    ...     europe, "pop_est", layout="tiles", projection="sphere", tile_count="tiles", show_progress=False
+    ... )
+    >>> regions = result.layout_result.regions_gdf
+    >>> bool((regions["tile_count"] == regions["target_count"]).all())
+    True
     """
 
     supports_group_by = True
@@ -491,16 +528,16 @@ class TileLayout(Layout):
         from ._assignment import (
             FORBIDDEN,
             RESERVE,
-            chain_search,
+            assign_groups,
             group_cost,
+            hand_to_members,
             neighbor_lists,
             split_groups,
-            swap_search,
             tile_step,
-            transport_labels,
+            warn_defects,
         )
         from ._lattice import Lattice, lift
-        from ._links import arrange_members, link_strengths
+        from ._links import arrange_in_groups, link_strengths
         from ._metrics import occupancy_metrics
         from ._single import assign_single
 
@@ -669,15 +706,7 @@ class TileLayout(Layout):
             allocation = allocate_tiles(outlines, need, centers, tiling_result.adjacency, size, opts.components)
             allowed = allocation.tiles
 
-            dense_bytes = 8.0 * (n_pieces * n_lattice + 3.0 * len(allowed) ** 2)
-            if dense_bytes > _MEMORY_WARNING_BYTES:
-                warnings.warn(
-                    f"TileLayout builds dense matrices of about {dense_bytes / 1e9:.1f} GB "
-                    f"({n_pieces} pieces, {len(allowed)} usable of {n_lattice} lattice tiles); "
-                    "lower compactness toward 1 or use fewer regions to reduce it",
-                    UserWarning,
-                    stacklevel=3,
-                )
+            _warn_dense(n_pieces, len(allowed), n_lattice)
 
             # Transport of the allowed tiles to the pieces, restricted to the land part of each piece:
             # a tile that the allocation gave to another land part costs FORBIDDEN, so a piece never
@@ -685,51 +714,22 @@ class TileLayout(Layout):
             cost = np.full((n_pieces, n_lattice), FORBIDDEN)
             foreign = allocation.part_of_tile[allowed][None, :] != piece_part[:, None]
             cost[:, allowed] = group_cost(working, centers[allowed], step) + foreign * FORBIDDEN
-            label, reserve_cost = transport_labels(cost, capacity, allowed, centers, nbrs, step, neighbor_iterations=3)
-            # Repair: swaps and chain moves reconnect groups that the transport left in several
-            # pieces. Repeat while a round still reduces the number of split groups.
-            for _ in range(_REPAIR_ROUNDS):
-                before = split_groups(label, n_pieces, nbrs)
-                label = swap_search(label, cost, reserve_cost, nbrs)
-                label = chain_search(label, cost, reserve_cost, nbrs, depth=_CHAIN_DEPTH)
-                if split_groups(label, n_pieces, nbrs) >= before:
-                    break
-        used = np.flatnonzero(label >= 0)
-        n_split_pieces = split_groups(label, n_pieces, nbrs)[0]
-        if n_split_pieces:
-            warnings.warn(
-                f"{n_split_pieces} group(s) are split into more than one piece; contiguity is not guaranteed "
-                "for compactness close to 1",
-                UserWarning,
-                stacklevel=3,
-            )
-        if cost is not None and np.any(cost[label[used], used] >= FORBIDDEN / 2):
-            warnings.warn("Some tiles lie outside the land mass of their region", UserWarning, stacklevel=3)
+            label = assign_groups(cost, capacity, allowed, lattice, step)
+        warn_defects(label, cost, n_pieces, nbrs, stacklevel=4)
 
         # --- 5. Tiles of each unit go to its geometries ---------------------------------------------
         # `assignment[t]` is the region on lattice tile t, or -1.
-        assignment = np.full(n_lattice, -1, dtype=np.intp)
-        for u in range(n_units):
-            tiles = used[piece_unit_arr[label[used]] == u]
-            members = np.flatnonzero(unit_of_geom == u).astype(np.intp)
-            members = members[np.argsort(geom_rank[members], kind="stable")]
-            if len(tiles) == 0:
-                continue
-            if len(members) == 1:
-                assignment[tiles] = members[0]
-            else:
-                assignment[tiles] = self._match_members(members, counts, geometries, centers[tiles], tiles)
+        assignment = hand_to_members(
+            label,
+            piece_unit_arr,
+            unit_of_geom,
+            geom_rank,
+            lambda members, tiles: self._match_members(members, counts, geometries, centers[tiles], tiles),
+        )
         if links is not None and data.group_ids_G is not None:
             # With a grouping and one tile per region, the supplied pairs arrange the members of each group.
-            order = np.argsort(geom_rank, kind="stable")
-            taken = np.flatnonzero(assignment >= 0)
-            tile_of = np.empty(n_geoms, dtype=np.intp)
-            tile_of[assignment[taken]] = taken
-            position = lift(np.array([geometries[i].centroid.coords[0] for i in order], dtype=float))
-            tile_of = arrange_members(
-                tile_of[order], unit_of_geom[order], links[np.ix_(order, order)], position, lattice, step
-            )
-            assignment[tile_of] = order
+            position = lift(np.array([g.centroid.coords[0] for g in geometries], dtype=float))
+            arrange_in_groups(assignment, geom_rank, unit_of_geom, links, position, lattice, step)
 
         if show_progress:
             print("[tiles] building the result")
@@ -872,28 +872,6 @@ class TileLayout(Layout):
         tile_centers: NDArray[np.floating],
         tiles: NDArray[np.intp],
     ) -> NDArray[np.intp]:
-        """Geometry of each tile of a group: centroids of the members fitted to the tiles, then matched.
-
-        The tiles of a group form a blob that is smaller or larger than the
-        group on the map, and shifted. To decide which member gets which tile,
-        the member centroids are first moved and scaled to cover the blob in the
-        same way (same center, same spread). Each member appears once per tile it
-        needs (``rep``). A linear assignment then gives every tile the member whose
-        fitted centroid is nearest, with no member getting more tiles than it needs.
-        """
+        """Geometry of each tile of a group; see :func:`match_members`. The members lie at their centroids."""
         cents = np.array([geometries[i].centroid.coords[0] for i in members], dtype=float)
-        rep = np.repeat(np.arange(len(members)), counts[members])  # one entry per tile a member needs
-        weights = counts[members].astype(float)
-        # Centers (weighted means) and spreads (weighted root-mean-square distance from the center)
-        # of the member centroids and of the tile centers.
-        mu_c = (cents * weights[:, None]).sum(0) / weights.sum()
-        mu_t = tile_centers.mean(0)
-        spread_c = float(np.sqrt((weights * ((cents - mu_c) ** 2).sum(1)).sum() / weights.sum()))
-        spread_t = float(np.sqrt(((tile_centers - mu_t) ** 2).sum(1).mean()))
-        scale = spread_t / spread_c if spread_c > 0 else 1.0
-        fitted = (cents[rep] - mu_c) * scale + mu_t  # translate and scale the centroids onto the tiles
-        d = ((fitted[:, None, :] - tile_centers[None, :, :]) ** 2).sum(-1)
-        rows, cols = linear_sum_assignment(d)
-        out = np.empty(len(tiles), dtype=np.intp)
-        out[cols] = members[rep[rows]]
-        return out
+        return match_members(members, counts, cents, tile_centers)

@@ -93,6 +93,21 @@ cells = create_voronoi_cartogram(load_world(), weights="pop_est")
 plot_globe(cells, "pop_est", view=(90, 25))
 ```
 
+The cells tile the land. When landmasses that do not touch have other shares of the weight than of the land, some cells
+have to take land across the water, and the areas can be missed. Morph the regions first: `premorph=True` runs the flow
+cartogram on the sphere and the cells start from the morphed regions.
+
+```python
+world = load_world()
+world = world[~world.continent.isin(["Antarctica", "Seven seas (open ocean)"])]
+continents = world[["continent", "pop_est", "geometry"]].dissolve("continent", aggfunc="sum").reset_index()
+cells = create_voronoi_cartogram(continents, weights="pop_est", projection="sphere", premorph=True)
+```
+
+A cell that shares no boundary with another, such as that of an island, has the area of its morphed region, so it is only
+as accurate as the morph. A region much smaller than a cell of the morph grid keeps too much area. The grid covers the
+whole earth: for data that covers a small part of it, pass a finer one, as in `premorph=MorphOptions(grid=1024)`.
+
 ## Symbols on the sphere
 
 `projection="sphere"`, which the default `"auto"` chooses for data of the whole earth, places the symbols on the
@@ -108,9 +123,11 @@ symbols = create_symbol_cartogram(load_world(), "pop_est", projection="sphere")
 plot_globe(symbols, "pop_est", view=(90, 25))
 ```
 
-Points, such as cities, are input as well. Without a `boundary` their area is the whole earth; each point stands for
-the part of it that is closest along great circles, which gives the neighbors. A `boundary` polygon restricts the area
-and sets the scale of the symbols.
+Points, such as cities, are input as well. The positions are the points. Without a `boundary` the symbols cover the
+whole earth; a `boundary` polygon restricts the area and sets the scale of the symbols. Two points are neighbors when
+no other point lies in the spherical disk that has the great-circle arc between them as its diameter and the arc lies
+in the boundary, so points on either side of longitude 180 or of a pole are neighbors where their arc is shortest. See
+[Symbol Cartograms of Points](point-input.md).
 
 ```python
 from carto_flow.data import load_sample_cities

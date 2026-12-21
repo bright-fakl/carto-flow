@@ -38,7 +38,10 @@ nav:
     - Symbol Cartogram:
       - Style Symbols by Category: how-to/style-symbols-by-category.ipynb
       - Create a Tile-Count Map: how-to/tile-count-maps.ipynb
+      - Symbol Cartograms of Points: how-to/point-input.md
       - Pre-Morph Before Symbol and Voronoi Layouts: how-to/premorph-before-layouts.ipynb
+    - Grouped Cartogram:
+      - Groups and Their Members: how-to/grouped-cartograms.ipynb
     - Compaction:
       - Compact the Regions of a Map: how-to/compact-regions.ipynb
     - Voronoi Cartogram:
@@ -126,6 +129,9 @@ nav:
             - Result: reference/noncontiguous_cartogram/result.md
         - Output:
             - Visualization: reference/noncontiguous_cartogram/visualization.md
+    - Grouped Cartogram:
+        - Overview: reference/grouped_cartogram/index.md
+        - API: reference/grouped_cartogram/api.md
     - Compaction:
         - Overview: reference/compaction/index.md
         - API: reference/compaction/api.md

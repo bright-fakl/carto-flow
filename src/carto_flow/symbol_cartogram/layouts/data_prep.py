@@ -22,6 +22,8 @@ from ..options import AdjacencyMode
 if TYPE_CHECKING:
     import geopandas as gpd
 
+    from ._points import PointInput
+
 
 @dataclass
 class LayoutData:
@@ -95,8 +97,11 @@ class LayoutData:
     sizes_G: NDArray[np.floating] | None = None
     user_adjacency: bool = False
     projection: str | None = None
-    # The input was points; ``source_gdf`` then holds the cells of the points in the boundary.
+    # The input was points. ``source_gdf`` then holds the polygons of the points (disks or cells) or, when the layout
+    # reads none, the points. ``total_area`` is the area of the boundary, which the symbols cover; it is None for
+    # polygon input, where the layouts take the area of the geometries.
     point_input: bool = False
+    total_area: float | None = None
     # Kept for the export of a tile layout: the sizing column, and the group_by value of each group id.
     _size_column: str | None = None
     _group_values: list | None = None
@@ -206,7 +211,7 @@ def prepare_layout_data(
     tile_size_expansion: Literal["shared", "copied"] = "copied",
     collapse_group: float = 0.0,
     pre_scale: bool = False,
-    _points: NDArray[np.floating] | None = None,
+    points: PointInput | None = None,
     _keep: NDArray[np.bool_] | None = None,
 ) -> LayoutData:
     """Prepare data for layout algorithms.
@@ -226,7 +231,7 @@ def prepare_layout_data(
     Parameters
     ----------
     gdf : gpd.GeoDataFrame
-        Input GeoDataFrame with polygon geometries.
+        Input GeoDataFrame with polygon geometries, or with points and *points*.
     size : str, optional
         Column for proportional sizing. If None, uses uniform sizing
         (all symbols same size as unit cell).
@@ -301,6 +306,13 @@ def prepare_layout_data(
         ``is_valid == False``) rather than left at its original size.
         Values are taken by absolute value, so a component's negative and
         positive values do not cancel out to zero. Default: False.
+    points : PointInput, optional
+        The prepared point input of *gdf*, which has one row per point (see ``create_layout``). The positions are the
+        points, the neighbors are those of ``points.adjacency`` and the area to cover, for ``size_normalization`` and
+        the unit cell, is ``points.total_area``; no polygon area enters. ``points.shapes`` names the polygons that go
+        into ``LayoutData.source_gdf``: for ``"disk"`` a disk around each point that has the area of its symbols, for
+        ``"cell"`` the Voronoi cell in the boundary, for None the points. With ``collapse_group`` the position
+        of a group is weighted by the symbol areas. Not combined with ``pre_scale``; every row needs a size value.
 
     Returns
     -------
@@ -347,19 +359,28 @@ def prepare_layout_data(
     kept = np.ones(len(gdf), dtype=bool) if _keep is None else np.asarray(_keep, dtype=bool)
     if not kept.all():
         gdf = gdf[kept]
-        _points = None if _points is None else _points[kept]
 
     n = len(gdf)
 
-    # 1. Compute unit cell area from mean geometry area
-    geometry_areas = np.array([g.area for g in gdf.geometry])
+    if points is not None:
+        if pre_scale:
+            raise ValueError("pre_scale scales the input polygons and is not supported for point input")
+        if len(points.positions) != n:
+            raise ValueError(f"points has {len(points.positions)} positions for {n} rows")
+        if size is not None and size in gdf.columns and pd.isnull(gdf[size].values).any():
+            raise ValueError(f"Point input needs a value of '{size}' in every row")
+
+    # 1. Compute unit cell area from mean geometry area; for points, from the area to cover
+    if points is not None:
+        geometry_areas: NDArray[np.floating] = np.full(n, points.total_area / n)
+    else:
+        geometry_areas = np.array([g.area for g in gdf.geometry])
     mean_area = float(np.mean(geometry_areas))
     unit_cell_radius = np.sqrt(mean_area / np.pi)
 
-    # 2. Extract centroids (G-level)
-    # For point input the geometries are the cells of the points, and the points are the positions
-    if _points is not None:
-        geometry_positions = np.array(_points, dtype=float)
+    # 2. Extract centroids (G-level); for point input the points are the positions
+    if points is not None:
+        geometry_positions = np.array(points.positions, dtype=float)
     else:
         geometry_positions = np.array([[g.centroid.x, g.centroid.y] for g in gdf.geometry])
 
@@ -408,11 +429,16 @@ def prepare_layout_data(
         sizes_G = np.ones(n)
 
     # 4. Compute adjacency (G-level)
-    adjacency_G = compute_adjacency(
-        gdf,
-        mode=AdjacencyMode(adjacency_mode),
-        distance_tolerance=distance_tolerance,
-    )
+    if points is not None:
+        if AdjacencyMode(adjacency_mode) != AdjacencyMode.BINARY:
+            raise ValueError("Point input has binary neighbors only: use adjacency_mode='binary'")
+        adjacency_G = np.array(points.adjacency, dtype=float)
+    else:
+        adjacency_G = compute_adjacency(
+            gdf,
+            mode=AdjacencyMode(adjacency_mode),
+            distance_tolerance=distance_tolerance,
+        )
 
     G = len(gdf)
 
@@ -516,6 +542,17 @@ def prepare_layout_data(
         counts_G_out = counts
         sizes_G_out = sizes_G * norm_factor
 
+    # 5d. Polygons of the points: a disk or a cell for each; the region of a point holds the symbols of its tiles
+    if points is not None:
+        import geopandas as gpd
+
+        tile_area = (
+            np.bincount(source_indices, weights=sizes**2, minlength=G) if source_indices is not None else sizes**2
+        )
+        shapes = points.make_shapes(np.sqrt(tile_area))
+        if shapes is not None:
+            gdf = gdf.set_geometry(gpd.GeoSeries(shapes, index=gdf.index, crs=gdf.crs))
+
     # 6. group_by / tile_count group encoding — always expanded to N-level
     # When tile_count is set, each geometry is its own group: group k = geometry k.
     # When group_by is set, encode the column as zero-based integers.
@@ -546,14 +583,17 @@ def prepare_layout_data(
     # area, so area-weighting reduces to the simple mean.
     if collapse_group > 0 and group_ids is not None:
         # N-level weights: for tile_count use per-tile state area; for group_by use district area.
-        weights = geometry_areas[source_indices] if source_indices is not None else geometry_areas
+        if points is not None:
+            weights = sizes**2  # the areas of the symbols: point input has no region areas
+        else:
+            weights = geometry_areas[source_indices] if source_indices is not None else geometry_areas
         positions = _collapse(positions, group_ids, weights, collapse_group)
 
     return LayoutData(
         positions=positions,
         sizes=sizes,
         adjacency=adjacency,
-        bounds=tuple(gdf.total_bounds),
+        bounds=points.bounds if points is not None else tuple(gdf.total_bounds),
         mean_area=mean_area,
         source_gdf=gdf,
         valid_mask=valid_mask if np.any(~valid_mask) else None,
@@ -565,5 +605,6 @@ def prepare_layout_data(
         _group_values=group_values,
         counts_G=counts_G_out,
         sizes_G=sizes_G_out,
-        point_input=_points is not None,
+        point_input=points is not None,
+        total_area=None if points is None else points.total_area,
     )

@@ -149,13 +149,24 @@ The breaking changes below make the next release 3.0.0. The
   in polar form that cuts by angle and by ring, with `cuts=` and `first_cut=`.
 - **`position_colors` colors regions by where they are.** One color per region, blended from four corner colors, to plot
   a cartogram of the same rows and see where each region went; `by=` colors each group on its own.
-- **Nested cartograms.** `create_nested_cartogram` makes a cartogram of groups, such as states, and inside each group a
-  cartogram of its members, such as counties. The levels and the stages `Explode` and `Compact` are given as a list of
-  steps; one of the two levels can be left out. This version supports Voronoi levels.
+- **Grouped cartograms.** `create_grouped_cartogram` makes a flow, Voronoi, symbol or non-contiguous cartogram of
+  groups of regions, such as states, and moves the regions, lower levels and landmarks along with their group.
+- **`subdivide` fills every shape with its children**, as a weighted Voronoi cartogram or a proportional split, with
+  `by_position=True` arranged like the input. Its output can be the parents of a next call.
+- **Landmarks in non-contiguous cartograms and `explode_geodataframe`.** `landmarks={name: GeoDataFrame}` is scaled
+  or moved with its region.
+- **Landmarks in non-contiguous cartograms on the sphere.** `landmarks=` works with `projection="sphere"`, and with
+  `"auto"` for data that is computed on the sphere; so do grouped cartograms with `"noncontiguous"`.
 - **Point input for symbol cartograms.** `create_symbol_cartogram` and `create_layout` take point geometries with a
-  `boundary`, the area to work in. Symbol sizes are normalized to the area of the boundary, and the tiles layout takes
-  its tile size and its tiles from it. With `projection="sphere"` (packing and centroid layouts) the boundary is
-  optional and defaults to the whole earth.
+  `boundary`, the area to work in. The positions are the points, the neighbors are the Gabriel graph of the points
+  limited to the boundary, and symbol sizes are normalized to the area of the boundary and the number of points.
+  Neither the sizes nor `collapse_group` depend on the areas of Voronoi cells. A layout with the class attribute
+  `needs_point_polygons = True` (the tiles layout) gets one polygon per point: the part of the boundary closest to the
+  point (`"cell"`, default), or with `point_shapes="disk"` a disk around the point. The other layouts get no polygons,
+  and `point_shapes` raises for them. The tiles layout takes its tile size from the area of the boundary.
+  With `projection="sphere"` (packing and centroid layouts) the `boundary` is optional and defaults to the whole earth;
+  the positions are the points, the neighbors are the Gabriel graph of the points by great-circle distance limited to
+  the boundary, and `projection="auto"` decides from the extent of the boundary, or of the points without one.
 - **Landmarks in symbol cartograms.** `create_symbol_cartogram(..., landmarks=...)` returns points or polygons, such as
   cities or subdivisions, placed in the symbols of their regions; `result.landmarks` holds them by name. `landmarks` of
   `create_voronoi_cartogram` takes polygons as well as points.
@@ -182,6 +193,8 @@ The breaking changes below make the next release 3.0.0. The
   without overlap across longitude 180 and the poles, each drawn with its area on the earth, in longitude and latitude.
   `compactness` pulls along great circles toward the weighted mean direction. `expansion` applies when the symbols
   lie within a hemisphere.
+- **Landmarks in symbol and Voronoi cartograms on the sphere.** `landmarks=` works with `projection="sphere"`, and with
+  `"auto"` for data that is computed on the sphere, across longitude 180 and the poles.
 - **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
   shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
   collapsed to a point stays a point and moves with the region around it.
@@ -209,6 +222,13 @@ The breaking changes below make the next release 3.0.0. The
   projection that was used.
 - **`projection=` on plots and animations.** Results are drawn in an equal-area projection by default (the one of the
   computation, or Equal Earth for the sphere); another coordinate system or `None` (that of the input) can be given.
+- **`premorph` in Voronoi cartograms on the sphere.** `create_voronoi_cartogram(..., premorph=True)` and a
+  `MorphOptions` work with `projection="sphere"` and with `"auto"` for data computed on the sphere: the flow cartogram
+  runs on the sphere and the cells start from the morphed regions. `VoronoiOptions.prescale_components` works with it.
+  `SphereBackend.generator_anchor` holds the generators near their starting positions, as
+  `RasterBackend.generator_anchor` does; `None` is 0.25 with `premorph` and 0 otherwise. A `premorph` whose flow
+  cartogram does not converge, on the sphere or in a plane, warns and suggests more iterations or a
+  `component_scaling`.
 - **Cartograms on the sphere.** With `projection="sphere"`, or with `"auto"` for data of the whole earth, the flow
   cartogram, the Voronoi cartogram and the compaction are computed on the sphere, across longitude 180 and the poles;
   the noncontiguous cartogram, partitions and dot density maps treat each region in its own equal-area projection.
@@ -721,6 +741,19 @@ The breaking changes below make the next release 3.0.0. The
   ([#110](https://github.com/bright-fakl/carto-flow/pull/110))
 
 ### Fixed
+
+- **A `GeometryCollection` is read as the polygons in it** by the cartogram functions, `split`, `shrink`,
+  `subdivide`, `partition_geometries`, `generate_dot_density` and `compact_coverage`; lines and points in it are left out. Before,
+  some raised an unclear error, the non-contiguous cartogram returned collections, and `split` gave one part all of
+  the area for a nested collection.
+- **A region with a very thin hole keeps its area when projected.** Projected coordinates were rounded (to 1 mm, and
+  to 1 m when some region was split at longitude 180), which could turn a polygon with a very thin hole into a line, so
+  that for example the Voronoi cartogram of the dissolved continents of the world raised `AttributeError` in an
+  equal-area projection. Coordinates are no longer rounded: neighbors get the same added vertices on a shared edge, and
+  the two sides of a region split at longitude 180 are joined only where the projection puts them in the same place.
+- **Neighbors in `load_world` share their borders exactly.** Vertices lay up to a few millimeters off the border of a
+  neighbor, which left a hole almost without width in the dissolved Africa; in an equal-area projection the Voronoi
+  cartogram of the dissolved continents raised `AttributeError`.
 
 - `split` with `strategy="treemap"` no longer divides by zero when a whole group of the shares is zero, such as
   `[0.6, 0.4, 0, 0]`, and a list holding a single share of 1 returns the whole geometry.

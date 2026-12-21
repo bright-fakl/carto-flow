@@ -107,11 +107,13 @@ cartogram = create_flow_cartogram(world, "pop_est")  # cartogram.projection == "
 - The noncontiguous cartogram, partitions and dot density maps change each region by itself, in a Lambert azimuthal
   equal-area projection centered on the region. A region split at longitude 180 is scaled, partitioned or sampled as
   one piece. Each region must cover less than half of the earth; a larger one, such as an ocean, raises a `ValueError`
-  that names it.
+  that names it. `landmarks=` of the noncontiguous cartogram are scaled in the projection of their region.
 - Compaction compacts each landmass in its own projection. Touching regions that together cover more than half of the
   earth raise a `ValueError`; compact them in a plane, after `to_crs(equal_area_crs())`.
 - Voronoi cells are computed on the sphere (see [`SphereBackend`][carto_flow.voronoi_cartogram.sphere.SphereBackend]
   for its settings).
+- Voronoi and symbol cartograms take `landmarks=`: each region and its cell or symbol are mapped in equal-area
+  projections centered on them. The landmarks of a region that covers more than half of the earth stay where they are.
 
 See [Draw Cartograms on a Globe](globe-views.md) to show the results.
 

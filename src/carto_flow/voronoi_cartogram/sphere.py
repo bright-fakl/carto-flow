@@ -49,8 +49,9 @@ class SphereBackend:
     The input needs a coordinate system (longitude and latitude, or any projection), and the cells come out in
     longitude and latitude. With ``boundary="union"`` the cells are clipped to the union of the regions, with
     ``boundary="bbox"`` they cover the whole earth; a polygon in longitude and latitude clips to that polygon.
-    ``group_by``, ``premorph``, ``landmarks`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology``,
-    ``prescale_components`` and ``simplify_tol`` are not supported. ``options.tol`` is a distance in meters.
+    ``group_by`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology`` and ``simplify_tol`` are
+    not supported; ``prescale_components`` is supported with ``premorph``, whose morph then scales the components.
+    ``options.tol`` is a distance in meters.
 
     Longitudes may be given from -180 to 180 or from 0 to 360. A cell is bounded by great circles, so it lies within one
     hemisphere and cannot hold more than the share of the area of the boundary that a hemisphere holds. With
@@ -64,10 +65,16 @@ class SphereBackend:
         The solve for the cell areas stops when its error has not fallen by 1 % in this many iterations. A larger
         number gives a slowly converging solve more time; ``None`` runs the solve until no step reduces the error or
         its 200 iterations are used.
+    generator_anchor : float or None, default None
+        Pull of each generator toward its starting position, in ``[0, 1]``: each relaxation step moves it toward
+        ``(1 - a) * middle of its cell + a * start``, so the generators settle between the two. ``0`` is plain Lloyd
+        relaxation. ``None`` is ``0.25`` with ``premorph``, which keeps each region near its morphed location, and ``0``
+        otherwise.
     """
 
     resolution: int = 400
     stall_iterations: int | None = 20
+    generator_anchor: float | None = None
 
     def __post_init__(self) -> None:
         if not (isinstance(self.resolution, int) and self.resolution >= 10):
@@ -75,6 +82,9 @@ class SphereBackend:
         stall = self.stall_iterations
         if stall is not None and not (isinstance(stall, int) and stall >= 1):
             raise ValueError(f"stall_iterations must be a whole number of 1 or more, or None, got {stall}")
+        anchor = self.generator_anchor
+        if anchor is not None and not 0.0 <= anchor <= 1.0:
+            raise ValueError(f"generator_anchor must be in [0, 1], got {anchor}")
 
 
 def _sphere_voronoi(
@@ -84,14 +94,12 @@ def _sphere_voronoi(
     options: VoronoiOptions,
     boundary: Any,
     validate: bool,
+    premorph: Callable[[], tuple[Any, list]] | None = None,
+    premorph_anchor: float = 0.0,
 ) -> VoronoiCartogram:
-    unsupported = [
-        name
-        for name in ("record_history", "record_cells", "fix_topology", "prescale_components", "simplify_tol")
-        if getattr(options, name) not in (None, False)
-    ]
-    if unsupported:
-        raise ValueError(f"projection='sphere' does not support the options: {', '.join(unsupported)}")
+    """The cartogram on the sphere. *premorph* runs a flow cartogram and returns it with the morphed regions in
+    longitude and latitude, from which the cells then start; *premorph_anchor* is then the generator anchor, unless
+    the backend sets one."""
     if gdf.crs is None:
         raise ValueError("projection='sphere' needs input with a coordinate system")
     if validate:
@@ -106,7 +114,12 @@ def _sphere_voronoi(
         if len(values) != n or not np.isfinite(values).all() or (values < 0).any() or not values.sum() > 0:
             raise ValueError("weights must be one finite value of 0 or more per row, not all 0")
 
-    regions = np.asarray(lonlat.geometry.values, dtype=object)
+    morph_result = None
+    if premorph is None:
+        regions = np.asarray(lonlat.geometry.values, dtype=object)
+    else:
+        morph_result, morphed = premorph()
+        regions = np.asarray(morphed, dtype=object)
     union = shapely.union_all(regions)
     if isinstance(boundary, str):
         if boundary not in ("union", "bbox"):
@@ -124,6 +137,10 @@ def _sphere_voronoi(
     # regions with the same middle get different generators
     generators = _normalize(generators + 1e-6 * np.random.default_rng(0).standard_normal(generators.shape))
     offsets: NDArray = np.zeros(len(present))
+    anchor = backend.generator_anchor
+    if anchor is None:
+        anchor = 0.0 if premorph is None else premorph_anchor
+    anchors = generators.copy()
     land_area = _area(land)
     _check_feasible(samples, target, present, index=lonlat.index)
     transfer, message = _landmass_transfer(regions[present], land, present, target)
@@ -146,7 +163,10 @@ def _sphere_voronoi(
         np.add.at(total, owner, samples)
         occupied = np.linalg.norm(total, axis=1) > 0
         moved = generators.copy()
-        moved[occupied] = _normalize(total[occupied])
+        target_points = _normalize(total[occupied])
+        if anchor > 0.0:
+            target_points = _normalize((1.0 - anchor) * target_points + anchor * anchors[occupied])
+        moved[occupied] = target_points
         displacement = RADIUS * float(np.arccos(np.clip(np.sum(moved * generators, axis=1), -1, 1)).max())
         generators = moved
         errors.append(float(np.std(share / target)))
@@ -189,7 +209,9 @@ def _sphere_voronoi(
         warnings.warn(
             f"Voronoi cell areas deviate from their targets: mean error {mean_error:.2f} %, max error "
             f"{np.abs(area_errors).max():.1f} % (area_error_tol={options.area_error_tol:g}), so the result is "
-            "reported as not converged." + _after(group, share, target, options.area_error_tol, warned),
+            "reported as not converged."
+            + (f" generator_anchor={anchor:g} holds the generators near their starting positions." if anchor else "")
+            + _after(group, share, target, options.area_error_tol, warned),
             RuntimeWarning,
             stacklevel=3,
         )
@@ -217,6 +239,7 @@ def _sphere_voronoi(
         convergence_history=errors,
         area_errors=area_errors,
         _weighted=weights is not None,
+        premorph=morph_result,
     )
 
 
@@ -396,7 +419,7 @@ def _solve_exact(
 _GROUPS = (
     "The cells fall into groups with no shared boundary on the land, between which area cannot move, and the weights "
     "of some groups do not match the land they cover. Add the regions missing between them, morph the regions first "
-    "(for example with a flow cartogram), or use boundary='bbox'."
+    "(premorph=True), or use boundary='bbox'."
 )
 
 
@@ -450,7 +473,7 @@ def _landmass_transfer(regions: Any, land: Any, present: NDArray, target: NDArra
         "take land across the water, so a cell may hold land on another continent. The part with the largest "
         f"difference holds {np.sum(area[mass[n:] == largest]):.0%} of the land and {np.sum(target[inside]):.0%} of the "
         f"weight (regions with the largest weights: {', '.join(str(present[r]) for r in rows)}). To avoid this, add the "
-        "regions between the parts, morph the regions first (for example with a flow cartogram), or use a boundary "
+        "regions between the parts, morph the regions first (premorph=True), or use a boundary "
         "in one piece, such as boundary='bbox'."
     )
     return transfer, message

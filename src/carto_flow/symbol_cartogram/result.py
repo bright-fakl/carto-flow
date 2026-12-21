@@ -24,6 +24,17 @@ if TYPE_CHECKING:
     from .styling import Styling
 
 
+def _center_on_sphere(region: Any, crs: Any) -> Any:
+    """The centroid of a region in longitude and latitude, taken in the projection centered on it."""
+    import shapely
+
+    from ..geo_utils.local import local_projection
+    from ..geo_utils.sphere import ellipsoid_parameters
+
+    projection, flat = local_projection(region, ellipsoid_parameters(crs))
+    return shapely.Point(projection(flat.centroid.x, flat.centroid.y, inverse=True))
+
+
 @dataclass
 class SymbolCartogram:
     """Rendered symbol cartogram ready for visualization and export.
@@ -92,8 +103,10 @@ class SymbolCartogram:
         """Set :attr:`landmarks` from the source landmarks and the present symbols."""
         import shapely
 
-        from ..geo_utils.landmark_sets import join_geometries, split_geometries
+        from ..geo_utils.landmark_sets import join_geometries, landmark_sets_to_lonlat, split_geometries
         from ..geo_utils.landmarks import place_landmarks
+        from ..geo_utils.sphere import to_lonlat
+        from ..geo_utils.sphere_landmarks import place_landmarks_on_sphere
 
         source, regions = self._source_landmarks, self._source_gdf
         if source is None or regions is None:
@@ -102,17 +115,26 @@ class SymbolCartogram:
             regions = regions.loc[self._valid_mask]
         crs = self.symbols.crs
         here = source
-        if crs is not None and regions.crs is not None:
+        sphere = self.projection == "sphere"
+        if sphere:  # the symbols are in longitude and latitude
+            regions = to_lonlat(regions) if regions.crs.is_projected else regions.to_crs(crs)
+            here = landmark_sets_to_lonlat(source, crs)
+        elif crs is not None and regions.crs is not None:
             regions = regions.to_crs(crs)
             here = {name: frame.to_crs(crs) for name, frame in source.items()}
         shapes = np.asarray(self.symbols.geometry.values, dtype=object)
         owner = np.asarray(self.symbols["original_index"])
         # A region without a symbol (no tiles) keeps its landmarks at its centroid
         targets = [
-            shapely.union_all(shapes[owner == i]) if (owner == i).any() else region.centroid
+            shapely.union_all(shapes[owner == i])
+            if (owner == i).any()
+            else (_center_on_sphere(region, crs) if sphere else region.centroid)
             for i, region in enumerate(regions.geometry)
         ]
-        placed = place_landmarks(join_geometries(here), list(regions.geometry), targets)
+        if sphere:
+            placed = place_landmarks_on_sphere(join_geometries(here), regions.geometry, targets, crs)
+        else:
+            placed = place_landmarks(join_geometries(here), list(regions.geometry), targets)
         self.landmarks = {name: self._in_input_crs(frame) for name, frame in split_geometries(here, placed).items()}
 
     def restyle(

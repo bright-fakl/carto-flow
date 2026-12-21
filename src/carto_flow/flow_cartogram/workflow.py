@@ -41,7 +41,7 @@ from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.landmark_sets import check_sets, is_transient, join_geometries
 from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
-from ..geo_utils.validity import check_input, reject_points_with_value
+from ..geo_utils.validity import check_input, collections_to_polygons, reject_points_with_value
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
 from .errors import compute_error_metrics
@@ -192,6 +192,7 @@ class CartogramWorkflow:
         if asked and not (isinstance(projection, str) and projection == "sphere"):
             raise ValueError("MorphOptions(domain=...) is set by the cartogram functions; pass projection='sphere'")
         unsupported = options._unsupported_on_sphere() if options is not None else []
+        gdf = collections_to_polygons(gdf)
         self._resolution = resolve_projection(
             gdf, projection, unsupported=unsupported, method="the flow cartogram", stacklevel=4
         )

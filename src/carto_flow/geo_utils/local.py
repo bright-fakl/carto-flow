@@ -64,7 +64,7 @@ class LocalProjections:
                 self._projections.append(None)
                 local.append(geometry)
                 continue
-            projection, projected = self._project(geometry)
+            projection, projected = local_projection(geometry, self._shape)
             self._projections.append(projection)
             local.append(projected)
         frame = self.source.copy()
@@ -72,26 +72,19 @@ class LocalProjections:
         frame[name] = type(self.source.geometry)(local, index=self.source.index, crs=self._crs)
         self.frame = frame.set_crs(None, allow_override=True)
 
-    def _laea(self, lon: float, lat: float) -> pyproj.Proj:
-        return pyproj.Proj(f"+proj=laea +lon_0={lon!r} +lat_0={lat!r} {self._shape}")
+    def to_region(self, position: int, geometry: BaseGeometry) -> BaseGeometry:
+        """*geometry*, in longitude and latitude, in the projection of the region at *position*."""
+        projection = self._projections[position]
+        return geometry if projection is None else _forward(geometry, projection)
 
-    def _project(self, geometry: BaseGeometry) -> tuple[pyproj.Proj, BaseGeometry]:
-        # First center: the mean direction of the boundary vertices; then the centroid of the projected region, so
-        # that the density of the vertices does not matter.
-        lon, lat = np.radians(shapely.get_coordinates(geometry)).T
-        mean = np.array([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]).mean(axis=1)
-        center = (
-            float(np.degrees(np.arctan2(mean[1], mean[0]))),
-            float(np.degrees(np.arctan2(mean[2], np.hypot(mean[0], mean[1])))),
-        )
-        projection = self._laea(*center)
-        projected = _forward(geometry, projection)
-        if projected.area > 0:
-            centroid = projected.centroid
-            lon_c, lat_c = projection(centroid.x, centroid.y, inverse=True)
-            projection = self._laea(float(lon_c), float(lat_c))
-            projected = _forward(geometry, projection)
-        return projection, projected
+    def from_region(self, position: int, geometry: Any) -> Any:
+        """*geometry* from the projection of the region at *position* to longitude and latitude, split at 180."""
+        projection = self._projections[position]
+        if projection is None or geometry is None or geometry.is_empty:
+            return geometry
+        if geometry.area > 0 or geometry.length > 0:
+            geometry = shapely.segmentize(geometry, DEFAULT_DENSIFY)
+        return _convert(geometry, _inverse(projection), split=True)
 
     def restore_points(self, points: Any, positions: NDArray) -> NDArray:
         """Longitude and latitude of points; *positions* is the region of each point."""
@@ -117,15 +110,38 @@ class LocalProjections:
         """
         import geopandas as gpd
 
-        out = []
-        for geometry, projection in zip(geometries, self._projections, strict=True):
-            if projection is None or geometry is None or geometry.is_empty:
-                out.append(geometry)
-                continue
-            if geometry.area > 0 or geometry.length > 0:
-                geometry = shapely.segmentize(geometry, DEFAULT_DENSIFY)
-            out.append(_convert(geometry, _inverse(projection), split=True))
+        out = [
+            self.from_region(position, geometry)
+            for position, geometry in zip(range(len(self.source)), geometries, strict=True)
+        ]
         return gpd.GeoSeries(out, index=self.source.index, crs=self._crs)
+
+
+def local_projection(geometry: BaseGeometry, ellipsoid: str) -> tuple[pyproj.Proj, BaseGeometry]:
+    """An equal-area projection centered on *geometry*, in longitude and latitude, and *geometry* in it.
+
+    *ellipsoid* are the PROJ parameters of the ellipsoid (:func:`.sphere.ellipsoid_parameters`).
+    """
+
+    def laea(lon: float, lat: float) -> pyproj.Proj:
+        return pyproj.Proj(f"+proj=laea +lon_0={lon!r} +lat_0={lat!r} {ellipsoid}")
+
+    # First center: the mean direction of the boundary vertices; then the centroid of the projected region, so
+    # that the density of the vertices does not matter.
+    lon, lat = np.radians(shapely.get_coordinates(geometry)).T
+    mean = np.array([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]).mean(axis=1)
+    center = (
+        float(np.degrees(np.arctan2(mean[1], mean[0]))),
+        float(np.degrees(np.arctan2(mean[2], np.hypot(mean[0], mean[1])))),
+    )
+    projection = laea(*center)
+    projected = _forward(geometry, projection)
+    if projected.area > 0:
+        centroid = projected.centroid
+        lon_c, lat_c = projection(centroid.x, centroid.y, inverse=True)
+        projection = laea(float(lon_c), float(lat_c))
+        projected = _forward(geometry, projection)
+    return projection, projected
 
 
 def _inverse(projection: pyproj.Proj) -> Callable[[NDArray], NDArray]:

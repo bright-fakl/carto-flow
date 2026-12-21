@@ -417,6 +417,8 @@ class TileLayout(Layout):
 
     supports_group_by = True
     default_size_normalization: ClassVar[Literal["max", "total"]] = "max"
+    # The regions of the layout are polygons: for point input, cells or disks.
+    needs_point_polygons: ClassVar[bool] = True
 
     def __init__(self, options: TileLayoutOptions | None = None, /, **kwargs) -> None:
         if options is None:
@@ -514,7 +516,9 @@ class TileLayout(Layout):
         # `tile_scale` multiplies that area. `unit_area` is the area of a tile of size 1 (it depends on
         # the tiling), so the tile size, a length, that gives the wanted area is sqrt(tile_area / unit_area).
         tiling_obj = _orient_tiling(resolve_tiling(opts.tiling), opts.rotation, opts.offset)
-        coverage_area = math.fsum(g.area for g in unit_geom) / n
+        # Point input covers its boundary whatever the shapes of the points are.
+        covered = data.total_area if data.total_area is not None else math.fsum(g.area for g in unit_geom)
+        coverage_area = covered / n
         # Radius of the circle with the coverage area. A symbol of this radius fills a tile with
         # `tile_scale` 1; see the symbol sizes in step 6.
         coverage_radius = math.sqrt(coverage_area / math.pi)

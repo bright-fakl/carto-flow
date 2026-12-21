@@ -13,8 +13,14 @@ from shapely.geometry import box
 
 from carto_flow import plot_globe, to_globe_html
 from carto_flow.data import load_world
+from carto_flow.flow_cartogram import MorphOptions
 from carto_flow.geo_utils import equal_area_crs, geodesic_area
-from carto_flow.voronoi_cartogram import SphereBackend, VoronoiOptions, create_voronoi_cartogram
+from carto_flow.voronoi_cartogram import (
+    SphereBackend,
+    VoronoiCartogram,
+    VoronoiOptions,
+    create_voronoi_cartogram,
+)
 
 pytestmark = pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor")
 
@@ -108,11 +114,15 @@ def test_arguments(world):
         create_voronoi_cartogram(world.set_crs(None, allow_override=True), projection="sphere", backend=backend)
     with pytest.raises(ValueError, match="group_by"):
         create_voronoi_cartogram(world, projection="sphere", backend=backend, group_by="continent")
-    with pytest.raises(ValueError, match="premorph"):
-        create_voronoi_cartogram(world, projection="sphere", backend=backend, premorph=True)
-    marks = gpd.GeoDataFrame(geometry=[shapely.Point(0, 0)], crs=world.crs)
-    with pytest.raises(ValueError, match="landmarks"):
-        create_voronoi_cartogram(world, projection="sphere", backend=backend, landmarks={"marks": marks})
+    with pytest.raises(ValueError, match="premorph option Dx/Dy"):
+        premorph = MorphOptions(Dx=2.0)
+        create_voronoi_cartogram(world, projection="sphere", backend=backend, premorph=premorph)
+    scaled = VoronoiOptions(prescale_components=True)
+    for premorph in (None, MorphOptions(component_scaling="none")):
+        with pytest.raises(ValueError, match="prescale_components"):
+            create_voronoi_cartogram(world, projection="sphere", options=scaled, premorph=premorph)
+    with pytest.raises(ValueError, match="generator_anchor"):
+        SphereBackend(generator_anchor=1.5)
     with pytest.raises(ValueError, match="record_history"):
         create_voronoi_cartogram(
             world, projection="sphere", backend=backend, options=VoronoiOptions(record_history=True)
@@ -128,3 +138,88 @@ def test_globe_views_of_a_region_without_area():
     assert plot_globe(regions).collections
     assert str(to_globe_html(regions)).startswith("<!")
     plt.close("all")
+
+
+@pytest.fixture(scope="module")
+def landmasses():
+    """Two landmasses of two regions each, on the two sides of longitude 180, whose weights are far from their areas."""
+    boxes = [(150, -20, 165, 20), (165, -20, 180, 20), (-140, -20, -125, 20), (-125, -20, -110, 20)]
+    return _regions(boxes, [1.0, 2.0, 6.0, 3.0])
+
+
+def _premorphed(frame, weights="value", **kwargs):
+    kwargs.setdefault("backend", SphereBackend(resolution=200))
+    return create_voronoi_cartogram(frame, weights=weights, projection="sphere", premorph=True, **kwargs)
+
+
+def test_premorph_reaches_the_weights_of_the_continents(world):
+    world = world[(world.pop_est > 0) & ~world.continent.isin(["Antarctica", "Seven seas (open ocean)"])]
+    continents = world[["continent", "pop_est", "geometry"]].dissolve("continent", aggfunc="sum").reset_index()
+    result = _premorphed(continents, weights="pop_est")
+    assert result.metrics["converged"] and result.metrics["max_area_error_pct"] < 1
+
+
+def test_premorph_warns_when_the_morph_does_not_converge(landmasses):
+    unfinished = MorphOptions(grid=64, n_iter=2, show_progress=False)
+    with pytest.warns(RuntimeWarning, match="premorph flow cartogram did not converge.*component_scaling"):
+        create_voronoi_cartogram(
+            landmasses, weights="value", projection="sphere", premorph=unfinished, backend=SphereBackend(resolution=100)
+        )
+
+
+def test_premorph_of_separate_landmasses(landmasses, tmp_path):
+    with pytest.warns(RuntimeWarning, match="premorph=True"):
+        create_voronoi_cartogram(landmasses, weights="value", projection="sphere")
+    cities = gpd.GeoDataFrame(geometry=shapely.points([(172, 0), (-132, 5)]), crs="EPSG:4326")
+    result = _premorphed(landmasses, landmarks={"cities": cities})
+    assert result.metrics["converged"] and result.metrics["mean_area_error_pct"] < 1
+    frame = result.to_geodataframe()
+    assert frame.geometry.is_valid.all()
+    assert result.premorph.projection == "sphere"
+    morphed = result.premorph.to_geodataframe()
+    assert list(morphed["value"]) == list(landmasses["value"])
+    # the cells are clipped to the morphed regions, and the generators stay near them
+    land = shapely.union_all(morphed.geometry.values)
+    cells = shapely.union_all(frame.geometry.values)
+    assert shapely.symmetric_difference(cells, land).area < 1e-6 * land.area
+    for point, region in zip(shapely.points(result.positions), morphed.geometry, strict=True):
+        assert region.distance(point) < 2
+    # landmarks are placed from the input regions into the cells
+    placed = result.landmarks["cities"].geometry
+    assert frame.geometry.iloc[1].buffer(1e-6).intersects(placed.iloc[0])
+    assert frame.geometry.iloc[2].buffer(1e-6).intersects(placed.iloc[1])
+
+    result.save(tmp_path / "result.json")
+    loaded = VoronoiCartogram.load(tmp_path / "result.json")
+    assert loaded.projection == loaded.premorph.projection == "sphere"
+    assert loaded.to_geodataframe().geometry.geom_equals_exact(frame.geometry, 1e-9).all()
+    assert loaded.premorph.to_geodataframe().geometry.geom_equals_exact(morphed.geometry, 1e-9).all()
+    assert loaded.premorph.plot("value") is not None
+    assert loaded.plot() is not None
+    plt.close("all")
+
+
+def test_premorph_weights_prescaling_and_auto(landmasses):
+    array = _premorphed(landmasses, weights=landmasses["value"].to_numpy())
+    np.testing.assert_allclose(array.cells[2].area, _premorphed(landmasses).cells[2].area, rtol=1e-6)
+    assert _premorphed(landmasses, weights=None).metrics["converged"]
+    scaled = _premorphed(landmasses, options=VoronoiOptions(prescale_components=True))
+    assert scaled.premorph.options.component_scaling == "prescale"
+    assert scaled.metrics["converged"]
+    zero = _premorphed(landmasses.assign(value=[1.0, 0.0, 6.0, 3.0]))
+    assert zero.cells[1].area == 0 and zero.metrics["mean_area_error_pct"] < 1
+    with pytest.warns(UserWarning, match="on the sphere"):
+        auto = create_voronoi_cartogram(
+            load_world(),
+            weights=None,
+            premorph=MorphOptions(n_iter=2, show_progress=False),
+            options=VoronoiOptions(n_iter=1),
+        )
+    assert auto.projection == auto.premorph.projection == "sphere"
+
+
+def test_anchor_holds_the_generators(landmasses):
+    held = create_voronoi_cartogram(
+        landmasses, projection="sphere", backend=SphereBackend(resolution=200, generator_anchor=1.0)
+    )
+    np.testing.assert_allclose(held.positions, shapely.get_coordinates(landmasses.centroid), atol=1.0)

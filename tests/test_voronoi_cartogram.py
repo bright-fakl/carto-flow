@@ -1062,6 +1062,17 @@ class TestPremorphAndGeneratorAnchor:
         morphed = result.premorph.to_geodataframe().geometry.area.to_numpy()
         assert morphed == pytest.approx(np.ones(9), rel=0.05)
 
+    def test_premorph_warns_when_the_morph_does_not_converge(self):
+        from carto_flow.flow_cartogram import MorphOptions
+
+        gdf = make_grid_gdf(3, 3)
+        opts = MorphOptions(grid=64, n_iter=2, show_progress=False)
+        with pytest.warns(RuntimeWarning, match="premorph flow cartogram did not converge.*n_iter"):
+            result = create_voronoi_cartogram(
+                gdf, weights="population", premorph=opts, backend=_FAST_RASTER, options=_FAST_OPTIONS
+            )
+        assert result.premorph.status != "converged"
+
     def test_premorph_accepts_morph_options(self):
         from carto_flow.flow_cartogram import MorphOptions
 

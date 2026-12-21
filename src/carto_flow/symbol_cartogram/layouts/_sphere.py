@@ -81,7 +81,9 @@ def sphere_data(
 ) -> LayoutData:
     """Layout data prepared in the plane, with positions on the sphere and the neighbors across longitude 180.
 
-    The position of a region is its middle; for point input, whose regions are the cells of the points, it is the point.
+    The position of a region is its middle. Point input has the points as positions and the neighbors of its graph,
+    which follows great circles and so needs no neighbors across longitude 180; the polygons of its points, if any,
+    play no part.
     """
     regions = np.asarray(data.source_gdf.geometry.values, dtype=object)
     centers = _from_plane(np.asarray(data.geometry_positions)) if data.point_input else _region_centers(regions)
@@ -89,14 +91,15 @@ def sphere_data(
     source = data.source_indices if data.source_indices is not None else np.arange(len(regions))
     positions = vectors[source]
     if collapse_group > 0 and data.group_ids is not None:
-        areas = shapely.area(regions)[source]
+        areas = data.sizes**2 if data.point_input else shapely.area(regions)[source]
         positions = normalize(_collapse(positions, data.group_ids, areas, collapse_group))
+    adjacency = (
+        data.adjacency
+        if data.point_input
+        else _with_seam_neighbors(data.adjacency, regions, source, distance_tolerance, adjacency_mode)
+    )
     return dataclasses.replace(
-        data,
-        positions=positions,
-        geometry_positions=vectors,
-        adjacency=_with_seam_neighbors(data.adjacency, regions, source, distance_tolerance, adjacency_mode),
-        projection="sphere",
+        data, positions=positions, geometry_positions=vectors, adjacency=adjacency, projection="sphere"
     )
 
 
@@ -216,6 +219,22 @@ def _with_seam_neighbors(
     return out
 
 
+def around(local: Any, lon: float, lat: float) -> Any:
+    """*local*, in meters from (*lon*, *lat*) in the equal-area projection centered there, in longitude and latitude.
+
+    The result is split at longitude 180.
+    """
+    if local.area > 0:
+        local = shapely.segmentize(local, DEFAULT_DENSIFY)
+    projection = pyproj.Proj(f"+proj=laea +lat_0={lat} +lon_0={lon} +ellps=WGS84 +units=m +no_defs")
+
+    def unproject(xy: NDArray) -> NDArray:
+        x, y = np.resize(xy, (max(len(xy), 2), 2)).T
+        return np.column_stack(projection(x, y, inverse=True))[: len(xy)]
+
+    return _convert(local, unproject, split=True)
+
+
 def to_globe(symbols: Any, regions: NDArray) -> Any:
     """Symbols styled in the plane, in longitude and latitude.
 
@@ -248,15 +267,7 @@ def to_globe(symbols: Any, regions: NDArray) -> Any:
             raise ValueError(
                 "projection='sphere': a symbol covers more than a hemisphere; use smaller symbols or split the region"
             )
-        if local.area > 0:
-            local = shapely.segmentize(local, DEFAULT_DENSIFY)
-        projection = pyproj.Proj(f"+proj=laea +lat_0={lat} +lon_0={lon} +ellps=WGS84 +units=m +no_defs")
-
-        def unproject(xy: NDArray, projection: pyproj.Proj = projection) -> NDArray:
-            x, y = np.resize(xy, (max(len(xy), 2), 2)).T
-            return np.column_stack(projection(x, y, inverse=True))[: len(xy)]
-
-        out.append(_convert(local, unproject, split=True))
+        out.append(around(local, lon, lat))
 
     result = symbols.copy()
     result[result.geometry.name] = type(result.geometry)(out, index=result.index, crs=result.crs)

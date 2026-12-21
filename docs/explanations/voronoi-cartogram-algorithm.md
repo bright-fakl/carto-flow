@@ -331,6 +331,10 @@ original outline. Without weights the morph equalizes the region areas. A
 valid polygons are repaired with `make_valid`, keeping only the polygonal
 parts. The boundary stays rigid unless the backend has an `ElasticBoundary`.
 
+On the sphere (`projection="sphere"`) the flow cartogram runs on the sphere, and
+`SphereBackend.generator_anchor` is the anchor described below; `boundary="bbox"`
+(the whole earth) and a polygon are not changed by the morph.
+
 **Why an anchor.** Plain Lloyd relaxation moves every generator to the centroid
 of its cell, which makes cells compact but does not keep them where they
 started. A power cell is convex, so a large cell cannot cover a concave region
@@ -343,7 +347,7 @@ south Texas, and the over-relaxed steps carry Louisiana's generator into south
 Texas. Once the offsets have caught up, the cells form a centroidal power
 diagram and stay that way: Louisiana's cell sits on the Texas coast.
 
-**Anchor.** With `RasterBackend(generator_anchor=a)`, $a \in [0, 1]$, each step
+**Anchor.** With `RasterBackend(generator_anchor=a)` or `SphereBackend(generator_anchor=a)`, $a \in [0, 1]$, each step
 moves a generator toward $(1 - a)\,\mathbf{c}_i + a\,\mathbf{s}_i$, so the
 generators settle between the centroids of their cells and their starting
 positions. The power offsets still give every cell its target area, because a

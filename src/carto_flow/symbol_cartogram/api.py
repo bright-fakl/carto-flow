@@ -44,6 +44,7 @@ def create_symbol_cartogram(
     pre_scale: bool = False,
     projection: Any = "auto",
     boundary: Any = None,
+    point_shapes: Literal["cell", "disk"] | None = None,
     landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     # Runtime options (passed to create_layout)
     show_progress: bool = True,
@@ -144,22 +145,34 @@ def create_symbol_cartogram(
         projection, with a warning. ``to_geodataframe`` returns the coordinate system of the input;
         ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
     boundary : Polygon, MultiPolygon, GeoSeries or GeoDataFrame, optional
-        The area to work in for point input, not used with polygons. Required with
-        points, except on the sphere, where the default is the whole earth.
-        A shapely geometry is in the coordinate system of
-        ``gdf``. Each point stands for the part of the boundary that is closer
-        to it than to any other point: symbol sizes are normalized to the area
-        of the boundary, neighbors are points whose parts share a border, and
-        the tiles layout takes its tile size and, by default, its tiles from
-        the boundary. Points outside the boundary are ignored, with a warning.
-        On the sphere the parts are measured along great circles, and the
-        boundary is read in longitude and latitude, with edges as for polygon
-        input. ``projection="auto"`` chooses from the extent of the boundary,
-        or of the points without one. Symbols whose sizes are normalized to the
-        whole earth can be impossible to separate, in particular when the sizes
-        are similar; a warning then says how many pairs overlap. A boundary of
-        a smaller area gives smaller symbols. Point input is not supported with
-        ``pre_scale``.
+        The area to work in for point input, not used with polygons. Required
+        with points, except on the sphere, where the default is the whole
+        earth. A shapely geometry is in the coordinate system of
+        ``gdf``. The positions are the points. Neighbors are the pairs of points
+        that are joined by an edge of the Gabriel graph (two points with no
+        other point in the disk on the segment between them) that lies in the
+        boundary. Symbol sizes are normalized to the area of the boundary and
+        the number of points: with ``size_normalization="total"`` the symbols
+        together cover the boundary, with ``"max"`` the largest has the area of
+        the boundary divided by the number of points. Points outside the
+        boundary are ignored, with a warning. Point input has binary neighbors
+        (``adjacency_mode="binary"``) and is not supported with ``pre_scale``.
+        On the sphere the Gabriel graph and the cells follow great circles
+        (the disk on the segment is a spherical disk), the boundary is read in
+        longitude and latitude with edges as for polygon input, and the area of
+        the boundary is its area on the earth. ``projection="auto"`` chooses
+        from the extent of the boundary, or of the points without one. One point
+        with the whole earth raises ``ValueError``. Symbols whose sizes are
+        normalized to the whole earth can be impossible to separate, in
+        particular when the sizes are similar; a warning then says how many
+        pairs overlap. A boundary of a smaller area gives smaller symbols.
+    point_shapes : {"cell", "disk"}, optional
+        The kind of polygon that a layout reads for point input, for layouts that read polygons (the tiles layout);
+        not used with polygons. ``"cell"`` (default): the part of the boundary that is closer to the point than to any
+        other point, so that the cells fill the boundary. ``"disk"``: a disk centered on the point, with the area of
+        the symbols of that point (a spherical cap on the sphere). The kinds are available on the sphere for layouts
+        that read polygons and run on the sphere. A layout that reads no polygons (the centroid, packing and flow-density layouts)
+        raises ``ValueError`` when ``point_shapes`` is given.
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points or polygons to place in the cartogram, for example
         ``{"cities": cities}``, in the coordinate system of ``gdf``;
@@ -167,8 +180,11 @@ def create_symbol_cartogram(
         landmark of a region ends in the symbol of that region, or in its tiles
         with ``tile_count``, at an approximately similar position; the outline
         of the region is mapped to the outline of its symbol. A landmark outside
-        all regions stays where it is. Needs polygon input and is not supported
-        on the sphere.
+        all regions stays where it is. Needs polygon input. On the sphere every
+        region and its symbol are mapped in equal-area projections centered on
+        them, with directions carried along the great circle between them; the
+        landmarks of a region that covers more than half of the earth stay where
+        they are, with a warning.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -221,8 +237,6 @@ def create_symbol_cartogram(
             check_landmarks(frame, gdf, polygons=True)
         if (gdf.geom_type == "Point").any():
             raise ValueError("landmarks are mapped from the outlines of the regions and need polygon input")
-        if isinstance(projection, str) and projection == "sphere":
-            raise ValueError("landmarks are not supported with projection='sphere'")
 
     # Create layout
     layout_result = create_layout(
@@ -243,6 +257,7 @@ def create_symbol_cartogram(
         pre_scale=pre_scale,
         projection=projection,
         boundary=boundary,
+        point_shapes=point_shapes,
         show_progress=show_progress,
         save_history=save_history,
     )
@@ -257,11 +272,6 @@ def create_symbol_cartogram(
     # Store source_gdf reference for attribute merging
     cartogram._source_gdf = gdf
     if landmarks is not None:
-        if cartogram.projection == "sphere":
-            raise ValueError(
-                "landmarks are not supported on the sphere, which projection='auto' chose for this data; "
-                "pass an equal-area coordinate system as projection"
-            )
         cartogram._source_landmarks = landmarks
         cartogram._place_landmarks()
     warn_off_the_map(cartogram.symbols.geometry, cartogram.symbols.crs)
@@ -309,6 +319,7 @@ def create_layout(
     pre_scale: bool = False,
     projection: Any = "auto",
     boundary: Any = None,
+    point_shapes: Literal["cell", "disk"] | None = None,
     # Runtime options
     show_progress: bool = True,
     save_history: bool = False,
@@ -401,6 +412,8 @@ def create_layout(
         The area to work in for point input, not used with polygons. Required
         with points, except on the sphere, where the default is the whole earth.
         See :func:`create_symbol_cartogram`.
+    point_shapes : {"cell", "disk"}, optional
+        The kind of polygon that a layout reads for point input. See :func:`create_symbol_cartogram`.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool
@@ -427,19 +440,28 @@ def create_layout(
     >>> # Then style the result
     >>> cartogram = result.style(symbol="hexagon", scale=0.9)
 
+    >>> # Points in a boundary; the tiles layout reads disks around the points instead of cells
+    >>> import geopandas as gpd
+    >>> from shapely.geometry import Point, box
+    >>> points = gpd.GeoDataFrame({"n": [1, 2, 3]}, geometry=[Point(2, 2), Point(7, 3), Point(5, 8)])
+    >>> result = create_layout(
+    ...     points, "n", layout="tiles", boundary=box(0, 0, 10, 10), point_shapes="disk", show_progress=False
+    ... )
+
     """
-    from ..geo_utils.plane import lonlat_to_plane
+    from ..geo_utils.plane import lonlat_to_plane, plane_crs
     from ..geo_utils.projection import resolve_projection
-    from ..geo_utils.validity import reject_empty
+    from ..geo_utils.validity import collections_to_polygons, reject_empty
     from .layouts import check_group_by_support, get_layout, prepare_layout_data
     from .layouts._points import (
         boundary_frame,
+        build_point_input,
+        build_sphere_point_input,
         is_point_input,
         lonlat_boundary,
         lonlat_points,
-        point_cells,
-        point_cells_on_sphere,
-        points_inside,
+        point_rows,
+        resolve_point_shapes,
     )
     from .layouts._sphere import sphere_data, to_sphere_input, unsupported_options
 
@@ -452,6 +474,7 @@ def create_layout(
     if size_normalization is None:
         size_normalization = layout.default_size_normalization
 
+    gdf = collections_to_polygons(gdf)
     reject_empty(gdf)
     unsupported = unsupported_options(layout, pre_scale, save_history)
     point_input = is_point_input(gdf)
@@ -462,8 +485,10 @@ def create_layout(
         frame = None if boundary is None else boundary_frame(boundary, gdf.crs)
     elif boundary is not None:
         raise ValueError("boundary is used with point input; polygon input provides its own outline")
+    elif point_shapes is not None:
+        raise ValueError("point_shapes is used with point input")
 
-    # For point input the extent of the computation is that of the boundary
+    # For point input the extent of the computation is that of the boundary, or of the points without one
     resolution = resolve_projection(
         gdf if frame is None else frame,
         projection,
@@ -472,7 +497,7 @@ def create_layout(
         has_sphere=layout.supports_sphere,
         stacklevel=3,
     )
-    if point_input and boundary is None and not resolution.sphere:
+    if point_input and frame is None and not resolution.sphere:
         raise ValueError(
             "Point input needs a boundary: pass boundary=<polygon of the area to work in>, "
             "for example the outline of the country the points lie in. Only on the sphere "
@@ -483,28 +508,22 @@ def create_layout(
     if not point_input:
         gdf = to_sphere_input(gdf) if resolution.sphere else resolution.forward(gdf)
     else:
-        # The cells are built in longitude and latitude on the sphere, and in the plane of the computation otherwise
+        # The extent of the computation, the neighbors and the area to cover come from the points and the boundary
+        shapes = resolve_point_shapes(layout, point_shapes)
         if resolution.sphere:
-            xy = lonlat_points(gdf)
+            # Points and boundary are in longitude and latitude; the layout data is prepared in the plane of the sphere
             outline = lonlat_boundary(frame)
+            xy, inside = point_rows(gdf, size, outline, xy=lonlat_points(gdf))
+            plane = lonlat_to_plane(xy)
+            gdf = gdf.set_geometry(gpd.GeoSeries(shapely.points(plane), index=gdf.index, crs=plane_crs()))
         else:
             gdf = resolution.forward(gdf)
-            xy = shapely.get_coordinates(np.asarray(gdf.geometry.values, dtype=object))
             outline = resolution.forward(frame).geometry.iloc[0]
-        inside = points_inside(xy, outline)
-        # Rows without a size value are dropped by the preprocessing and get no cell
-        keep = inside if size is None or size not in gdf else inside & gdf[size].notna().to_numpy()
-        cells = shapely.points(xy)
-        if keep.any():
-            cells[keep] = (point_cells_on_sphere if resolution.sphere else point_cells)(xy[keep], outline)
-        gdf = gdf.set_geometry(
-            gpd.GeoSeries(cells, index=gdf.index, crs=4326 if resolution.sphere else gdf.crs),
-        )
-        if resolution.sphere:
-            gdf = to_sphere_input(gdf)
-            points = lonlat_to_plane(xy)
-        else:
-            points = xy
+            xy, inside = point_rows(gdf, size, outline)
+        if not inside.any():
+            raise ValueError("No row is left: every point lies outside the boundary or has no value")
+        build = build_sphere_point_input if resolution.sphere else build_point_input
+        points = build(xy[inside], outline, shapes)
 
     # Preprocess
     data = prepare_layout_data(
@@ -521,7 +540,7 @@ def create_layout(
         adjacency_mode=adjacency_mode,
         distance_tolerance=distance_tolerance,
         pre_scale=pre_scale,
-        _points=points,
+        points=points,
         _keep=inside,
     )
 

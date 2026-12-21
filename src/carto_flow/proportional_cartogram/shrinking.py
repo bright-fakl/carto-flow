@@ -17,7 +17,7 @@ import numpy as np
 import shapely
 from shapely.geometry.polygon import orient
 
-from ..geo_utils.validity import is_point_polygon, point_polygon
+from ..geo_utils.validity import collections_to_polygons, is_point_polygon, point_polygon
 from ._inset import _incircle_center, _Inset
 
 if TYPE_CHECKING:
@@ -90,6 +90,7 @@ def _points_for_zero_parts(*, one_share_list_is_whole: bool):
         def wrapper(geom, fractions, *args, **kwargs):
             if geom is None or geom.is_empty:
                 raise ValueError("geom is empty; it has no position and no area to divide")
+            geom = collections_to_polygons(geom)
             single = isinstance(fractions, (int, float))
             values = [float(fractions)] if single else [float(f) for f in fractions]
             whole = one_share_list_is_whole and not single and abs(sum(values) - 1.0) < 1e-9

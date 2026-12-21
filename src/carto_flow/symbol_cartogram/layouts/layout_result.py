@@ -292,6 +292,8 @@ class LayoutResult:
         # Handle different symbol types
         if symbol_class == "TileSymbol":
             symbol_params["polygon"] = [list(c) for c in self.canonical_symbol.unit_polygon().exterior.coords]
+        if hasattr(self.canonical_symbol, "aspect"):
+            symbol_params["aspect"] = self.canonical_symbol.aspect
         if hasattr(self.canonical_symbol, "pointy_top"):
             symbol_params["pointy_top"] = self.canonical_symbol.pointy_top
         if hasattr(self.canonical_symbol, "tiling_type"):
@@ -355,6 +357,7 @@ class LayoutResult:
             CircleSymbol,
             HexagonSymbol,
             IsohedralTileSymbol,
+            RectangleSymbol,
             SquareSymbol,
             TileSymbol,
         )
@@ -372,6 +375,7 @@ class LayoutResult:
         symbol_classes = {
             "CircleSymbol": CircleSymbol,
             "SquareSymbol": SquareSymbol,
+            "RectangleSymbol": RectangleSymbol,
             "HexagonSymbol": HexagonSymbol,
             "IsohedralTileSymbol": IsohedralTileSymbol,
             "TileSymbol": TileSymbol,

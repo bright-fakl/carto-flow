@@ -7,8 +7,8 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from .._pairs import PushRule, measure, pair_reach, random_directions, symbol_extents
 from .._pairs import directions as pair_directions
-from .._pairs import measure, pair_reach, random_directions, symbol_extents
 
 
 def compact_initial_positions(
@@ -61,7 +61,9 @@ def resolve_overlaps(
     positions: NDArray[np.floating],
     radii: NDArray[np.floating],
     *,
-    shape: Literal["circle", "square"] = "circle",
+    shape: Literal["circle", "square", "rectangle"] = "circle",
+    aspect: float | None = None,
+    push_rule: PushRule = "axis",
     spacing: float = 0.05,
     max_iterations: int = 20,
     overlap_tolerance: float = 1e-4,
@@ -70,7 +72,7 @@ def resolve_overlaps(
     max_expansion_factor: float = 2.0,
     rng: np.random.Generator | None = None,
 ) -> tuple[NDArray[np.floating], dict[str, Any]]:
-    """Resolve circle or square overlaps via global expansion + local separation.
+    """Resolve circle or box overlaps via global expansion + local separation.
 
     Alternates partial global expansion from the weighted centroid with
     partial local pairwise separation until all overlaps are resolved.
@@ -85,10 +87,15 @@ def resolve_overlaps(
         radians, distances are arcs, and the global expansion scales the arcs from the mean direction, if the
         symbols lie within a hemisphere around it.
     radii : (n,) array
-        Circle radii, or square half-sides when ``shape="square"``.
-    shape : {"circle", "square"}
-        ``"circle"`` separates along the line between the centers; ``"square"`` treats the symbols as axis-aligned
-        squares and separates along the axis with the smaller penetration, so that edges can touch. Default: "circle"
+        Circle radii, or the half-sides of the squares with the same areas for the box shapes.
+    shape : {"circle", "square", "rectangle"}
+        ``"circle"`` separates along the line between the centers; ``"square"`` and ``"rectangle"`` treat the
+        symbols as axis-aligned boxes, so that edges can touch, and separate them as *push_rule* says. Default:
+        "circle"
+    aspect : float, optional
+        Width / height of the rectangles; default 1.
+    push_rule : {"axis", "axis_min", "line"}
+        Line along which overlapping boxes are pushed apart, see `CentroidLayoutOptions`. Default: "axis"
     spacing : float
         Minimum gap as fraction of average radius. Default: 0.05
     max_iterations : int
@@ -161,7 +168,7 @@ def resolve_overlaps(
 
     # Precompute upper triangular indices for vectorized operations
     i_idx, j_idx = np.triu_indices(n, k=1)
-    all_reach = pair_reach(symbol_extents(radii_norm, shape), i_idx, j_idx)  # (m,) or (m, 2)
+    all_reach = pair_reach(symbol_extents(radii_norm, shape, aspect), i_idx, j_idx)  # (m,) or (m, 2)
 
     def weighted_centroid() -> NDArray[np.floating]:
         """Compute area-weighted centroid.
@@ -178,7 +185,7 @@ def resolve_overlaps(
     def global_expansion_factor() -> float:
         """Compute the exact global expansion factor to resolve all overlaps."""
         diff = positions_norm[j_idx] - positions_norm[i_idx]
-        d, touch = measure(diff, all_reach, spacing_norm, sphere=sphere)
+        d, touch = measure(diff, all_reach, spacing_norm, sphere=sphere, rule=push_rule)
         d_min = touch + spacing_norm
 
         valid = (d > 1e-10) & (d < d_min)
@@ -191,7 +198,7 @@ def resolve_overlaps(
     def separate_overlapping_pairs_partial(step_fraction: float = 0.5) -> float:
         """Single pass pushing overlapping circles apart with partial steps."""
         diff = positions_norm[j_idx] - positions_norm[i_idx]
-        d, touch = measure(diff, all_reach, spacing_norm, sphere=sphere)
+        d, touch = measure(diff, all_reach, spacing_norm, sphere=sphere, rule=push_rule)
         d_min = touch + spacing_norm
         overlap = d_min - d
 
@@ -212,11 +219,16 @@ def resolve_overlaps(
 
         if np.any(valid_dist):
             directions[valid_dist] = pair_directions(
-                diff_overlap[valid_dist], d_overlap[valid_dist], reach_overlap[valid_dist], spacing_norm, sphere=sphere
+                diff_overlap[valid_dist],
+                d_overlap[valid_dist],
+                reach_overlap[valid_dist],
+                spacing_norm,
+                sphere=sphere,
+                rule=push_rule,
             )
 
         if np.any(~valid_dist):
-            directions[~valid_dist] = random_directions(reach_overlap[~valid_dist], dim, spacing_norm, rng)
+            directions[~valid_dist] = random_directions(reach_overlap[~valid_dist], dim, spacing_norm, rng, push_rule)
 
         shifts = step_fraction * 0.5 * overlap_vals[:, None] * directions
 

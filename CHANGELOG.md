@@ -141,6 +141,18 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`CentroidLayout(shape="rectangle")` and `PackingLayout(shape="rectangle")` place rectangles with one aspect ratio.**
+  The ratio (width / height, default 1) is the new argument `aspect` of `create_layout` and `create_symbol_cartogram`; each
+  rectangle has the area of the circle it replaces, so its area stays proportional to the value. `shape="square"` is
+  the rectangle with the aspect 1 under its own name and gives the same positions as `shape="rectangle"`; its canonical symbol
+  stays `SquareSymbol`, and the new `RectangleSymbol(aspect)` is kept by `serialize` and `from_serialized`. An `aspect` of 1
+  is accepted everywhere; another value raises `ValueError` for `shape="square"`, for circles and for layouts without an
+  aspect ratio (the class attribute `supports_aspect`). Rectangles raise with `projection="sphere"`, like squares.
+- **The option `push_rule` of the centroid and packing layouts sets the line along which overlapping squares and rectangles
+  are pushed apart.** `"axis"` (default) uses the coordinate axis on which the offset between the centers is largest relative
+  to the extent of the pair, `"axis_min"` the axis with the smaller penetration, and `"line"` the line between the centers.
+  `"axis"` and `"axis_min"` are the same for squares, and circles ignore the option. The results of circles and of squares with the default are unchanged.
+
 - **Tile layout on the sphere.** `create_symbol_cartogram(..., layout="tiles", projection="sphere")` gives every region
   one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,
   of nearly equal area and with edges along great circles. `tile_scale` sets the tile count in steps, `rotation` turns

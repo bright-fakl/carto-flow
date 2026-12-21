@@ -1,4 +1,4 @@
-"""Two-stage packing simulator for circles and axis-aligned squares."""
+"""Two-stage packing simulator for circles and axis-aligned boxes."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 from tqdm import tqdm
 
-from .._pairs import directions, measure, pair_reach, random_directions, symbol_extents
+from .._pairs import PushRule, directions, measure, pair_reach, random_directions, symbol_extents
 
 _MAX_EXPANSION_FACTOR = 2.0
 
@@ -178,7 +178,7 @@ class TopologyPreservingSimulator:
         Initial symbol positions, shape (n, 2), or unit vectors of shape (n, 3) on the sphere. On the sphere the
         radii are angles in radians, distances are arcs, and ``expansion`` scales the arcs from the mean direction.
     radii : NDArray[np.floating]
-        Symbol radii, shape (n,); the half-sides for ``shape="square"``.
+        Symbol radii, shape (n,); the half-sides of the squares with the same areas for the box shapes.
     original_positions : NDArray[np.floating] | None
         Original centroid positions for topology reference.
     adjacency : NDArray[np.floating] | None
@@ -236,10 +236,15 @@ class TopologyPreservingSimulator:
         EMA window for displacement convergence tracking. Default: 50
     adaptive_ema : bool
         Whether EMA uses adaptive warmup (alpha starts at 1/k). Default: True
-    shape : {"circle", "square"}
-        Shape of the symbols. For ``"square"`` the distance of a pair is the larger axis offset, and overlaps and
-        contacts are resolved along that axis, so that squares touch along flat edges and slide along each other.
-        Default: "circle"
+    shape : {"circle", "square", "rectangle"}
+        Shape of the symbols. For the boxes ``"square"`` and ``"rectangle"`` the distance of a pair is measured and
+        resolved along the line that *push_rule* says, so that boxes touch along flat edges and slide along each
+        other. Default: "circle"
+    aspect : float, optional
+        Width / height of the rectangles; default 1. *radii* are then the half-sides of
+        the squares with the same areas.
+    push_rule : {"axis", "axis_min", "line"}
+        Line along which boxes touch and are pushed apart, see `PackingLayoutOptions`. Default: "axis"
 
     Notes
     -----
@@ -280,12 +285,15 @@ class TopologyPreservingSimulator:
         convergence_window: int = 50,
         adaptive_ema: bool = True,
         shape: str = "circle",
+        aspect: float | None = None,
+        push_rule: PushRule = "axis",
     ):
         self.n = len(positions)
         # points in 3-D are unit vectors on the sphere and radii are angles
         self.dim = positions.shape[1]
         self.sphere = self.dim == 3
         self.shape = shape
+        self.push_rule = push_rule
 
         # Handle None original_positions
         if original_positions is None:
@@ -365,7 +373,7 @@ class TopologyPreservingSimulator:
         # reshape keeps the (m, 2) shape when there are no adjacent pairs at all
         self.adj_pairs = np.array(self.adjacency_pairs, dtype=np.intp).reshape(-1, 2)  # (m, 2)
         self.adj_weights = np.array(self._adj_weight_list, dtype=float)  # (m,)
-        self.extents = symbol_extents(self.radii, shape)
+        self.extents = symbol_extents(self.radii, shape, aspect)
         self.boxes = self.extents.ndim == 2
         self.adj_reach = pair_reach(self.extents, self.adj_pairs[:, 0], self.adj_pairs[:, 1])  # (m,) or (m, 2)
 
@@ -436,17 +444,17 @@ class TopologyPreservingSimulator:
         self, diff: NDArray[np.floating], reach: NDArray[np.floating], euclidean: NDArray[np.floating] | None = None
     ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
         """Center distance of pairs and the reach to compare it with, see `measure`."""
-        return measure(diff, reach, self.spacing, sphere=self.sphere, euclidean=euclidean)
+        return measure(diff, reach, self.spacing, sphere=self.sphere, euclidean=euclidean, rule=self.push_rule)
 
     def _unit_directions(
         self, diff: NDArray[np.floating], dist: NDArray[np.floating], reach: NDArray[np.floating]
     ) -> NDArray[np.floating]:
         """Directions along which pairs separate and touch, see `directions`. The offsets must not be zero."""
-        return directions(diff, dist, reach, self.spacing, sphere=self.sphere)
+        return directions(diff, dist, reach, self.spacing, sphere=self.sphere, rule=self.push_rule)
 
     def _random_directions(self, reach: NDArray[np.floating]) -> NDArray[np.floating]:
         """Directions for pairs with coincident centers, one per row of *reach*."""
-        return random_directions(reach, self.dim, self.spacing, self._rng)
+        return random_directions(reach, self.dim, self.spacing, self._rng, self.push_rule)
 
     def _weighted_centroid(self) -> NDArray[np.floating]:
         """Compute area-weighted centroid."""

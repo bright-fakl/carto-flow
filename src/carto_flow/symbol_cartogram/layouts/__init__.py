@@ -3,6 +3,8 @@
 from .base import (
     Layout,
     _apply_kwargs_to_options,
+    aspect_layouts,
+    check_aspect_support,
     check_group_by_support,
     get_layout,
     group_by_layouts,
@@ -45,6 +47,8 @@ __all__ = [
     "TileMetrics",
     "Transform",
     "_apply_kwargs_to_options",
+    "aspect_layouts",
+    "check_aspect_support",
     "check_group_by_support",
     "compute_symbol_sizes",
     "get_layout",

@@ -51,6 +51,29 @@ cartogram = create_symbol_cartogram(
 )
 ```
 
+## Points on the sphere
+
+With `projection="sphere"` (the packing and centroid layouts), or `"auto"` for points spread over the earth, the
+points are in longitude and latitude and `boundary` is optional: the default is the whole earth, and `"auto"` chooses
+from the extent of the boundary, or of the points without one. Everything above holds with great circles in place of
+straight lines and areas on the earth:
+
+- The area the symbols cover is the area of the boundary on the earth.
+- Two points are neighbors when no other point lies in the spherical disk that has the great-circle arc between them
+  as its diameter, and the arc lies in the boundary.
+- `"cell"` is the part of the boundary that is closer along a great circle to the point than to any other, and `"disk"`
+  is a spherical cap with the area of the symbols of the point.
+
+```python
+from carto_flow.data import load_sample_cities
+
+cities = create_symbol_cartogram(load_sample_cities(), "pop_max", projection="sphere", size_normalization="max")
+```
+
+One point with the whole earth as the boundary raises `ValueError`. With the whole earth as the boundary the symbols
+cover it, so symbols of similar sizes overlap and a `UserWarning` reports the pairs; `size_normalization="max"` or a
+boundary of a smaller area gives smaller symbols. The tiles layout has no sphere mode.
+
 ## Symbol size
 
 Every layout keeps its own default of `size_normalization`: `"total"` for the centroid, packing and flow-density

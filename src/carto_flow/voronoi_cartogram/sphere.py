@@ -483,9 +483,12 @@ def _residual(share: NDArray, target: NDArray) -> float:
     return float(np.sum((share - target) ** 2 / target))
 
 
-def _cells(generators: NDArray, offsets: NDArray, land: Any) -> tuple[list, NDArray]:
-    """The cells on the land, and the derivative of their areas with respect to half the offsets."""
-    jacobian = np.zeros((len(generators), len(generators)))
+def _cells(generators: NDArray, offsets: NDArray, land: Any, derivative: bool = True) -> tuple[list, NDArray]:
+    """The cells on the land, and the derivative of their areas with respect to half the offsets.
+
+    With ``derivative=False`` the derivative is not computed and the array is empty.
+    """
+    jacobian = np.zeros((len(generators), len(generators)) if derivative else (0, 0))
     points = generators * np.exp(offsets / 2.0)[:, None]
     parts = shapely.get_parts(land)
     tree = STRtree(parts) if len(parts) > 1 else None
@@ -502,8 +505,9 @@ def _cells(generators: NDArray, offsets: NDArray, land: Any) -> tuple[list, NDAr
             shapely.make_valid(shapely.polygons(kernels.ring(corners[k, : counts[k]], 90.0 * (k // 2) - 135.0, _STEP)))
             for k in np.flatnonzero(counts >= 3)
         ]
-        edges, neighbor, length = kernels.shared_edges(corners, counts, _normalize(normals), _STEP)
-        if len(edges):
+        if derivative:
+            edges, neighbor, length = kernels.shared_edges(corners, counts, _normalize(normals), _STEP)
+        if derivative and len(edges):
             lat = np.degrees(np.arcsin(np.clip(edges[:, 2], -1.0, 1.0)))
             inside = shapely.contains_xy(land, np.degrees(np.arctan2(edges[:, 1], edges[:, 0])), lat)
             kernels.add_boundaries(jacobian, i, near, generators, edges, neighbor, length, inside)

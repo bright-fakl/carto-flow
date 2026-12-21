@@ -174,6 +174,9 @@ The breaking changes below make the next release 3.0.0. The
   `needs_point_polygons = True` (the tiles layout) gets one polygon per point: the part of the boundary closest to the
   point (`"cell"`, default), or with `point_shapes="disk"` a disk around the point. The other layouts get no polygons,
   and `point_shapes` raises for them. The tiles layout takes its tile size from the area of the boundary.
+  With `projection="sphere"` (packing and centroid layouts) the `boundary` is optional and defaults to the whole earth;
+  the positions are the points, the neighbors are the Gabriel graph of the points by great-circle distance limited to
+  the boundary, and `projection="auto"` decides from the extent of the boundary, or of the points without one.
 - **Landmarks in symbol cartograms.** `create_symbol_cartogram(..., landmarks=...)` returns points or polygons, such as
   cities or subdivisions, placed in the symbols of their regions; `result.landmarks` holds them by name. `landmarks` of
   `create_voronoi_cartogram` takes polygons as well as points.

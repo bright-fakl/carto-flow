@@ -79,6 +79,8 @@ class LayoutData:
         ``"sphere"`` for a layout on the sphere (``projection="sphere"`` of ``create_layout``), else None. On the
         sphere ``positions`` and ``geometry_positions`` are unit vectors of shape (N, 3) and (G, 3), ``sizes`` are
         in meters, and ``source_gdf`` and ``bounds`` are in the cylindrical equal-area plane of the earth.
+    aspect : float | None
+        Width divided by height of the symbols (``aspect`` of ``create_layout``), the same for all; None if not given.
 
     """
 
@@ -97,6 +99,7 @@ class LayoutData:
     sizes_G: NDArray[np.floating] | None = None
     user_adjacency: bool = False
     projection: str | None = None
+    aspect: float | None = None
     # The input was points. ``source_gdf`` then holds the polygons of the points (disks or cells) or, when the layout
     # reads none, the points. ``total_area`` is the area of the boundary, which the symbols cover; it is None for
     # polygon input, where the layouts take the area of the geometries.

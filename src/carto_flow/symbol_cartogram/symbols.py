@@ -328,6 +328,53 @@ class SquareSymbol(Symbol):
         return self
 
 
+class RectangleSymbol(Symbol):
+    """Axis-aligned rectangle with the area of the unit square and the ratio ``aspect`` = width / height.
+
+    The half-extents of the unit polygon are ``sqrt(aspect) / 2`` and ``1 / (2 * sqrt(aspect))``, so a size has the
+    same meaning as for `SquareSymbol`: the half-side of the square with the same area. The polygon leaves the
+    unit square along its longer side.
+
+    Parameters
+    ----------
+    aspect : float
+        Width divided by height, finite and positive. Default: 1.0
+
+    Examples
+    --------
+    >>> RectangleSymbol(4.0).unit_polygon().bounds
+    (-1.0, -0.25, 1.0, 0.25)
+    """
+
+    def __init__(self, aspect: float = 1.0) -> None:
+        aspect = float(aspect)
+        if not (np.isfinite(aspect) and aspect > 0):
+            raise ValueError(f"aspect must be finite and positive, got {aspect!r}")
+        self.aspect = aspect
+
+    def unit_polygon(self) -> Polygon:
+        half_width = np.sqrt(self.aspect) / 2
+        half_height = 0.5 / np.sqrt(self.aspect)
+        return Polygon([
+            (-half_width, -half_height),
+            (half_width, -half_height),
+            (half_width, half_height),
+            (-half_width, half_height),
+        ])
+
+    @property
+    def bounding_radius(self) -> float:
+        return float(np.hypot(np.sqrt(self.aspect) / 2, 0.5 / np.sqrt(self.aspect)))
+
+    @property
+    def inscribed_radius(self) -> float:
+        return float(min(np.sqrt(self.aspect) / 2, 0.5 / np.sqrt(self.aspect)))
+
+    def modify(self, aspect: float | None = None, **params) -> RectangleSymbol:
+        """Return a copy with a new ``aspect``, or ``self`` if it is None."""
+        return self if aspect is None else RectangleSymbol(aspect)
+
+
 class HexagonSymbol(Symbol):
     """Hexagon inscribed in the unit square.
 

@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ...options import ForceMode
-from ...symbols import CircleSymbol, SquareSymbol
+from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_sizes, shape_symbol
 from ..base import Layout, _apply_kwargs_to_options, _build_force_layout_result
 from ..data_prep import LayoutData
 from ..layout_result import LayoutResult
@@ -156,18 +156,26 @@ class PackingLayoutOptions:
         = partial expansion with GS handling residuals. Default: 1.0
     convergence_tolerance : float
         Convergence threshold for mean relative displacement. Default: 0.025
-    shape : {"circle", "square"}
+    shape : {"circle", "square", "rectangle"}
         Shape the symbols are packed as. ``"square"`` packs axis-aligned squares with the area of the circles: the
         distance of a pair is the larger axis offset, overlaps and contacts are resolved along that axis, and squares
         touch along flat edges and slide along each other. The layout's canonical symbol is then a square.
-        Default: "circle"
+        ``"rectangle"`` packs axis-aligned rectangles with the same area and the width / height ratio ``aspect`` of
+        `create_layout` (default 1); the canonical symbol is a `RectangleSymbol`. ``"square"`` is the rectangle with the
+        aspect 1 under its own name: it raises for another ``aspect``, and so does ``"circle"``. Default: "circle"
+    push_rule : {"axis", "axis_min", "line"}
+        The line along which two overlapping or touching symbols are pushed apart, for ``"square"`` and
+        ``"rectangle"``; circles ignore it. ``"axis"`` uses the coordinate axis on which the offset between the centers is largest relative to
+        the extent of the pair, which keeps the side on which a neighbor lies. ``"axis_min"`` uses the axis with the
+        smaller penetration. ``"line"`` uses the line between the centers. ``"axis"`` and ``"axis_min"`` are the same for
+        squares. Default: "axis"
     spacing : float
         Minimum gap between symbols as fraction of average radius. Default: 0.05
 
         With ``projection="sphere"``, ``compactness`` pulls along great circles toward the direction of the
         area-weighted mean of the symbol positions; symbols that surround the sphere have no such direction, and then
         it warns and has no effect. ``expansion`` scales the arcs from that mean direction; it warns and has no effect
-        if the symbols do not lie within a hemisphere around it. ``shape="square"`` raises.
+        if the symbols do not lie within a hemisphere around it. ``shape="square"`` and ``shape="rectangle"`` raise.
     compactness : float
         Global centroid attraction strength (0-1). Pulls all circles toward
         the weighted centroid of the layout. Default: 0.1
@@ -212,7 +220,8 @@ class PackingLayoutOptions:
     convergence_tolerance: float = 0.025
 
     # Geometry
-    shape: Literal["circle", "square"] = "circle"
+    shape: Literal["circle", "square", "rectangle"] = "circle"
+    push_rule: PushRule = "axis"
     spacing: float = 0.05
 
     # Stage 2: force weights
@@ -236,8 +245,10 @@ class PackingLayoutOptions:
     def validate(self) -> None:
         """Validate options."""
         errors = []
-        if self.shape not in ("circle", "square"):
-            errors.append(f"shape must be 'circle' or 'square', got {self.shape!r}")
+        if self.shape not in ("circle", *BOX_SHAPES):
+            errors.append(f"shape must be 'circle', 'square' or 'rectangle', got {self.shape!r}")
+        if self.push_rule not in PUSH_RULES:
+            errors.append(f"push_rule must be one of {', '.join(map(repr, PUSH_RULES))}, got {self.push_rule!r}")
         if self.max_iterations < 0:
             errors.append("max_iterations must be non-negative (0 = Stage 1 only)")
         if not 0 <= self.expansion <= 1:
@@ -288,6 +299,8 @@ class PackingLayout(Layout):
     supports_group_by = True
     #: ``projection="sphere"`` places the symbols on the sphere.
     supports_sphere = True
+    #: ``shape="rectangle"`` takes the ratio of its symbols from ``aspect``.
+    supports_aspect = True
 
     # ------------------------------------------------------------------
     # Named presets
@@ -439,7 +452,8 @@ class PackingLayout(Layout):
         Returns
         -------
         LayoutResult
-            Immutable layout result with CircleSymbol as canonical, or SquareSymbol with ``shape="square"``.
+            Immutable layout result with CircleSymbol as canonical, SquareSymbol with ``shape="square"``, or
+            RectangleSymbol with ``shape="rectangle"``.
 
         """
         from ._simulator import TopologyPreservingSimulator
@@ -453,9 +467,8 @@ class PackingLayout(Layout):
         # configuration (group centroid when collapsed, geography otherwise).
         original_positions = data.positions
 
-        # Squares of the same area as the circles: the half-side is sqrt(pi)/2 times the radius
-        square = self._options.shape == "square"
-        sizes = data.sizes * (np.sqrt(np.pi) / 2) if square else data.sizes
+        # Boxes of the same area as the circles: the half-side of the square is sqrt(pi)/2 times the radius
+        sizes = shape_sizes(data.sizes, self._options.shape)
 
         # On the sphere the radii are angles
         sphere = data.projection == "sphere"
@@ -491,6 +504,8 @@ class PackingLayout(Layout):
             convergence_window=adv.convergence_window,
             adaptive_ema=adv.adaptive_ema,
             shape=self._options.shape,
+            aspect=data.aspect,
+            push_rule=self._options.push_rule,
         )
         positions, info, history = sim.run(
             max_iterations=self._options.max_iterations,
@@ -529,9 +544,9 @@ class PackingLayout(Layout):
             positions,
             info,
             history,
-            dataclasses.replace(data, sizes=sizes) if square else data,
+            dataclasses.replace(data, sizes=sizes) if self._options.shape in BOX_SHAPES else data,
             "packing",
             metrics=metrics,
             sim_history=sim_history,
-            canonical_symbol=SquareSymbol() if square else CircleSymbol(),
+            canonical_symbol=shape_symbol(self._options.shape, data.aspect),
         )

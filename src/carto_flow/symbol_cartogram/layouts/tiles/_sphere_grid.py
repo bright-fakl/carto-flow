@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, cKDTree
 
 from ._lattice import Lattice
 
@@ -57,6 +57,19 @@ class SphereLattice(Lattice):
     def squared_distance(self, points: NDArray[np.floating]) -> NDArray[np.float64]:
         """Squared great-circle angle from each of ``k`` unit vectors, shape ``(k, 3)``, to each tile center."""
         return np.arccos(np.clip(points @ self.centers.T, -1.0, 1.0)) ** 2
+
+    def edge_distance(self, allowed: NDArray[np.intp], step: float) -> NDArray[np.float64]:
+        """Great-circle distance, in steps, of each allowed tile from the nearest tile that is not allowed, less one.
+
+        The tiles at the edge of the allowed set are 0. Where every tile is allowed there is no edge, and all are 0.
+        """
+        outside = np.ones(len(self), dtype=bool)
+        outside[allowed] = False
+        if not outside.any():
+            return np.zeros(len(allowed))
+        chord, _ = cKDTree(self.centers[outside]).query(self.centers[allowed])
+        angle = 2.0 * np.arcsin(np.clip(chord / 2.0, 0.0, 1.0))
+        return np.maximum(angle / step - 1.0, 0.0)
 
 
 @dataclass(frozen=True)

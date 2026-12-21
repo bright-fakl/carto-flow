@@ -1,10 +1,16 @@
-"""The tile layout on the sphere (``projection="sphere"``): one tile per region on a hexagon grid of the sphere.
+"""The tile layout on the sphere (``projection="sphere"``): tiles of a hexagon grid of the sphere.
 
-The tile solver (``_single.py``, ``_anneal.py``) works on a lattice description and needs nothing else of the surface
-the tiles lie on. This module supplies the lattice (:mod:`._sphere_grid`) and the input of the solver for regions on
-the sphere: positions as unit vectors, neighbors that include the regions across longitude 180, great-circle
-distances between regions, and the land under a tile from sample points. The coast term and the straight-line push of
-the annealing are off on the sphere.
+The tile solver (``_single.py``, ``_anneal.py``, ``_assignment.py``) works on a lattice description and needs nothing
+else of the surface the tiles lie on. This module supplies the lattice (:mod:`._sphere_grid`) and the input of the
+solver for regions on the sphere: positions as unit vectors, neighbors that include the regions across longitude 180,
+great-circle distances between regions, and the land under a tile from sample points. The coast term and the
+straight-line push of the annealing are off on the sphere.
+
+With one tile per region the annealing places the regions (``solve_problem``). With ``tile_count`` or ``group_by``
+the allocation of usable tiles, the transport of tiles to the parts of a region or group, and the repair of split
+groups are those of the plane (``_allocation.py``, ``_assignment.py``); this module supplies what depends on the
+surface: the distance from a tile to a region, the order of the tiles of a land mass, the parts of a region that lie
+near its main part, and the members of a group fitted to its tiles.
 
 The layout data is prepared in the cylindrical equal-area plane of the earth (``data.source_gdf``); the tiles are
 placed with unit vectors and drawn as in :mod:`..._sphere`: every tile is a polygon in the equal-area projection
@@ -14,6 +20,7 @@ centered on it, and the result is converted to longitude and latitude.
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +37,17 @@ from ....geo_utils.plane import RADIUS, plane_to_lonlat
 from ....geo_utils.sphere import DEFAULT_DENSIFY, _convert, _unit_vectors
 from ...adjacency import find_neighbor_pairs
 from ..layout_result import AlgorithmMetrics, Transform
+from ._allocation import allocate_tiles, allocation_size
+from ._assignment import (
+    FORBIDDEN,
+    RESERVE,
+    assign_groups,
+    hand_to_members,
+    match_members,
+    split_groups,
+    warn_defects,
+)
+from ._links import arrange_in_groups, link_strengths
 from ._single import _group_islands, _Problem, solve_problem
 from ._sphere_grid import SphereGrid, build_grid, grid_indices
 
@@ -40,6 +58,7 @@ if TYPE_CHECKING:
 _WGS84 = pyproj.CRS.from_epsg(4326)
 _MAX_TILES = 6000  # most tiles of the grid; the solver holds a matrix of the touching tiles
 _EDGE_ARC = 0.02  # longest arc, in radians, between two points of the outline of a tile
+_MERGE_PRECISION = 1e-3  # grid in degrees (about 100 m) on which the tiles of a region are joined: shared edges meet
 _BOUNDARY_ARC = 0.1  # spacing of the points of a region outline, as a share of the distance between tiles
 
 
@@ -47,12 +66,7 @@ def unsupported_options(options: Any, data: LayoutData) -> list[str]:
     """Names of the options and arguments of the tile layout that it does not support on the sphere."""
     from ...tiling import resolve_tiling
 
-    counts = data.counts_G
     given = [
-        ("tile_count", counts is not None and bool(np.any(counts != 1))),
-        ("group_by", data.group_ids_G is not None),
-        ("point input", data.point_input),
-        ("compactness", options.compactness is not None),
         ("components other than 'separate'", options.components != "separate"),
         ("pre_morph", options.pre_morph),
         ("offset", tuple(float(v) for v in options.offset) != (0.0, 0.0)),
@@ -61,13 +75,12 @@ def unsupported_options(options: Any, data: LayoutData) -> list[str]:
     return [name for name, used in given if used]
 
 
-def choose_grid(data: LayoutData, tile_scale: float) -> tuple[int, int]:
+def choose_grid(data: LayoutData, tile_scale: float, n: int) -> tuple[int, int]:
     """Indices of the grid: the smallest with at least as many tiles as the earth holds of ``tile_scale`` tile areas.
 
-    A tile has ``tile_scale`` times the mean area of a region (the area of the input divided by the number of regions);
-    the grid has at least that many tiles to cover the sphere, and at least one per region.
+    A tile has ``tile_scale`` times the mean area of a needed tile (the area of the input divided by the *n* tiles
+    needed); the grid has at least that many tiles to cover the sphere, and at least *n*.
     """
-    n = len(data.source_gdf)
     area = math.fsum(shapely.area(np.asarray(data.source_gdf.geometry.values, dtype=object)))
     if not area > 0:
         raise ValueError("the regions have no area")
@@ -209,24 +222,38 @@ class _SphereProblem(_Problem):
 
     def _cover(self, working: list, part: NDArray[np.intp], polygons: Sequence) -> NDArray[np.float64]:
         """Share of each tile over each land mass: the share of its sample points inside the regions of the mass."""
-        sample, tile = _fan_samples(self._grid)
-        xy = _plane_coordinates(sample)
-        width = 2.0 * math.pi * RADIUS
-        cover = np.zeros((int(part.max()) + 1, len(self._grid.centers)))
-        for j in range(cover.shape[0]):
-            land = shapely.union_all([working[i] for i in np.flatnonzero(part == j)])
-            x0, y0, x1, y1 = land.bounds
-            shapely.prepare(land)
-            inside = np.zeros(len(xy), dtype=bool)
-            # a land mass may continue beyond longitude 180 in the plane: test the points one turn to either side too
-            for turn in (-width, 0.0, width):
-                x = xy[:, 0] + turn
-                near = np.flatnonzero((x >= x0) & (x <= x1) & (xy[:, 1] >= y0) & (xy[:, 1] <= y1))
-                inside[near] |= shapely.contains_xy(land, x[near], xy[near, 1])
-            cover[j] = np.bincount(tile, weights=inside, minlength=len(cover[j])) / np.bincount(
-                tile, minlength=len(cover[j])
-            )
-        return cover
+        return land_cover(self._grid, working, part)
+
+
+def _inside(land: shapely.Geometry, xy: NDArray) -> NDArray[np.bool_]:
+    """Whether each point of the cylindrical equal-area plane lies in *land*, which may continue past longitude 180."""
+    width = 2.0 * math.pi * RADIUS
+    x0, y0, x1, y1 = land.bounds
+    shapely.prepare(land)
+    inside = np.zeros(len(xy), dtype=bool)
+    # the land may continue beyond longitude 180 in the plane: test the points one turn to either side too
+    for turn in (-width, 0.0, width):
+        x = xy[:, 0] + turn
+        near = np.flatnonzero((x >= x0) & (x <= x1) & (xy[:, 1] >= y0) & (xy[:, 1] <= y1))
+        inside[near] |= shapely.contains_xy(land, x[near], xy[near, 1])
+    return inside
+
+
+def land_cover(grid: SphereGrid, working: list, part: NDArray[np.intp]) -> NDArray[np.float64]:
+    """Share of each tile of *grid* over each land mass, shape ``(land masses, tiles)``.
+
+    *working* are the shapes in the plane and *part* the land mass of each.
+    """
+    sample, tile = _fan_samples(grid)
+    xy = _plane_coordinates(sample)
+    cover = np.zeros((int(part.max()) + 1, len(grid.centers)))
+    for j in range(cover.shape[0]):
+        land = shapely.union_all([working[i] for i in np.flatnonzero(part == j)])
+        inside = _inside(land, xy)
+        cover[j] = np.bincount(tile, weights=inside, minlength=len(cover[j])) / np.bincount(
+            tile, minlength=len(cover[j])
+        )
+    return cover
 
 
 def _plane_coordinates(vectors: NDArray) -> NDArray:
@@ -282,21 +309,134 @@ def _tile_lonlat(lon: float, lat: float, local: shapely.Polygon) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Tiles for the parts of regions and groups: what depends on the surface
+# ---------------------------------------------------------------------------
+
+
+def _azimuthal(center: NDArray, vectors: NDArray) -> NDArray:
+    """Coordinates of unit *vectors* in the Lambert azimuthal equal-area projection centered on the unit vector *center*."""
+    east = np.cross([0.0, 0.0, 1.0], center)
+    east = east / norm if (norm := np.linalg.norm(east)) > 1e-9 else np.array([1.0, 0.0, 0.0])
+    north = np.cross(center, east)
+    k = np.sqrt(2.0 / np.maximum(1.0 + np.clip(vectors @ center, -1.0, 1.0), 1e-9))
+    return np.column_stack([k * (vectors @ east), k * (vectors @ north)])
+
+
+def _centers_of(shapes: Sequence) -> NDArray:
+    """Middle of each shape of the plane, as a unit vector."""
+    from .._sphere import _region_centers
+
+    lonlat = _region_centers(np.asarray(shapes, dtype=object))
+    return _unit(lonlat)
+
+
+def _angles(a: NDArray, b: NDArray) -> NDArray:
+    """Great-circle angles between the unit vectors of *a* (k, 3) and one unit vector *b*."""
+    return np.arccos(np.clip(a @ b, -1.0, 1.0))
+
+
+def _close_parts(step: float) -> Any:
+    """The test of ``_split_into_pieces`` for parts within *step* radians of the main part of a unit."""
+
+    def close(main: shapely.Geometry, parts: list) -> list[bool]:
+        points, owner = _boundary_points([main, *parts], _BOUNDARY_ARC * step)
+        tree = cKDTree(points[owner == 0])
+        reach = 2.0 * math.sin(step / 2.0)
+        found = [False] * len(parts)
+        for k in range(len(parts)):
+            near, _ = tree.query(points[owner == k + 1], distance_upper_bound=reach)
+            found[k] = bool(np.isfinite(near).any())
+        return found
+
+    return close
+
+
+def _piece_cost(pieces: list, positions: NDArray, tiles: NDArray, step: float, weight: float = 0.1) -> NDArray:
+    """Cost of giving each of the *tiles* (unit vectors) to each piece, as ``group_cost`` on the plane.
+
+    The squared distance in steps from the tile center to the piece (0 inside it), plus *weight* times the squared
+    distance to its position. Distances are great-circle angles.
+    """
+    xy = _plane_coordinates(tiles)
+    cost = np.zeros((len(pieces), len(tiles)))
+    for i, piece in enumerate(pieces):
+        outside = ~_inside(piece, xy)
+        distance = np.zeros(len(tiles))
+        if outside.any():
+            points, _ = _boundary_points([piece], _BOUNDARY_ARC * step)
+            chord, _ = cKDTree(points).query(tiles[outside])
+            distance[outside] = 2.0 * np.arcsin(np.clip(chord / 2.0, 0.0, 1.0))
+        cost[i] = (distance / step) ** 2 + weight * (_angles(tiles, positions[i]) / step) ** 2
+    return cost
+
+
+def _tile_order(outlines: list, grid: SphereGrid, step: float) -> Any:
+    """The order in which a land mass takes tiles, for ``allocate_tiles``: from deep inside its outline outward.
+
+    Tiles are ordered by their signed great-circle distance to the outline (negative inside), so that the first tiles
+    form a copy of the outline, shrunk or grown, whatever the extent of the land mass on the sphere. Ties go by the
+    distance to the middle of the outline.
+    """
+    centers = _centers_of(outlines)
+    xy = _plane_coordinates(grid.centers)
+
+    def rank(part: int, free: NDArray[np.intp], single: bool) -> NDArray[np.intp]:
+        points, _ = _boundary_points([outlines[part]], _BOUNDARY_ARC * step)
+        chord, _ = cKDTree(points).query(grid.centers[free])
+        distance = 2.0 * np.arcsin(np.clip(chord / 2.0, 0.0, 1.0))
+        inside = _inside(outlines[part], xy[free])
+        middle = _angles(grid.centers[free], centers[part])
+        if single:  # a land mass that needs one tile is smaller than a tile: the free tile nearest to it
+            return np.lexsort((middle, np.where(inside, 0.0, distance))).astype(np.intp)
+        return np.lexsort((middle, np.where(inside, -distance, distance))).astype(np.intp)
+
+    return rank
+
+
+def _fit_members(grid: SphereGrid, vectors: NDArray, counts: NDArray[np.intp]) -> Any:
+    """The members of a group for its tiles, for ``hand_to_members``.
+
+    The members at *vectors* are fitted to the tiles as on the plane, in the azimuthal projection centered on the
+    middle of the tiles.
+    """
+
+    def fit(members: NDArray[np.intp], tiles: NDArray[np.intp]) -> NDArray[np.intp]:
+        middle = grid.centers[tiles].sum(axis=0)
+        middle = middle / max(float(np.linalg.norm(middle)), 1e-12)
+        return match_members(
+            members, counts, _azimuthal(middle, vectors[members]), _azimuthal(middle, grid.centers[tiles])
+        )
+
+    return fit
+
+
+def _neighbors_matrix(grid: SphereGrid) -> csr_array:
+    """Adjacency of the tiles as a sparse matrix."""
+    rows = np.repeat(np.arange(len(grid.neighbors)), [len(x) for x in grid.neighbors])
+    cols = np.fromiter((u for around in grid.neighbors for u in around), dtype=np.intp)
+    return csr_array((np.ones(len(rows)), (rows, cols)), shape=(len(grid.neighbors),) * 2)
+
+
+def _merged(outlines: list) -> Any:
+    """The union of the outlines of neighboring tiles in longitude and latitude, without slivers along shared edges."""
+    if len(outlines) == 1:
+        return outlines[0]
+    return shapely.union_all(shapely.set_precision(np.asarray(outlines, dtype=object), _MERGE_PRECISION))
+
+
+# ---------------------------------------------------------------------------
 # The layout
 # ---------------------------------------------------------------------------
 
 
-def _occupancy(tile_of: NDArray, problem: _SphereProblem) -> tuple[int, int, int]:
+def _occupancy(used: NDArray[np.bool_], nbrs: list[list[int]], land_share: NDArray[np.float64]) -> tuple[int, int, int]:
     """Number of pockets, holes and land holes of the used tiles.
 
     A pocket is an unused tile with more than half of its neighbors used. A hole is an unused tile that is not in the
     largest connected set of unused tiles, so that used tiles enclose it. A land hole has more than half of its area
     over the input.
     """
-    nbrs = problem.lattice.nbrs
     m = len(nbrs)
-    used = np.zeros(m, dtype=bool)
-    used[tile_of] = True
     k_pocket = max(len(x) for x in nbrs) // 2 + 1
     n_pockets = int(sum(1 for t in np.flatnonzero(~used) if sum(1 for u in nbrs[t] if used[u]) >= k_pocket))
     rows = [t for t in range(m) for u in nbrs[t] if not used[t] and not used[u]]
@@ -309,88 +449,213 @@ def _occupancy(tile_of: NDArray, problem: _SphereProblem) -> tuple[int, int, int
         holes = unused[labels[unused] != outside]
     else:
         holes = unused
-    return n_pockets, len(holes), int(np.sum(problem.land_share[holes] > 0.5))
+    return n_pockets, len(holes), int(np.sum(land_share[holes] > 0.5))
 
 
 def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True) -> TileLayoutResult:
-    """The tile layout of *data* on the sphere: one tile per region on the hexagon grid, as a layout result."""
+    """The tile layout of *data* on the sphere: tiles of the hexagon grid for the regions or groups, as a result."""
     from ...symbols import HexagonSymbol, _CenteredTileSymbol
     from .. import _sphere
     from ..layout_result import TileLayoutResult
-    from . import TileMetrics
-    from ._links import link_strengths
+    from . import TileMetrics, _canonical_order, _split_into_pieces, _warn_dense
 
     unsupported = unsupported_options(options, data)
     if unsupported:
         raise ValueError(
-            f"projection='sphere': the tile layout on the sphere gives one tile per region and does not support "
-            f"{', '.join(unsupported)}"
+            f"projection='sphere': the tile layout on the sphere does not support {', '.join(unsupported)}"
         )
+
+    # --- 1. Input -----------------------------------------------------------------------------
     regions = list(shapely.make_valid(np.asarray(data.source_gdf.geometry.values, dtype=object)))
-    n = len(regions)
+    n_geoms = len(regions)
+    counts = (data.counts_G if data.counts_G is not None else np.ones(n_geoms)).astype(np.intp)
+    n = int(counts.sum())
+    if n == 0:
+        raise ValueError("TileLayout needs at least one tile to place")
     vectors = np.asarray(data.geometry_positions, dtype=float)
+    links = None
+    if data.user_adjacency:
+        if np.all(counts == 1):
+            links = link_strengths(data.adjacency, n_geoms)
+        else:
+            warnings.warn(
+                "the supplied adjacency is ignored: TileLayout uses it only with one tile per region, "
+                "not with tile_count",
+                UserWarning,
+                stacklevel=3,
+            )
+    # Units: the regions themselves, or the groups of group_by.
+    if data.group_ids_G is not None:
+        _, unit_of_geom = np.unique(data.group_ids_G, return_inverse=True)
+    else:
+        unit_of_geom = np.arange(n_geoms)
+    unit_of_geom = unit_of_geom.astype(np.intp)
+    n_units = int(unit_of_geom.max()) + 1
+    unit_cap = np.bincount(unit_of_geom, weights=counts, minlength=n_units).astype(np.intp)
+    unit_geom = [shapely.union_all([regions[i] for i in np.flatnonzero(unit_of_geom == u)]) for u in range(n_units)]
 
-    # --- Grid ---------------------------------------------------------------------------------
-    m, k = choose_grid(data, options.tile_scale)
+    # --- 2. Grid ------------------------------------------------------------------------------
+    m, k = choose_grid(data, options.tile_scale, n)
     grid = build_grid(m, k, options.rotation)
+    lattice = grid.lattice()
+    step = grid.step
+    n_tiles = len(grid.centers)
     if show_progress:
-        print(f"[tiles] sphere grid ({m}, {k}): {len(grid.centers)} tiles for {n} regions")
+        print(f"[tiles] sphere grid ({m}, {k}): {n_tiles} tiles for {n} needed")
 
-    # --- Assignment -----------------------------------------------------------------------------
-    links = link_strengths(data.adjacency, n) if data.user_adjacency else None
-    part = land_masses(np.asarray(regions, dtype=object))
+    # --- 3. Pieces and land masses ---------------------------------------------------------------
+    # With one tile per region the pieces are the regions. Otherwise the parts of a unit that lie near its main
+    # part form one piece; remote parts get tiles of their own (``_split_into_pieces``).
+    plain = data.group_ids_G is None and bool(np.all(counts == 1))
+    unit_order = _canonical_order(unit_geom, data.bounds)
+    geom_rank = np.empty(n_geoms, dtype=np.intp)
+    geom_rank[_canonical_order(regions, data.bounds)] = np.arange(n_geoms)
+    if plain:
+        piece_geom = regions
+        capacity: NDArray[np.intp] = np.ones(n_geoms, dtype=np.intp)
+        piece_unit_arr: NDArray[np.intp] = np.arange(n_geoms, dtype=np.intp)
+        position: NDArray[np.float64] = vectors
+    else:
+        piece_geom, piece_cap, piece_unit = _split_into_pieces(
+            unit_geom, unit_cap, unit_order, step, _close_parts(step)
+        )
+        capacity = np.array(piece_cap, dtype=np.intp)
+        piece_unit_arr = np.array(piece_unit, dtype=np.intp)
+        position = _centers_of(piece_geom)
+    n_pieces = len(piece_geom)
+    piece_array = np.asarray(piece_geom, dtype=object)
+    piece_part = land_masses(piece_array)
+    need = np.bincount(piece_part, weights=capacity, minlength=int(piece_part.max()) + 1).astype(np.intp)
+    order = np.argsort(-need, kind="stable")  # the land mass that needs most tiles first
+    rank = np.empty_like(order)
+    rank[order] = np.arange(len(order))
+    piece_part, need = rank[piece_part], need[order]
+    outlines = [shapely.union_all(piece_array[piece_part == j]).buffer(0) for j in range(len(need))]
+
+    # --- 4. Choose the tiles --------------------------------------------------------------------
     if show_progress:
-        print(f"[tiles] assigning {n} tile(s) to {n} region(s)")
-    problem = _SphereProblem(regions, part, grid, links, vectors)
-    tile_of = solve_problem(problem)
+        print(f"[tiles] assigning {n} tile(s) to {n_geoms} region(s)")
+    default_compactness = 0.0 if plain else 0.75
+    compactness = default_compactness if options.compactness is None else options.compactness
+    allowed: NDArray[np.intp] = np.arange(n_tiles, dtype=np.intp)
+    if compactness > 0 or not plain:
+        size = allocation_size(n, n_tiles, compactness)
+        allocation = allocate_tiles(
+            outlines, need, grid.centers, _neighbors_matrix(grid), size, "separate", _tile_order(outlines, grid, step)
+        )
+        allowed = allocation.tiles
+    cost: NDArray[np.float64] | None
+    if plain:
+        problem = _SphereProblem(regions, piece_part, grid, links, vectors)
+        usable = None
+        if compactness > 0:
+            usable = np.zeros((n_geoms, n_tiles), dtype=bool)
+            usable[:, allowed] = allocation.part_of_tile[allowed][None, :] == piece_part[:, None]
+        tile_of = solve_problem(problem, usable)
+        label: NDArray[np.intp] = np.full(n_tiles, RESERVE, dtype=np.intp)
+        label[tile_of] = np.arange(n_geoms)
+        land_share = problem.land_share
+        cost = None
+    else:
+        _warn_dense(n_pieces, len(allowed), n_tiles)
+        cost = np.full((n_pieces, n_tiles), FORBIDDEN)
+        foreign = allocation.part_of_tile[allowed][None, :] != piece_part[:, None]
+        cost[:, allowed] = _piece_cost(piece_geom, position, grid.centers[allowed], step) + foreign * FORBIDDEN
+        label = assign_groups(cost, capacity, allowed, lattice, step)
+        land_share = np.minimum(land_cover(grid, piece_geom, piece_part).sum(axis=0), 1.0)
+    warn_defects(label, cost, n_pieces, lattice.nbrs, stacklevel=4)
 
-    # --- Result ---------------------------------------------------------------------------------
+    # --- 5. Tiles of each unit go to its regions --------------------------------------------------
+    assignment = hand_to_members(label, piece_unit_arr, unit_of_geom, geom_rank, _fit_members(grid, vectors, counts))
+    if links is not None and data.group_ids_G is not None:
+        arrange_in_groups(assignment, geom_rank, unit_of_geom, links, vectors, lattice, step)
+
+    # --- 6. Result --------------------------------------------------------------------------------
     if show_progress:
         print("[tiles] building the result")
-    centers = _lonlat(grid.centers[tile_of])
-    local = [_local_tile(lon, lat, grid.corners[t]) for (lon, lat), t in zip(centers, tile_of.tolist(), strict=True)]
+    taken = np.flatnonzero(assignment >= 0)
+    output_tiles = taken[np.argsort(assignment[taken], kind="stable")]  # by region, then by tile
+    region_of = assignment[output_tiles]
+    centers = _lonlat(grid.centers[output_tiles])
+    local = [
+        _local_tile(lon, lat, grid.corners[t]) for (lon, lat), t in zip(centers, output_tiles.tolist(), strict=True)
+    ]
     shapes = [_CenteredTileSymbol(polygon, (0.0, 0.0)) for polygon in local]
     radius = np.array([s.radius for s in shapes])
     base_size = float(radius.mean())
-    # A symbol of a region draws at its radius as a share of the radius of a tile with the mean area of a region,
+    # A symbol of a region draws at its radius as a share of the radius of a tile with the mean area of a needed tile,
     # as on the plane: at "max" the largest symbol fills its tile.
-    coverage_radius = math.sqrt(math.fsum(shapely.area(np.asarray(regions, dtype=object))) / n / math.pi)
-    sizes = np.asarray(data.sizes, dtype=float)
-    spread = sizes / coverage_radius if float(np.max(sizes)) > 0 else np.ones(n)
+    coverage_radius = math.sqrt(
+        math.fsum(shapely.area(np.asarray(unit_geom if data.group_ids_G is not None else regions, dtype=object)))
+        / n
+        / math.pi
+    )
+    symbol_sizes = np.zeros(n_geoms)
+    symbol_sizes[data.source_indices if data.source_indices is not None else slice(None)] = data.sizes
+    spread = symbol_sizes / coverage_radius if float(np.max(data.sizes)) > 0 else np.ones(n_geoms)
     spread = spread / (1.0 + options.spacing)
-    positions, data, _ = _sphere.to_result_coordinates(grid.centers[tile_of], data, None)
+    positions, data, _ = _sphere.to_result_coordinates(grid.centers[output_tiles], data, None)
     transforms = [
-        Transform(position=(float(x), float(y)), scale=float(spread[i] * radius[i] / base_size))
-        for i, (x, y) in enumerate(positions)
+        Transform(position=(float(x), float(y)), scale=float(spread[g] * radius[i] / base_size))
+        for i, ((x, y), g) in enumerate(zip(positions, region_of.tolist(), strict=True))
     ]
 
-    outlines = [_tile_lonlat(lon, lat, polygon) for (lon, lat), polygon in zip(centers, local, strict=True)]
-    tiles_gdf = gpd.GeoDataFrame({"geometry_id": np.arange(n).tolist()}, geometry=outlines, crs=_WGS84)
-    regions_gdf = gpd.GeoDataFrame(
-        {"tile_count": np.ones(n, dtype=int).tolist(), "target_count": np.ones(n, dtype=int).tolist()},
-        geometry=list(outlines),
-        index=data.source_gdf.index,
-        crs=_WGS84,
-    )
-    n_pockets, n_holes, n_land_holes = _occupancy(tile_of, problem)
+    outlines_ll = [_tile_lonlat(lon, lat, polygon) for (lon, lat), polygon in zip(centers, local, strict=True)]
+    tiles_gdf = gpd.GeoDataFrame({"geometry_id": region_of.tolist()}, geometry=outlines_ll, crs=_WGS84)
+    if data.group_ids_G is not None:
+        groups = np.unique(data.group_ids_G)
+        members = [np.flatnonzero(data.group_ids_G == g) for g in groups]
+        regions_gdf = gpd.GeoDataFrame(
+            {
+                "tile_count": [int(np.isin(region_of, m_).sum()) for m_ in members],
+                "target_count": [len(m_) for m_ in members],
+                "group_id": groups.tolist(),
+            },
+            geometry=[
+                _merged([o for o, g in zip(outlines_ll, region_of.tolist(), strict=True) if g in set(m_.tolist())])
+                for m_ in members
+            ],
+            crs=_WGS84,
+        )
+    else:
+        by_region = [
+            [o for o, g in zip(outlines_ll, region_of.tolist(), strict=True) if g == i] for i in range(n_geoms)
+        ]
+        regions_gdf = gpd.GeoDataFrame(
+            {"tile_count": [len(x) for x in by_region], "target_count": counts.tolist()},
+            geometry=[_merged(x) if x else None for x in by_region],
+            index=data.source_gdf.index,
+            crs=_WGS84,
+        )
+    per_region = np.bincount(region_of, minlength=n_geoms)
+    regions_correct = int(np.sum(per_region == counts))
+    n_split, n_stray = split_groups(label, n_pieces, lattice.nbrs)
+    n_pockets, n_holes, n_land_holes = _occupancy(label >= 0, lattice.nbrs, land_share)
     metrics = AlgorithmMetrics(
-        converged=True,
+        converged=regions_correct == n_geoms and n_split == 0,
         iterations=1,
         final_overlaps=0,
         algorithm=TileMetrics(
             tiling="hexagon",
-            tile_size=float(grid.step * RADIUS),
-            n_tiles=len(grid.centers),
-            n_allowed=len(grid.centers),
-            n_parts=int(part.max()) + 1,
-            regions_correct=n,
-            regions_total=n,
+            tile_size=float(step * RADIUS),
+            n_tiles=n_tiles,
+            n_allowed=len(allowed),
+            n_parts=len(need),
+            regions_correct=regions_correct,
+            regions_total=n_geoms,
+            n_split_groups=n_split,
+            n_stray_tiles=n_stray,
             n_pockets=n_pockets,
             n_holes=n_holes,
             n_land_holes=n_land_holes,
         ),
     )
-    source_indices = np.arange(n, dtype=np.intp)
+    source_indices = region_of.astype(np.intp)
+    group_ids = None
+    if data.group_ids_G is not None:
+        group_ids = data.group_ids_G[source_indices]
+    elif data.source_indices is not None:
+        group_ids = source_indices.copy()
     return TileLayoutResult(
         canonical_symbol=HexagonSymbol(),
         transforms=transforms,
@@ -402,14 +667,16 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         crs=data.source_gdf.crs.to_wkt() if data.source_gdf.crs is not None else None,
         metrics=metrics,
         tiling_result=None,
-        assignments=np.asarray(tile_of, dtype=np.intp),
+        assignments=np.asarray(output_tiles, dtype=np.intp),
         tiles_gdf=tiles_gdf,
         regions_gdf=regions_gdf,
-        counts=np.ones(n, dtype=np.intp),
-        allowed_tile_indices=np.arange(len(grid.centers), dtype=np.intp),
+        counts=counts,
+        allowed_tile_indices=allowed,
         tile_symbols=list(shapes),
+        _size_column=data._size_column,
+        _group_values=data._group_values,
         valid_mask=data.valid_mask,
         source_indices=source_indices,
-        group_ids=source_indices.copy() if data.source_indices is not None else None,
+        group_ids=group_ids,
         projection="sphere",
     )

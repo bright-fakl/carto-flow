@@ -7,7 +7,7 @@ from typing import Literal
 
 import numpy as np
 
-from ...symbols import CircleSymbol, SquareSymbol
+from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_sizes, shape_symbol
 from ..base import Layout, _apply_kwargs_to_options
 from ..data_prep import LayoutData
 from ..layout_result import LayoutResult, Transform
@@ -34,11 +34,21 @@ class CentroidLayoutOptions:
 
     Parameters
     ----------
-    shape : {"circle", "square"}
+    shape : {"circle", "square", "rectangle"}
         Shape the symbols are separated as. ``"circle"`` (default) separates along the line between the centers.
         ``"square"`` separates axis-aligned squares with the same area as the circles, so that their edges can touch
         (with ``spacing=0`` they sit flush); the layout's canonical symbol is then a square, and drawing squares on it
-        leaves no gaps and no overlaps.
+        leaves no gaps and no overlaps. ``"rectangle"`` separates axis-aligned rectangles with the same area and
+        the width / height ratio ``aspect`` of `create_layout` (default 1); the canonical symbol is a
+        `RectangleSymbol`. ``"square"`` is the rectangle with the aspect 1 under its own name: it raises for another
+        ``aspect``, and so does ``"circle"``.
+    push_rule : {"axis", "axis_min", "line"}
+        The line along which two overlapping symbols are pushed apart, for ``"square"`` and ``"rectangle"``; circles
+        ignore it.
+        ``"axis"`` (default) uses the coordinate axis on which the offset between the centers is largest relative to
+        the extent of the pair, which keeps the side on which a neighbor lies. ``"axis_min"`` uses the axis with the
+        smaller penetration, which moves the symbols least along one axis. ``"line"`` uses the line between the
+        centers. ``"axis"`` and ``"axis_min"`` are the same for squares.
     spacing : float
         Gap between symbols as fraction of average symbol size. Default: 0.05
     remove_overlap : bool
@@ -66,7 +76,8 @@ class CentroidLayoutOptions:
 
     """
 
-    shape: Literal["circle", "square"] = "circle"
+    shape: Literal["circle", "square", "rectangle"] = "circle"
+    push_rule: PushRule = "axis"
     spacing: float = 0.05
     remove_overlap: bool = True
     max_iterations: int = 20
@@ -77,8 +88,10 @@ class CentroidLayoutOptions:
 
     def validate(self) -> None:
         """Validate options."""
-        if self.shape not in ("circle", "square"):
-            raise ValueError(f"shape must be 'circle' or 'square', got {self.shape!r}")
+        if self.shape not in ("circle", *BOX_SHAPES):
+            raise ValueError(f"shape must be 'circle', 'square' or 'rectangle', got {self.shape!r}")
+        if self.push_rule not in PUSH_RULES:
+            raise ValueError(f"push_rule must be one of {', '.join(map(repr, PUSH_RULES))}, got {self.push_rule!r}")
         if not 0 <= self.spacing <= 1:
             raise ValueError("spacing must be between 0 and 1")
         if self.max_iterations < 1:
@@ -99,7 +112,8 @@ class CentroidLayout(Layout):
     Places symbols at the centroids of the original geometries, with optional
     local overlap removal.
 
-    Returns LayoutResult with CircleSymbol as canonical symbol, or SquareSymbol with ``shape="square"``.
+    Returns LayoutResult with CircleSymbol as canonical symbol, SquareSymbol with ``shape="square"``, or RectangleSymbol with
+    ``shape="rectangle"``.
 
     Parameters
     ----------
@@ -114,6 +128,7 @@ class CentroidLayout(Layout):
     >>> layout = CentroidLayout(remove_overlap=False)  # Just centroids
     >>> layout = CentroidLayout(spacing=0.1)  # Larger gaps
     >>> layout = CentroidLayout(shape="square", spacing=0.0)  # Squares that sit flush
+    >>> layout = CentroidLayout(shape="rectangle", push_rule="line")  # Rectangles; the ratio is aspect= of create_layout
 
     """
 
@@ -121,6 +136,8 @@ class CentroidLayout(Layout):
     supports_group_by = True
     #: ``projection="sphere"`` places the symbols on the sphere.
     supports_sphere = True
+    #: ``shape="rectangle"`` takes the ratio of its symbols from ``aspect``.
+    supports_aspect = True
 
     def __init__(self, options: CentroidLayoutOptions | None = None, /, **kwargs) -> None:
         if options is None:
@@ -153,9 +170,8 @@ class CentroidLayout(Layout):
         # much closer than a pre-spread arrangement would produce.
         positions = data.positions.copy()
 
-        # Squares of the same area as the circles: the half-side is sqrt(pi)/2 times the radius
-        square = self._options.shape == "square"
-        sizes = data.sizes * (np.sqrt(np.pi) / 2) if square else data.sizes
+        # Boxes of the same area as the circles: the half-side of the square is sqrt(pi)/2 times the radius
+        sizes = shape_sizes(data.sizes, self._options.shape)
 
         # On the sphere the positions are unit vectors and the radii are angles
         sphere = data.projection == "sphere"
@@ -189,6 +205,8 @@ class CentroidLayout(Layout):
                 overlap_tolerance=self._options.overlap_tolerance,
                 global_step_fraction=0.5,
                 shape=self._options.shape,
+                aspect=data.aspect,
+                push_rule=self._options.push_rule,
             )
 
             use_origin = self._options.origin_attraction > 0
@@ -222,11 +240,13 @@ class CentroidLayout(Layout):
                         overlap_tolerance=self._options.overlap_tolerance,
                         global_step_fraction=0.0,
                         shape=self._options.shape,
+                        aspect=data.aspect,
+                        push_rule=self._options.push_rule,
                     )
                     total_cleanup_iters += cleanup_info.get("iterations", 0)
 
                 # The cleanup passes above are capped, so overlaps from the last attraction step can remain
-                # (squares separate along one axis per pair and need the most passes); run until none is left.
+                # (boxes separate along one axis per pair and need the most passes); run until none is left.
                 positions, cleanup_info = resolve_overlaps(
                     positions=positions,
                     radii=radii,
@@ -236,6 +256,8 @@ class CentroidLayout(Layout):
                     global_step_fraction=0.0,
                     local_step_fraction=1.0,
                     shape=self._options.shape,
+                    aspect=data.aspect,
+                    push_rule=self._options.push_rule,
                 )
                 total_cleanup_iters += cleanup_info.get("iterations", 0)
 
@@ -292,7 +314,7 @@ class CentroidLayout(Layout):
         )
 
         return LayoutResult(
-            canonical_symbol=SquareSymbol() if square else CircleSymbol(),
+            canonical_symbol=shape_symbol(self._options.shape, data.aspect),
             transforms=transforms,
             base_size=base_size,
             positions=data.geometry_positions if data.geometry_positions is not None else data.positions,

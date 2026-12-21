@@ -141,13 +141,29 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`CentroidLayout(shape="rectangle")` and `PackingLayout(shape="rectangle")` place rectangles with one aspect ratio.**
+  The ratio (width / height, default 1) is the new argument `aspect` of `create_layout` and `create_symbol_cartogram`; each
+  rectangle has the area of the circle it replaces, so its area stays proportional to the value. `shape="square"` is
+  the rectangle with the aspect 1 under its own name and gives the same positions as `shape="rectangle"`; its canonical symbol
+  stays `SquareSymbol`, and the new `RectangleSymbol(aspect)` is kept by `serialize` and `from_serialized`. An `aspect` of 1
+  is accepted everywhere; another value raises `ValueError` for `shape="square"`, for circles and for layouts without an
+  aspect ratio (the class attribute `supports_aspect`). Rectangles raise with `projection="sphere"`, like squares.
+- **The option `push_rule` of the centroid and packing layouts sets the line along which overlapping squares and rectangles
+  are pushed apart.** `"axis"` (default) uses the coordinate axis on which the offset between the centers is largest relative
+  to the extent of the pair, `"axis_min"` the axis with the smaller penetration, and `"line"` the line between the centers.
+  `"axis"` and `"axis_min"` are the same for squares, and circles ignore the option. The results of circles and of squares with the default are unchanged.
+
 - **Tile layout on the sphere.** `create_symbol_cartogram(..., layout="tiles", projection="sphere")` gives every region
   one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,
   of nearly equal area and with edges along great circles. `tile_scale` sets the tile count in steps, `rotation` turns
   the grid about the polar axis, neighbors across longitude 180 count, and `tiles_gdf` and `regions_gdf` are in longitude
-  and latitude. `tile_count` other than 1, `group_by`, `compactness`, `components` other than `"separate"`, `pre_morph`,
-  `offset`, a tiling other than the hexagon and point input raise `ValueError` on the sphere, and so do `plot_tiling` and
-  `to_tilegram` of the result.
+  and latitude. `components` other than `"separate"`, `pre_morph`, `offset` and a tiling other than the hexagon raise
+  `ValueError` on the sphere, and so do `plot_tiling` and `to_tilegram` of the result.
+- **`tile_count`, `group_by` and `compactness` for the tile layout on the sphere.** More than one tile per region and
+  groups of regions work as on the plane: the allocation, the transport of tiles to the parts of a region or group and
+  the repair of split groups are the planar ones, with great-circle distances. A region or group of several separate
+  parts gets tiles near each part, also across longitude 180. `components` other than `"separate"` still raises on the
+  sphere.
 - **`Layout.sphere_on_auto` and `resolve_projection(auto_sphere=)`.** A layout with `sphere_on_auto = False`, as `TileLayout`
   has, is computed on the sphere only with `projection="sphere"`; `"auto"` uses the Equal Earth projection for data of
   the whole earth, as before. The default is `True`.
@@ -761,6 +777,13 @@ The breaking changes below make the next release 3.0.0. The
   none; without `premorph` the solve also reaches the targets. A solve that already converged takes about as long as
   before, and one that has to resolve tiny targets takes longer. Weights that no cells can follow
   (see `SphereBackend`) are still reported with a warning.
+- **Weighted Voronoi cartograms fit their areas on an outline of separate parts.** With the default `boundary="union"`
+  and an outline of several landmasses (countries of the world, the United States with Alaska and Hawaii, Europe), the
+  offset solve of `RasterBackend` stalled for weights that differ by orders of magnitude: dozens of cells collapsed and
+  the mean area error ran to thousands of percent, while `boundary="bbox"` converged. The solve now maximizes the dual
+  function of the areas, which has no such stall, and every cell reaches its area within `area_error_tol`. Results that
+  converged before stay within the same tolerance; the run is up to about 2 times slower on them.
+
 - **The warning of a Voronoi cartogram on the sphere that misses its areas names a cause that no weights can remove.**
   Land that is more than 90 degrees from every generator but one stays with that generator, so a region that has to
   shrink below that land, such as Oceania among the continents, keeps it. The warning names the rows and, without

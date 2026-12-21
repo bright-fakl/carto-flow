@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..symbols import CircleSymbol, Symbol
+from ._pairs import BOX_SHAPES
 from .data_prep import LayoutData
 from .layout_result import LayoutResult, Transform
 
@@ -221,6 +222,60 @@ def check_group_by_support(layout: Layout, has_group_by: bool) -> None:
     )
 
 
+def aspect_layouts() -> list[str]:
+    """Return the registered layout names that take an aspect ratio for their symbols (``aspect`` of
+    ``create_layout``).
+
+    Returns
+    -------
+    list[str]
+        Registered names, one per supporting layout class (aliases dropped).
+
+    """
+    names: list[str] = []
+    seen: set[type] = set()
+    for name, cls in sorted(_LAYOUT_REGISTRY.items()):
+        if getattr(cls, "supports_aspect", False) and cls not in seen:
+            seen.add(cls)
+            names.append(name)
+    return names
+
+
+def check_aspect_support(layout: Layout, aspect: Any) -> None:
+    """Raise if *aspect* does not fit *layout*, the one rule for every layout.
+
+    An aspect of 1 fits every layout and shape. Another value needs a layout that declares ``supports_aspect`` and the
+    shape ``"rectangle"``: ``"square"`` is a rectangle with the aspect 1, and circles have no aspect.
+
+    Parameters
+    ----------
+    layout : Layout
+        Layout that will run.
+    aspect : Any
+        The ``aspect`` argument of ``create_layout``; None if not given.
+
+    Raises
+    ------
+    ValueError
+        If *aspect* is not 1 and the layout does not support it, or its ``shape`` is ``"square"`` or ``"circle"``.
+
+    """
+    if aspect is None or aspect == 1:
+        return
+    if not layout.supports_aspect:
+        raise ValueError(
+            f"Layout {type(layout).__name__} does not support aspect: its symbols have no aspect ratio. "
+            f"Layouts that take an aspect: {', '.join(aspect_layouts()) or 'none'}."
+        )
+    shape = getattr(getattr(layout, "_options", None), "shape", None)
+    if shape == "square":
+        raise ValueError(
+            f"shape='square' has the aspect 1, got aspect={aspect!r}; use shape='rectangle' for other ratios"
+        )
+    if shape == "circle":
+        raise ValueError(f"circles have no aspect, got aspect={aspect!r}; use shape='rectangle' (ellipses are planned)")
+
+
 def check_sphere_support(layout: Layout) -> None:
     """Raise if *layout*, or one of its options, cannot place symbols on the sphere.
 
@@ -241,8 +296,9 @@ def check_sphere_support(layout: Layout) -> None:
             f"Layouts with a sphere mode: {', '.join(sphere_layouts()) or 'none'}."
         )
     options = getattr(layout, "_options", None)
-    if getattr(options, "shape", None) == "square":
-        raise ValueError("projection='sphere' does not support shape='square': squares have no common axes on a sphere")
+    shape = getattr(options, "shape", None)
+    if shape in BOX_SHAPES:
+        raise ValueError(f"projection='sphere' does not support shape={shape!r}: boxes have no common axes on a sphere")
 
 
 class Layout(ABC):
@@ -261,6 +317,10 @@ class Layout(ABC):
         the result for styling leave it False, and ``group_by`` then raises.
     supports_sphere : bool
         Whether the layout can place symbols on the sphere (``projection="sphere"``).
+    supports_aspect : bool
+        Whether the symbols of the layout have an aspect ratio, given with ``aspect`` of ``create_layout``. Class-level
+        flag; the ratio applies to ``shape="rectangle"``. ``shape="square"`` is a rectangle with the aspect 1; an
+        aspect other than 1 raises for it, for circles and for layouts without the flag.
     sphere_on_auto : bool
         Whether ``projection="auto"`` places the symbols on the sphere for data that covers too much of the earth
         for one local projection, when the layout supports the sphere. A layout with ``False`` is then computed in
@@ -279,6 +339,7 @@ class Layout(ABC):
 
     supports_group_by: ClassVar[bool] = False
     supports_sphere: ClassVar[bool] = False
+    supports_aspect: ClassVar[bool] = False
     sphere_on_auto: ClassVar[bool] = True
     default_size_normalization: ClassVar[Literal["max", "total"]] = "total"
     needs_point_polygons: ClassVar[bool] = False
@@ -317,6 +378,7 @@ class Layout(ABC):
             check_sphere_support(self)
         has_group_by = data.group_ids_G is not None
         check_group_by_support(self, has_group_by)
+        check_aspect_support(self, data.aspect)
         if has_group_by:
             message = self._inert_group_by_warning()
             if message is not None:

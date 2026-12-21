@@ -324,7 +324,6 @@ def test_near_regions_are_found_over_the_sphere():
 @pytest.mark.parametrize(
     ("layout", "name"),
     [
-        (TileLayout(compactness=0.5), "compactness"),
         (TileLayout(components="connected"), "components"),
         (TileLayout(pre_morph=True), "pre_morph"),
         (TileLayout(offset=(0.5, 0.0)), "offset"),
@@ -336,24 +335,47 @@ def test_options_without_a_sphere_method_raise(belt, layout, name):
         _tiles(belt, layout=layout)
 
 
-def test_a_tile_count_above_one_and_a_group_raise(belt):
-    with pytest.raises(ValueError, match="tile_count"):
-        _tiles(belt.assign(n=[2] + [1] * 11), tile_count="n")
-    with pytest.raises(ValueError, match="group_by"):
-        _tiles(belt.assign(g=list("aabbccddeeff")), group_by="g")
-
-
 def test_a_tile_count_of_one_everywhere_is_one_tile_per_region(belt):
     result = _tiles(belt.assign(n=1), tile_count="n")
     assert len(result.symbols) == 12
 
 
-def test_point_input_and_pre_scale_raise(belt):
+def test_point_input_gives_one_tile_per_point():
     points = gpd.GeoDataFrame({"v": [1.0, 2.0]}, geometry=[Point(0, 0), Point(10, 10)], crs="EPSG:4326")
-    with pytest.raises(ValueError, match="point input"):
-        create_symbol_cartogram(
-            points, "v", layout="tiles", projection="sphere", boundary=box(-20, -20, 20, 20), show_progress=False
+    for shape in ("cell", "disk"):
+        result = create_symbol_cartogram(
+            points,
+            "v",
+            layout="tiles",
+            projection="sphere",
+            boundary=box(-20, -20, 20, 20),
+            point_shapes=shape,
+            show_progress=False,
         )
+        assert len(result.symbols) == 2
+
+
+def test_point_input_with_a_grouping_or_tile_counts_on_the_sphere():
+    rng = np.random.default_rng(1)
+    points = gpd.GeoDataFrame(
+        {"v": rng.uniform(1, 5, 9), "g": list("aaabbbccc"), "n": [1, 2, 1, 1, 1, 2, 1, 1, 1]},
+        geometry=[Point(x, y) for x, y in zip(rng.uniform(-30, 30, 9), rng.uniform(0, 40, 9), strict=True)],
+        crs="EPSG:4326",
+    )
+    for kwargs, count in (({"group_by": "g"}, 9), ({"tile_count": "n"}, 11)):
+        result = create_symbol_cartogram(
+            points,
+            "v",
+            layout="tiles",
+            projection="sphere",
+            boundary=box(-40, -5, 40, 50),
+            show_progress=False,
+            **kwargs,
+        )
+        assert len(result.symbols) == count
+
+
+def test_pre_scale_raises(belt):
     with pytest.raises(ValueError, match="pre_scale"):
         _tiles(belt, pre_scale=True)
 
@@ -364,6 +386,176 @@ def test_plot_tiling_and_the_tilegram_raise_for_a_result_on_the_sphere(belt_resu
     with pytest.raises(ValueError, match=r"tilegram.*plane.*sphere"):
         belt_result.to_tilegram()
     plt.close("all")
+
+
+# ---------------------------------------------------------------------------
+# More than one tile per region, groups and compactness
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def counted(belt):
+    return belt.assign(n=[1, 2, 3, 1, 1, 2, 1, 1, 4, 1, 1, 2])
+
+
+@pytest.fixture(scope="module")
+def counted_result(counted):
+    return _tiles(counted, tile_count="n")
+
+
+def _one_block(regions):
+    """Whether each region is one polygon, or two where longitude 180 cuts it."""
+    for geometry in regions.geometry:
+        if geometry.geom_type == "MultiPolygon":
+            west, _, east, _ = geometry.bounds
+            assert west == pytest.approx(-180.0) and east == pytest.approx(180.0) and len(geometry.geoms) == 2
+        else:
+            assert geometry.geom_type == "Polygon"
+
+
+def test_tile_count_gives_every_region_its_number_of_tiles(counted, counted_result):
+    layout = counted_result.layout_result
+    assert len(layout.assignments) == counted["n"].sum() == len(set(layout.assignments.tolist()))
+    assert layout.regions_gdf["tile_count"].tolist() == counted["n"].tolist()
+    assert layout.tiles_gdf["geometry_id"].value_counts().sort_index().tolist() == counted["n"].tolist()
+    assert layout.metrics.algorithm.regions_correct == 12
+    assert layout.metrics.algorithm.n_split_groups == 0
+    assert len(counted_result.symbols) == counted["n"].sum()
+
+
+def test_the_tiles_of_a_region_touch_and_the_region_is_their_union(counted, counted_result):
+    layout = counted_result.layout_result
+    grid = _grid_of(counted_result)
+    tile_of = layout.tiles_gdf["geometry_id"].to_numpy()
+    for region, count in enumerate(counted["n"]):
+        mine = layout.assignments[tile_of == region]
+        reached = {int(mine[0])}
+        while True:
+            more = {u for t in reached for u in grid.neighbors[t] if u in mine} - reached
+            if not more:
+                break
+            reached |= more
+        assert len(reached) == count
+    regions = layout.regions_gdf
+    assert regions.geometry.is_valid.all()
+    _one_block(regions)
+    area = np.asarray(geodesic_area(regions))
+    tiles = np.asarray(geodesic_area(layout.tiles_gdf))
+    np.testing.assert_allclose(area, [tiles[tile_of == i].sum() for i in range(12)], rtol=1e-4)
+
+
+def test_tile_count_keeps_regions_where_they_are(counted_result):
+    layout = counted_result.layout_result
+    grid = _grid_of(counted_result)
+    tile_of = layout.tiles_gdf["geometry_id"].to_numpy()
+    for i in range(12):
+        middle = grid.centers[layout.assignments[tile_of == i]].mean(axis=0)
+        lon = np.radians(-165 + 30 * i)
+        angle = np.arccos(middle @ [np.cos(lon), np.sin(lon), 0.0] / np.linalg.norm(middle))
+        assert angle < 1.0 * grid.step
+
+
+def test_group_by_gives_every_group_one_connected_block(belt):
+    grouped = belt.assign(g=list("aaabbbcccddd"))
+    result = _tiles(grouped, group_by="g")
+    layout = result.layout_result
+    assert len(layout.regions_gdf) == 4
+    assert layout.regions_gdf["tile_count"].tolist() == [3, 3, 3, 3]
+    assert layout.regions_gdf["target_count"].tolist() == [3, 3, 3, 3]
+    assert layout.regions_gdf["group_id"].tolist() == [0, 1, 2, 3]
+    assert layout.regions_gdf.geometry.is_valid.all()
+    _one_block(layout.regions_gdf)  # a block of touching tiles is one polygon, or two across longitude 180
+    assert layout.metrics.algorithm.n_split_groups == 0
+    assert layout.group_ids is not None and len(layout.group_ids) == 12
+    assert len(result.symbols) == 12
+
+
+def test_group_by_with_a_supplied_adjacency_arranges_the_members(belt):
+    grouped = belt.assign(g=list("aaaaaabbbbbb"))
+    adjacency = np.zeros((12, 12))
+    adjacency[0, 5] = adjacency[5, 0] = 1.0
+    result = _tiles(grouped, group_by="g", adjacency=adjacency)
+    grid = _grid_of(result)
+    tile = {
+        int(r): int(t)
+        for t, r in zip(result.layout_result.assignments, result.layout_result.source_indices, strict=True)
+    }
+    assert tile[5] in grid.neighbors[tile[0]]
+
+
+def test_compactness_limits_the_tiles_a_region_may_use(belt):
+    loose = _tiles(belt, layout=TileLayout(compactness=0.0)).layout_result.metrics.algorithm
+    tight = _tiles(belt, layout=TileLayout(compactness=1.0)).layout_result.metrics.algorithm
+    middle = _tiles(belt, layout=TileLayout(compactness=0.5)).layout_result.metrics.algorithm
+    assert loose.n_allowed == loose.n_tiles
+    assert tight.n_allowed == 12
+    assert 12 < middle.n_allowed < loose.n_allowed
+    assert tight.regions_correct == middle.regions_correct == 12
+
+
+def test_tile_count_with_every_tile_usable(counted):
+    result = _tiles(counted, tile_count="n", layout=TileLayout(compactness=0.0))
+    algorithm = result.layout_result.metrics.algorithm
+    assert algorithm.n_allowed == algorithm.n_tiles
+    assert algorithm.regions_correct == 12
+
+
+def test_the_allocation_of_tiles_keeps_to_the_land_masses():
+    # two masses of regions far apart: a region never takes a tile among the regions of the other mass
+    regions = _regions([(0, 0, 10, 10), (10, 0, 20, 10), (100, 0, 110, 10), (110, 0, 120, 10)])
+    result = _tiles(regions.assign(n=[2, 2, 2, 2]), tile_count="n")
+    layout = result.layout_result
+    grid = _grid_of(result)
+    tile_of = layout.tiles_gdf["geometry_id"].to_numpy()
+    east = np.degrees(np.arctan2(grid.centers[layout.assignments][:, 1], grid.centers[layout.assignments][:, 0]))
+    assert np.all(east[tile_of < 2] < 60) and np.all(east[tile_of >= 2] > 60)
+
+
+def test_a_region_with_a_far_part_gets_tiles_near_both_parts():
+    main = box(0, 0, 20, 20)
+    far = box(100, 0, 110, 10)
+    geometry = gpd.GeoSeries(
+        [shapely.MultiPolygon([main, far]), box(20, 0, 40, 20), box(120, 0, 140, 20)], crs="EPSG:4326"
+    ).segmentize(1)
+    gdf = gpd.GeoDataFrame({"value": [3.0, 1.0, 1.0], "n": [4, 1, 1]}, geometry=geometry)
+    result = _tiles(gdf, tile_count="n")
+    layout = result.layout_result
+    grid = _grid_of(result)
+    mine = layout.assignments[layout.tiles_gdf["geometry_id"].to_numpy() == 0]
+    lon = np.degrees(np.arctan2(grid.centers[mine][:, 1], grid.centers[mine][:, 0]))
+    assert len(mine) == 4
+    assert (lon < 60).any() and (lon > 60).any()  # tiles near the main part and a tile near the far part
+    assert layout.metrics.algorithm.regions_correct == 3
+
+
+def test_parts_on_both_sides_of_longitude_180_stay_one_piece():
+    across = shapely.MultiPolygon([box(170, -5, 180, 5), box(-180, -5, -170, 5)])
+    geometry = gpd.GeoSeries([across, box(150, -5, 169, 5)], crs="EPSG:4326").segmentize(1)
+    result = _tiles(gpd.GeoDataFrame({"value": [4.0, 1.0], "n": [4, 1]}, geometry=geometry), tile_count="n")
+    layout = result.layout_result
+    assert layout.metrics.algorithm.n_split_groups == 0
+    assert layout.metrics.algorithm.regions_correct == 2
+    assert (layout.regions_gdf.geometry.geom_type == "MultiPolygon").iloc[0]  # one block, cut at longitude 180
+    assert layout.regions_gdf.geometry.is_valid.all()
+
+
+def test_a_world_with_tile_counts_has_every_count(world):
+    world = world[world["continent"] != "Antarctica"].assign()
+    world["n"] = np.maximum(1, np.round(world["pop_est"] / 6e7)).astype(int)
+    result = _tiles(world, "pop_est", tile_count="n")
+    regions = result.layout_result.regions_gdf
+    assert (regions["tile_count"] == regions["target_count"]).all()
+    assert result.layout_result.metrics.algorithm.n_tiles <= 6000
+
+
+def test_the_lattice_edge_distance_is_zero_at_the_edge_of_the_allowed_tiles():
+    grid = build_grid(6, 3)
+    lattice = grid.lattice()
+    allowed = np.flatnonzero(grid.centers[:, 2] > 0)
+    depth = lattice.edge_distance(allowed, grid.step)
+    assert depth.min() == 0.0 and depth.max() > 3.0
+    assert depth[np.argmax(grid.centers[allowed][:, 2])] == depth.max()
+    np.testing.assert_array_equal(lattice.edge_distance(np.arange(len(grid.centers)), grid.step), 0.0)
 
 
 # ---------------------------------------------------------------------------

@@ -43,7 +43,8 @@ def ascend(
     iterations: int,
     direction: Callable[[Any, float], np.ndarray],
     trial: Callable[[np.ndarray, np.ndarray, float], tuple[np.ndarray, Any]],
-    accept: Callable[[np.ndarray, Any, np.ndarray, float, np.ndarray, Any], bool],
+    target: np.ndarray,
+    areas: Callable[[Any], np.ndarray],
     done: Callable[[np.ndarray, Any], bool],
     after: Callable[[np.ndarray, Any, np.ndarray, Any], tuple[np.ndarray, Any]] = lambda w0, s0, w1, s1: (w1, s1),
     tries: int = 10,
@@ -53,7 +54,7 @@ def ascend(
 
     *state* is whatever the geometry computes at an offset (areas, derivative). Each iteration takes the
     ``direction(state, damping)``, moves a fraction ``t`` of it (1, then halved up to *halvings* times) with
-    ``trial(w, step, t)`` to a new ``(w, state)`` and keeps it if ``accept(w, state, step, t, w_new, state_new)``; if no
+    ``trial(w, step, t)`` to a new ``(w, state)``, *areas* giving the areas of a state, and keeps it if the gradient of the dual, ``target - areas(state_new)``, still points along the step; if no
     fraction is accepted the damping grows tenfold, up to *tries* times, and the ascent ends if none is. The damping
     starts at 1e-6, shrinks by 0.3 after a full step and is not reset. ``after`` may move the accepted offsets
     further. ``done(w, state)`` is asked at the start of every iteration and at the end.
@@ -68,7 +69,8 @@ def ascend(
             t = 1.0
             while accepted is None and t > 0.5**halvings * 0.99:
                 w_new, state_new = trial(w, step, t)
-                if accept(w, state, step, t, w_new, state_new):
+                # F is larger at the end of the step if the gradient there still points along it
+                if (target - areas(state_new)) @ (w_new - w) >= 0.0:
                     accepted = (t, w_new, state_new)
                 else:
                     t *= 0.5

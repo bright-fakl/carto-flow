@@ -460,10 +460,6 @@ def _solve_exact(
             state = evaluate(moved)
         return moved, state
 
-    def accept(w: NDArray, state: tuple, step: NDArray, t: float, moved: NDArray, new: tuple) -> bool:
-        # F is larger at the end of the step if the gradient there still points along it
-        return bool((target - new[1]) @ (moved - w) >= 0.0)
-
     def after(w: NDArray, state: tuple, moved: NDArray, new: tuple) -> tuple[NDArray, tuple]:
         # the area of a cell that the step changes by a tenth or more, according to the derivative, is not linear in it
         _, share, jacobian = state
@@ -487,7 +483,8 @@ def _solve_exact(
             damped_solve(state[2], target - state[1], damping), -_LARGEST_STEP, _LARGEST_STEP
         ),
         trial=trial,
-        accept=accept,
+        target=target,
+        areas=lambda state: state[1],
         done=check,
         after=after,
         tries=_DAMPING_TRIES,

@@ -341,21 +341,12 @@ class ClippedPowerDiagram:
     ) -> tuple[np.ndarray, _Diagram, bool]:
         """Ascent on the dual function from ``lam``; returns the offsets, the diagram and whether it converged."""
         lam, d = self._revive(points, targets, lam, d)
-        value = [self._dual(lam, targets, d)]
 
         def trial(lam: np.ndarray, step: np.ndarray, t: float) -> tuple[np.ndarray, _Diagram]:
             return lam + t * step, self._diagram(points, lam + t * step)
 
-        def accept(
-            lam: np.ndarray, d: _Diagram, step: np.ndarray, t: float, new: np.ndarray, trial_d: _Diagram
-        ) -> bool:
-            slope = float((targets - d.areas) @ step)
-            noise = 1e-14 * (abs(value[0]) + d.moment.sum())
-            return self._dual(new, targets, trial_d) >= value[0] + 1e-4 * t * slope - noise
-
         def after(lam0: np.ndarray, d0: _Diagram, lam1: np.ndarray, d1: _Diagram) -> tuple[np.ndarray, _Diagram]:
             lam1, d1 = self._revive(points, targets, lam1, d1)
-            value[0] = self._dual(lam1, targets, d1)
             return lam1, d1
 
         return ascend(
@@ -364,7 +355,8 @@ class ClippedPowerDiagram:
             iterations=max_iter,
             direction=lambda d, damping: self._step(points, d, targets - d.areas, damping),
             trial=trial,
-            accept=accept,
+            target=targets,
+            areas=lambda d: d.areas,
             done=lambda lam, d: bool(np.max(np.abs(targets - d.areas) / targets) <= rtol),
             after=after,
             halvings=3,

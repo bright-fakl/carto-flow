@@ -231,7 +231,7 @@ def test_premorph_of_separate_landmasses(landmasses, tmp_path):
     plt.close("all")
 
 
-def test_premorph_weights_prescaling_and_auto(landmasses):
+def test_premorph_weights_prescaling_and_auto(landmasses, continents):
     array = _premorphed(landmasses, weights=landmasses["value"].to_numpy())
     np.testing.assert_allclose(array.cells[2].area, _premorphed(landmasses).cells[2].area, rtol=1e-6)
     assert _premorphed(landmasses, weights=None).metrics["converged"]
@@ -242,7 +242,7 @@ def test_premorph_weights_prescaling_and_auto(landmasses):
     assert zero.cells[1].area == 0 and zero.metrics["mean_area_error_pct"] < 1
     with pytest.warns(UserWarning, match="on the sphere"):
         auto = create_voronoi_cartogram(
-            load_world(),
+            continents,
             weights=None,
             premorph=MorphOptions(n_iter=2, show_progress=False),
             options=VoronoiOptions(n_iter=1),

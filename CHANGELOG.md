@@ -776,7 +776,7 @@ The breaking changes below make the next release 3.0.0. The
   near them. For the 177 countries with a population, `premorph=True` gave 21 cells more than 10 % off, and now gives
   none; without `premorph` the solve also reaches the targets. A solve that already converged takes about as long as
   before, and one that has to resolve tiny targets takes longer. Weights that no cells can follow
-  (see `SphereBackend`) are still reported with a warning.
+  (see `SphereBackend`) are still reported with a warning. The offset solve of `RasterBackend` on an outline and the one on the sphere now use the same ascent; a step of the first is accepted when the gradient of the dual function still points along it, so its areas differ slightly from before (within `area_error_tol`).
 - **Weighted Voronoi cartograms fit their areas on an outline of separate parts.** With the default `boundary="union"`
   and an outline of several landmasses (countries of the world, the United States with Alaska and Hawaii, Europe), the
   offset solve of `RasterBackend` stalled for weights that differ by orders of magnitude: dozens of cells collapsed and

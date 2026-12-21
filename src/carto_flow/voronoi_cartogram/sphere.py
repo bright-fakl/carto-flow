@@ -674,6 +674,8 @@ def _cells(
         cell = shapely.union_all(pieces, grid_size=1e-9)
         # the parts of the land that the cell can meet; the others only slow down the intersection
         near_land = land if tree is None else shapely.multipolygons(parts[np.sort(tree.query(cell))])
+        # and only their part inside the box of the cell: the intersection costs in proportion to the vertices of the land
+        near_land = shapely.clip_by_rect(near_land, *cell.bounds)
         out[i] = _polygons(shapely.intersection(cell, near_land))
     return out, jacobian
 

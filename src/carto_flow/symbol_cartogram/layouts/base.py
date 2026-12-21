@@ -269,6 +269,11 @@ class Layout(ABC):
         Which ``size_normalization`` the pipeline applies when the caller
         does not pass one. Class-level flag; layouts that set their own
         symbol scale from a tile lattice override it.
+    needs_point_polygons : bool
+        Whether the layout reads polygons for point input (``create_layout`` with points and a ``boundary``).
+        Class-level flag; the default False gives the layout the positions and the neighbors of the points only.
+        With True, the layout gets one polygon per point: by default the part of the boundary closest to the point
+        (``"cell"``), or with the option ``point_shapes="disk"`` a disk around the point.
 
     """
 
@@ -276,6 +281,7 @@ class Layout(ABC):
     supports_sphere: ClassVar[bool] = False
     sphere_on_auto: ClassVar[bool] = True
     default_size_normalization: ClassVar[Literal["max", "total"]] = "total"
+    needs_point_polygons: ClassVar[bool] = False
 
     def compute(self, data: LayoutData, show_progress: bool = True, save_history: bool = False) -> LayoutResult:
         """Validate the request, then run the layout algorithm.

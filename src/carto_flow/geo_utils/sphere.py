@@ -36,6 +36,12 @@ DEFAULT_DENSIFY = 25_000.0
 
 # Longitudes this close to the antimeridian (degrees) are moved onto it, to avoid slivers when splitting.
 _SEAM_SNAP = 1e-9
+# A vertex closer than this to a pole, in degrees of latitude, is on it.
+_POLE_TOLERANCE = 1e-9
+# Share of an edge from a pole vertex at which its longitude is read, and the longitude difference in degrees below
+# which the longitude of the vertex itself is kept.
+_POLE_PROBE = 1e-4
+_POLE_SNAP = 1e-2
 
 # Data that reaches farther than this from its center (degrees) gets no azimuthal projection centered on it.
 _LARGEST_LAEA = 150.0
@@ -496,7 +502,7 @@ def wrap_longitudes(data: Any) -> Any:
         return data
     out = data.copy()
     # parts that met at longitude 0 or 360 in the input are parts of one polygon again
-    out["geometry"] = [_join(_convert(g, lambda c: c, True)) for g in data.geometry.values]
+    out["geometry"] = [_join(_convert(g, lambda c: c, True, poles=False)) for g in data.geometry.values]
     return out
 
 
@@ -509,7 +515,10 @@ def _polygons(geometry: BaseGeometry | None) -> list[Polygon]:
     return [p for part in getattr(geometry, "geoms", []) for p in _polygons(part)]
 
 
-def _convert(geometry: BaseGeometry | None, inverse: Callable[[NDArray], NDArray], split: bool) -> BaseGeometry | None:
+def _convert(
+    geometry: BaseGeometry | None, inverse: Callable[[NDArray], NDArray], split: bool, poles: bool = True
+) -> BaseGeometry | None:
+    """*geometry* converted with *inverse*. With *poles*, a vertex on a pole is given the longitude of each edge."""
     if geometry is None or geometry.is_empty:
         return geometry
     # Points, lines and polygons without area (regions of value zero) are converted vertex by vertex.
@@ -517,17 +526,19 @@ def _convert(geometry: BaseGeometry | None, inverse: Callable[[NDArray], NDArray
         return shapely.transform(geometry, inverse)
 
     # Exteriors counter-clockwise, so that the interior is to the left of the ring.
-    parts = [_convert_polygon(p, inverse, split) for p in _polygons(shapely.orient_polygons(geometry))]
+    parts = [_convert_polygon(p, inverse, split, poles) for p in _polygons(shapely.orient_polygons(geometry))]
     polygons = [p for part in parts for p in part]
     if len(polygons) == 1 and isinstance(geometry, Polygon):
         return polygons[0]
     return MultiPolygon(polygons)
 
 
-def _convert_polygon(polygon: Polygon, inverse: Callable[[NDArray], NDArray], split: bool) -> list[Polygon]:
-    exterior = _ring(inverse(shapely.get_coordinates(polygon.exterior)))
+def _convert_polygon(
+    polygon: Polygon, inverse: Callable[[NDArray], NDArray], split: bool, poles: bool = True
+) -> list[Polygon]:
+    exterior = _ring(*_lonlat_ring(shapely.get_coordinates(polygon.exterior), inverse, poles))
     # Holes are clockwise; reversed, they enclose their area counter-clockwise as _ring requires.
-    holes = [_ring(inverse(shapely.get_coordinates(ring))[::-1]) for ring in polygon.interiors]
+    holes = [_ring(*_lonlat_ring(shapely.get_coordinates(ring)[::-1], inverse, poles)) for ring in polygon.interiors]
     # Put each hole in the same turn of the globe as the exterior.
     middle = exterior[:, 0].mean()
     for hole in holes:
@@ -546,7 +557,13 @@ def _convert_polygon(polygon: Polygon, inverse: Callable[[NDArray], NDArray], sp
         return _polygons(shapely.difference(shapely.make_valid(Polygon(exterior)), shapely.union_all(cut)))
     if not (split and crosses):
         out = Polygon(exterior, holes)
-        return [out] if out.is_valid else _polygons(shapely.make_valid(out))
+        if out.is_valid:
+            return [out]
+        if not holes:
+            return _polygons(shapely.make_valid(out))
+        # A hole that shares an edge with the exterior, as along a pole, is subtracted.
+        cut = shapely.union_all([shapely.make_valid(Polygon(hole)) for hole in holes])
+        return _polygons(shapely.difference(shapely.make_valid(Polygon(exterior)), cut))
 
     area = _wrap(exterior)
     if holes:
@@ -554,10 +571,100 @@ def _convert_polygon(polygon: Polygon, inverse: Callable[[NDArray], NDArray], sp
     return _polygons(area)
 
 
-def _ring(lonlat: NDArray[np.float64]) -> NDArray[np.float64]:
-    """A ring with continuous longitudes, closed along a pole if it goes around that pole."""
+def _gap(a: float, b: float) -> float:
+    """Distance between two longitudes in degrees, around the globe."""
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+def _lonlat_ring(
+    xy: NDArray[np.float64], inverse: Callable[[NDArray], NDArray], poles: bool
+) -> tuple[NDArray[np.float64], NDArray[np.bool_] | None]:
+    """Longitude and latitude of a closed ring, with a vertex on a pole turned into two where needed.
+
+    Where a projection maps a point to a pole, the longitude of that point is arbitrary: the longitude along an edge
+    that ends at the pole is that of the points of the edge close to it. A vertex on a pole becomes an arrival vertex
+    and a departure vertex, one for each edge. Vertices on a pole with different longitudes, as on a pole that a
+    projection draws as a line, have their own longitudes and are kept. Returns the ring and, for each of its edges,
+    whether it joins an arrival and a departure vertex; None when the ring is not changed.
+    """
+    lonlat = inverse(xy)
+    if not poles:
+        return lonlat, None
+    n = len(xy) - 1
+    on_pole = np.abs(lonlat[:n, 1]) > 90.0 - _POLE_TOLERANCE
+    if not on_pole.any() or on_pole.all():
+        return lonlat, None
+
+    # Runs of consecutive vertices on a pole, with the longitude that all of them have.
+    runs = []
+    for start in np.flatnonzero(on_pole & ~np.roll(on_pole, 1)):
+        stop = start
+        while on_pole[(stop + 1) % n]:
+            stop += 1
+        run = np.arange(start, stop + 1) % n
+        if (np.abs(lonlat[run, 0] - lonlat[start, 0]) <= _POLE_SNAP).all():
+            runs.append(run)
+    if not runs:
+        return lonlat, None
+
+    # The points of the edges next to each run that are close to the pole. A single point comes back from pyproj as a
+    # scalar, so there are always two.
+    points = np.array(
+        [xy[run[0]] + _POLE_PROBE * (xy[(run[0] - 1) % n] - xy[run[0]]) for run in runs]
+        + [xy[run[-1]] + _POLE_PROBE * (xy[(run[-1] + 1) % n] - xy[run[-1]]) for run in runs]
+    )
+    probed = inverse(np.tile(points, (2, 1)))[: len(points), 0]
+    arrive, leave = probed[: len(runs)], probed[len(runs) :]
+
+    split = {}
+    for run, a, b in zip(runs, arrive, leave, strict=True):
+        own = lonlat[run[0], 0]
+        if np.isfinite(a) and np.isfinite(b) and (_gap(a, own) > _POLE_SNAP or _gap(b, own) > _POLE_SNAP):
+            split[int(run[0])] = (run, float(a), float(b))
+    if not split:
+        return lonlat, None
+
+    skip = {int(i) for run, _, _ in split.values() for i in run[1:]}
+    vertices: list[NDArray[np.float64]] = []
+    along: list[bool] = []
+    for i in range(n):
+        if i in skip:
+            continue
+        if i in split:
+            _, a, b = split[i]
+            vertices += [np.array([a, lonlat[i, 1]]), np.array([b, lonlat[i, 1]])]
+            along += [True, False]
+        else:
+            vertices.append(lonlat[i])
+            along.append(False)
+    ring = np.array([*vertices, vertices[0]])
+    return ring, np.array(along)
+
+
+def _ring(lonlat: NDArray[np.float64], at_pole: NDArray[np.bool_] | None = None) -> NDArray[np.float64]:
+    """A ring with continuous longitudes, closed along a pole if it goes around that pole.
+
+    *at_pole* marks the edges that turn at a pole (see :func:`_lonlat_ring`); there the longitude changes by the
+    angle of the ring at the pole, which is not decided by the shortest way round.
+    """
     lon = np.unwrap(lonlat[:, 0], period=360.0)
     lat = lonlat[:, 1]
+    if at_pole is not None and at_pole.any():
+        edges = np.flatnonzero(at_pole)
+        south = lat[edges] < 0
+        # The enclosed side is to the left: at the north pole the ring turns west, at the south pole east.
+        raw = lonlat[edges + 1, 0] - lonlat[edges, 0]
+        angle = np.where(south, raw % 360.0, -((-raw) % 360.0))
+        # Edges that arrive and leave along the same meridian turn by 0 or by a full turn, which the rest of the ring
+        # decides: it closes.
+        flat = np.abs(angle) < _SEAM_SNAP
+        shift = np.zeros(len(lon))
+        shift[edges + 1] = np.where(flat, 0.0, angle - (lon[edges + 1] - lon[edges]))
+        lon = lon + np.cumsum(shift)
+        if flat.any():
+            first = edges[np.argmax(flat)]
+            full = 360.0 * np.round((lon[-1] - lon[0]) / 360.0)
+            lon[first + 1 :] -= full
     turn = lon[-1] - lon[0]
     if abs(turn) < 180.0:
         lon[-1] = lon[0]

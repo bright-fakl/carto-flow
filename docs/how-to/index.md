@@ -36,6 +36,9 @@ Capture intermediate frames with `snapshot_every`, build an animation with `anim
 ### [Co-Morph Landmarks and Coordinates](co-morph-landmarks-and-coordinates.ipynb)
 Displace cities, annotations, or point coordinates consistently with the cartogram using `landmarks` (GeoDataFrames) or `displacement_coords` (NumPy arrays).
 
+### [Symbol Cartograms of Points](point-input.md)
+Use points and a boundary instead of polygons: what the layouts take from the points, the `point_shapes` option of the layouts that need polygons, and the controls of the symbol size.
+
 ### [Pre-Morph Before Symbol and Voronoi Layouts](premorph-before-layouts.ipynb)
 Start the symbol and Voronoi layouts from a flow cartogram instead of the raw geometries: how to do it, how many iterations it saves for each layout, and when to skip it.
 

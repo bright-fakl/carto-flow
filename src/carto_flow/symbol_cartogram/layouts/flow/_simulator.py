@@ -8,36 +8,7 @@ from numpy.typing import NDArray
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import Delaunay, cKDTree
 
-
-def _gabriel_pairs(pts: NDArray) -> set[tuple[int, int]]:
-    """Return Gabriel graph edges as (i,j) pairs with i < j.
-
-    The Gabriel graph is the subset of Delaunay edges where no other point
-    lies strictly inside the diametral circle of the edge.
-    """
-    tri = Delaunay(pts)
-    edge_set: set[tuple[int, int]] = set()
-    for simplex in tri.simplices:
-        a, b, c = simplex
-        for p, q in [(a, b), (a, c), (b, c)]:
-            edge_set.add((min(p, q), max(p, q)))
-
-    edges = np.array(list(edge_set), dtype=np.intp)  # (E, 2)
-    ei, ej = edges[:, 0], edges[:, 1]
-    mids = (pts[ei] + pts[ej]) / 2  # (E, 2)
-    diff_ij = pts[ei] - pts[ej]
-    r2s = (diff_ij * diff_ij).sum(axis=1) / 4  # (E,)
-
-    diff = pts[np.newaxis, :, :] - mids[:, np.newaxis, :]  # (E, n, 2)
-    sq_dists = (diff * diff).sum(axis=2)  # (E, n)
-
-    n = len(pts)
-    idx = np.arange(n)
-    exclude = (idx[np.newaxis, :] == ei[:, np.newaxis]) | (idx[np.newaxis, :] == ej[:, np.newaxis])  # (E, n)
-    violates = (sq_dists < r2s[:, np.newaxis]) & ~exclude
-    gabriel_mask = ~violates.any(axis=1)  # (E,)
-
-    return {(int(i), int(j)) for i, j in edges[gabriel_mask]}
+from ....geo_utils.gabriel import gabriel_pairs as _gabriel_pairs
 
 
 def _get_pairs(centroids: NDArray, use_gabriel: bool) -> set[tuple[int, int]]:

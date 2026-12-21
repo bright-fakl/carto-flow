@@ -57,6 +57,11 @@ class SphereBackend:
     hemisphere and cannot hold more than the share of the area of the boundary that a hemisphere holds. With
     ``boundary="bbox"`` that is half of the earth, and a weight that asks for more raises a ``ValueError``.
 
+    A place more than 90 degrees from every generator but one goes to that generator whatever the factors are. Land
+    that only one region's generator reaches, such as a continent far from the generators of the others, cannot be
+    taken from it, so a region that has to shrink far below that land misses its area; the run warns and names the
+    rows. ``premorph`` places the generators at regions already resized by a flow cartogram and avoids this.
+
     Parameters
     ----------
     resolution : int, default 400
@@ -211,7 +216,10 @@ def _sphere_voronoi(
             f"{np.abs(area_errors).max():.1f} % (area_error_tol={options.area_error_tol:g}), so the result is "
             "reported as not converged."
             + (f" generator_anchor={anchor:g} holds the generators near their starting positions." if anchor else "")
-            + _after(group, share, target, options.area_error_tol, warned),
+            + _after(group, share, target, options.area_error_tol, warned)
+            + _sole_claims(
+                samples, generators, target, present, lonlat.index, options.area_error_tol, premorph is None
+            ),
             RuntimeWarning,
             stacklevel=3,
         )
@@ -441,6 +449,35 @@ def _after(group: NDArray, share: NDArray, target: NDArray, tolerance: float, wa
     if warned:
         return " As warned before, the cells fall into groups with no shared boundary on the land."
     return " " + _GROUPS
+
+
+def _sole_claims(
+    samples: NDArray, generators: NDArray, target: NDArray, present: NDArray, index: Any, tolerance: float, advise: bool
+) -> str:
+    """The cause of a result that did not converge: land that only one region can take, as a sentence.
+
+    A cell lies within one hemisphere, and a place more than 90 degrees from every generator but one goes to that
+    one whatever the factors are. When that land is more than a region's target, no factors give the target.
+    """
+    claimed = np.zeros(len(generators))
+    for start in range(0, len(samples), _CHUNK):
+        cosine = samples[start : start + _CHUNK] @ generators.T
+        sole = np.sum(cosine > 0.0, axis=1) == 1
+        claimed += np.bincount(np.argmax(cosine[sole], axis=1), minlength=len(generators))
+    claimed /= len(samples)
+    over = np.flatnonzero(claimed > target * (1.0 + tolerance))
+    if not len(over):
+        return ""
+    rows = ", ".join(repr(index[present[i]]) for i in over[np.argsort(-claimed[over] / target[over])][:3])
+    return (
+        f" Land more than 90 degrees from every generator but one goes to that generator whatever the factors are, and "
+        f"that land alone is more than the target of row(s) {rows}, so no factors give them their targets."
+        + (
+            " With premorph=True the generators start at regions that a flow cartogram has already resized."
+            if advise
+            else ""
+        )
+    )
 
 
 # the share of the land that may change hands between landmasses before the run warns

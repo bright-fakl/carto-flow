@@ -285,7 +285,7 @@ class TopologyPreservingSimulator:
         convergence_window: int = 50,
         adaptive_ema: bool = True,
         shape: str = "circle",
-        aspect: float | None = None,
+        aspect: NDArray[np.floating] | float | None = None,
         push_rule: PushRule = "axis",
     ):
         self.n = len(positions)

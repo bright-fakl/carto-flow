@@ -7,7 +7,6 @@ private helpers. The ``__init__`` module re-exports the public function.
 from __future__ import annotations
 
 import dataclasses
-import numbers
 from typing import TYPE_CHECKING, Any, Literal
 
 import geopandas as gpd
@@ -18,7 +17,7 @@ from .options import AdjacencyMode
 from .result import SymbolCartogram
 
 if TYPE_CHECKING:
-    from numpy.typing import NDArray
+    from numpy.typing import ArrayLike, NDArray
 
     from .layouts import Layout, LayoutResult
     from .layouts.data_prep import LayoutData
@@ -31,7 +30,7 @@ def create_symbol_cartogram(
     *,
     tile_count: str | None = None,
     group_by: str | None = None,
-    aspect: float | None = None,
+    aspect: float | str | ArrayLike | None = None,
     # Layout algorithm
     layout: Layout | str = "packing",
     # Preprocessing options (passed to create_layout)
@@ -81,13 +80,25 @@ def create_symbol_cartogram(
         on the result for group-level styling and export. Cannot be combined
         with tile_count. Raises ValueError for layouts whose placement
         ignores the grouping (see ``Layout.supports_group_by``).
-    aspect : float, optional
-        Width divided by height of the symbols, the same for all, for layouts with ``shape="rectangle"``
+    aspect : float, str or array-like, optional
+        Width divided by height of the symbols, for layouts with ``shape="rectangle"``
         (``Layout.supports_aspect``): a symbol of area A has the width ``sqrt(A * aspect)`` and the height
-        ``sqrt(A / aspect)``. Finite and positive; the default for rectangles is 1. An aspect of 1 is accepted
-        for every layout and shape (``shape="square"`` is the rectangle with the aspect 1); another value raises
-        ``ValueError`` for layouts without ``supports_aspect`` and for the shapes ``"square"`` and ``"circle"``.
-        Raises with ``projection="sphere"``, as the other boxes do.
+        ``sqrt(A / aspect)``. One of:
+
+        - a number: the same ratio for all symbols;
+        - the name of a column of ``gdf``, or an array with one ratio per row of ``gdf``: a ratio for each region
+          (the tiles of a ``tile_count`` region share it; rows left out leave out their ratio);
+        - ``"geometry"``: the ratio of the bounding box of the largest polygon of each region, not clipped;
+        - ``"bbox"``: the ratio of the bounding box of the whole region, clipped to 1/3 to 3;
+        - ``"moments"``: the ratio of the spread of the area of the region along x and y (the standard deviations
+          of the coordinates over the area), clipped to 1/3 to 3.
+
+        The ratios are finite and positive; the default for rectangles is 1. The geometry-derived names read the
+        polygons in the coordinates the layout is computed in (see ``projection``) and raise for point input.
+        Ratios of 1 are accepted for every layout and shape (``shape="square"`` is the rectangle with the aspect 1);
+        any other ratio raises ``ValueError`` for layouts without ``supports_aspect`` and for the shapes
+        ``"square"`` and ``"circle"``. Raises with ``projection="sphere"``, as the other boxes do. The ratios of the
+        symbols are ``LayoutResult.aspects``.
     layout : Layout or str
         Layout instance or string shorthand, e.g. "packing", "tiles",
         or "centroid". Defaults to "packing".
@@ -312,25 +323,13 @@ def _per_tile(matrix: np.ndarray, data: LayoutData) -> np.ndarray:
     return out
 
 
-def _checked_aspect(aspect: Any) -> float | None:
-    """*aspect* as a float; raises unless it is None or a finite positive number (``TypeError`` for another type)."""
-    if aspect is None:
-        return None
-    if isinstance(aspect, bool) or not isinstance(aspect, numbers.Real):
-        raise TypeError(f"aspect must be a positive number, got {aspect!r}")
-    value = float(aspect)
-    if not (np.isfinite(value) and value > 0):
-        raise ValueError(f"aspect must be finite and positive, got {aspect!r}")
-    return value
-
-
 def create_layout(
     gdf: gpd.GeoDataFrame,
     size: str | None = None,
     *,
     tile_count: str | None = None,
     group_by: str | None = None,
-    aspect: float | None = None,
+    aspect: float | str | ArrayLike | None = None,
     layout: Layout | str = "packing",
     # Preprocessing options
     size_scale: Literal["sqrt", "linear", "log"] = "sqrt",
@@ -369,8 +368,9 @@ def create_layout(
         Column for grouping symbols. Cannot be combined with tile_count.
         Raises ValueError for layouts whose placement ignores the grouping
         (see ``Layout.supports_group_by``).
-    aspect : float, optional
-        Width divided by height of the symbols, the same for all. See :func:`create_symbol_cartogram`.
+    aspect : float, str or array-like, optional
+        Width divided by height of the symbols: a number, a column, an array with one ratio per row, or
+        ``"geometry"``, ``"bbox"`` or ``"moments"``. See :func:`create_symbol_cartogram`.
     layout : Layout or str
         Layout instance or string shorthand, e.g. "packing", "tiles",
         or "centroid". Defaults to "packing".
@@ -483,6 +483,7 @@ def create_layout(
     from ..geo_utils.projection import resolve_projection
     from ..geo_utils.validity import collections_to_polygons, reject_empty
     from .layouts import check_aspect_support, check_group_by_support, get_layout, prepare_layout_data
+    from .layouts._aspect import check_aspect_for_points, check_aspect_value
     from .layouts._points import (
         boundary_frame,
         build_point_input,
@@ -501,7 +502,7 @@ def create_layout(
 
     # Fail before any preprocessing when the layout would ignore group_by
     check_group_by_support(layout, group_by is not None)
-    aspect = _checked_aspect(aspect)
+    check_aspect_value(aspect)
     check_aspect_support(layout, aspect)
     if size_normalization is None:
         size_normalization = layout.default_size_normalization
@@ -510,6 +511,7 @@ def create_layout(
     reject_empty(gdf)
     unsupported = unsupported_options(layout, pre_scale, save_history)
     point_input = is_point_input(gdf)
+    check_aspect_for_points(aspect, point_input)
     frame = None
     if point_input:
         if pre_scale:
@@ -574,6 +576,7 @@ def create_layout(
         distance_tolerance=distance_tolerance,
         pre_scale=pre_scale,
         points=points,
+        aspect=aspect,
         _keep=inside,
     )
 
@@ -587,8 +590,6 @@ def create_layout(
         if adj_matrix.shape != (n, n):
             adj_matrix = _per_tile(adj_matrix, data)
         data = dataclasses.replace(data, adjacency=adj_matrix, user_adjacency=True)
-    if aspect is not None:
-        data = dataclasses.replace(data, aspect=aspect)
 
     # Compute
     result = layout.compute(data, show_progress=show_progress, save_history=save_history)

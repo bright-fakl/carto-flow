@@ -7,7 +7,7 @@ from typing import Literal
 
 import numpy as np
 
-from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_sizes, shape_symbol
+from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_aspects, shape_sizes, shape_symbol
 from ..base import Layout, _apply_kwargs_to_options
 from ..data_prep import LayoutData
 from ..layout_result import LayoutResult, Transform
@@ -39,8 +39,8 @@ class CentroidLayoutOptions:
         ``"square"`` separates axis-aligned squares with the same area as the circles, so that their edges can touch
         (with ``spacing=0`` they sit flush); the layout's canonical symbol is then a square, and drawing squares on it
         leaves no gaps and no overlaps. ``"rectangle"`` separates axis-aligned rectangles with the same area and
-        the width / height ratio ``aspect`` of `create_layout` (default 1); the canonical symbol is a
-        `RectangleSymbol`. ``"square"`` is the rectangle with the aspect 1 under its own name: it raises for another
+        the width / height ratio ``aspect`` of `create_layout` (default 1; one ratio for all or one per region); the
+        canonical symbol is a `RectangleSymbol`, and ``LayoutResult.aspects`` holds the ratios if they differ. ``"square"`` is the rectangle with the aspect 1 under its own name: it raises for another
         ``aspect``, and so does ``"circle"``.
     push_rule : {"axis", "axis_min", "line"}
         The line along which two overlapping symbols are pushed apart, for ``"square"`` and ``"rectangle"``; circles
@@ -315,6 +315,7 @@ class CentroidLayout(Layout):
 
         return LayoutResult(
             canonical_symbol=shape_symbol(self._options.shape, data.aspect),
+            aspects=shape_aspects(self._options.shape, data.aspect),
             transforms=transforms,
             base_size=base_size,
             positions=data.geometry_positions if data.geometry_positions is not None else data.positions,

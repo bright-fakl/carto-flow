@@ -18,6 +18,7 @@ from numpy.typing import ArrayLike, NDArray
 from ...geo_utils.prescale import components_from_adjacency
 from ..adjacency import compute_adjacency
 from ..options import AdjacencyMode
+from ._aspect import check_aspect_for_points, region_aspects, split_aspect
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -79,8 +80,9 @@ class LayoutData:
         ``"sphere"`` for a layout on the sphere (``projection="sphere"`` of ``create_layout``), else None. On the
         sphere ``positions`` and ``geometry_positions`` are unit vectors of shape (N, 3) and (G, 3), ``sizes`` are
         in meters, and ``source_gdf`` and ``bounds`` are in the cylindrical equal-area plane of the earth.
-    aspect : float | None
-        Width divided by height of the symbols (``aspect`` of ``create_layout``), the same for all; None if not given.
+    aspect : (N,) array | None
+        Width divided by height of each symbol (``aspect`` of ``create_layout``, one value per symbol); None if not
+        given.
 
     """
 
@@ -99,7 +101,7 @@ class LayoutData:
     sizes_G: NDArray[np.floating] | None = None
     user_adjacency: bool = False
     projection: str | None = None
-    aspect: float | None = None
+    aspect: NDArray[np.floating] | None = None
     # The input was points. ``source_gdf`` then holds the polygons of the points (disks or cells) or, when the layout
     # reads none, the points. ``total_area`` is the area of the boundary, which the symbols cover; it is None for
     # polygon input, where the layouts take the area of the geometries.
@@ -215,6 +217,7 @@ def prepare_layout_data(
     collapse_group: float = 0.0,
     pre_scale: bool = False,
     points: PointInput | None = None,
+    aspect: float | str | ArrayLike | None = None,
     _keep: NDArray[np.bool_] | None = None,
 ) -> LayoutData:
     """Prepare data for layout algorithms.
@@ -316,6 +319,11 @@ def prepare_layout_data(
         into ``LayoutData.source_gdf``: for ``"disk"`` a disk around each point that has the area of its symbols, for
         ``"cell"`` the Voronoi cell in the boundary, for None the points. With ``collapse_group`` the position
         of a group is weighted by the symbol areas. Not combined with ``pre_scale``; every row needs a size value.
+    aspect : float, str or array-like, optional
+        Width divided by height of the symbols: a number, the name of a column, an array with one ratio per row of
+        *gdf*, or ``"geometry"``, ``"bbox"`` or ``"moments"`` (ratios derived from the polygon of each region, not
+        for *points*). Rows left out (null value, outside the boundary) leave out their ratio. The result is
+        ``LayoutData.aspect``.
 
     Returns
     -------
@@ -358,10 +366,15 @@ def prepare_layout_data(
     if group_by is not None and group_by not in gdf.columns:
         raise ValueError(f"Column '{group_by}' not found in GeoDataFrame")
 
+    aspect_name, aspect_rows = split_aspect(aspect, gdf)
+    check_aspect_for_points(aspect_name, points is not None)
+
     # Rows that the caller leaves out (points outside the boundary) are dropped like rows with a null value
     kept = np.ones(len(gdf), dtype=bool) if _keep is None else np.asarray(_keep, dtype=bool)
     if not kept.all():
         gdf = gdf[kept]
+        if aspect_rows is not None:
+            aspect_rows = aspect_rows[kept]
 
     n = len(gdf)
 
@@ -404,6 +417,8 @@ def prepare_layout_data(
             geometry_positions = geometry_positions[~null_mask]
             geometry_areas = geometry_areas[~null_mask]
             gdf = gdf[~null_mask]
+            if aspect_rows is not None:
+                aspect_rows = aspect_rows[~null_mask]
 
         # Handle infinite values: replace with max finite value (or 0 if all infinite)
         values = np.asarray(values, dtype=float)
@@ -444,6 +459,7 @@ def prepare_layout_data(
         )
 
     G = len(gdf)
+    aspect_G = region_aspects(aspect_name, aspect_rows, gdf.geometry)
 
     # 4b. Optional prescaling of connected components
     if pre_scale:
@@ -516,6 +532,8 @@ def prepare_layout_data(
         positions = geometry_positions
         sizes = sizes_G
         adjacency = adjacency_G
+
+    aspect_N = aspect_G if aspect_G is None or source_indices is None else aspect_G[source_indices]
 
     # 5b. Apply normalization to N-level sizes
     # When tile_count is set, anchor to tile-level area rather than G-level mean geometry area,
@@ -609,5 +627,6 @@ def prepare_layout_data(
         counts_G=counts_G_out,
         sizes_G=sizes_G_out,
         point_input=points is not None,
+        aspect=aspect_N,
         total_area=None if points is None else points.total_area,
     )

@@ -52,22 +52,36 @@ def shape_sizes(sizes: NDArray[np.floating], shape: str) -> NDArray[np.floating]
     return sizes * (np.sqrt(np.pi) / 2) if shape in BOX_SHAPES else sizes
 
 
-def shape_symbol(shape: str, aspect: float | None = None) -> Symbol:
-    """Canonical symbol of a layout that separates symbols as *shape*."""
+def shape_symbol(shape: str, aspect: NDArray[np.floating] | None = None) -> Symbol:
+    """Canonical symbol of a layout that separates symbols as *shape*. A rectangle has the ratio all symbols share
+    (default 1); with different ratios (see `shape_aspects`) it is the square."""
     if shape == "rectangle":
-        return RectangleSymbol(1.0 if aspect is None else aspect)
+        return RectangleSymbol(float(aspect[0]) if aspect is not None and _same(aspect) else 1.0)
     return SquareSymbol() if shape == "square" else CircleSymbol()
 
 
-def symbol_extents(radii: NDArray[np.floating], shape: str, aspect: float | None = None) -> NDArray[np.floating]:
+def shape_aspects(shape: str, aspect: NDArray[np.floating] | None = None) -> NDArray[np.floating] | None:
+    """The ratio of each symbol if the symbols of a rectangle layout differ in it, else None."""
+    if shape == "rectangle" and aspect is not None and not _same(aspect):
+        return aspect
+    return None
+
+
+def _same(values: NDArray[np.floating]) -> bool:
+    return bool(np.all(values == values[0]))
+
+
+def symbol_extents(
+    radii: NDArray[np.floating], shape: str, aspect: NDArray[np.floating] | float | None = None
+) -> NDArray[np.floating]:
     """Half-extents of symbols: the radii, shape ``(n,)``, for circles; one column per axis, shape ``(n, 2)``, for
     boxes. For boxes *radii* are the half-sides of the squares with the same areas; a rectangle with the ratio
-    *aspect* (width / height, default 1) has the half-width ``sqrt(aspect)`` and the half-height ``1 / sqrt(aspect)``
-    times that. A square is the rectangle with the aspect 1."""
+    *aspect* (width / height, one for all symbols or one per symbol, default 1) has the half-width ``sqrt(aspect)``
+    and the half-height ``1 / sqrt(aspect)`` times that. A square is the rectangle with the aspect 1."""
     if shape not in BOX_SHAPES:
         return radii
-    ratio = 1.0 if shape == "square" or aspect is None else float(aspect)
-    return radii[:, None] * np.array([np.sqrt(ratio), 1.0 / np.sqrt(ratio)])
+    ratio = np.ones(len(radii)) if shape == "square" or aspect is None else np.broadcast_to(aspect, radii.shape)
+    return radii[:, None] * np.column_stack([np.sqrt(ratio), 1.0 / np.sqrt(ratio)])
 
 
 def pair_reach(extents: NDArray[np.floating], i: NDArray[np.intp], j: NDArray[np.intp]) -> NDArray[np.floating]:

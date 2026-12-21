@@ -2,7 +2,8 @@
 Rectangle Layout
 ================
 
-Place rectangles of one aspect ratio with the packing layout, and choose how overlapping rectangles are pushed apart.
+Place rectangles of one aspect ratio or of the shape of each region with the packing layout, and choose how overlapping
+rectangles are pushed apart.
 """
 
 # %%
@@ -68,5 +69,32 @@ for ax, rule in zip(axes, ["axis", "axis_min", "line"], strict=True):
     )
     carto.plot(ax=ax, facecolor="Population (Millions)", legend=False)
     ax.set_title(f'push_rule="{rule}"')
+
+plt.tight_layout()
+
+# %%
+# ``aspect`` also takes one ratio per region: the name of a column, an array with one ratio per row, or a ratio derived
+# from the polygon of each region. ``"bbox"`` is the ratio of the bounding box of the whole region, clipped to 1/3 to 3;
+# ``"geometry"`` is the ratio of the bounding box of its largest polygon (so that islands do not count), not clipped;
+# ``"moments"`` is the ratio of the spread of the area along x and y, clipped to 1/3 to 3. Every rectangle keeps the area
+# that its value gives, and the result draws each region with its own rectangle.
+
+fig, axes = plt.subplots(1, 3, figsize=(15, 4.5))
+get_style().apply(fig)
+
+us_states.plot(ax=axes[0], facecolor="none", edgecolor="0.3", linewidth=0.5)
+axes[0].set_title("Input")
+axes[0].set_axis_off()
+
+for ax, source in zip(axes[1:], ["bbox", "geometry"], strict=True):
+    carto = smb.create_symbol_cartogram(
+        us_states,
+        "Population",
+        aspect=source,
+        layout=smb.PackingLayout(shape="rectangle", spacing=0.0),
+        show_progress=False,
+    )
+    carto.plot(ax=ax, facecolor="Population (Millions)", legend=False)
+    ax.set_title(f'aspect="{source}"')
 
 plt.tight_layout()

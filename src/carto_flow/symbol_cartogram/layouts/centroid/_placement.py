@@ -62,7 +62,7 @@ def resolve_overlaps(
     radii: NDArray[np.floating],
     *,
     shape: Literal["circle", "square", "rectangle"] = "circle",
-    aspect: float | None = None,
+    aspect: NDArray[np.floating] | float | None = None,
     push_rule: PushRule = "axis",
     spacing: float = 0.05,
     max_iterations: int = 20,

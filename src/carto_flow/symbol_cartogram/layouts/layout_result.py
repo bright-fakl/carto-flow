@@ -6,7 +6,7 @@ of layout algorithms, and the Transform dataclass for per-geometry transforms.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -151,7 +151,7 @@ class LayoutResult:
     Attributes
     ----------
     canonical_symbol : Symbol
-        The base symbol shape for this layout.
+        The base symbol shape for this layout. With ``aspects`` it is the rectangle with the aspect 1.
     transforms : list[Transform]
         One transform per input geometry.
     base_size : float
@@ -181,6 +181,9 @@ class LayoutResult:
         ``"sphere"`` for a layout on the sphere, else None. On the sphere ``positions``, ``bounds`` and the
         position history are in longitude and latitude, ``sizes`` are in meters, and ``transforms`` are in the
         cylindrical equal-area plane given by ``crs``; styled symbols are in longitude and latitude.
+    aspects : NDArray[np.floating] | None
+        Width / height of the rectangle of each symbol, shape (n,), when the symbols differ in it; None when all have
+        the shape of ``canonical_symbol``. ``symbol_of(i)`` gives the rectangle of symbol *i*.
 
     """
 
@@ -201,10 +204,20 @@ class LayoutResult:
     projection: str | None = None
     #: Coordinate system (WKT) of the input, when the layout was not computed in it; None otherwise.
     input_crs: str | None = None
+    aspects: NDArray[np.floating] | None = None
+    _rectangles: dict[float, Symbol] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def symbol_of(self, i: int) -> Symbol:
         """Shape of the tile or place of symbol *i*: ``canonical_symbol`` unless the shapes differ per symbol."""
-        return self.canonical_symbol
+        if self.aspects is None:
+            return self.canonical_symbol
+        from ..symbols import RectangleSymbol
+
+        # one object per ratio: the styling caches the fit of a symbol by its identity
+        ratio = float(self.aspects[i])
+        if ratio not in self._rectangles:
+            self._rectangles[ratio] = RectangleSymbol(ratio)
+        return self._rectangles[ratio]
 
     @property
     def converged(self) -> bool | None:
@@ -329,6 +342,8 @@ class LayoutResult:
             data["projection"] = self.projection
         if self.input_crs is not None:
             data["input_crs"] = self.input_crs
+        if self.aspects is not None:
+            data["aspects"] = self.aspects.tolist()
         return data
 
     @classmethod
@@ -431,7 +446,9 @@ class LayoutResult:
         # Saved grid and mosaic results load as tile results; ``layout_type`` keeps the name of the layout.
         result_cls = TileLayoutResult if layout_type in ("grid", "mosaic", "tiles") else LayoutResult
 
+        aspects = data.get("aspects")
         result = result_cls(
+            aspects=None if aspects is None else np.array(aspects, dtype=float),
             canonical_symbol=canonical_symbol,
             transforms=transforms,
             projection=data.get("projection"),

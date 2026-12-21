@@ -152,6 +152,15 @@ The breaking changes below make the next release 3.0.0. The
   are pushed apart.** `"axis"` (default) uses the coordinate axis on which the offset between the centers is largest relative
   to the extent of the pair, `"axis_min"` the axis with the smaller penetration, and `"line"` the line between the centers.
   `"axis"` and `"axis_min"` are the same for squares, and circles ignore the option. The results of circles and of squares with the default are unchanged.
+- **`aspect` takes one ratio per region.** Besides a number, `aspect` of `create_layout` and `create_symbol_cartogram` is
+  the name of a column, an array with one ratio per row, or a ratio derived from the polygon of each region:
+  `"geometry"` (bounding box of the largest polygon of the region, not clipped), `"bbox"` (bounding box of the whole
+  region) and `"moments"` (second moments of the area), the last two clipped to 1/3 to 3. Rectangles of different ratios
+  keep the area that the value gives; the centroid and packing layouts separate them with the extents of each pair.
+  `LayoutResult.aspects` holds the ratio of each symbol (None when all share one), `symbol_of(i)` gives its
+  `RectangleSymbol`, and `serialize` and `from_serialized` keep the ratios. The derived ratios raise for point input, and
+  every ratio other than 1 raises for squares, circles, layouts without an aspect and `projection="sphere"`, as a
+  single ratio does. Results with a number, and of circles and squares, are unchanged.
 
 - **Tile layout on the sphere.** `create_symbol_cartogram(..., layout="tiles", projection="sphere")` gives every region
   one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,

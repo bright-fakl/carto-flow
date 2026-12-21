@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ...options import ForceMode
-from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_sizes, shape_symbol
+from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_aspects, shape_sizes, shape_symbol
 from ..base import Layout, _apply_kwargs_to_options, _build_force_layout_result
 from ..data_prep import LayoutData
 from ..layout_result import LayoutResult
@@ -160,7 +160,7 @@ class PackingLayoutOptions:
         Shape the symbols are packed as. ``"square"`` packs axis-aligned squares with the area of the circles: the
         distance of a pair is the larger axis offset, overlaps and contacts are resolved along that axis, and squares
         touch along flat edges and slide along each other. The layout's canonical symbol is then a square.
-        ``"rectangle"`` packs axis-aligned rectangles with the same area and the width / height ratio ``aspect`` of
+        ``"rectangle"`` packs axis-aligned rectangles with the same area and the width / height ratio ``aspect`` (one for all or one per region) of
         `create_layout` (default 1); the canonical symbol is a `RectangleSymbol`. ``"square"`` is the rectangle with the
         aspect 1 under its own name: it raises for another ``aspect``, and so does ``"circle"``. Default: "circle"
     push_rule : {"axis", "axis_min", "line"}
@@ -549,4 +549,5 @@ class PackingLayout(Layout):
             metrics=metrics,
             sim_history=sim_history,
             canonical_symbol=shape_symbol(self._options.shape, data.aspect),
+            aspects=shape_aspects(self._options.shape, data.aspect),
         )

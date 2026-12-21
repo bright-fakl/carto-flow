@@ -187,7 +187,7 @@ class TileLayoutOptions:
         Rotation of the tile lattice in degrees, counter-clockwise, about the
         center of the region that the tiles cover. On the sphere, the rotation
         of the grid about the polar axis, in the direction of increasing
-        longitude. Default 0.0.
+        longitude; the grid repeats every 72 degrees. Default 0.0.
     offset : tuple of float
         Shift of the tile lattice as ``(u, v)`` in multiples of the two
         translation vectors of the lattice (see
@@ -445,19 +445,24 @@ class TileLayout(Layout):
     ``10 * (m * m + m * n + n * n) + 2`` tiles for whole numbers ``m >= n >= 0``:
     12 pentagons, with one on each pole, and hexagons, with edges along great
     circles and nearly equal areas. ``tile_scale`` sets the number of tiles and
-    ``rotation`` turns the grid about the polar axis. The assignment is as in
-    the plane, with great-circle distances, neighbors across longitude 180, and
-    without the coast term and the push of regions along straight lines of the
-    lattice. ``tile_count``, ``group_by`` and ``compactness`` work as in the
-    plane; a region or group of several separate parts, such as an island
-    group, gets tiles near each part, and the parts of a region that lie
-    across longitude 180 count as one. The default ``compactness`` with one
-    tile per region, and for point input, is 0. Each symbol is drawn in the
-    equal-area projection centered on its tile, and ``tiles_gdf`` and
-    ``regions_gdf`` are in longitude and latitude. ``components`` other than
-    ``"separate"``, ``pre_morph``, ``offset`` and a tiling other than the
-    hexagon raise ``ValueError``, and so do ``plot_tiling`` and
-    ``to_tilegram`` of the result.
+    ``rotation`` turns the grid about the polar axis: the two pentagons on the
+    poles stay in place, the other ten move in longitude, and the grid
+    repeats every 72 degrees. The assignment is as in the plane, with
+    great-circle distances, neighbors across longitude 180, and the coast term
+    with a direction at each tile; only the push of regions along straight
+    lines of the lattice is left out, since the sphere has no direction that
+    all tiles share. ``tile_count``, ``group_by``, ``compactness`` and
+    ``components`` work as in the plane (``"connected"`` and ``"spaced"`` set
+    a land mass against the block of the largest one on the side of its
+    position, along great circles); a region or group of several separate
+    parts, such as an island group, gets tiles near each part, and the parts
+    of a region that lie across longitude 180 count as one. The default
+    ``compactness`` with one tile per region, and for point input, is 0. Each
+    symbol is drawn in the equal-area projection centered on its tile, and
+    ``tiles_gdf`` and ``regions_gdf`` are in longitude and latitude.
+    ``pre_morph``, ``offset`` and a tiling other than the hexagon raise
+    ``ValueError``, and so do ``plot_tiling`` and ``to_tilegram`` of the
+    result.
 
     Tiles for the population of European countries, in units of 20 million
     people, on the sphere:

@@ -437,8 +437,9 @@ class _Problem:
             if not around:
                 continue
             offset = self.lattice.centers[around] - self.lattice.centers[t]
-            # Cosine of the angle between the coast direction of each region and each neighbor.
-            cosine = self.coast_direction @ offset.T / np.linalg.norm(offset, axis=1)
+            # Cosine of the angle between the coast direction of each region and each neighbor, both at tile t.
+            cosine = self.lattice.tangent(self.coast_direction, t) @ self.lattice.tangent(offset, t).T
+            cosine /= np.linalg.norm(offset, axis=1)
             k = np.argmax(cosine, axis=1)  # the neighbor closest to the coast direction
             facing = (coast > 0) & (cosine[np.arange(n), k] >= aligned)  # else no neighbor on that side
             side[facing, t] = np.asarray(around)[k[facing]]

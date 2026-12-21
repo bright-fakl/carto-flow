@@ -60,6 +60,14 @@ class Lattice:
     def __len__(self) -> int:
         return len(self.centers)
 
+    def tangent(self, vectors: NDArray[np.floating], tile: int) -> NDArray[np.float64]:
+        """The 3D *vectors*, shape ``(k, 3)``, as directions at *tile*, of the same lengths.
+
+        A direction given at one place is carried to the tile by its projection onto the plane perpendicular to the
+        normal there. In a plane every direction lies in it, and the vectors are returned as they are.
+        """
+        return np.asarray(vectors, dtype=np.float64)
+
     def squared_distance(self, points: NDArray[np.floating]) -> NDArray[np.float64]:
         """Squared distance from each of ``k`` points, shape ``(k, 3)``, to each tile center, shape ``(k, m)``."""
         return ((points[:, None, :] - self.centers[None, :, :]) ** 2).sum(axis=2)

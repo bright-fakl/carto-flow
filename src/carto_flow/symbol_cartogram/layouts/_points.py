@@ -3,8 +3,8 @@
 Point input is a step of its own, independent of the layouts. :func:`build_point_input` turns the points and the
 boundary into a :class:`PointInput`: the positions (the points), the neighbor pairs (a graph of the points limited by
 the boundary), the area the symbols cover (the area of the boundary) and a function that makes the polygons a layout
-may need. A layout declares which polygons it reads with its ``point_shapes`` attribute; the strategies are the
-functions of :data:`SHAPE_STRATEGIES`, which all have the signature ``(positions, radii, boundary) -> polygons``.
+may need. A layout that reads polygons says so with its ``needs_point_polygons`` attribute; the kinds of polygon are
+the functions of :data:`SHAPE_STRATEGIES`, which all have the signature ``(positions, radii, boundary) -> polygons``.
 """
 
 from __future__ import annotations
@@ -40,8 +40,8 @@ class PointInput:
         Extent of the boundary.
     boundary : shapely.Geometry
         The boundary.
-    shapes : str
-        Name of the strategy in :data:`SHAPE_STRATEGIES` that makes the polygons of the points; ``"none"`` makes none.
+    shapes : str or None
+        Name of the kind of polygon in :data:`SHAPE_STRATEGIES` that is made for the points; None makes none.
     """
 
     positions: NDArray[np.floating]
@@ -49,12 +49,11 @@ class PointInput:
     total_area: float
     bounds: tuple[float, float, float, float]
     boundary: shapely.Geometry
-    shapes: str = "none"
+    shapes: str | None = None
 
     def make_shapes(self, radii: NDArray[np.floating]) -> list | None:
         """Polygons of the points for the region *radii* (radius of the disk that has the area of a region), or None."""
-        strategy = SHAPE_STRATEGIES[self.shapes]
-        return None if strategy is None else strategy(self.positions, radii, self.boundary)
+        return None if self.shapes is None else SHAPE_STRATEGIES[self.shapes](self.positions, radii, self.boundary)
 
 
 def is_point_input(gdf: gpd.GeoDataFrame) -> bool:
@@ -142,20 +141,14 @@ def point_cells(points: NDArray[np.floating], boundary: shapely.Geometry) -> lis
     return out
 
 
-def _acute(u: NDArray[np.floating], v: NDArray[np.floating]) -> bool:
-    """Whether the angle between *u* and *v* is below 90 degrees, with a tolerance for 90."""
-    return bool(np.dot(u, v) > 1e-9 * np.linalg.norm(u) * np.linalg.norm(v))
-
-
 def neighbor_graph(positions: NDArray[np.floating], boundary: shapely.Geometry) -> NDArray[np.floating]:
     """Neighbor pairs of *positions*: the Gabriel graph, limited to edges that lie in *boundary*.
 
-    Two points are neighbors when the disk that has the segment between them as its diameter contains no other point,
-    also not on its circle.
+    Two points are neighbors when the disk that has the segment between them as its diameter contains no other point.
     The graph is a subgraph of the Delaunay triangulation. Points at the same location are neighbors of each other
     and of the neighbors of the first of them. Returns a symmetric 0/1 matrix.
     """
-    from scipy.spatial import Delaunay, QhullError
+    from ...geo_utils.gabriel import gabriel_pairs
 
     n = len(positions)
     adjacency: NDArray[np.float64] = np.zeros((n, n))
@@ -165,24 +158,7 @@ def neighbor_graph(positions: NDArray[np.floating], boundary: shapely.Geometry) 
     _, first, inverse = np.unique(np.round(positions, 12), axis=0, return_index=True, return_inverse=True)
     inverse = np.asarray(inverse).ravel()
     sites = positions[first]
-    edges: set[tuple[int, int]] = set()
-    try:
-        if len(sites) < 3:
-            raise QhullError("too few points")
-        triangles = Delaunay(sites).simplices
-        apex: dict[tuple[int, int], list[int]] = {}
-        for a, b, c in triangles.tolist():
-            for i, j, k in ((a, b, c), (b, c, a), (c, a, b)):
-                apex.setdefault((min(i, j), max(i, j)), []).append(k)
-        for (i, j), ks in apex.items():
-            # The apex of an adjacent triangle lies in the disk on the edge, or on its circle, when its angle there is
-            # 90 degrees or more. Points on the circle (a square) exclude the edge, so that ties do not pick a diagonal.
-            if all(_acute(sites[i] - sites[k], sites[j] - sites[k]) for k in ks):
-                edges.add((i, j))
-    except QhullError:
-        # Fewer than three sites or all on a line: each site is joined to the next along the line
-        order = np.lexsort((sites[:, 1], sites[:, 0]))
-        edges = {(min(a, b), max(a, b)) for a, b in zip(order[:-1].tolist(), order[1:].tolist(), strict=True)}
+    edges = gabriel_pairs(sites)
     if edges:
         pairs = np.array(sorted(edges))
         lines = shapely.linestrings(np.stack([sites[pairs[:, 0]], sites[pairs[:, 1]]], axis=1))
@@ -196,10 +172,6 @@ def neighbor_graph(positions: NDArray[np.floating], boundary: shapely.Geometry) 
     adjacency[same] = 1.0
     np.fill_diagonal(adjacency, 0.0)
     return adjacency
-
-
-def _no_shapes(positions: NDArray[np.floating], radii: NDArray[np.floating], boundary: shapely.Geometry) -> None:
-    return None
 
 
 def disk_shapes(positions: NDArray[np.floating], radii: NDArray[np.floating], boundary: shapely.Geometry) -> list:
@@ -216,25 +188,30 @@ def cell_shapes(positions: NDArray[np.floating], radii: NDArray[np.floating], bo
     return point_cells(positions, boundary)
 
 
-# Strategies that make the polygons of the points. Each takes ``(positions, radii, boundary)`` and returns one polygon
-# per position, or None. A new one is added here and, by name, to ``Layout.point_shapes_accepted`` of the layouts that
-# can use it.
-SHAPE_STRATEGIES: dict[str, Callable[..., list | None]] = {
-    "none": _no_shapes,
-    "disk": disk_shapes,
+# Kinds of polygon for the points. Each takes ``(positions, radii, boundary)`` and returns one polygon per position. A
+# new kind is added here and is then a value of ``point_shapes`` for every layout that needs polygons. The first is the
+# default.
+SHAPE_STRATEGIES: dict[str, Callable[..., list]] = {
     "cell": cell_shapes,
+    "disk": disk_shapes,
 }
 
 
-def resolve_point_shapes(layout: Layout, option: str | None) -> str:
-    """The shapes strategy for *layout*: the *option* if given and accepted, else the default of the layout."""
-    accepted = tuple(s for s in layout.point_shapes_accepted if s in SHAPE_STRATEGIES)
-    name = layout.point_shapes if option is None else option
-    if name not in accepted:
-        raise ValueError(
-            f"point_shapes={name!r} is not supported by {type(layout).__name__}; use one of: "
-            + ", ".join(repr(a) for a in accepted)
-        )
+def resolve_point_shapes(layout: Layout, option: str | None) -> str | None:
+    """The kind of polygon to make for *layout*: None if it needs none, else *option* or the default kind.
+
+    Raises ``ValueError`` for an *option* that is not a kind, and for an *option* with a layout that needs no polygons.
+    """
+    if not layout.needs_point_polygons:
+        if option is not None:
+            raise ValueError(
+                f"point_shapes={option!r} has no effect: {type(layout).__name__} uses the positions and neighbors "
+                "of the points only"
+            )
+        return None
+    name = next(iter(SHAPE_STRATEGIES)) if option is None else option
+    if name not in SHAPE_STRATEGIES:
+        raise ValueError(f"Unknown point_shapes {name!r}; use one of: " + ", ".join(map(repr, SHAPE_STRATEGIES)))
     return name
 
 
@@ -255,9 +232,11 @@ def point_rows(
     return xy, keep
 
 
-def build_point_input(positions: NDArray[np.floating], boundary: shapely.Geometry, shapes: str = "none") -> PointInput:
+def build_point_input(
+    positions: NDArray[np.floating], boundary: shapely.Geometry, shapes: str | None = None
+) -> PointInput:
     """The :class:`PointInput` of *positions*, which lie in *boundary*."""
-    if shapes not in SHAPE_STRATEGIES:
+    if shapes is not None and shapes not in SHAPE_STRATEGIES:
         raise ValueError(f"Unknown point_shapes {shapes!r}; use one of: " + ", ".join(map(repr, SHAPE_STRATEGIES)))
     positions = np.asarray(positions, dtype=float)
     return PointInput(

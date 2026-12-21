@@ -30,19 +30,20 @@ Points outside the boundary and rows without a value of the size column are left
 
 ## Polygons of the points
 
-A layout that needs polygons declares which, with its class attribute `point_shapes`. The option `point_shapes` of
-`create_symbol_cartogram` and `create_layout` overrides it, for the values the layout accepts
-(`Layout.point_shapes_accepted`).
+The centroid, packing and flow-density layouts use the positions, the neighbors and the sizes only. A layout that
+divides the boundary into regions, the tiles layout, reads one polygon per point; it declares this with its class
+attribute `needs_point_polygons`. The option `point_shapes` of `create_symbol_cartogram` and `create_layout` picks the
+kind of polygon for such a layout, and raises for a layout that reads none.
 
-| value    | polygon of a point                                                         |
-| -------- | -------------------------------------------------------------------------- |
-| `"none"` | no polygon                                                                 |
-| `"disk"` | a disk centered on the point, with the area of the symbols of the point    |
-| `"cell"` | the part of the boundary that is closer to the point than to any other     |
+| value    | polygon of a point                                                      |
+| -------- | ----------------------------------------------------------------------- |
+| `"cell"` | the part of the boundary that is closer to the point than to any other  |
+| `"disk"` | a disk centered on the point, with the area of the symbols of the point |
 
-The centroid, packing and flow-density layouts use `"none"`. The tiles layout divides polygons into tiles and uses
-`"cell"` by default; `point_shapes="disk"` gives each point a disk around itself. Its tile size is the area of the
-boundary divided by the number of tiles in both cases.
+`"cell"` is the default: the cells fill the boundary. A disk has the size of the symbols, so it follows
+`size_normalization`: with `"total"` the disks together have the area of the boundary, with `"max"` the largest has the
+area of the boundary divided by the number of points. The tile size is the area of the boundary divided by the number
+of tiles in both cases.
 
 ```python
 cartogram = create_symbol_cartogram(
@@ -52,10 +53,14 @@ cartogram = create_symbol_cartogram(
 
 ## Symbol size
 
-The symbols fill the boundary with the default `size_normalization="total"`, so they are moved from their points as far
-as is needed to remove the overlap. For smaller symbols that stay near their points:
+Every layout keeps its own default of `size_normalization`: `"total"` for the centroid, packing and flow-density
+layouts, so that the symbols cover the boundary and are moved from their points as far as is needed to remove the
+overlap, and `"max"` for the tiles layout. The controls of the absolute size are:
 
-- `size_normalization="max"` gives the largest symbol the area of the boundary divided by the number of points.
+- `size_normalization="max"` gives the largest symbol the area of the boundary divided by the number of points. The
+  symbols are smaller and stay closer to their points.
 - With `"max"`, `size_max_value` sets the value that has the largest symbol; a value above the maximum of the data
   gives smaller symbols. With `"total"` the sizes are rescaled to the boundary, so it changes no size.
+- `size_scale` (`"sqrt"`, `"linear"`, `"log"`) sets how the values map to relative sizes.
+- `tile_scale` of the tiles layout multiplies the area of a tile and of its symbol.
 - `result.style(scale=0.8)` draws every symbol at 0.8 of its size without moving it.

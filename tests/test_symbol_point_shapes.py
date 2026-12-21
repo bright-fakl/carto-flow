@@ -21,11 +21,11 @@ from carto_flow.symbol_cartogram.layouts.base import _LAYOUT_REGISTRY
 BOUNDARY = box(0, 0, 10, 10)
 XY = np.random.default_rng(3).uniform(0.5, 9.5, (12, 2))
 LAYOUT_NAMES = sorted(_LAYOUT_REGISTRY)
+# Every layout with every kind of polygon it can read: the kinds for a layout that needs polygons, else no kind
 CASES = [
     (name, shapes)
     for name in LAYOUT_NAMES
-    for shapes in SHAPE_STRATEGIES
-    if shapes in _LAYOUT_REGISTRY[name].point_shapes_accepted
+    for shapes in (SHAPE_STRATEGIES if _LAYOUT_REGISTRY[name].needs_point_polygons else [None])
 ]
 
 
@@ -36,11 +36,9 @@ def _points(xy=XY, **columns):
 class TestEveryLayoutAndStrategy:
     """Runs over every registered layout, so a layout added later is covered without a change here."""
 
-    def test_the_default_of_a_layout_is_one_it_accepts(self):
-        for name in LAYOUT_NAMES:
-            cls = _LAYOUT_REGISTRY[name]
-            assert cls.point_shapes in cls.point_shapes_accepted
-            assert set(cls.point_shapes_accepted) <= set(SHAPE_STRATEGIES)
+    def test_the_flag_is_a_bool_and_there_is_a_kind_of_polygon(self):
+        assert SHAPE_STRATEGIES
+        assert all(isinstance(_LAYOUT_REGISTRY[name].needs_point_polygons, bool) for name in LAYOUT_NAMES)
 
     @pytest.mark.parametrize(("name", "shapes"), CASES)
     def test_layout_runs_and_keeps_the_points(self, name, shapes):
@@ -56,20 +54,22 @@ class TestEveryLayoutAndStrategy:
         result = create_layout(_points(), layout=name, boundary=BOUNDARY, show_progress=False)
         assert len(result.transforms) == len(XY)
 
-    @pytest.mark.parametrize("name", LAYOUT_NAMES)
-    def test_a_value_the_layout_does_not_accept_raises(self, name):
-        cls = _LAYOUT_REGISTRY[name]
-        refused = [s for s in SHAPE_STRATEGIES if s not in cls.point_shapes_accepted]
-        for shapes in refused:
-            with pytest.raises(ValueError, match="not supported"):
-                create_layout(_points(), layout=name, boundary=BOUNDARY, point_shapes=shapes, show_progress=False)
+    @pytest.mark.parametrize("name", [n for n in LAYOUT_NAMES if not _LAYOUT_REGISTRY[n].needs_point_polygons])
+    def test_an_option_for_a_layout_without_polygons_raises(self, name):
+        with pytest.raises(ValueError, match="has no effect"):
+            create_layout(_points(), layout=name, boundary=BOUNDARY, point_shapes="disk", show_progress=False)
+
+    @pytest.mark.parametrize("name", [n for n in LAYOUT_NAMES if _LAYOUT_REGISTRY[n].needs_point_polygons])
+    def test_the_default_polygons_are_cells(self, name):
+        layout = get_layout(name)
+        assert resolve_point_shapes(layout, None) == "cell"
 
     @pytest.mark.parametrize(("name", "shapes"), CASES)
     def test_sizes_do_not_depend_on_the_shapes(self, name, shapes):
         values = np.linspace(1, 4, len(XY))
         gdf = _points(value=values)
         frame = BOUNDARY
-        reference = build_point_input(XY, frame, "none")
+        reference = build_point_input(XY, frame, None)
         data = prepare_layout_data(gdf, "value", points=reference)
         other = prepare_layout_data(gdf, "value", points=build_point_input(XY, frame, shapes))
         np.testing.assert_array_equal(data.sizes, other.sizes)
@@ -78,12 +78,11 @@ class TestEveryLayoutAndStrategy:
 
 
 class TestNeighborGraph:
-    def test_square_has_the_sides_and_no_diagonals(self):
+    def test_square_has_the_sides(self):
+        # a point on the circle of an edge does not remove it: the diagonals stay
         xy = np.array([[1.0, 1], [9, 1], [9, 9], [1, 9]])
         adjacency = neighbor_graph(xy, BOUNDARY)
-        assert adjacency.sum() == 8
-        assert adjacency[0, 2] == 0
-        assert adjacency[1, 3] == 0
+        assert adjacency[0, 1] == adjacency[1, 2] == adjacency[2, 3] == adjacency[3, 0] == 1
 
     def test_symmetric_and_binary(self):
         adjacency = neighbor_graph(XY, BOUNDARY)
@@ -92,7 +91,7 @@ class TestNeighborGraph:
         assert (np.diag(adjacency) == 0).all()
 
     def test_point_in_the_disk_on_an_edge_removes_it(self):
-        # (0,0)-(4,0) has (2,0.5) in its diametral disk: the Delaunay edge is not a Gabriel edge
+        # (1,5)-(5,5) has (3,5.5) in its diametral disk: the Delaunay edge is not a Gabriel edge
         xy = np.array([[1.0, 5], [5, 5], [3, 5.5]])
         adjacency = neighbor_graph(xy, BOUNDARY)
         assert adjacency[0, 1] == 0
@@ -183,14 +182,35 @@ class TestNormalization:
 
 
 class TestOptionAndPolygons:
-    def test_option_overrides_the_default(self):
-        layout = get_layout("tiles")
-        assert resolve_point_shapes(layout, None) == type(layout).point_shapes
-        assert resolve_point_shapes(layout, "disk") == "disk"
+    def test_option_picks_the_kind(self):
+        assert resolve_point_shapes(get_layout("tiles"), "disk") == "disk"
+        assert resolve_point_shapes(get_layout("centroid"), None) is None
 
-    def test_unknown_value_raises(self):
-        with pytest.raises(ValueError, match="not supported"):
-            resolve_point_shapes(get_layout("centroid"), "triangle")
+    def test_unknown_kind_raises(self):
+        with pytest.raises(ValueError, match="Unknown point_shapes"):
+            resolve_point_shapes(get_layout("tiles"), "triangle")
+        with pytest.raises(ValueError, match="Unknown point_shapes"):
+            build_point_input(XY, BOUNDARY, "triangle")
+
+    def test_all_points_without_a_value_raises(self):
+        with (
+            pytest.warns(UserWarning, match="Skipping"),
+            pytest.raises(ValueError, match="No row is left"),
+        ):
+            create_layout(
+                _points(value=[np.nan] * len(XY)), "value", layout="centroid", boundary=BOUNDARY, show_progress=False
+            )
+
+    def test_prepare_rejects_pre_scale_a_wrong_count_and_missing_values(self):
+        points = build_point_input(XY, BOUNDARY)
+        with pytest.raises(ValueError, match="pre_scale"):
+            prepare_layout_data(_points(), pre_scale=True, points=points)
+        with pytest.raises(ValueError, match="positions for"):
+            prepare_layout_data(_points(XY[:5]), points=points)
+        values = np.ones(len(XY))
+        values[2] = np.nan
+        with pytest.raises(ValueError, match="every row"):
+            prepare_layout_data(_points(value=values), "value", points=points)
 
     def test_option_with_polygons_raises(self):
         gdf = gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)])
@@ -219,3 +239,25 @@ class TestOptionAndPolygons:
         assert data.adjacency[0, 3] == 0
         assert data.source_gdf.geometry.equals(gdf.geometry)
         assert shapely.get_type_id(data.source_gdf.geometry.values).tolist() == [3, 3, 3, 3]
+
+
+class TestBoundary:
+    def test_boundary_as_a_geodataframe(self):
+        frame = gpd.GeoDataFrame(geometry=[BOUNDARY])
+        result = create_layout(_points(), layout="centroid", boundary=frame, show_progress=False)
+        assert len(result.transforms) == len(XY)
+
+    def test_boundary_without_area_raises(self):
+        with pytest.raises(ValueError, match="no area"):
+            create_layout(_points(), layout="centroid", boundary=Polygon([(0, 0), (1, 1), (2, 2)]), show_progress=False)
+
+    def test_points_at_one_location_are_neighbors(self):
+        adjacency = neighbor_graph(np.array([[5.0, 5], [5, 5], [5, 5]]), BOUNDARY)
+        assert adjacency.sum() == 6
+
+    def test_collapse_group_with_tile_count_keeps_the_points(self):
+        gdf = _points(XY[:4], n=[2, 1, 3, 1], g=["a", "a", "b", "b"])
+        data = prepare_layout_data(
+            gdf, tile_count="n", collapse_group=1.0, points=build_point_input(XY[:4], BOUNDARY, "disk")
+        )
+        np.testing.assert_allclose(data.positions, np.repeat(XY[:4], [2, 1, 3, 1], axis=0))

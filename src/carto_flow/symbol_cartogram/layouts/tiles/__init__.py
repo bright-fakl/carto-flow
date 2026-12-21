@@ -417,9 +417,8 @@ class TileLayout(Layout):
 
     supports_group_by = True
     default_size_normalization: ClassVar[Literal["max", "total"]] = "max"
-    # The regions of the layout are polygons: for point input, disks or cells.
-    point_shapes: ClassVar[str] = "cell"
-    point_shapes_accepted: ClassVar[tuple[str, ...]] = ("disk", "cell")
+    # The regions of the layout are polygons: for point input, cells or disks.
+    needs_point_polygons: ClassVar[bool] = True
 
     def __init__(self, options: TileLayoutOptions | None = None, /, **kwargs) -> None:
         if options is None:

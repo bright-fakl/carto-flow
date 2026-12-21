@@ -11,7 +11,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..symbols import CircleSymbol, Symbol
-from ._points import SHAPE_STRATEGIES
 from .data_prep import LayoutData
 from .layout_result import LayoutResult, Transform
 
@@ -248,22 +247,18 @@ class Layout(ABC):
         Which ``size_normalization`` the pipeline applies when the caller
         does not pass one. Class-level flag; layouts that set their own
         symbol scale from a tile lattice override it.
-    point_shapes : {"none", "disk", "cell"}
-        The polygons a layout reads for point input (``create_layout`` with points and a ``boundary``). ``"none"``
-        (default): none, only the positions and the neighbors of the points. ``"disk"``: a disk around each point.
-        ``"cell"``: the part of the boundary closest to each point. Class-level; the user option ``point_shapes`` of
-        ``create_layout`` overrides it.
-    point_shapes_accepted : tuple of str
-        The values of ``point_shapes`` the layout can run with. Default: all strategies of point input; a layout
-        that needs polygons leaves out ``"none"``.
+    needs_point_polygons : bool
+        Whether the layout reads polygons for point input (``create_layout`` with points and a ``boundary``).
+        Class-level flag; the default False gives the layout the positions and the neighbors of the points only.
+        With True, the layout gets one polygon per point: by default the part of the boundary closest to the point
+        (``"cell"``), or with the option ``point_shapes="disk"`` a disk around the point.
 
     """
 
     supports_group_by: ClassVar[bool] = False
     supports_sphere: ClassVar[bool] = False
     default_size_normalization: ClassVar[Literal["max", "total"]] = "total"
-    point_shapes: ClassVar[str] = "none"
-    point_shapes_accepted: ClassVar[tuple[str, ...]] = tuple(SHAPE_STRATEGIES)
+    needs_point_polygons: ClassVar[bool] = False
 
     def compute(self, data: LayoutData, show_progress: bool = True, save_history: bool = False) -> LayoutResult:
         """Validate the request, then run the layout algorithm.

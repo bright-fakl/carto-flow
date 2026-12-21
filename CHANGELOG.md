@@ -160,10 +160,10 @@ The breaking changes below make the next release 3.0.0. The
 - **Point input for symbol cartograms.** `create_symbol_cartogram` and `create_layout` take point geometries with a
   `boundary`, the area to work in. The positions are the points, the neighbors are the Gabriel graph of the points
   limited to the boundary, and symbol sizes are normalized to the area of the boundary and the number of points.
-  Neither the sizes nor `collapse_group` depend on the areas of Voronoi cells. A layout reads polygons of the points
-  only if it declares so with its class attribute `point_shapes` (`"none"` by default, `"disk"` or `"cell"`);
-  `point_shapes=` overrides it. The centroid, packing and flow-density layouts use none, and the tiles layout uses
-  the Voronoi cells of the points in the boundary, with its tile size and tiles from the boundary.
+  Neither the sizes nor `collapse_group` depend on the areas of Voronoi cells. A layout with the class attribute
+  `needs_point_polygons = True` (the tiles layout) gets one polygon per point: the part of the boundary closest to the
+  point (`"cell"`, default), or with `point_shapes="disk"` a disk around the point. The other layouts get no polygons,
+  and `point_shapes` raises for them. The tiles layout takes its tile size from the area of the boundary.
 - **Landmarks in symbol cartograms.** `create_symbol_cartogram(..., landmarks=...)` returns points or polygons, such as
   cities or subdivisions, placed in the symbols of their regions; `result.landmarks` holds them by name. `landmarks` of
   `create_voronoi_cartogram` takes polygons as well as points.

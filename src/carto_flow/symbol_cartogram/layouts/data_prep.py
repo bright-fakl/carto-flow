@@ -311,7 +311,7 @@ def prepare_layout_data(
         points, the neighbors are those of ``points.adjacency`` and the area to cover, for ``size_normalization`` and
         the unit cell, is ``points.total_area``; no polygon area enters. ``points.shapes`` names the polygons that go
         into ``LayoutData.source_gdf``: for ``"disk"`` a disk around each point that has the area of its symbols, for
-        ``"cell"`` the Voronoi cell in the boundary, for ``"none"`` the points. With ``collapse_group`` the position
+        ``"cell"`` the Voronoi cell in the boundary, for None the points. With ``collapse_group`` the position
         of a group is weighted by the symbol areas. Not combined with ``pre_scale``; every row needs a size value.
 
     Returns

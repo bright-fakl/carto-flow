@@ -43,7 +43,7 @@ def create_symbol_cartogram(
     pre_scale: bool = False,
     projection: Any = "auto",
     boundary: Any = None,
-    point_shapes: Literal["none", "disk", "cell"] | None = None,
+    point_shapes: Literal["cell", "disk"] | None = None,
     landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     # Runtime options (passed to create_layout)
     show_progress: bool = True,
@@ -156,15 +156,12 @@ def create_symbol_cartogram(
         boundary are ignored, with a warning. Point input has binary neighbors
         (``adjacency_mode="binary"``) and is not supported on the sphere or with
         ``pre_scale``.
-    point_shapes : {"none", "disk", "cell"}, optional
-        The polygons that the layout reads for point input; not used with
-        polygons. ``"none"``: only the positions and the neighbors. ``"disk"``:
-        a disk around each point, centered on it, with the area of the symbols
-        of that point. ``"cell"``: the part of the boundary that is closer to the
-        point than to any other point. Default: the ``point_shapes`` attribute of
-        the layout, ``"none"`` for the centroid, packing and flow-density layouts
-        and ``"cell"`` for the tiles layout, which needs polygons and accepts
-        ``"disk"`` and ``"cell"``. Other values raise ``ValueError``.
+    point_shapes : {"cell", "disk"}, optional
+        The kind of polygon that a layout reads for point input, for layouts that read polygons (the tiles layout);
+        not used with polygons. ``"cell"`` (default): the part of the boundary that is closer to the point than to any
+        other point, so that the cells fill the boundary. ``"disk"``: a disk centered on the point, with the area of
+        the symbols of that point. A layout that reads no polygons (the centroid, packing and flow-density layouts)
+        raises ``ValueError`` when ``point_shapes`` is given.
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points or polygons to place in the cartogram, for example
         ``{"cities": cities}``, in the coordinate system of ``gdf``;
@@ -311,7 +308,7 @@ def create_layout(
     pre_scale: bool = False,
     projection: Any = "auto",
     boundary: Any = None,
-    point_shapes: Literal["none", "disk", "cell"] | None = None,
+    point_shapes: Literal["cell", "disk"] | None = None,
     # Runtime options
     show_progress: bool = True,
     save_history: bool = False,
@@ -403,8 +400,8 @@ def create_layout(
     boundary : Polygon, MultiPolygon, GeoSeries or GeoDataFrame, optional
         The area to work in for point input, required with points and not used
         with polygons. See :func:`create_symbol_cartogram`.
-    point_shapes : {"none", "disk", "cell"}, optional
-        The polygons that the layout reads for point input. See :func:`create_symbol_cartogram`.
+    point_shapes : {"cell", "disk"}, optional
+        The kind of polygon that a layout reads for point input. See :func:`create_symbol_cartogram`.
     show_progress : bool
         Display progress feedback during placement.
     save_history : bool

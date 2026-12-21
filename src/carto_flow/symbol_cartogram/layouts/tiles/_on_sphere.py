@@ -48,6 +48,7 @@ from ._assignment import (
     warn_defects,
 )
 from ._links import arrange_in_groups, link_strengths
+from ._premorph import morph_pieces
 from ._single import _group_islands, _Problem, solve_problem
 from ._sphere_grid import SphereGrid, build_grid, grid_indices
 
@@ -332,44 +333,6 @@ def _centers_of(shapes: Sequence) -> NDArray:
 
     lonlat = _region_centers(np.asarray(shapes, dtype=object))
     return _unit(lonlat)
-
-
-def morph_pieces(
-    pieces: Sequence, capacity: NDArray[np.intp], morph_options: Any, show_progress: bool
-) -> tuple[list, bool]:
-    """The pieces deformed by a flow cartogram on the sphere, with areas in proportion to their tile counts.
-
-    Returns the shapes in the plane and whether they are morphed. If the morph fails or returns an empty shape, the
-    pieces are returned as they are, with a warning. A piece of zero area has no area to grow: it enters with a count
-    of zero and stays a point.
-    """
-    from ....flow_cartogram import create_flow_cartogram
-    from ....flow_cartogram.options import MorphOptions
-    from ....geo_utils.plane import from_plane
-
-    if len(pieces) < 2:
-        return list(pieces), False
-    options = morph_options or MorphOptions(n_iter=100, show_progress=show_progress)
-    if show_progress:
-        print("[tiles] pre-morph")
-    flat = shapely.area(np.asarray(pieces, dtype=object)) == 0
-    # the flow cartogram takes polygons only: a collapsed piece (a point) goes in as a polygon of one point
-    shapes = [
-        shapely.Polygon([g.bounds[:2]] * 4) if is_flat else g for g, is_flat in zip(pieces, flat.tolist(), strict=True)
-    ]
-    lonlat = gpd.GeoDataFrame(
-        {"count": np.where(flat, 0.0, capacity.astype(np.float64))}, geometry=from_plane(shapes), crs=_WGS84
-    )
-    try:
-        best = create_flow_cartogram(lonlat, "count", projection="sphere", options=options, validate=False).best
-        morphed = None if best is None else list(shapely.make_valid(np.asarray(best.geometry, dtype=object)))
-    except Exception as error:  # the layout falls back to the input geometries
-        warnings.warn(f"pre_morph failed ({error}); using the input geometries", UserWarning, stacklevel=4)
-        return list(pieces), False
-    if morphed is None or any(g is None or g.is_empty for g in morphed):
-        warnings.warn("pre_morph returned no usable geometry; using the input geometries", UserWarning, stacklevel=4)
-        return list(pieces), False
-    return morphed, True
 
 
 def _angles(a: NDArray, b: NDArray) -> NDArray:

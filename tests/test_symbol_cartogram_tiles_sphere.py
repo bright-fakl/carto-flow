@@ -392,6 +392,20 @@ def test_a_failing_pre_morph_falls_back_to_the_input(belt, monkeypatch):
     np.testing.assert_array_equal(result.assignments, _tiles(belt).layout_result.assignments)
 
 
+@pytest.mark.parametrize("projection", ["sphere", None])
+def test_pre_morph_rejects_point_input(projection):
+    points = gpd.GeoDataFrame({"v": [1.0, 2.0]}, geometry=[Point(0, 0), Point(10, 10)], crs="EPSG:4326")
+    with pytest.raises(ValueError, match=r"pre_morph.*point input"):
+        create_symbol_cartogram(
+            points,
+            "v",
+            layout=TileLayout(pre_morph=True),
+            projection=projection,
+            boundary=box(-20, -20, 20, 20),
+            show_progress=False,
+        )
+
+
 def test_a_tile_count_of_one_everywhere_is_one_tile_per_region(belt):
     result = _tiles(belt.assign(n=1), tile_count="n")
     assert len(result.symbols) == 12

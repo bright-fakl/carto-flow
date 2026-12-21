@@ -1,0 +1,83 @@
+"""Ascent on the concave dual function of the area-fitting problem of a Voronoi cartogram.
+
+The offsets of the cells (one number per generator) that give each cell its target area maximize a concave function
+whose gradient is the target minus the area of each cell and whose negated Hessian is a graph Laplacian, with the
+length of the boundary shared by two cells as weight. The flat power diagram and the cells on the sphere differ in how
+areas and boundary lengths are measured and in how an offset is moved; the damped Newton steps and the ascent loop
+are the same and live here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+from scipy.sparse import identity as sparse_identity
+from scipy.sparse import issparse
+from scipy.sparse.linalg import spsolve
+
+
+def damped_solve(hessian: Any, residual: np.ndarray, damping: float) -> np.ndarray:
+    """The Levenberg-Marquardt direction ``(H + damping * h I) step = residual``, with zero mean.
+
+    *hessian* is the negated Hessian of the dual (dense or sparse) and ``h`` the median of its positive diagonal
+    entries. A cell without a boundary on the land has no diagonal entry, so the damping alone sets its step. The
+    Laplacian is singular (a common shift of the offsets changes nothing); the tiny ridge selects one solution.
+    """
+    n = len(residual)
+    diagonal = hessian.diagonal() if issparse(hessian) else np.diag(hessian)
+    typical = float(np.median(diagonal[diagonal > 0.0])) if (diagonal > 0.0).any() else 1.0
+    shift = (1e-12 + damping) * typical
+    if issparse(hessian):
+        step = spsolve((hessian + shift * sparse_identity(n)).tocsc(), residual - residual.mean())
+    else:
+        step = np.linalg.solve(hessian + shift * np.eye(n), residual - residual.mean())
+    return step - step.mean()
+
+
+def ascend(
+    w: np.ndarray,
+    state: Any,
+    *,
+    iterations: int,
+    direction: Callable[[Any, float], np.ndarray],
+    trial: Callable[[np.ndarray, np.ndarray, float], tuple[np.ndarray, Any]],
+    accept: Callable[[np.ndarray, Any, np.ndarray, float, np.ndarray, Any], bool],
+    done: Callable[[np.ndarray, Any], bool],
+    after: Callable[[np.ndarray, Any, np.ndarray, Any], tuple[np.ndarray, Any]] = lambda w0, s0, w1, s1: (w1, s1),
+    tries: int = 10,
+    halvings: int = 0,
+) -> tuple[np.ndarray, Any, bool]:
+    """Levenberg-Marquardt ascent from *w*; returns the offsets, their state and whether *done* said so.
+
+    *state* is whatever the geometry computes at an offset (areas, derivative). Each iteration takes the
+    ``direction(state, damping)``, moves a fraction ``t`` of it (1, then halved up to *halvings* times) with
+    ``trial(w, step, t)`` to a new ``(w, state)`` and keeps it if ``accept(w, state, step, t, w_new, state_new)``; if no
+    fraction is accepted the damping grows tenfold, up to *tries* times, and the ascent ends if none is. The damping
+    starts at 1e-6, shrinks by 0.3 after a full step and is not reset. ``after`` may move the accepted offsets
+    further. ``done(w, state)`` is asked at the start of every iteration and at the end.
+    """
+    damping = 1e-6
+    for _ in range(iterations):
+        if done(w, state):
+            return w, state, True
+        accepted = None
+        for _ in range(tries):
+            step = direction(state, damping)
+            t = 1.0
+            while accepted is None and t > 0.5**halvings * 0.99:
+                w_new, state_new = trial(w, step, t)
+                if accept(w, state, step, t, w_new, state_new):
+                    accepted = (t, w_new, state_new)
+                else:
+                    t *= 0.5
+            if accepted is not None:
+                break
+            damping *= 10.0
+        if accepted is None:
+            break
+        t, w_new, state_new = accepted
+        w, state = after(w, state, w_new, state_new)
+        damping = damping * 0.3 if t == 1.0 else damping
+    return w, state, done(w, state)

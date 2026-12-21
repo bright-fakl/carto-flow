@@ -27,6 +27,7 @@ from ..geo_utils.plane import RADIUS, lonlat_to_plane, to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, point_polygon
 from . import _sphere_kernels as kernels
+from ._dual import ascend, damped_solve
 from .options import VoronoiOptions
 from .result import VoronoiCartogram
 
@@ -398,7 +399,7 @@ def _solve_exact(
         return cells, np.array([area(cell) for cell in cells]) / land_area, jacobian / land_area
 
     def merit() -> float:
-        return float(np.mean(np.abs(share / target - 1.0)))
+        return float(np.mean(np.abs(current[0][1] / target - 1.0)))
 
     def fit(w: NDArray, which: NDArray, slope: NDArray) -> NDArray:
         """*w* with the offsets of the cells *which* moved, one by one, to where their areas follow the targets.
@@ -425,6 +426,7 @@ def _solve_exact(
 
     w = offsets / 2.0
     cells, share, jacobian = evaluate(w)
+    current: list[Any] = [None]
     if (share == 0).any():
         # plain Voronoi cells, from which no step may remove a cell: every generator is on the land and in its cell
         lon = np.degrees(np.arctan2(generators[:, 1], generators[:, 0]))
@@ -433,53 +435,65 @@ def _solve_exact(
         generators[adrift] = home[adrift]
         w = np.zeros_like(w)
         cells, share, jacobian = evaluate(w)
-    damping = 1e-6
-    best = (np.inf, w, cells, share, jacobian)
+    best: list[Any] = [np.inf, None]
     history: list[float] = []
 
-    for _ in range(_EXACT_ITERATIONS):
-        if merit() < best[0]:
-            best = (merit(), w, cells, share, jacobian)
+    def check(w: NDArray, state: tuple) -> bool:
+        """Remember the best iterate, and stop at the tolerance or when the mean error has stalled."""
+        current[0] = state
+        share = state[1]
+        error = merit()
+        if error < best[0]:
+            best[:] = [error, (w, state)]
         if np.abs(share / target - 1.0).max() <= tolerance:
-            break
-        history.append(merit())
-        if stall is not None and len(history) > stall and min(history[-stall:]) > 0.99 * min(history[:-stall]):
-            break
-        residual = target - share
-        diagonal = np.diag(jacobian)
-        typical = float(np.median(diagonal[diagonal > 0.0])) if (diagonal > 0.0).any() else 1.0
-        accepted = None
-        for _ in range(_DAMPING_TRIES):
-            # a cell without a boundary on the land has no derivative: the damping alone sets its step
-            step = np.linalg.solve(jacobian + (1e-12 + damping) * typical * np.eye(len(w)), residual - residual.mean())
-            step -= step.mean()
-            trial = np.clip(w + np.clip(step, -_LARGEST_STEP, _LARGEST_STEP), -_W_LIMIT, _W_LIMIT)
-            cells_t, share_t, jacobian_t = evaluate(trial)
-            # a cell that lost its land gets it back
-            empty = np.flatnonzero(share_t == 0.0)
-            if len(empty):
-                trial = fit(trial, empty, np.diag(jacobian_t))
-                cells_t, share_t, jacobian_t = evaluate(trial)
-            # F is larger at the end of the step if the gradient there still points along it
-            if (target - share_t) @ (trial - w) >= 0.0:
-                accepted = (trial, cells_t, share_t, jacobian_t)
-                break
-            damping *= 10.0
-        if accepted is None:
-            break
+            return True
+        history.append(error)
+        return stall is not None and len(history) > stall and min(history[-stall:]) > 0.99 * min(history[:-stall])
+
+    def trial(w: NDArray, step: NDArray, t: float) -> tuple[NDArray, tuple]:
+        moved = np.clip(w + step, -_W_LIMIT, _W_LIMIT)
+        state = evaluate(moved)
+        # a cell that lost its land gets it back
+        empty = np.flatnonzero(state[1] == 0.0)
+        if len(empty):
+            moved = fit(moved, empty, np.diag(state[2]))
+            state = evaluate(moved)
+        return moved, state
+
+    def accept(w: NDArray, state: tuple, step: NDArray, t: float, moved: NDArray, new: tuple) -> bool:
+        # F is larger at the end of the step if the gradient there still points along it
+        return bool((target - new[1]) @ (moved - w) >= 0.0)
+
+    def after(w: NDArray, state: tuple, moved: NDArray, new: tuple) -> tuple[NDArray, tuple]:
         # the area of a cell that the step changes by a tenth or more, according to the derivative, is not linear in it
-        change = np.abs(jacobian @ (accepted[0] - w))
+        _, share, jacobian = state
+        change = np.abs(jacobian @ (moved - w))
         nonlinear = (change > 0.1 * share) | (np.diag(jacobian) == 0.0)
-        w, cells, share, jacobian = accepted
-        damping *= 0.3
-        # F is concave along each offset, so moving an offset to the maximum along it raises F: those cells that are off
-        # their targets are fitted one by one
-        off = np.flatnonzero((np.abs(share / target - 1.0) > tolerance) & nonlinear)
+        current[0] = new
+        # F is concave along each offset, so moving an offset to the maximum along it raises F: those cells that are
+        # off their targets are fitted one by one
+        off = np.flatnonzero((np.abs(new[1] / target - 1.0) > tolerance) & nonlinear)
         if len(off):
-            w = fit(w, off, np.diag(jacobian))
-            cells, share, jacobian = evaluate(w)
+            moved = fit(moved, off, np.diag(new[2]))
+            new = evaluate(moved)
+        return moved, new
+
+    w, (cells, share, jacobian), _ = ascend(
+        w,
+        (cells, share, jacobian),
+        iterations=_EXACT_ITERATIONS,
+        # a cell without a boundary on the land has no derivative: the damping alone sets its step
+        direction=lambda state, damping: np.clip(
+            damped_solve(state[2], target - state[1], damping), -_LARGEST_STEP, _LARGEST_STEP
+        ),
+        trial=trial,
+        accept=accept,
+        done=check,
+        after=after,
+        tries=_DAMPING_TRIES,
+    )
     if np.abs(share / target - 1.0).max() > tolerance and merit() > best[0]:
-        _, w, cells, share, jacobian = best
+        w, (cells, share, jacobian) = best[1]
     return 2.0 * w, cells, share, _groups(jacobian)
 
 

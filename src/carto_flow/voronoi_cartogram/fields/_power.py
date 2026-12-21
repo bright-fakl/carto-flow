@@ -31,10 +31,9 @@ from typing import cast
 import numpy as np
 import shapely as sh
 from scipy.sparse import coo_matrix
-from scipy.sparse import identity as sparse_identity
-from scipy.sparse.linalg import spsolve
 from scipy.spatial import ConvexHull, QhullError
 
+from .._dual import ascend, damped_solve
 from ._base import _keep_polygonal
 
 
@@ -284,26 +283,14 @@ class ClippedPowerDiagram:
         return float(np.dot(lam - lam.mean(), targets - d.areas) + d.moment.sum())
 
     def _step(self, points: np.ndarray, d: _Diagram, residual: np.ndarray, damping: float) -> np.ndarray:
-        """Damped Newton direction ``(H + damping * h I) step = residual``.
-
-        ``H`` is the (negated) Hessian of ``F``; ``h`` is the median of its positive diagonal
-        entries.  A cell without an edge inside the boundary has no diagonal entry, so
-        the damping alone sets its step.
-        """
+        """Damped Newton direction; the (negated) Hessian of ``F`` has the shared edge lengths inside the boundary."""
         n = len(points)
         dist = np.linalg.norm(points[d.edge_i] - points[d.edge_j], axis=1)
         c = d.edge_len / (2.0 * np.maximum(dist, 1e-300))
         rows = np.concatenate([d.edge_i, d.edge_j, d.edge_i, d.edge_j])
         cols = np.concatenate([d.edge_j, d.edge_i, d.edge_i, d.edge_j])
         vals = np.concatenate([-c, -c, c, c])
-        hess = coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr()
-        diag = hess.diagonal()
-        typical = float(np.median(diag[diag > 0.0])) if (diag > 0.0).any() else 1.0
-        # The Laplacian is singular (a common offset shift changes nothing); the tiny
-        # ridge selects one solution.
-        shift = (1e-12 + damping) * typical
-        step = spsolve((hess + shift * sparse_identity(n)).tocsc(), residual - residual.mean())
-        return step - step.mean()
+        return damped_solve(coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr(), residual, damping)
 
     def _revive(
         self, points: np.ndarray, targets: np.ndarray, lam: np.ndarray, d: _Diagram
@@ -354,38 +341,34 @@ class ClippedPowerDiagram:
     ) -> tuple[np.ndarray, _Diagram, bool]:
         """Ascent on the dual function from ``lam``; returns the offsets, the diagram and whether it converged."""
         lam, d = self._revive(points, targets, lam, d)
-        f = self._dual(lam, targets, d)
-        damping = 1e-6
-        for it in range(max_iter + 1):
-            residual = targets - d.areas
-            if np.max(np.abs(residual) / targets) <= rtol:
-                return lam, d, True
-            if it == max_iter:
-                break
-            accepted = None
-            noise = 1e-14 * (abs(f) + d.moment.sum())
-            for _ in range(10):
-                step = self._step(points, d, residual, damping)
-                slope = float(residual @ step)
-                t = 1.0
-                while t > 0.1 and accepted is None:
-                    trial = self._diagram(points, lam + t * step)
-                    f_trial = self._dual(lam + t * step, targets, trial)
-                    if f_trial >= f + 1e-4 * t * slope - noise:
-                        accepted = (t, trial)
-                    else:
-                        t *= 0.5
-                if accepted is not None:
-                    break
-                damping *= 10.0
-            if accepted is None:
-                break
-            t, d = accepted
-            lam = lam + t * step
-            lam, d = self._revive(points, targets, lam, d)
-            f = self._dual(lam, targets, d)
-            damping = damping * 0.3 if t == 1.0 else damping
-        return lam, d, False
+        value = [self._dual(lam, targets, d)]
+
+        def trial(lam: np.ndarray, step: np.ndarray, t: float) -> tuple[np.ndarray, _Diagram]:
+            return lam + t * step, self._diagram(points, lam + t * step)
+
+        def accept(
+            lam: np.ndarray, d: _Diagram, step: np.ndarray, t: float, new: np.ndarray, trial_d: _Diagram
+        ) -> bool:
+            slope = float((targets - d.areas) @ step)
+            noise = 1e-14 * (abs(value[0]) + d.moment.sum())
+            return self._dual(new, targets, trial_d) >= value[0] + 1e-4 * t * slope - noise
+
+        def after(lam0: np.ndarray, d0: _Diagram, lam1: np.ndarray, d1: _Diagram) -> tuple[np.ndarray, _Diagram]:
+            lam1, d1 = self._revive(points, targets, lam1, d1)
+            value[0] = self._dual(lam1, targets, d1)
+            return lam1, d1
+
+        return ascend(
+            lam,
+            d,
+            iterations=max_iter,
+            direction=lambda d, damping: self._step(points, d, targets - d.areas, damping),
+            trial=trial,
+            accept=accept,
+            done=lambda lam, d: bool(np.max(np.abs(targets - d.areas) / targets) <= rtol),
+            after=after,
+            halvings=3,
+        )
 
     def fit(
         self,

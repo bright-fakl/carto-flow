@@ -86,6 +86,11 @@ def _context(cartogram: SymbolCartogram) -> _Context:
     result = cartogram.layout_result
     if not isinstance(result, TileLayoutResult) or result.layout_type != "tiles":
         raise ValueError("A tilegram needs a cartogram made with layout='tiles'.")
+    if result.projection == "sphere":
+        raise ValueError(
+            "A tilegram holds a lattice in a plane, and a layout on the sphere (projection='sphere') has none. "
+            "Compute the layout in a plane, with an equal-area coordinate system as projection."
+        )
     tiling = result.tiling_result
     if (
         tiling is None

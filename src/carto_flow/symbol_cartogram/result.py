@@ -937,24 +937,22 @@ class SymbolCartogram:
         from .layouts.layout_result import TiledLayoutResult, TileLayoutResult
 
         from_document = getattr(self.layout_result, "document", None) is not None
-        if (
-            isinstance(self.layout_result, TiledLayoutResult)
-            and self.layout_result.tiling_result is not None
-            and not from_document
-        ):
-            tr = self.layout_result.tiling_result
-            data["tiling_result"] = {
-                "polygons": [p.__geo_interface__ for p in tr.polygons],
-                "transforms": [
-                    {"center": list(t.center), "rotation": t.rotation, "flipped": t.flipped} for t in tr.transforms
-                ],
-                "tile_size": tr.tile_size,
-                "inscribed_radius": tr.inscribed_radius,
-                "canonical_tile": tr.canonical_tile.__geo_interface__,
-                "n_base_vertices": tr.n_base_vertices,
-            }
-            if self.layout_result.assignments is not None:
-                data["assignments"] = self.layout_result.assignments.tolist()
+        layout = self.layout_result
+        if isinstance(layout, TiledLayoutResult) and not from_document:
+            tr = layout.tiling_result
+            if tr is not None:
+                data["tiling_result"] = {
+                    "polygons": [p.__geo_interface__ for p in tr.polygons],
+                    "transforms": [
+                        {"center": list(t.center), "rotation": t.rotation, "flipped": t.flipped} for t in tr.transforms
+                    ],
+                    "tile_size": tr.tile_size,
+                    "inscribed_radius": tr.inscribed_radius,
+                    "canonical_tile": tr.canonical_tile.__geo_interface__,
+                    "n_base_vertices": tr.n_base_vertices,
+                }
+            if layout.assignments is not None:
+                data["assignments"] = layout.assignments.tolist()
 
         if isinstance(self.layout_result, TileLayoutResult) and not from_document:
             from .layouts.tiles._persist import tile_data_to_dict
@@ -1078,7 +1076,8 @@ class SymbolCartogram:
         # Restore tiling data onto the layout_result subclass
         from .layouts.layout_result import TiledLayoutResult, TileLayoutResult
 
-        if tiling_result is not None and isinstance(layout_result, TiledLayoutResult):
+        # a tile result on the sphere has tile data and no tiling
+        if isinstance(layout_result, TiledLayoutResult) and (tiling_result is not None or "tile_data" in data):
             layout_result.tiling_result = tiling_result
             layout_result.assignments = assignments
             if "tile_data" in data and isinstance(layout_result, TileLayoutResult):

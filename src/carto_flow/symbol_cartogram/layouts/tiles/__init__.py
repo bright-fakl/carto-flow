@@ -76,9 +76,10 @@ class TileMetrics:
         Size of the lattice tiles: a length, as the tiling reports it and
         :meth:`~carto_flow.symbol_cartogram.Tiling.generate` takes it. The
         option ``tile_scale`` sets the tile area, and this length follows
-        from it.
+        from it. On the sphere, the median distance in meters between the
+        centers of neighboring tiles.
     n_tiles : int
-        Lattice tiles in the window.
+        Lattice tiles in the window; on the sphere, the tiles of the grid.
     n_allowed : int
         Tiles the assignment could use.
     n_parts : int
@@ -141,6 +142,10 @@ class TileLayoutOptions:
         spread-out layout and a different assignment, because distances are
         counted in tile steps and the input positions do not change. A scale
         that gives a lattice of more than 200,000 tiles raises
+        ``ValueError``. On the sphere the grid is the one with the fewest tiles
+        that has at least one per region and at least as many as the earth
+        holds tiles of this area, so the tile count changes in steps and a tile
+        can be smaller than this area; more than 6,000 tiles raise
         ``ValueError``. Default 1.0.
     compactness : float or None
         Share of the lattice window that is left unused, on a geometric scale
@@ -181,7 +186,9 @@ class TileLayoutOptions:
         not change the assignment. Default 0.05.
     rotation : float
         Rotation of the tile lattice in degrees, counter-clockwise, about the
-        center of the region that the tiles cover. Default 0.0.
+        center of the region that the tiles cover. On the sphere, the rotation
+        of the grid about the polar axis, in the direction of increasing
+        longitude. Default 0.0.
     offset : tuple of float
         Shift of the tile lattice as ``(u, v)`` in multiples of the two
         translation vectors of the lattice (see
@@ -413,9 +420,27 @@ class TileLayout(Layout):
     ``distance_tolerance`` and ``adjacency_mode`` are arguments of the pipeline
     for every layout. They build the adjacency matrix stored on the result and
     used by ``pre_scale``; they do not change where this layout places symbols.
+
+    On the sphere (``projection="sphere"``; ``"auto"`` never chooses it for this
+    layout and computes the tiles in the Equal Earth projection) every region
+    gets one tile of a hexagon grid of the whole earth. The grid has
+    ``10 * (m * m + m * n + n * n) + 2`` tiles for whole numbers ``m >= n >= 0``:
+    12 pentagons, with one on each pole, and hexagons, with edges along great
+    circles and nearly equal areas. ``tile_scale`` sets the number of tiles and
+    ``rotation`` turns the grid about the polar axis; the assignment is as in
+    the plane, with great-circle distances, neighbors across longitude 180, and
+    without the coast term and the push of regions along straight lines of the
+    lattice. Each symbol is drawn in the equal-area projection centered on its
+    tile, and ``tiles_gdf`` and ``regions_gdf`` are in longitude and latitude.
+    ``tile_count`` other than 1, ``group_by``, ``compactness``, ``components``
+    other than ``"separate"``, ``pre_morph``, ``offset``, a tiling other than
+    the hexagon, and point input raise ``ValueError``, and so do
+    ``plot_tiling`` and ``to_tilegram`` of the result.
     """
 
     supports_group_by = True
+    supports_sphere = True
+    sphere_on_auto: ClassVar[bool] = False
     default_size_normalization: ClassVar[Literal["max", "total"]] = "max"
     # The regions of the layout are polygons: for point input, cells or disks.
     needs_point_polygons: ClassVar[bool] = True
@@ -456,6 +481,11 @@ class TileLayout(Layout):
         LayoutResult
             A :class:`TileLayoutResult`.
         """
+        if data.projection == "sphere":
+            from ._on_sphere import compute_on_sphere
+
+            return compute_on_sphere(self._options, data, show_progress)
+
         from ...tiling import resolve_tiling
         from ._allocation import allocate_tiles, allocation_size, land_parts
         from ._assignment import (

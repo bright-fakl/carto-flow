@@ -158,8 +158,10 @@ plot_globe(tiles, "pop_est", view=(90, 25))
   smallest 70 to 100 percent, less for larger grids.
 - `tile_scale` sets the size of the tiles as in the plane. The grid has the fewest tiles that is at least one per region
   and at least the number of tiles of that area that the earth holds, so the tile count changes in steps and a tile can
-  be smaller than `tile_scale` asks for. A set of regions that covers a small part of the earth needs a grid of more than
-  6,000 tiles and raises a `ValueError`: use the plane for it, or a larger `tile_scale`.
+  be smaller than `tile_scale` asks for. The grid covers the whole earth and the tile size follows the mean area of
+  the regions, so regions that cover only a small part of the earth need a grid of more than 6,000 tiles and raise a `ValueError`. For regions in one
+  part of the earth use `projection="auto"`, which computes the tiles in a local equal-area projection, or pass a larger
+  `tile_scale`: fewer, larger tiles, with more space between regions.
 - `rotation` turns the grid about the polar axis. The grid has no other orientation: pentagons, whose tiles have five
   neighbors, are at fixed places.
 - Regions are assigned to tiles as in the plane, from great-circle distances, with neighbors across longitude 180, and

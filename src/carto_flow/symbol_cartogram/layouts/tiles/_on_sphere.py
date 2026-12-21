@@ -74,9 +74,12 @@ def choose_grid(data: LayoutData, tile_scale: float) -> tuple[int, int]:
     wanted = max(n, math.ceil(4.0 * math.pi * RADIUS**2 * n / (tile_scale * area)))
     if wanted > _MAX_TILES:
         raise ValueError(
-            f"projection='sphere': the tiles of the layout would cover the earth with {wanted} tiles (at most "
-            f"{_MAX_TILES} are supported); the regions cover too small a part of it. Use a larger tile_scale, or "
-            "projection='auto' or an equal-area coordinate system to lay the tiles over the regions only."
+            f"projection='sphere': the grid covers the whole earth and its tile size follows the mean area of the "
+            f"regions, so regions that cover only a small part of the earth need {wanted} tiles, and at most "
+            f"{_MAX_TILES} are supported. For regions in one part of the earth, use projection='auto' (it picks "
+            "a local equal-area projection, with shapes within a few percent of the sphere for data within about "
+            "30 degrees of its center). Or pass a larger tile_scale: fewer, larger tiles, with more space between "
+            "regions."
         )
     return grid_indices(wanted)
 

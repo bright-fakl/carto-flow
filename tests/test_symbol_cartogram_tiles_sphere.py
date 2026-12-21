@@ -236,7 +236,7 @@ def test_tile_scale_sets_the_grid(belt):
 
 def test_a_grid_of_too_many_tiles_raises():
     small = _regions([(0, 0, 0.5, 0.5), (1, 0, 1.5, 0.5), (2, 0, 2.5, 0.5)])
-    with pytest.raises(ValueError, match="at most 6000"):
+    with pytest.raises(ValueError, match=r"need \d+ tiles, and at most 6000"):
         _tiles(small)
 
 

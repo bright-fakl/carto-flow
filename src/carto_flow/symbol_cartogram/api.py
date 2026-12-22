@@ -180,6 +180,10 @@ def create_symbol_cartogram(
         the boundary divided by the number of points. Points outside the
         boundary are ignored, with a warning. Point input has binary neighbors
         (``adjacency_mode="binary"``) and is not supported with ``pre_scale``.
+        For sparse points over several landmasses, for example cities of the
+        world, pass an outline of the land: without one the neighbor graph holds
+        edges across the oceans, and the packing layout contracts the
+        continents toward each other.
         On the sphere the Gabriel graph and the cells follow great circles
         (the disk on the segment is a spherical disk), the boundary is read in
         longitude and latitude with edges as for polygon input, and the area of
@@ -441,6 +445,8 @@ def create_layout(
     boundary : Polygon, MultiPolygon, GeoSeries or GeoDataFrame, optional
         The area to work in for point input, not used with polygons. Required
         with points, except on the sphere, where the default is the whole earth.
+        For sparse points over several landmasses, pass an outline of the land,
+        so that no neighbor edge crosses an ocean.
         See :func:`create_symbol_cartogram`.
     point_shapes : {"cell", "disk"}, optional
         The kind of polygon that a layout reads for point input. See :func:`create_symbol_cartogram`.

@@ -64,15 +64,30 @@ straight lines and areas on the earth:
 - `"cell"` is the part of the boundary that is closer along a great circle to the point than to any other, and `"disk"`
   is a spherical cap with the area of the symbols of the point.
 
-```python
-from carto_flow.data import load_sample_cities
-
-cities = create_symbol_cartogram(load_sample_cities(), "pop_max", projection="sphere", size_normalization="max")
-```
-
 One point with the whole earth as the boundary raises `ValueError`. With the whole earth as the boundary the symbols
 cover it, so symbols of similar sizes overlap and a `UserWarning` reports the pairs; `size_normalization="max"` or a
 boundary of a smaller area gives smaller symbols. The tiles layout has no sphere mode.
+
+## Sparse points over several landmasses
+
+For sparse points over several landmasses, for example cities of the world, pass an outline of the land as
+`boundary`. Without one the boundary is the whole earth, and two points on either side of an ocean are neighbors when
+no third point lies in the disk between them. The packing layout pulls neighbors together, so these edges contract the
+continents toward each other, most visibly with small symbols (`size_normalization="max"`). With the default
+`"total"`, the symbols also have to cover the oceans: they are larger, move further from their points and can overlap.
+
+```python
+from carto_flow.data import load_sample_cities, load_world
+
+cities = create_symbol_cartogram(load_sample_cities(), "pop_max", projection="sphere", boundary=load_world())
+```
+
+With an outline, only edges that lie on land join neighbors, and the symbols cover the land. Neighbors on one landmass
+are still pulled together.
+
+A point outside the outline is left out of the cartogram, with a warning. A coarse outline, such as the one above,
+leaves out cities on coasts and small islands. Use a more detailed outline to keep them, or widen the outline with a
+small buffer; a wide buffer joins landmasses and brings back edges over water.
 
 ## Symbol size
 

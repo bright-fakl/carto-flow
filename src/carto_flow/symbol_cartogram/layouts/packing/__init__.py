@@ -145,9 +145,11 @@ class PackingLayoutOptions:
     expansion : float or None
         Stage 1 expansion fraction (0-1). 0 = GS-only (most topology-
         preserving); 1 = full exact expansion (fastest); intermediate
-        = partial expansion with GS handling residuals. None = full expansion;
-        with ``projection="sphere"``, no expansion if the symbols do not lie
-        within a hemisphere. Default: None
+        = partial expansion with GS handling residuals. None acts as 1 where
+        expansion can be applied and as 0 where it cannot
+        (``projection="sphere"`` and symbols that do not lie within a
+        hemisphere), without a warning; a number above 0 that cannot be applied
+        warns. Default: None
     convergence_tolerance : float
         Convergence threshold for mean relative displacement. Default: 0.025
     shape : {"circle", "square", "rectangle"}

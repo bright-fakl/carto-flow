@@ -54,6 +54,18 @@ def grid_indices(minimum: int) -> tuple[int, int]:
 class SphereLattice(Lattice):
     """A lattice on the unit sphere: centers are unit vectors, normals equal the centers, distances are angles."""
 
+    def tangent(self, vectors: NDArray[np.floating], tile: int) -> NDArray[np.float64]:
+        """The 3D *vectors*, shape ``(k, 3)``, as directions at *tile*, of the same lengths.
+
+        Each vector is projected onto the tangent plane at the tile and scaled to its original length; a vector
+        along the normal has no direction there and becomes 0.
+        """
+        vectors = np.asarray(vectors, dtype=np.float64)
+        normal = self.normals[tile]
+        flat = vectors - (vectors @ normal)[:, None] * normal
+        length = np.linalg.norm(flat, axis=1)
+        return flat * (np.linalg.norm(vectors, axis=1) / np.where(length > 1e-12, length, 1.0))[:, None]
+
     def squared_distance(self, points: NDArray[np.floating]) -> NDArray[np.float64]:
         """Squared great-circle angle from each of ``k`` unit vectors, shape ``(k, 3)``, to each tile center."""
         return np.arccos(np.clip(points @ self.centers.T, -1.0, 1.0)) ** 2

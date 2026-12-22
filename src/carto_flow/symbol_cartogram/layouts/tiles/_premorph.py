@@ -32,7 +32,7 @@ def morph_pieces(
     grow: it enters with a count of zero and stays a point.
     """
     from ....flow_cartogram import create_flow_cartogram
-    from ....flow_cartogram.options import MorphOptions
+    from ....flow_cartogram.options import MorphOptions, MorphStatus
 
     options = morph_options or MorphOptions(n_iter=100, show_progress=show_progress)
     if show_progress:
@@ -50,7 +50,8 @@ def morph_pieces(
         source = gpd.GeoDataFrame(counts, geometry=shapes)
         extra = {}
     try:
-        best = create_flow_cartogram(source, "count", options=options, validate=False, **extra).best
+        cartogram = create_flow_cartogram(source, "count", options=options, validate=False, **extra)
+        best = cartogram.best
         morphed = None if best is None else list(shapely.make_valid(np.asarray(best.geometry, dtype=object)))
     except Exception as error:  # the layout falls back to the input geometries
         warnings.warn(f"pre_morph failed ({error}); using the input geometries", UserWarning, stacklevel=stacklevel)
@@ -60,4 +61,15 @@ def morph_pieces(
             "pre_morph returned no usable geometry; using the input geometries", UserWarning, stacklevel=stacklevel
         )
         return list(pieces), False
+    if cartogram.status != MorphStatus.CONVERGED:
+        errors = cartogram.get_errors()
+        detail = (
+            "" if errors is None else f" (mean error {errors.mean_error_pct:.2g} %, max {errors.max_error_pct:.3g} %)"
+        )
+        warnings.warn(
+            f"pre_morph stopped before the areas reached their targets{detail}, so the tile layout takes its targets "
+            "from shapes that are off; more iterations may help: morph_options=MorphOptions(n_iter=...)",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
     return morphed, True

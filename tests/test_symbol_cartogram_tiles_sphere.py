@@ -338,7 +338,7 @@ def test_options_without_a_sphere_method_raise(belt, layout, name):
 # pre_morph
 # ---------------------------------------------------------------------------
 
-_MORPH = {"n_iter": 20, "grid": 64, "show_progress": False}
+_MORPH = {"n_iter": 100, "grid": 64, "show_progress": False}
 
 
 def _morph_layout(**kwargs):
@@ -377,6 +377,34 @@ def test_the_targets_of_the_problem_are_the_centers_of_the_working_shapes(belt):
     east = np.degrees(np.arctan2(grid.centers[:, 1], grid.centers[:, 0]))
     move = (east[np.argmin(moved.cost, axis=1)] - east[np.argmin(same.cost, axis=1)] + 180.0) % 360.0 - 180.0
     assert np.all(move > 0)
+
+
+@pytest.mark.parametrize("sphere", [False, True])
+def test_pre_morph_warns_when_it_stops_before_the_targets(sphere):
+    """The same warning on the plane and the sphere; a morph that converges does not warn."""
+    from carto_flow.flow_cartogram import MorphOptions
+    from carto_flow.symbol_cartogram.layouts.tiles._premorph import morph_pieces
+
+    capacity = np.array([1, 4, 1, 2, 1, 3])
+    if sphere:
+        boxes = gpd.GeoSeries([box(-180 + 30 * i, -10, -150 + 30 * i, 10) for i in range(6)], crs="EPSG:4326")
+        pieces = list(to_plane(gpd.GeoDataFrame(geometry=boxes.segmentize(1))).geometry.values)
+    else:
+        pieces = [box(i, 0, i + 1, 1) for i in range(6)]
+
+    def run(n_iter):
+        options = MorphOptions(n_iter=n_iter, grid=64, show_progress=False)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _, morphed = morph_pieces(pieces, capacity, options, False, sphere=sphere)
+        assert morphed
+        return [w for w in caught if "pre_morph" in str(w.message)]
+
+    with_few = run(2)
+    assert len(with_few) == 1
+    assert "stopped before the areas reached their targets" in str(with_few[0].message)
+    assert "MorphOptions(n_iter=...)" in str(with_few[0].message)
+    assert not run(100)
 
 
 def test_a_failing_pre_morph_falls_back_to_the_input(belt, monkeypatch):

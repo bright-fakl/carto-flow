@@ -176,7 +176,8 @@ The breaking changes below make the next release 3.0.0. The
 - **`pre_morph` for the tile layout on the sphere.** `TileLayout(pre_morph=True)` deforms the regions by a flow cartogram
   on the sphere, with the area of each in proportion to its tile count, and assigns tiles by the deformed regions, as on
   the plane; the land masses and the usable tiles follow the input. If the morph fails or returns an empty shape, a
-  warning says so and the input regions are used. `TileMetrics.pre_morphed` is set. `pre_morph` raises `ValueError` for point input, on the plane too (the points have no area to
+  warning says so and the input regions are used. A morph that stops before the areas reach their targets (on the
+  plane as well) warns and names `MorphOptions(n_iter=...)`; the result is unchanged. `TileMetrics.pre_morphed` is set. `pre_morph` raises `ValueError` for point input, on the plane too (the points have no area to
   deform). Results without `pre_morph` and on the plane are unchanged.
 - **`Layout.sphere_on_auto` and `resolve_projection(auto_sphere=)`.** A layout with `sphere_on_auto = False`, as `TileLayout`
   has, is computed on the sphere only with `projection="sphere"`; `"auto"` uses the Equal Earth projection for data of

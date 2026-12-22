@@ -196,7 +196,7 @@ def point_cells_on_sphere(points: NDArray[np.floating], boundary: shapely.Geomet
         vectors[repeated] += offsets[repeated, :1] * east + offsets[repeated, 1:] * north
         vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
     shapely.prepare(boundary)
-    return _cells(vectors, np.zeros(len(points)), boundary, derivative=False)[0]
+    return _cells(vectors, np.zeros(len(points)), boundary)
 
 
 def point_cells(points: NDArray[np.floating], boundary: shapely.Geometry) -> list:

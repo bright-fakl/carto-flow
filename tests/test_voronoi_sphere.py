@@ -416,7 +416,7 @@ def test_the_area_of_a_cell_agrees_with_shapely():
     prepared = sphere._Land(land)
     generators, offsets = _random_generators(25, 5)
     areas, _ = prepared.areas(generators, offsets, False, False)
-    cells = sphere._cells(generators, offsets, land)
+    cells = sphere._cells(generators, offsets, land, sphere._RESULT_STEP)
     current = np.array([sphere._area(c) for c in cells])
     large = areas > 1e-3
     assert large.sum() > 5
@@ -441,7 +441,7 @@ def test_the_kernel_area_agrees_with_geodesic_area_of_the_delivered_cells(world)
     generators = sphere._normalize(generators + 1e-6 * np.random.default_rng(0).standard_normal(generators.shape))
     prepared = sphere._Land(land)
     areas, _ = prepared.areas(generators, np.zeros(len(generators)), True, False)
-    cells = sphere._cells(generators, np.zeros(len(generators)), land)
+    cells = sphere._cells(generators, np.zeros(len(generators)), land, sphere._RESULT_STEP)
     polygons = geodesic_area(np.array(cells, dtype=object)) / RADIUS**2
     relative = np.abs(areas - polygons) / np.maximum(polygons, 1e-30)
     large = polygons > 1e-3

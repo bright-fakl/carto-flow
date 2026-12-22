@@ -36,7 +36,9 @@ __all__ = ["SphereBackend"]
 
 _WGS84 = "EPSG:4326"
 #: Longest edge of a cell polygon, in radians, before it is converted to longitude and latitude.
-_STEP = np.radians(0.1)
+_STEP = np.radians(0.5)
+#: The same for the cells of the result, so that the area of a polygon agrees with the area that the solve reports.
+_RESULT_STEP = np.radians(0.1)
 #: Iterations of the area solve on the exact cell polygons.
 _EXACT_ITERATIONS = 200
 _CHUNK = 20_000
@@ -212,7 +214,7 @@ def _sphere_voronoi(
         before, after = np.abs(unrefined / target - 1.0), np.abs(refined / target - 1.0)
         if after.mean() < before.mean() and after.max() <= max(before.max(), tolerance):
             offsets, unrefined, group = refined_offsets, refined, refined_group
-    cells = _cells(generators, offsets, land)
+    cells = _cells(generators, offsets, land, _RESULT_STEP)
     share = unrefined
     out = np.full(n, Polygon(), dtype=object)
     out[present] = cells
@@ -632,8 +634,8 @@ def _landmass_transfer(regions: Any, land: Any, present: NDArray, target: NDArra
     return transfer, message
 
 
-def _cells(generators: NDArray, offsets: NDArray, land: Any) -> list:
-    """The cells on the land as polygons in longitude and latitude, their great-circle edges at steps of ``_STEP``."""
+def _cells(generators: NDArray, offsets: NDArray, land: Any, step: float = _STEP) -> list:
+    """The cells on the land as polygons in longitude and latitude, their great-circle edges at steps of *step*."""
     points = generators * np.exp(offsets / 2.0)[:, None]
     parts = shapely.get_parts(land)
     tree = STRtree(parts) if len(parts) > 1 else None
@@ -645,7 +647,7 @@ def _cells(generators: NDArray, offsets: NDArray, land: Any) -> list:
         # the sphere in eight triangles, each clipped by the half spaces of the cell
         corners, counts = kernels.clip_cell(normals)
         pieces = [
-            shapely.make_valid(shapely.polygons(kernels.ring(corners[k, : counts[k]], 90.0 * (k // 2) - 135.0, _STEP)))
+            shapely.make_valid(shapely.polygons(kernels.ring(corners[k, : counts[k]], 90.0 * (k // 2) - 135.0, step)))
             for k in np.flatnonzero(counts >= 3)
         ]
         cell = shapely.union_all(pieces, grid_size=1e-9)

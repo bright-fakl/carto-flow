@@ -981,6 +981,12 @@ The breaking changes below make the next release 3.0.0. The
 - **A flow cartogram iteration does less work outside the FFT.** The velocity solver multiplies by a factor computed
   once, and the density field checks for empty geometries in one call. With 3,108 US counties a run takes about 7 % less
   time; results differ from before by rounding.
+- **`projection="sphere"` Voronoi cartograms compute cell areas with compiled code.** The exact solve measured every cell
+  by clipping polygons with shapely; it now computes the area of the cell on the land, and the derivative of the areas, from
+  the great-circle arcs directly. Inputs with many small regions profit most: 50 and 100 random countries without
+  `premorph` take 5 s and 12 s instead of 26 s and 59 s, the 177 countries 15 to 20 s instead of 43 to 49 s. The reported
+  area error is now that of the exact cell, and the polygons of the cells have points 0.1 degrees apart along the
+  arcs (0.5 before), so the area of a polygon measured on its own agrees with it to about 1e-5.
 
 ## [2.0.0] - 2026-09-24
 

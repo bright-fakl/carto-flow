@@ -4,6 +4,8 @@ import matplotlib
 
 matplotlib.use("Agg")
 
+import warnings
+
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
@@ -291,8 +293,8 @@ def test_the_area_vector_is_the_gradient_of_a_concave_dual(six_cells):
     ]
     np.testing.assert_allclose(gradient, target - shares, atol=1e-5)
     # which approximates the area of the cells, and the dual is concave
-    cells, _ = sphere._cells(generators, 2.0 * w, land)
-    exact = np.array([sphere._area(c) for c in cells]) / sphere._area(land)
+    prepared = sphere._Land(land)
+    exact = prepared.areas(generators, 2.0 * w, False)[0] / prepared.total(False)
     np.testing.assert_allclose(shares, exact, atol=2e-3)
     rng = np.random.default_rng(0)
     for _ in range(5):
@@ -303,7 +305,8 @@ def test_the_area_vector_is_the_gradient_of_a_concave_dual(six_cells):
 
 def test_the_derivative_of_the_areas_is_a_laplacian_and_the_hessian_of_the_dual(six_cells):
     sphere, land, generators, w = six_cells
-    _, jacobian = sphere._cells(generators, 2.0 * w, land)
+    prepared = sphere._Land(land)
+    _, jacobian = prepared.areas(generators, 2.0 * w, False)
     scale = np.abs(jacobian).max()
     np.testing.assert_allclose(jacobian, jacobian.T, atol=1e-9 * scale)
     np.testing.assert_allclose(jacobian.sum(axis=1), 0.0, atol=1e-9 * scale)
@@ -313,10 +316,7 @@ def test_the_derivative_of_the_areas_is_a_laplacian_and_the_hessian_of_the_dual(
     for j in range(len(w)):
         e = np.zeros(len(w))
         e[j] = step
-        up, down = (
-            np.array([sphere._area(c) for c in sphere._cells(generators, 2.0 * (w + s), land, False)[0]])
-            for s in (e, -e)
-        )
+        up, down = (prepared.areas(generators, 2.0 * (w + s), False, False)[0] for s in (e, -e))
         np.testing.assert_allclose((up - down) / (2 * step), jacobian[:, j], atol=0.03 * scale)
 
 
@@ -341,11 +341,10 @@ def test_solve_reaches_targets_far_below_the_area_of_a_cell(six_cells):
     target = np.array([3e-8, 2e-6, 0.3, 0.25, 0.2, 0.0])
     target[-1] = 1.0 - target[:-1].sum()
     home = generators.copy()
-    _, cells, share, _ = sphere._solve_exact(
-        generators, np.zeros(len(target)), home, land, sphere._area, target, 0.01, 20
+    _, share, _ = sphere._solve_exact(
+        generators, np.zeros(len(target)), home, sphere._Land(land), False, target, 0.01, 20
     )
     assert np.abs(share / target - 1.0).max() <= 0.01
-    assert len(cells) == len(target)
 
 
 @pytest.fixture(scope="module")
@@ -361,3 +360,133 @@ def test_premorph_reaches_the_targets_of_tiny_regions(tiny_regions):
     assert result.metrics["converged"] and errors.max() < 1, (result.metrics["converged"], np.round(errors, 3))
     smallest = tiny_regions.pop_est.to_numpy().argsort()[:3]
     assert set(tiny_regions.name[smallest]) >= {"Fr. S. Antarctic Lands", "Falkland Is."}
+
+
+def _random_generators(n, seed, spread=0.3):
+    """Generators over the sphere, two of them at the poles and one on longitude 180, with offsets."""
+    rng = np.random.default_rng(seed)
+    generators = rng.standard_normal((n, 3))
+    generators /= np.linalg.norm(generators, axis=1, keepdims=True)
+    generators[0], generators[1], generators[2] = (0.0, 0.0, 1.0), (0.0, 0.0, -1.0), (-0.6, 0.0, 0.8)
+    return generators, rng.normal(0.0, spread, n)
+
+
+def _reference_area(cell, step):
+    """Area of a polygon on the unit sphere in steradians: edges straight in longitude and latitude, cut at *step*."""
+    dense = shapely.segmentize(cell, step)
+    return shapely.transform(dense, lambda c: np.column_stack([np.radians(c[:, 0]), np.sin(np.radians(c[:, 1]))])).area
+
+
+def _land_with_holes_and_parts():
+    """Parts on both sides of longitude 180, and a part with a hole."""
+    return shapely.union_all([
+        box(-180, -50, -150, 60),
+        box(160, -50, 180, 60),
+        box(-100, -60, 80, 70).difference(box(-30, -20, 40, 30)),
+    ])
+
+
+@pytest.mark.parametrize("ellipsoid", [False, True])
+@pytest.mark.parametrize(
+    "land",
+    [
+        _land_with_holes_and_parts(),
+        box(-180, -90, 180, 90),
+        box(-180, -60, 180, 70),
+        box(-180, 10, 180, 40),
+    ],
+    ids=["holes and parts across 180", "earth", "band over all longitudes", "band in the north"],
+)
+def test_the_cells_partition_the_land(land, ellipsoid):
+    from carto_flow.voronoi_cartogram.sphere import _area, _Land
+
+    prepared = _Land(land)
+    for seed in range(3):
+        generators, offsets = _random_generators(25, seed)
+        areas, _ = prepared.areas(generators, offsets, ellipsoid, False)
+        assert areas.sum() == pytest.approx(prepared.total(ellipsoid), rel=1e-9)
+    if not ellipsoid:
+        assert prepared.total(False) == pytest.approx(_area(land), rel=2e-5)
+
+
+def test_the_area_of_a_cell_agrees_with_shapely():
+    from carto_flow.voronoi_cartogram import sphere
+
+    land = _land_with_holes_and_parts()
+    prepared = sphere._Land(land)
+    generators, offsets = _random_generators(25, 5)
+    areas, _ = prepared.areas(generators, offsets, False, False)
+    cells = sphere._cells(generators, offsets, land, sphere._RESULT_STEP)
+    current = np.array([sphere._area(c) for c in cells])
+    large = areas > 1e-3
+    assert large.sum() > 5
+    np.testing.assert_allclose(areas[large], current[large], rtol=2e-3)
+    # a finer measure of the same cells is the limit of both
+    fine = np.array([_reference_area(c, 0.05) for c in cells])
+    np.testing.assert_allclose(areas[large], fine[large], rtol=1e-4)
+    # the cells of the plane through two points that cannot reach the land are empty
+    assert (areas[~large] >= 0).all()
+
+
+def test_the_kernel_area_agrees_with_geodesic_area_of_the_delivered_cells(world):
+    from carto_flow.geo_utils.plane import RADIUS
+    from carto_flow.voronoi_cartogram import sphere
+
+    # edges of the land are straight in longitude and latitude: geodesic_area follows them with vertices of the polygon
+    land = shapely.segmentize(shapely.union_all(world.geometry.values), 0.5)
+    regions = world[world.pop_est > 0].geometry.values
+    generators = sphere._unit_vectors(
+        *np.array([sphere._central_point(regions[i : i + 1]) for i in range(len(regions))]).T
+    )
+    generators = sphere._normalize(generators + 1e-6 * np.random.default_rng(0).standard_normal(generators.shape))
+    prepared = sphere._Land(land)
+    areas, _ = prepared.areas(generators, np.zeros(len(generators)), True, False)
+    cells = sphere._cells(generators, np.zeros(len(generators)), land, sphere._RESULT_STEP)
+    polygons = geodesic_area(np.array(cells, dtype=object)) / RADIUS**2
+    relative = np.abs(areas - polygons) / np.maximum(polygons, 1e-30)
+    large = polygons > 1e-3
+    assert relative[large].max() < 2e-5
+    assert np.percentile(relative[polygons > 0], 95) < 1e-5
+
+
+def test_single_region_and_empty_cells():
+    from carto_flow.voronoi_cartogram import sphere
+
+    land = _land_with_holes_and_parts()
+    prepared = sphere._Land(land)
+    one = prepared.areas(np.array([[1.0, 0.0, 0.0]]), np.zeros(1), False)
+    assert one[0][0] == pytest.approx(prepared.total(False), rel=1e-12)
+    assert one[1].shape == (1, 1)
+    # a generator with a very large offset takes the land of the others
+    generators, offsets = _random_generators(8, 2)
+    offsets[3] = 8.0
+    areas, _ = prepared.areas(generators, offsets, False, False)
+    assert areas.sum() == pytest.approx(prepared.total(False), rel=1e-9)
+    assert (areas == 0).any() and areas[3] > 0
+
+
+def test_a_region_of_weight_zero_has_no_cell(world):
+    europe = world[(world.continent == "Europe") & (world.pop_est > 0)].reset_index(drop=True)
+    europe["weight"] = europe.pop_est
+    europe.loc[[3, 10], "weight"] = 0.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = create_voronoi_cartogram(europe, weights="weight", projection="sphere", premorph=True)
+    assert max(g.area for g in result.cells[[3, 10]]) < 1e-9
+    errors = np.abs(result.area_errors)
+    assert errors[[i for i in range(len(europe)) if i not in (3, 10)]].max() < 1.0
+
+
+def test_the_177_countries_with_premorph_reach_the_tolerance(world):
+    frame = world[world.pop_est > 0].reset_index(drop=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = create_voronoi_cartogram(frame, weights="pop_est", projection="sphere", premorph=True)
+    errors = np.abs(result.area_errors)
+    assert result.metrics["converged"] and errors.max() < 0.25 and errors.mean() < 0.02
+    # the reported error is that of the cell on the authalic sphere, which the delivered polygon measures as well
+    target = frame.pop_est.to_numpy() / frame.pop_est.sum()
+    measured = geodesic_area(np.asarray(result.cells, dtype=object))
+    measured = measured / measured.sum()
+    large = target > 1e-4
+    np.testing.assert_allclose(measured[large], (target * (1 + result.area_errors / 100))[large], rtol=2e-5)

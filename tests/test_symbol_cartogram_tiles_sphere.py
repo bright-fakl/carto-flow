@@ -326,7 +326,6 @@ def test_near_regions_are_found_over_the_sphere():
 @pytest.mark.parametrize(
     ("layout", "name"),
     [
-        (TileLayout(pre_morph=True), "pre_morph"),
         (TileLayout(offset=(0.5, 0.0)), "offset"),
         (TileLayout(tiling="square"), "tiling"),
     ],
@@ -334,6 +333,106 @@ def test_near_regions_are_found_over_the_sphere():
 def test_options_without_a_sphere_method_raise(belt, layout, name):
     with pytest.raises(ValueError, match=f"does not support.*{name}"):
         _tiles(belt, layout=layout)
+
+
+# ---------------------------------------------------------------------------
+# pre_morph
+# ---------------------------------------------------------------------------
+
+_MORPH = {"n_iter": 100, "grid": 64, "show_progress": False}
+
+
+def _morph_layout(**kwargs):
+    from carto_flow.flow_cartogram import MorphOptions
+
+    return TileLayout(pre_morph=True, morph_options=MorphOptions(**_MORPH), **kwargs)
+
+
+def _sized_belt(belt):
+    return belt.assign(n=[1, 4, 1, 1, 3, 1, 1, 2, 1, 1, 1, 4])
+
+
+@pytest.mark.parametrize("counts", [False, True])
+def test_pre_morph_places_the_tiles_of_a_belt_across_longitude_180(belt, counts):
+    gdf = _sized_belt(belt) if counts else belt
+    kwargs = {"tile_count": "n"} if counts else {}
+    result = _tiles(gdf, layout=_morph_layout(), **kwargs).layout_result
+    assert result.metrics.algorithm.pre_morphed
+    assert result.metrics.algorithm.regions_correct == len(belt)
+    assert not _tiles(gdf, **kwargs).layout_result.metrics.algorithm.pre_morphed
+
+
+def test_the_targets_of_the_problem_are_the_centers_of_the_working_shapes(belt):
+    """The position of a region stays its own; the cost of a tile follows the working shape."""
+    grid = build_grid(6, 3)
+    plane = list(to_plane(belt).geometry.values)
+    part = _on_sphere.land_masses(np.asarray(plane, dtype=object))
+    vectors = _on_sphere._centers_of(plane)
+    shifted = [shapely.affinity.translate(g, xoff=3.0 * grid.step * RADIUS) for g in plane]
+
+    same = _on_sphere._SphereProblem(plane, part, grid, None, vectors)
+    moved = _on_sphere._SphereProblem(plane, part, grid, None, vectors, shifted)
+    np.testing.assert_array_equal(moved.position, same.position)
+    assert not np.allclose(moved.cost, same.cost)
+    # the nearest tile of a region moves east with its working shape
+    east = np.degrees(np.arctan2(grid.centers[:, 1], grid.centers[:, 0]))
+    move = (east[np.argmin(moved.cost, axis=1)] - east[np.argmin(same.cost, axis=1)] + 180.0) % 360.0 - 180.0
+    assert np.all(move > 0)
+
+
+@pytest.mark.parametrize("sphere", [False, True])
+def test_pre_morph_warns_when_it_stops_before_the_targets(sphere):
+    """The same warning on the plane and the sphere; a morph that converges does not warn."""
+    from carto_flow.flow_cartogram import MorphOptions
+    from carto_flow.symbol_cartogram.layouts.tiles._premorph import morph_pieces
+
+    capacity = np.array([1, 4, 1, 2, 1, 3])
+    if sphere:
+        boxes = gpd.GeoSeries([box(-180 + 30 * i, -10, -150 + 30 * i, 10) for i in range(6)], crs="EPSG:4326")
+        pieces = list(to_plane(gpd.GeoDataFrame(geometry=boxes.segmentize(1))).geometry.values)
+    else:
+        pieces = [box(i, 0, i + 1, 1) for i in range(6)]
+
+    def run(n_iter):
+        options = MorphOptions(n_iter=n_iter, grid=64, show_progress=False)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _, morphed = morph_pieces(pieces, capacity, options, False, sphere=sphere)
+        assert morphed
+        return [w for w in caught if "pre_morph" in str(w.message)]
+
+    with_few = run(2)
+    assert len(with_few) == 1
+    assert "stopped before the areas reached their targets" in str(with_few[0].message)
+    assert "MorphOptions(n_iter=...)" in str(with_few[0].message)
+    assert not run(100)
+
+
+def test_a_failing_pre_morph_falls_back_to_the_input(belt, monkeypatch):
+    import carto_flow.flow_cartogram as flow
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("no morph")
+
+    monkeypatch.setattr(flow, "create_flow_cartogram", fail)
+    with pytest.warns(UserWarning, match="pre_morph failed"):
+        result = _tiles(belt, layout=_morph_layout()).layout_result
+    assert not result.metrics.algorithm.pre_morphed
+    np.testing.assert_array_equal(result.assignments, _tiles(belt).layout_result.assignments)
+
+
+@pytest.mark.parametrize("projection", ["sphere", None])
+def test_pre_morph_rejects_point_input(projection):
+    points = gpd.GeoDataFrame({"v": [1.0, 2.0]}, geometry=[Point(0, 0), Point(10, 10)], crs="EPSG:4326")
+    with pytest.raises(ValueError, match=r"pre_morph.*point input"):
+        create_symbol_cartogram(
+            points,
+            "v",
+            layout=TileLayout(pre_morph=True),
+            projection=projection,
+            boundary=box(-20, -20, 20, 20),
+            show_progress=False,
+        )
 
 
 def test_a_tile_count_of_one_everywhere_is_one_tile_per_region(belt):

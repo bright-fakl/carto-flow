@@ -41,7 +41,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 import numpy as np
 import shapely
 from numpy.typing import NDArray
-from shapely.geometry import Polygon
 
 from ....geo_utils.sphere import _Inverse
 from ..base import Layout, _apply_kwargs_to_options, _orient_tiling, _validate_lattice_options
@@ -177,7 +176,8 @@ class TileLayoutOptions:
         Morph the geometries into a flow cartogram with equal area per tile
         before the assignment, and assign by the morphed geometries. The land
         masses and the usable tiles still follow the input geometries.
-        Recommended when region sizes differ widely. Default False.
+        Recommended when region sizes differ widely. Default False. On the
+        sphere the morph is the flow cartogram on the sphere.
     morph_options : MorphOptions or None
         Options for the pre-morph. None gives ``MorphOptions(n_iter=100)``.
     spacing : float
@@ -460,9 +460,11 @@ class TileLayout(Layout):
     ``compactness`` with one tile per region, and for point input, is 0. Each
     symbol is drawn in the equal-area projection centered on its tile, and
     ``tiles_gdf`` and ``regions_gdf`` are in longitude and latitude.
-    ``pre_morph``, ``offset`` and a tiling other than the hexagon raise
-    ``ValueError``, and so do ``plot_tiling`` and ``to_tilegram`` of the
-    result.
+    ``offset`` and a tiling other than the hexagon raise ``ValueError``, and
+    so do ``plot_tiling`` and ``to_tilegram`` of the result. ``pre_morph``
+    deforms the regions by a flow cartogram on the sphere
+    (``projection="sphere"`` of the flow cartogram), with each region's area
+    in proportion to its tile count, before the assignment.
 
     Tiles for the population of European countries, in units of 20 million
     people, on the sphere:
@@ -523,6 +525,8 @@ class TileLayout(Layout):
         LayoutResult
             A :class:`TileLayoutResult`.
         """
+        if data.point_input and self._options.pre_morph:
+            raise ValueError("pre_morph is not supported for point input: the points have no area to deform")
         if data.projection == "sphere":
             from ._on_sphere import compute_on_sphere
 
@@ -844,30 +848,9 @@ class TileLayout(Layout):
         """
         if not self._options.pre_morph or len(pieces) < 2:
             return list(pieces), False
-        import geopandas as gpd
+        from ._premorph import morph_pieces
 
-        from ....flow_cartogram import create_flow_cartogram
-        from ....flow_cartogram.options import MorphOptions
-
-        morph_opts = self._options.morph_options or MorphOptions(n_iter=100, show_progress=show_progress)
-        if show_progress:
-            print("[tiles] pre-morph")
-        flat = np.array([g.area == 0 for g in pieces])
-        # the flow cartogram takes polygons only: a collapsed piece (a point) goes in as a polygon of one point
-        shapes = [Polygon([g.bounds[:2]] * 4) if is_flat else g for g, is_flat in zip(pieces, flat, strict=True)]
-        source = gpd.GeoDataFrame({"count": np.where(flat, 0.0, capacity.astype(np.float64))}, geometry=shapes)
-        try:
-            best = create_flow_cartogram(source, "count", options=morph_opts, validate=False).best
-            morphed = None if best is None else list(shapely.make_valid(np.asarray(best.geometry, dtype=object)))
-        except Exception as error:  # the layout falls back to the input geometries
-            warnings.warn(f"pre_morph failed ({error}); using the input geometries", UserWarning, stacklevel=4)
-            return list(pieces), False
-        if morphed is None or any(g is None or g.is_empty for g in morphed):
-            warnings.warn(
-                "pre_morph returned no usable geometry; using the input geometries", UserWarning, stacklevel=4
-            )
-            return list(pieces), False
-        return morphed, True
+        return morph_pieces(pieces, capacity, self._options.morph_options, show_progress, stacklevel=5)
 
     @staticmethod
     def _match_members(

@@ -11,7 +11,7 @@ from numba import njit, prange
 from numpy.typing import NDArray
 
 
-def sample_blocks(samples: NDArray, size: float = math.radians(6.0)) -> tuple[NDArray, NDArray, NDArray, NDArray]:
+def sample_blocks(samples: NDArray, size: float = math.radians(8.0)) -> tuple[NDArray, NDArray, NDArray, NDArray]:
     """Groups of nearby samples, for `owners`.
 
     Returns the sample indices ordered by group, the first position of every group in that order (and the end), the

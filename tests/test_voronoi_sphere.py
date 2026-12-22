@@ -536,7 +536,7 @@ def test_the_pruned_owner_search_equals_the_brute_force_one(points, name):
     samples = _owner_cases()[0][points]
     generators, offsets = _owner_cases()[1][name]
     scaled = generators * np.exp(offsets / 2.0)[:, None]
-    for size in (np.radians(6.0), np.radians(0.5), np.pi):  # also groups that are one point or the whole sphere
+    for size in (np.radians(8.0), np.radians(0.5), np.pi):  # also groups that are one point or the whole sphere
         owner = kernels.owners(samples, scaled, *kernels.sample_blocks(samples, size))
         np.testing.assert_array_equal(owner, _brute_owners(samples, scaled))
 

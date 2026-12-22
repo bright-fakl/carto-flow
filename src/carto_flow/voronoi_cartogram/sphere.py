@@ -22,8 +22,9 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, QhullError
 from shapely import STRtree
 from shapely.geometry import Point, Polygon, box
+from shapely.geometry.polygon import orient
 
-from ..geo_utils.plane import RADIUS, lonlat_to_plane, to_plane
+from ..geo_utils.plane import RADIUS, to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, point_polygon
 from . import _sphere_kernels as kernels
@@ -35,7 +36,7 @@ __all__ = ["SphereBackend"]
 
 _WGS84 = "EPSG:4326"
 #: Longest edge of a cell polygon, in radians, before it is converted to longitude and latitude.
-_STEP = np.radians(0.5)
+_STEP = np.radians(0.1)
 #: Iterations of the area solve on the exact cell polygons.
 _EXACT_ITERATIONS = 200
 _CHUNK = 20_000
@@ -53,6 +54,12 @@ class SphereBackend:
     ``group_by`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology`` and ``simplify_tol`` are
     not supported; ``prescale_components`` is supported with ``premorph``, whose morph then scales the components.
     ``options.tol`` is a distance in meters.
+
+    The area error of a cell is that of the exact cell, bounded by great-circle arcs, clipped to the land, on the
+    authalic sphere (the sphere with the area of the ellipsoid). The polygons follow the arcs at points 0.1 degrees
+    apart, so the area of a polygon measured on its own differs from the reported one by about 1e-5 of the area of the
+    cell, and more for cells of a few thousandths of a percent of the earth near a pole, where the edges of the land
+    in longitude and latitude and the geodesics between its vertices differ.
 
     Longitudes may be given from -180 to 180 or from 0 to 360. A cell is bounded by great circles, so it lies within one
     hemisphere and cannot hold more than the share of the area of the boundary that a hemisphere holds. With
@@ -189,21 +196,23 @@ def _sphere_voronoi(
     # a point of every region's largest part, where a region without a cell starts over
     home = _unit_vectors(*np.array([_point_of(regions[i]) for i in present]).T)
     tolerance = options.area_error_tol
-    offsets, cells, share, group = _solve_exact(
-        generators, offsets, home, land, _area, target, tolerance, backend.stall_iterations
+    prepared = _Land(land)
+    offsets, share, group = _solve_exact(
+        generators, offsets, home, prepared, False, target, tolerance, backend.stall_iterations
     )
     # The solve treats latitudes as those of a sphere, which leaves areas off by some tenths of a percent on the
     # ellipsoid. A solution is refined with the areas of the authalic sphere; the solve itself is sensitive to the
     # measure, so it does not start with them.
-    unrefined = np.array([_ellipsoid_area(cell) for cell in cells]) / _ellipsoid_area(land)
+    unrefined = prepared.areas(generators, offsets, True)[0] / prepared.total(True)
     if np.abs(share / target - 1.0).mean() <= tolerance:
-        _, refined_cells, refined, refined_group = _solve_exact(
-            generators, offsets, home, land, _ellipsoid_area, target, tolerance / 4, backend.stall_iterations
+        refined_offsets, refined, refined_group = _solve_exact(
+            generators, offsets, home, prepared, True, target, tolerance / 4, backend.stall_iterations
         )
         # the steps weigh the cells by their size, so a small cell can get worse
         before, after = np.abs(unrefined / target - 1.0), np.abs(refined / target - 1.0)
         if after.mean() < before.mean() and after.max() <= max(before.max(), tolerance):
-            cells, unrefined, group = refined_cells, refined, refined_group
+            offsets, unrefined, group = refined_offsets, refined, refined_group
+    cells = _cells(generators, offsets, land)
     share = unrefined
     out = np.full(n, Polygon(), dtype=object)
     out[present] = cells
@@ -250,16 +259,6 @@ def _sphere_voronoi(
         _weighted=weights is not None,
         premorph=morph_result,
     )
-
-
-def _ellipsoid_area(geometry: Any) -> float:
-    """Area on the authalic sphere, in steradians, of a geometry in geodetic longitude and latitude."""
-
-    def equal_area(coordinates: NDArray) -> NDArray:
-        y = lonlat_to_plane(np.column_stack([np.zeros(len(coordinates)), coordinates[:, 1]]))[:, 1]
-        return np.column_stack([np.radians(coordinates[:, 0]), y / RADIUS])
-
-    return float(shapely.area(shapely.transform(shapely.segmentize(geometry, 0.5), equal_area)))
 
 
 class _Offsets:
@@ -365,13 +364,15 @@ def _solve_exact(
     generators: NDArray,
     offsets: NDArray,
     home: NDArray,
-    land: Any,
-    area: Callable[[Any], float],
+    land: _Land,
+    ellipsoid: bool,
     target: NDArray,
     tolerance: float,
     stall: int | None,
-) -> tuple[NDArray, list, NDArray, NDArray]:
-    """Offsets and cells whose exact areas, measured by *area*, follow *target*.
+) -> tuple[NDArray, NDArray, NDArray]:
+    """Offsets whose exact cell areas, on the sphere or with *ellipsoid* on the authalic sphere, follow *target*.
+
+    Returns the offsets, the shares of the land that the cells hold and the group of each cell.
 
     With ``w = offsets / 2`` (the logarithm of the factor of each generator) the cell of generator *i* is where
     ``w_i + log(cos_i)`` is largest, and the function
@@ -379,27 +380,27 @@ def _solve_exact(
         F(w) = sum_i w_i t_i + integral over the land of  min_i( -log(cos_i) - w_i )
 
     is concave in ``w`` with the gradient ``t - A`` (``t_i`` the target and ``A_i`` the area of cell *i*): the dual of the
-    optimal transport of the land to the generators with the cost ``-log(cos)``. Its negated Hessian is the matrix that
-    :func:`_cells` returns, a graph Laplacian with the lengths of the shared boundaries on the land as weights. The
-    solve maximizes ``F`` by Levenberg-Marquardt steps, which is where the gradient is steady. A step is accepted when
-    the gradient at its end still has a positive component along it: ``F`` is then larger there, whatever the value of
-    ``F`` is. The area of a cell with a tiny target responds to its offset over a range far smaller than the steps of
-    the others, so after each step the offsets of the cells off their targets are moved one at a time to the maximum
-    of ``F`` along them, which is where the area of the cell equals its target. A cell that lost all its land is
-    brought back in the same way.
+    optimal transport of the land to the generators with the cost ``-log(cos)``. Its negated Hessian is the derivative
+    of the areas that :meth:`_Land.areas` returns, a graph Laplacian with the lengths of the shared boundaries on the
+    land as weights. The solve maximizes ``F`` by Levenberg-Marquardt steps, which is where the gradient is steady. A
+    step is accepted when the gradient at its end still has a positive component along it: ``F`` is then larger there,
+    whatever the value of ``F`` is. The area of a cell with a tiny target responds to its offset over a range far smaller
+    than the steps of the others, so after each step the offsets of the cells off their targets are moved one at a time
+    to the maximum of ``F`` along them, which is where the area of the cell equals its target. A cell that lost all its
+    land is brought back in the same way.
 
     When a region has no cell at the start, the solve starts from the plain Voronoi cells, with generators that are not
     on the land moved to *home*; *generators* is changed in place.
     """
 
-    land_area = area(land)
+    land_area = land.total(ellipsoid)
 
-    def evaluate(w: NDArray) -> tuple[list, NDArray, NDArray]:
-        cells, jacobian = _cells(generators, 2.0 * w, land)
-        return cells, np.array([area(cell) for cell in cells]) / land_area, jacobian / land_area
+    def evaluate(w: NDArray) -> tuple[NDArray, NDArray]:
+        areas, jacobian = land.areas(generators, 2.0 * w, ellipsoid)
+        return areas / land_area, jacobian / land_area
 
     def merit() -> float:
-        return float(np.mean(np.abs(current[0][1] / target - 1.0)))
+        return float(np.mean(np.abs(current[0][0] / target - 1.0)))
 
     def fit(w: NDArray, which: NDArray, slope: NDArray) -> NDArray:
         """*w* with the offsets of the cells *which* moved, one by one, to where their areas follow the targets.
@@ -415,7 +416,7 @@ def _solve_exact(
 
                 def share_of(value: float, i: int = i) -> float:
                     w[i] = value
-                    return area(_cells(generators, 2.0 * w, land, False, np.array([i]))[0][i]) / land_area
+                    return float(land.areas(generators, 2.0 * w, ellipsoid, False, np.array([i]))[0][i]) / land_area
 
                 before = w[i]
                 w[i] = _fit_cell(share_of, before, target[i], accuracy, slope[i])
@@ -425,23 +426,23 @@ def _solve_exact(
         return np.clip(w - w.mean(), -_W_LIMIT, _W_LIMIT)
 
     w = offsets / 2.0
-    cells, share, jacobian = evaluate(w)
+    share, jacobian = evaluate(w)
     current: list[Any] = [None]
     if (share == 0).any():
         # plain Voronoi cells, from which no step may remove a cell: every generator is on the land and in its cell
         lon = np.degrees(np.arctan2(generators[:, 1], generators[:, 0]))
         lat = np.degrees(np.arcsin(np.clip(generators[:, 2], -1, 1)))
-        adrift = ~shapely.contains_xy(land, lon, lat) | (share == 0)
+        adrift = ~shapely.contains_xy(land.geometry, lon, lat) | (share == 0)
         generators[adrift] = home[adrift]
         w = np.zeros_like(w)
-        cells, share, jacobian = evaluate(w)
+        share, jacobian = evaluate(w)
     best: list[Any] = [np.inf, None]
     history: list[float] = []
 
     def check(w: NDArray, state: tuple) -> bool:
         """Remember the best iterate, and stop at the tolerance or when the mean error has stalled."""
         current[0] = state
-        share = state[1]
+        share = state[0]
         error = merit()
         if error < best[0]:
             best[:] = [error, (w, state)]
@@ -454,9 +455,9 @@ def _solve_exact(
         moved = np.clip(w + step, -_W_LIMIT, _W_LIMIT)
         state = evaluate(moved)
         # a cell that lost its land gets it back
-        empty = np.flatnonzero(state[1] == 0.0)
+        empty = np.flatnonzero(state[0] == 0.0)
         if len(empty):
-            moved = fit(moved, empty, np.diag(state[2]))
+            moved = fit(moved, empty, np.diag(state[1]))
             state = evaluate(moved)
         return moved, state
 
@@ -465,30 +466,30 @@ def _solve_exact(
         # F is concave along each offset, so moving an offset to the maximum along it raises F: those cells that are
         # off their targets are fitted one by one (the step of a cell with a small area and derivative is too small to
         # reach its target)
-        off = np.flatnonzero(np.abs(new[1] / target - 1.0) > tolerance)
+        off = np.flatnonzero(np.abs(new[0] / target - 1.0) > tolerance)
         if len(off):
-            moved = fit(moved, off, np.diag(new[2]))
+            moved = fit(moved, off, np.diag(new[1]))
             new = evaluate(moved)
         return moved, new
 
-    w, (cells, share, jacobian), _ = ascend(
+    w, (share, jacobian), _ = ascend(
         w,
-        (cells, share, jacobian),
+        (share, jacobian),
         iterations=_EXACT_ITERATIONS,
         # a cell without a boundary on the land has no derivative: the damping alone sets its step
         direction=lambda state, damping: np.clip(
-            damped_solve(state[2], target - state[1], damping), -_LARGEST_STEP, _LARGEST_STEP
+            damped_solve(state[1], target - state[0], damping), -_LARGEST_STEP, _LARGEST_STEP
         ),
         trial=trial,
         target=target,
-        areas=lambda state: state[1],
+        areas=lambda state: state[0],
         done=check,
         after=after,
         tries=_DAMPING_TRIES,
     )
     if np.abs(share / target - 1.0).max() > tolerance and merit() > best[0]:
-        w, (cells, share, jacobian) = best[1]
-    return 2.0 * w, cells, share, _groups(jacobian)
+        w, (share, jacobian) = best[1]
+    return 2.0 * w, share, _groups(jacobian)
 
 
 #: Largest change of ``w`` (the logarithm of a factor) in a step of the exact solve.
@@ -631,48 +632,92 @@ def _landmass_transfer(regions: Any, land: Any, present: NDArray, target: NDArra
     return transfer, message
 
 
-def _cells(
-    generators: NDArray, offsets: NDArray, land: Any, derivative: bool = True, which: NDArray | None = None
-) -> tuple[list, NDArray]:
-    """The cells on the land, and the derivative of their areas with respect to half the offsets.
-
-    With ``derivative=False`` the derivative is not computed and the array is empty. With *which*, the other cells are
-    left empty.
-    """
-    jacobian = np.zeros((len(generators), len(generators)) if derivative else (0, 0))
+def _cells(generators: NDArray, offsets: NDArray, land: Any) -> list:
+    """The cells on the land as polygons in longitude and latitude, their great-circle edges at steps of ``_STEP``."""
     points = generators * np.exp(offsets / 2.0)[:, None]
     parts = shapely.get_parts(land)
     tree = STRtree(parts) if len(parts) > 1 else None
-    n = len(generators)
-    pairs: Any = (
-        enumerate(_neighbors(points)) if which is None else ((int(i), [j for j in range(n) if j != i]) for i in which)
-    )
-    out = [_EMPTY] * n
-    for i, neighbors in pairs:
+    out = [_EMPTY] * len(generators)
+    for i, neighbors in enumerate(_neighbors(points)):
         if neighbors is None:
             continue
-        near = np.asarray(neighbors, dtype=np.int64)
-        normals = points[i] - points[near]
+        normals = points[i] - points[np.asarray(neighbors, dtype=np.int64)]
         # the sphere in eight triangles, each clipped by the half spaces of the cell
         corners, counts = kernels.clip_cell(normals)
         pieces = [
             shapely.make_valid(shapely.polygons(kernels.ring(corners[k, : counts[k]], 90.0 * (k // 2) - 135.0, _STEP)))
             for k in np.flatnonzero(counts >= 3)
         ]
-        if derivative:
-            edges, neighbor, length = kernels.shared_edges(corners, counts, _normalize(normals), _STEP)
-        if derivative and len(edges):
-            lat = np.degrees(np.arcsin(np.clip(edges[:, 2], -1.0, 1.0)))
-            inside = shapely.contains_xy(land, np.degrees(np.arctan2(edges[:, 1], edges[:, 0])), lat)
-            kernels.add_boundaries(jacobian, i, near, generators, edges, neighbor, length, inside)
         cell = shapely.union_all(pieces, grid_size=1e-9)
         # the parts of the land that the cell can meet; the others only slow down the intersection
         near_land = land if tree is None else shapely.multipolygons(parts[np.sort(tree.query(cell))])
         # and only their part inside the box of the cell: the intersection costs in proportion to the vertices of the land
         near_land = shapely.clip_by_rect(near_land, *cell.bounds)
         out[i] = _polygons(shapely.intersection(cell, near_land))
-    return out, jacobian
+    return out
 
+
+class _Land:
+    """The land as the arrays of the compiled area function.
+
+    Its rings are densified in longitude and latitude at 0.5 degrees and joined by great-circle arcs, as unit
+    vectors with the region to the left: exteriors counterclockwise, holes clockwise. Rings and chunks of 32 edges
+    have a bounding cap, which lets a cell skip the rings and edges it cannot meet.
+    """
+
+    def __init__(self, land: Any) -> None:
+        self.geometry = land
+        polygons = [orient(p) for p in shapely.get_parts(shapely.segmentize(land, 0.5)) if isinstance(p, Polygon)]
+        rings = [ring for p in polygons for ring in (p.exterior, *p.interiors)]
+        hole = np.array([k > 0 for p in polygons for k in range(1 + len(p.interiors))])
+        coordinates = [np.asarray(ring.coords)[:-1] for ring in rings]
+        start = np.concatenate([[0], np.cumsum([len(c) for c in coordinates])])
+        ll = np.ascontiguousarray(np.concatenate(coordinates))
+        xyz = np.ascontiguousarray(_unit_vectors(ll[:, 0], ll[:, 1]))
+        ring_of = np.arange(len(rings))
+        ring_cap = kernels.caps(xyz, ll, start, ring_of, start[:-1], start[1:])
+        # chunks of consecutive edges
+        chunks = -(-np.diff(start) // _CHUNK_EDGES)
+        chunk_ptr = np.concatenate([[0], np.cumsum(chunks)])
+        chunk_ring = np.repeat(ring_of, chunks)
+        first = start[chunk_ring] + _CHUNK_EDGES * (np.arange(chunk_ptr[-1]) - chunk_ptr[chunk_ring])
+        last = np.minimum(first + _CHUNK_EDGES, start[chunk_ring + 1])
+        chunk_cap = kernels.caps(xyz, ll, start, chunk_ring, first, last)
+        # the area of each ring, on the sphere and the authalic sphere
+        whole = np.array([kernels.ring_areas(xyz, start, hole, bool(ellipsoid)) for ellipsoid in (False, True)])
+        self._total = whole.sum(axis=1)
+        if _area(land) > 4.0 * np.pi - 1e-6:  # the earth: its ring is a meridian traveled both ways, with no area
+            self._total[:] = 4.0 * np.pi
+        self._arrays = (xyz, ll, start, *ring_cap[:2], whole, chunk_ptr, first, last, *chunk_cap)
+
+    def total(self, ellipsoid: bool) -> float:
+        """The area of the land, in steradians, on the sphere or with *ellipsoid* on the authalic sphere."""
+        return float(self._total[int(ellipsoid)])
+
+    def areas(
+        self, generators: NDArray, offsets: NDArray, ellipsoid: bool, derivative: bool = True, which: Any = None
+    ) -> tuple[NDArray, NDArray]:
+        """The areas, in steradians, of the cells on the land, and the derivative of the areas.
+
+        The derivative is that of the areas with respect to half the offsets, a graph Laplacian; with
+        ``derivative=False`` the array is empty. With *which*, the other cells have area 0.
+        """
+        points = generators * np.exp(offsets / 2.0)[:, None]
+        n = len(points)
+        if which is None:
+            neighbors = _neighbors(points)
+            cells = np.array([i for i in range(n) if neighbors[i] is not None], dtype=np.int64)
+            near = [neighbors[i] for i in cells]
+        else:
+            cells = np.asarray(which, dtype=np.int64)
+            near = [np.delete(np.arange(n), i) for i in cells]
+        ptr = np.concatenate([[0], np.cumsum([len(j) for j in near])]).astype(np.int64)
+        idx = np.concatenate(near).astype(np.int64) if len(near) else np.empty(0, dtype=np.int64)
+        return kernels.cell_areas(points, generators, cells, ptr, idx, ellipsoid, derivative, self._arrays)
+
+
+#: Edges in a chunk of a ring of the land.
+_CHUNK_EDGES = 32
 
 _EMPTY = Polygon()
 

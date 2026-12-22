@@ -777,13 +777,21 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Voronoi cartogram on the sphere: the cells of regions with a tiny weight reach their areas.** The solve for the
+  cell areas now maximizes the concave dual function of the optimal transport of the land to the generators with the
+  cost `-log(cos)`, whose gradient is the area deficit, and sets the offset of each cell off its target to the maximum
+  of that function along it, which is where its area equals the target. Before, the cells of regions that hold a
+  millionth of the land or less kept up to several hundred times their area, and with them the cells of large regions
+  near them. For the 177 countries with a population, `premorph=True` gave 21 cells more than 10 % off, and now gives
+  none; without `premorph` the solve also reaches the targets. A solve that already converged takes about as long as
+  before, and one that has to resolve tiny targets takes longer. Weights that no cells can follow
+  (see `SphereBackend`) are still reported with a warning. The offset solve of `RasterBackend` on an outline and the one on the sphere now use the same ascent; a step of the first is accepted when the gradient of the dual function still points along it, so its areas differ slightly from before (within `area_error_tol`).
 - **Weighted Voronoi cartograms fit their areas on an outline of separate parts.** With the default `boundary="union"`
   and an outline of several landmasses (countries of the world, the United States with Alaska and Hawaii, Europe), the
   offset solve of `RasterBackend` stalled for weights that differ by orders of magnitude: dozens of cells collapsed and
   the mean area error ran to thousands of percent, while `boundary="bbox"` converged. The solve now maximizes the dual
   function of the areas, which has no such stall, and every cell reaches its area within `area_error_tol`. Results that
   converged before stay within the same tolerance; the run is up to about 2 times slower on them.
-
 - **The warning of a Voronoi cartogram on the sphere that misses its areas names a cause that no weights can remove.**
   Land that is more than 90 degrees from every generator but one stays with that generator, so a region that has to
   shrink below that land, such as Oceania among the continents, keeps it. The warning names the rows and, without

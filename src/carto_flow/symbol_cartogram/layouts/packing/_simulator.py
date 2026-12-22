@@ -194,10 +194,11 @@ class TopologyPreservingSimulator:
         average radius. Default: 1e-4
     expansion_max_iterations : int
         Maximum Gauss-Seidel iterations for overlap resolution. Default: 20
-    expansion : float
-        Stage 1 expansion fraction (0-1). 0 = GS-only; 1 = full exact
-        expansion (default); intermediate = partial expansion with GS
-        handling residuals. Default: 1.0
+    expansion : float or None
+        Stage 1 expansion fraction (0-1). None (default) = 1, without a warning
+        on the sphere where it cannot be applied. 0 = GS-only; 1 = full exact
+        expansion; intermediate = partial expansion with GS
+        handling residuals.
     neighbor_weight : float
         Neighbor tangency force coefficient. Default: 0.5
     origin_weight : float
@@ -257,7 +258,7 @@ class TopologyPreservingSimulator:
         topology_weight: float = 0.3,
         overlap_tolerance: float = 1e-4,
         expansion_max_iterations: int = 20,
-        expansion: float = 1.0,
+        expansion: float | None = None,
         neighbor_weight: float = 0.5,
         origin_weight: float = 0.0,
         group_ids: NDArray[np.intp] | None = None,
@@ -664,7 +665,7 @@ class TopologyPreservingSimulator:
 
         A) Jitter any coincident circles with a sub-radius perturbation so global
            expansion has a direction to act on them.
-        B) Single global expansion scaled by ``expansion`` (0-1), capped at
+        B) Single global expansion scaled by ``expansion`` (0-1, None = 1), capped at
            ``_MAX_EXPANSION_FACTOR`` — pure radial scale, fully topology-preserving.
            ``expansion=0`` skips this step (GS-only).
         C) Gauss-Seidel sequential local separation to full convergence, handling
@@ -685,17 +686,18 @@ class TopologyPreservingSimulator:
         if self.sphere:
             from .._sphere import expand_about_mean
 
-        if self.expansion > 0:
+        expansion = 1.0 if self.expansion is None else self.expansion
+        if expansion > 0:
             C = self._weighted_centroid()
             s = self._global_expansion_factor()
             if s > 1.0:
                 s = min(s, _MAX_EXPANSION_FACTOR)
-                s_applied = 1.0 + self.expansion * (s - 1.0)
+                s_applied = 1.0 + expansion * (s - 1.0)
                 if not self.sphere:
                     self.positions = C + s_applied * (self.positions - C)
                 elif (expanded := expand_about_mean(self.positions, C, s_applied)) is not None:
                     self.positions = expanded
-                else:
+                elif self.expansion is not None:
                     warnings.warn(
                         "projection='sphere': expansion has no effect, because the symbols do not lie within a "
                         "hemisphere",

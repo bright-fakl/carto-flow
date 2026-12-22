@@ -150,7 +150,8 @@ Symbols sized for the whole earth cover a large part of it. With similar sizes t
   the symbols, as it pulls toward the weighted centroid in the plane. If the symbols surround the sphere, their mean
   has no direction (its length is below 0.1); a `UserWarning` is issued and `compactness` has no effect.
 - `PackingLayout`: `expansion` multiplies the arc of every symbol from that mean direction. If the symbols do not lie
-  within a hemisphere around it, as on a map of the world, a `UserWarning` is issued and `expansion` has no effect.
+  within a hemisphere around it, as on a map of the world, `expansion` has no effect. With the default `None` this is
+  silent; a number above 0 gives a `UserWarning`.
 - `shape="square"`, `pre_scale`, `save_history` with the centroid layout, and the flow density layout raise
   a `ValueError`, and so does a symbol that would cover more than a hemisphere. With `"auto"`, the flow density
   layout uses the Equal Earth projection, with a warning; the arguments still raise for data computed on the sphere.

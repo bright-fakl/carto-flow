@@ -161,11 +161,12 @@ def create_symbol_cartogram(
         projection centered on it. The tiles layout gives every region one tile of a hexagon grid of the earth, and
         uses the sphere only when asked for (``"auto"`` computes it in the Equal Earth projection for data of the
         whole earth). ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
-        the weighted mean direction of the symbols; if the symbols have no such direction, or for ``expansion`` do not
-        lie within a hemisphere around it, a warning says that the option has no effect. ``save_history`` with the
-        centroid layout, ``shape="square"`` and ``pre_scale`` raise with ``"sphere"``, and with ``"auto"`` for data
-        computed on the sphere. The other layouts raise with ``"sphere"``; with ``"auto"`` they use the Equal Earth
-        projection, with a warning. ``to_geodataframe`` returns the coordinate system of the input;
+        the weighted mean direction of the symbols. If the symbols have no such direction, ``compactness`` has no effect,
+        with a warning. If they do not lie within a hemisphere around it, ``expansion`` has no effect, with a warning
+        only for a number above 0. ``save_history`` with the centroid layout, ``shape="square"`` and ``pre_scale``
+        raise with ``"sphere"``, and with ``"auto"`` for data computed on the sphere. The other layouts raise with
+        ``"sphere"``; with ``"auto"`` they use the Equal Earth projection, with a warning. ``to_geodataframe`` returns
+        the coordinate system of the input;
         ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
     boundary : Polygon, MultiPolygon, GeoSeries or GeoDataFrame, optional
         The area to work in for point input, not used with polygons. Required
@@ -436,11 +437,12 @@ def create_layout(
         projection centered on it. The tiles layout gives every region one tile of a hexagon grid of the earth, and
         uses the sphere only when asked for (``"auto"`` computes it in the Equal Earth projection for data of the
         whole earth). ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
-        the weighted mean direction of the symbols; if the symbols have no such direction, or for ``expansion`` do not
-        lie within a hemisphere around it, a warning says that the option has no effect. ``save_history`` with the
-        centroid layout, ``shape="square"`` and ``pre_scale`` raise with ``"sphere"``, and with ``"auto"`` for data
-        computed on the sphere. The other layouts raise with ``"sphere"``; with ``"auto"`` they use the Equal Earth
-        projection, with a warning. ``to_geodataframe`` returns the coordinate system of the input;
+        the weighted mean direction of the symbols. If the symbols have no such direction, ``compactness`` has no effect,
+        with a warning. If they do not lie within a hemisphere around it, ``expansion`` has no effect, with a warning
+        only for a number above 0. ``save_history`` with the centroid layout, ``shape="square"`` and ``pre_scale``
+        raise with ``"sphere"``, and with ``"auto"`` for data computed on the sphere. The other layouts raise with
+        ``"sphere"``; with ``"auto"`` they use the Equal Earth projection, with a warning. ``to_geodataframe`` returns
+        the coordinate system of the input;
         ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
     boundary : Polygon, MultiPolygon, GeoSeries or GeoDataFrame, optional
         The area to work in for point input, not used with polygons. Required

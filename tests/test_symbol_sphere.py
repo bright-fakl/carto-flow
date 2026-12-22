@@ -319,12 +319,13 @@ def test_expansion_changes_the_result():
     assert not np.allclose(none, full)
 
 
-def test_expansion_without_a_hemisphere_warns(world):
+def test_expansion_without_a_hemisphere_warns_only_for_a_number(world):
     with pytest.warns(UserWarning, match="expansion"):
-        _sphere(world, "pop_est", layout=PackingLayout(max_iterations=5))
+        _sphere(world, "pop_est", layout=PackingLayout(expansion=1.0, max_iterations=5))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        _sphere(world, "pop_est", layout=PackingLayout(expansion=0, compactness=0, max_iterations=5))
+        _sphere(world, "pop_est", layout=PackingLayout(max_iterations=5))
+        _sphere(world, "pop_est", layout=PackingLayout(expansion=0, max_iterations=5))
 
 
 def test_save_history_with_the_centroid_layout_raises(world):

@@ -166,13 +166,17 @@ The breaking changes below make the next release 3.0.0. The
   one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,
   of nearly equal area and with edges along great circles. `tile_scale` sets the tile count in steps, `rotation` turns
   the grid about the polar axis, neighbors across longitude 180 count, and `tiles_gdf` and `regions_gdf` are in longitude
-  and latitude. `components` other than `"separate"`, `offset` and a tiling other than the hexagon raise
-  `ValueError` on the sphere, and so do `plot_tiling` and `to_tilegram` of the result.
+  and latitude. `offset` and a tiling other than the hexagon raise `ValueError` on the sphere, and so do
+  `plot_tiling` and `to_tilegram` of the result.
 - **`tile_count`, `group_by` and `compactness` for the tile layout on the sphere.** More than one tile per region and
   groups of regions work as on the plane: the allocation, the transport of tiles to the parts of a region or group and
   the repair of split groups are the planar ones, with great-circle distances. A region or group of several separate
-  parts gets tiles near each part, also across longitude 180. `components` other than `"separate"` still raises on the
-  sphere.
+  parts gets tiles near each part, also across longitude 180.
+- **`components` and the coast term for the tile layout on the sphere.** `components="connected"` and `"spaced"` set the
+  land masses against the block of the largest one along great circles, as on the plane. The tile layout with one tile
+  per region leaves the coast side of a coastal region unused as on the plane, with the direction of the coast taken at
+  each tile; results of that case on the sphere change. The push of regions along straight lines of the lattice stays
+  off on the sphere. `rotation` repeats every 72 degrees.
 - **`pre_morph` for the tile layout on the sphere.** `TileLayout(pre_morph=True)` deforms the regions by a flow cartogram
   on the sphere, with the area of each in proportion to its tile count, and assigns tiles by the deformed regions, as on
   the plane; the land masses and the usable tiles follow the input. If the morph fails or returns an empty shape, a
@@ -783,13 +787,21 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Voronoi cartogram on the sphere: the cells of regions with a tiny weight reach their areas.** The solve for the
+  cell areas now maximizes the concave dual function of the optimal transport of the land to the generators with the
+  cost `-log(cos)`, whose gradient is the area deficit, and sets the offset of each cell off its target to the maximum
+  of that function along it, which is where its area equals the target. Before, the cells of regions that hold a
+  millionth of the land or less kept up to several hundred times their area, and with them the cells of large regions
+  near them. For the 177 countries with a population, `premorph=True` gave 21 cells more than 10 % off, and now gives
+  none; without `premorph` the solve also reaches the targets. A solve that already converged takes about as long as
+  before, and one that has to resolve tiny targets takes longer. Weights that no cells can follow
+  (see `SphereBackend`) are still reported with a warning. The offset solve of `RasterBackend` on an outline and the one on the sphere now use the same ascent; a step of the first is accepted when the gradient of the dual function still points along it, so its areas differ slightly from before (within `area_error_tol`).
 - **Weighted Voronoi cartograms fit their areas on an outline of separate parts.** With the default `boundary="union"`
   and an outline of several landmasses (countries of the world, the United States with Alaska and Hawaii, Europe), the
   offset solve of `RasterBackend` stalled for weights that differ by orders of magnitude: dozens of cells collapsed and
   the mean area error ran to thousands of percent, while `boundary="bbox"` converged. The solve now maximizes the dual
   function of the areas, which has no such stall, and every cell reaches its area within `area_error_tol`. Results that
   converged before stay within the same tolerance; the run is up to about 2 times slower on them.
-
 - **The warning of a Voronoi cartogram on the sphere that misses its areas names a cause that no weights can remove.**
   Land that is more than 90 degrees from every generator but one stays with that generator, so a region that has to
   shrink below that land, such as Oceania among the continents, keeps it. The warning names the rows and, without

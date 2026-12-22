@@ -231,7 +231,7 @@ def test_premorph_of_separate_landmasses(landmasses, tmp_path):
     plt.close("all")
 
 
-def test_premorph_weights_prescaling_and_auto(landmasses):
+def test_premorph_weights_prescaling_and_auto(landmasses, continents):
     array = _premorphed(landmasses, weights=landmasses["value"].to_numpy())
     np.testing.assert_allclose(array.cells[2].area, _premorphed(landmasses).cells[2].area, rtol=1e-6)
     assert _premorphed(landmasses, weights=None).metrics["converged"]
@@ -242,7 +242,7 @@ def test_premorph_weights_prescaling_and_auto(landmasses):
     assert zero.cells[1].area == 0 and zero.metrics["mean_area_error_pct"] < 1
     with pytest.warns(UserWarning, match="on the sphere"):
         auto = create_voronoi_cartogram(
-            load_world(),
+            continents,
             weights=None,
             premorph=MorphOptions(n_iter=2, show_progress=False),
             options=VoronoiOptions(n_iter=1),
@@ -255,3 +255,109 @@ def test_anchor_holds_the_generators(landmasses):
         landmasses, projection="sphere", backend=SphereBackend(resolution=200, generator_anchor=1.0)
     )
     np.testing.assert_allclose(held.positions, shapely.get_coordinates(landmasses.centroid), atol=1.0)
+
+
+def _dual(samples, generators, w, target):
+    """The dual function of the optimal transport of the sample points to the generators with the cost -log(cos)."""
+    cosine = samples @ generators.T
+    cost = np.where(cosine > 0.0, -np.log(np.maximum(cosine, 1e-300)) - w, np.inf)
+    return float(w @ target + cost.min(axis=1).mean())
+
+
+@pytest.fixture(scope="module")
+def six_cells():
+    from carto_flow.voronoi_cartogram import sphere
+
+    land = box(-60, -45, 70, 60)
+    lon = np.array([-40.0, -5.0, 30.0, 55.0, 0.0, -30.0])
+    lat = np.array([-20.0, -25.0, -10.0, 30.0, 45.0, 30.0])
+    generators = sphere._unit_vectors(lon, lat)
+    w = np.array([0.1, -0.05, 0.0, 0.08, -0.1, 0.02])
+    return sphere, land, generators, w
+
+
+def test_the_area_vector_is_the_gradient_of_a_concave_dual(six_cells):
+    sphere, land, generators, w = six_cells
+    samples = sphere._samples(land, 300)
+    owner = sphere._owners(samples, generators, 2.0 * w)
+    shares = np.bincount(owner, minlength=len(w)) / len(samples)
+    target = np.full(len(w), 1.0 / len(w))
+    # the gradient of the dual is target - area (exactly, for the points that stand for the land)
+    step = 1e-5
+    gradient = [
+        (_dual(samples, generators, w + step * e, target) - _dual(samples, generators, w - step * e, target))
+        / (2 * step)
+        for e in np.eye(len(w))
+    ]
+    np.testing.assert_allclose(gradient, target - shares, atol=1e-5)
+    # which approximates the area of the cells, and the dual is concave
+    cells, _ = sphere._cells(generators, 2.0 * w, land)
+    exact = np.array([sphere._area(c) for c in cells]) / sphere._area(land)
+    np.testing.assert_allclose(shares, exact, atol=2e-3)
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        direction = rng.standard_normal(len(w))
+        values = [_dual(samples, generators, w + t * direction, target) for t in np.linspace(-0.05, 0.05, 5)]
+        assert (np.diff(values, 2) < 1e-12).all()
+
+
+def test_the_derivative_of_the_areas_is_a_laplacian_and_the_hessian_of_the_dual(six_cells):
+    sphere, land, generators, w = six_cells
+    _, jacobian = sphere._cells(generators, 2.0 * w, land)
+    scale = np.abs(jacobian).max()
+    np.testing.assert_allclose(jacobian, jacobian.T, atol=1e-9 * scale)
+    np.testing.assert_allclose(jacobian.sum(axis=1), 0.0, atol=1e-9 * scale)
+    assert np.linalg.eigvalsh(jacobian).min() > -1e-9 * scale
+    # it is the derivative of the areas with respect to w
+    step = 1e-4
+    for j in range(len(w)):
+        e = np.zeros(len(w))
+        e[j] = step
+        up, down = (
+            np.array([sphere._area(c) for c in sphere._cells(generators, 2.0 * (w + s), land, False)[0]])
+            for s in (e, -e)
+        )
+        np.testing.assert_allclose((up - down) / (2 * step), jacobian[:, j], atol=0.03 * scale)
+
+
+def test_fit_cell_finds_the_offset_of_a_cell_that_has_just_appeared_or_has_none():
+    from carto_flow.voronoi_cartogram.sphere import _W_LIMIT, _fit_cell
+
+    def area(w):
+        return 1e-3 * max(w - 0.3, 0.0) ** 2
+
+    # no area at the start, a target of 1e-8: found by widening the bracket and bisecting
+    found = _fit_cell(area, 0.0, 1e-8, 1e-3)
+    assert abs(area(found) / 1e-8 - 1.0) <= 1e-3
+    # from a cell that is too large, with the derivative known
+    found = _fit_cell(area, 1.0, 1e-8, 1e-3, slope=2e-3 * 0.7)
+    assert abs(area(found) / 1e-8 - 1.0) <= 1e-3
+    # an area that cannot go below 1e-6 does not reach 1e-8: the offset stops at the limit
+    assert _fit_cell(lambda w: 1e-6 + area(w), 0.0, 1e-8, 1e-3) == -_W_LIMIT
+
+
+def test_solve_reaches_targets_far_below_the_area_of_a_cell(six_cells):
+    sphere, land, generators, _ = six_cells
+    target = np.array([3e-8, 2e-6, 0.3, 0.25, 0.2, 0.0])
+    target[-1] = 1.0 - target[:-1].sum()
+    home = generators.copy()
+    _, cells, share, _ = sphere._solve_exact(
+        generators, np.zeros(len(target)), home, land, sphere._area, target, 0.01, 20
+    )
+    assert np.abs(share / target - 1.0).max() <= 0.01
+    assert len(cells) == len(target)
+
+
+@pytest.fixture(scope="module")
+def tiny_regions(world):
+    """South America with Antarctica and the French Southern and Antarctic Lands: three targets of 1e-8 to 1e-6."""
+    land = world[(world.pop_est > 0) & world.continent.isin(["South America", "Antarctica", "Seven seas (open ocean)"])]
+    return land.reset_index(drop=True)
+
+
+def test_premorph_reaches_the_targets_of_tiny_regions(tiny_regions):
+    result = _premorphed(tiny_regions, weights="pop_est")
+    errors = np.abs(result.area_errors)
+    assert result.metrics["converged"] and errors.max() < 1, (result.metrics["converged"], np.round(errors, 3))
+    smallest = tiny_regions.pop_est.to_numpy().argsort()[:3]
+    assert set(tiny_regions.name[smallest]) >= {"Fr. S. Antarctic Lands", "Falkland Is."}

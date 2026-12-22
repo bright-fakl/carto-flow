@@ -3,8 +3,8 @@
 The tile solver (``_single.py``, ``_anneal.py``, ``_assignment.py``) works on a lattice description and needs nothing
 else of the surface the tiles lie on. This module supplies the lattice (:mod:`._sphere_grid`) and the input of the
 solver for regions on the sphere: positions as unit vectors, neighbors that include the regions across longitude 180,
-great-circle distances between regions, and the land under a tile from sample points. The coast term and the
-straight-line push of the annealing are off on the sphere.
+great-circle distances between regions, the coast of a region with a tangent direction, and the land under a tile from
+sample points. The straight-line push of the annealing is off on the sphere: no direction is shared by all tiles.
 
 With one tile per region the annealing places the regions (``solve_problem``). With ``tile_count`` or ``group_by``
 the allocation of usable tiles, the transport of tiles to the parts of a region or group, and the repair of split
@@ -37,7 +37,7 @@ from ....geo_utils.plane import RADIUS, plane_to_lonlat
 from ....geo_utils.sphere import DEFAULT_DENSIFY, _convert, _unit_vectors
 from ...adjacency import find_neighbor_pairs
 from ..layout_result import AlgorithmMetrics, Transform
-from ._allocation import allocate_tiles, allocation_size
+from ._allocation import Allocation, allocate_tiles, allocation_size
 from ._assignment import (
     FORBIDDEN,
     RESERVE,
@@ -49,7 +49,7 @@ from ._assignment import (
 )
 from ._links import arrange_in_groups, link_strengths
 from ._premorph import morph_pieces
-from ._single import _group_islands, _Problem, solve_problem
+from ._single import _COAST_SAMPLES, _group_islands, _Problem, solve_problem
 from ._sphere_grid import SphereGrid, build_grid, grid_indices
 
 if TYPE_CHECKING:
@@ -60,6 +60,8 @@ _WGS84 = pyproj.CRS.from_epsg(4326)
 _MAX_TILES = 6000  # most tiles of the grid; the solver holds a matrix of the touching tiles
 _EDGE_ARC = 0.02  # longest arc, in radians, between two points of the outline of a tile
 _MERGE_PRECISION = 1e-3  # grid in degrees (about 100 m) on which the tiles of a region are joined: shared edges meet
+_COAST_SPACING = 0.02  # spacing of the outline points that the coast samples are compared with, in tile steps
+_COAST_ALONGSIDE = 0.05  # arc in tile steps within which another region runs alongside (as in the plane)
 _BOUNDARY_ARC = 0.1  # spacing of the points of a region outline, as a share of the distance between tiles
 
 
@@ -68,7 +70,6 @@ def unsupported_options(options: Any, data: LayoutData) -> list[str]:
     from ...tiling import resolve_tiling
 
     given = [
-        ("components other than 'separate'", options.components != "separate"),
         ("offset", tuple(float(v) for v in options.offset) != (0.0, 0.0)),
         ("a tiling other than 'hexagon'", type(resolve_tiling(options.tiling)) is not type(resolve_tiling("hexagon"))),
     ]
@@ -121,6 +122,25 @@ def _boundary_points(regions: Sequence, spacing: float) -> tuple[NDArray, NDArra
     extra /= np.maximum(np.linalg.norm(extra, axis=1, keepdims=True), 1e-12)
     owner = region[ring]
     return np.vstack([vectors, extra]), np.concatenate([owner, owner[segment]])
+
+
+def _outline_samples(geometry: shapely.Geometry, fractions: NDArray) -> NDArray | None:
+    """Unit vectors of the points at *fractions* of the arc length of the outline of *geometry*, or None without one."""
+    rings = [r for r in shapely.get_rings(geometry) if len(shapely.get_coordinates(r)) > 1]
+    if not rings:
+        return None
+    xy, ring = shapely.get_coordinates(np.asarray(rings, dtype=object), return_index=True)
+    vectors = _unit(plane_to_lonlat(xy))
+    arc = np.linalg.norm(vectors[1:] - vectors[:-1], axis=1)
+    arc[ring[1:] != ring[:-1]] = 0.0  # no outline between the end of a ring and the start of the next
+    along = np.r_[0.0, np.cumsum(arc)]
+    if along[-1] <= 0:
+        return None
+    at = fractions * along[-1]
+    i = np.clip(np.searchsorted(along, at, side="right") - 1, 0, len(arc) - 1)
+    t = (at - along[i]) / np.where(arc[i] > 0, arc[i], 1.0)
+    samples = vectors[i] * (1.0 - t)[:, None] + vectors[i + 1] * t[:, None]
+    return samples / np.maximum(np.linalg.norm(samples, axis=1, keepdims=True), 1e-12)
 
 
 def land_masses(regions: NDArray) -> NDArray[np.intp]:
@@ -223,7 +243,32 @@ class _SphereProblem(_Problem):
         return _group_islands(part, small, near[np.ix_(small, small)])
 
     def _coasts(self, geometries: list, step: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        return np.zeros(len(geometries)), np.zeros((len(geometries), 3))
+        """Share of each outline without another region alongside, and the direction of it, as in the plane.
+
+        The outline is sampled evenly by arc length; a sample is shared if the outline of another region lies within
+        a small arc of it. The direction is a vector in the tangent plane at the position of the region, the mean of
+        the directions to the samples of the coast.
+        """
+        n = len(geometries)
+        points, owner = _boundary_points(geometries, _COAST_SPACING * step)
+        tree = cKDTree(points)
+        reach = 2.0 * math.sin(_COAST_ALONGSIDE * step / 2.0)
+        fractions = (np.arange(_COAST_SAMPLES) + 0.5) / _COAST_SAMPLES
+        share, direction = np.zeros(n), np.zeros((n, 3))
+        for r, geometry in enumerate(geometries):
+            samples = _outline_samples(geometry, fractions)
+            if samples is None:
+                continue
+            shared = np.array(
+                [bool(np.any(owner[near] != r)) for near in tree.query_ball_point(samples, reach)], dtype=bool
+            )
+            share[r] = 1.0 - shared.mean()
+            toward = samples[~shared] - np.outer(samples[~shared] @ self._vectors[r], self._vectors[r])
+            length = np.linalg.norm(toward, axis=1)
+            toward = toward[length > 1e-9] / length[length > 1e-9, None]
+            total = toward.sum(axis=0)
+            direction[r] = total / max(float(np.linalg.norm(total)), 1e-12)
+        return share, direction
 
     def _cover(self, working: list, part: NDArray[np.intp], polygons: Sequence) -> NDArray[np.float64]:
         """Share of each tile over each land mass: the share of its sample points inside the regions of the mass."""
@@ -375,22 +420,45 @@ def _piece_cost(pieces: list, positions: NDArray, tiles: NDArray, step: float, w
     return cost
 
 
+def _turn(source: NDArray, target: NDArray) -> NDArray:
+    """The rotation matrix that takes the unit vector *source* to the unit vector *target* along their great circle."""
+    axis = np.cross(source, target)
+    sin, cos = float(np.linalg.norm(axis)), float(source @ target)
+    if sin < 1e-12:
+        if cos > 0:
+            return np.eye(3)
+        # opposite points: a half turn about any axis perpendicular to them
+        perpendicular = np.cross(source, [0.0, 0.0, 1.0] if abs(source[2]) < 0.9 else [1.0, 0.0, 0.0])
+        perpendicular = perpendicular / np.linalg.norm(perpendicular)
+        return 2.0 * np.outer(perpendicular, perpendicular) - np.eye(3)
+    axis = axis / sin
+    cross = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]])
+    return np.eye(3) + sin * cross + (1.0 - cos) * (cross @ cross)
+
+
 def _tile_order(outlines: list, grid: SphereGrid, step: float) -> Any:
     """The order in which a land mass takes tiles, for ``allocate_tiles``: from deep inside its outline outward.
 
     Tiles are ordered by their signed great-circle distance to the outline (negative inside), so that the first tiles
     form a copy of the outline, shrunk or grown, whatever the extent of the land mass on the sphere. Ties go by the
-    distance to the middle of the outline.
+    distance to the middle of the outline. A land mass placed at a point other than its own (set against the others
+    with ``components``) is ordered as the outline carried there by the rotation along the great circle between the
+    two points, which keeps its orientation.
     """
     centers = _centers_of(outlines)
     xy = _plane_coordinates(grid.centers)
 
-    def rank(part: int, free: NDArray[np.intp], single: bool) -> NDArray[np.intp]:
+    def rank(part: int, free: NDArray[np.intp], single: bool, anchor: NDArray) -> NDArray[np.intp]:
         points, _ = _boundary_points([outlines[part]], _BOUNDARY_ARC * step)
-        chord, _ = cKDTree(points).query(grid.centers[free])
+        if np.array_equal(anchor, centers[part]):
+            tiles, plane = grid.centers[free], xy[free]
+        else:  # the tiles as seen from the land mass: carried back by the rotation that took it to the anchor
+            tiles = grid.centers[free] @ _turn(centers[part], anchor)
+            plane = _plane_coordinates(tiles)
+        chord, _ = cKDTree(points).query(tiles)
         distance = 2.0 * np.arcsin(np.clip(chord / 2.0, 0.0, 1.0))
-        inside = _inside(outlines[part], xy[free])
-        middle = _angles(grid.centers[free], centers[part])
+        inside = _inside(outlines[part], plane)
+        middle = _angles(tiles, centers[part])
         if single:  # a land mass that needs one tile is smaller than a tile: the free tile nearest to it
             return np.lexsort((middle, np.where(inside, 0.0, distance))).astype(np.intp)
         return np.lexsort((middle, np.where(inside, -distance, distance))).astype(np.intp)
@@ -546,18 +614,30 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         print(f"[tiles] assigning {n} tile(s) to {n_geoms} region(s)")
     default_compactness = 0.0 if plain else 0.75
     compactness = default_compactness if options.compactness is None else options.compactness
-    allowed: NDArray[np.intp] = np.arange(n_tiles, dtype=np.intp)
-    if compactness > 0 or not plain:
-        size = allocation_size(n, n_tiles, compactness)
-        allocation = allocate_tiles(
-            outlines, need, grid.centers, _neighbors_matrix(grid), size, "separate", _tile_order(outlines, grid, step)
+
+    def allocate() -> Allocation:
+        return allocate_tiles(
+            outlines,
+            need,
+            grid.centers,
+            _neighbors_matrix(grid),
+            allocation_size(n, n_tiles, compactness),
+            options.components,
+            _tile_order(outlines, grid, step),
+            positions=_centers_of(outlines),
+            sphere=True,
         )
-        allowed = allocation.tiles
+
     cost: NDArray[np.float64] | None
     if plain:
+        # By default every tile is a candidate; a compactness above 0 or a components other than "separate" asks for
+        # the allocation, which limits each region to the tiles of its land mass.
         problem = _SphereProblem(regions, piece_part, grid, links, vectors, working)
+        allowed: NDArray[np.intp] = np.arange(n_tiles, dtype=np.intp)
         usable = None
-        if compactness > 0:
+        if compactness > 0 or options.components != "separate":
+            allocation = allocate()
+            allowed = allocation.tiles
             usable = np.zeros((n_geoms, n_tiles), dtype=bool)
             usable[:, allowed] = allocation.part_of_tile[allowed][None, :] == piece_part[:, None]
         tile_of = solve_problem(problem, usable)
@@ -566,6 +646,8 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         land_share = problem.land_share
         cost = None
     else:
+        allocation = allocate()
+        allowed = allocation.tiles
         _warn_dense(n_pieces, len(allowed), n_tiles)
         cost = np.full((n_pieces, n_tiles), FORBIDDEN)
         foreign = allocation.part_of_tile[allowed][None, :] != piece_part[:, None]

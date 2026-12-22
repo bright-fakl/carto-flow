@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import shapely
+from scipy.spatial import cKDTree
 from shapely.geometry import Point, box
 
 from carto_flow import create_symbol_cartogram, plot_globe
@@ -23,6 +24,7 @@ from carto_flow.geo_utils.projection import resolve_projection
 from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout, SymbolCartogram, TileLayout
 from carto_flow.symbol_cartogram.layouts import Layout
 from carto_flow.symbol_cartogram.layouts.tiles import _on_sphere, _sphere_grid
+from carto_flow.symbol_cartogram.layouts.tiles._lattice import Lattice
 from carto_flow.symbol_cartogram.layouts.tiles._sphere_grid import SphereLattice, build_grid, grid_indices, tile_count
 
 # ---------------------------------------------------------------------------
@@ -324,7 +326,6 @@ def test_near_regions_are_found_over_the_sphere():
 @pytest.mark.parametrize(
     ("layout", "name"),
     [
-        (TileLayout(components="connected"), "components"),
         (TileLayout(offset=(0.5, 0.0)), "offset"),
         (TileLayout(tiling="square"), "tiling"),
     ],
@@ -636,6 +637,199 @@ def test_parts_on_both_sides_of_longitude_180_stay_one_piece():
     assert layout.metrics.algorithm.regions_correct == 2
     assert (layout.regions_gdf.geometry.geom_type == "MultiPolygon").iloc[0]  # one block, cut at longitude 180
     assert layout.regions_gdf.geometry.is_valid.all()
+
+
+# ---------------------------------------------------------------------------
+# components, the coast term and the orientation of the grid
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def mainland_and_islands():
+    """Six regions in a row along the equator and two single-region islands, one east and one west of the row."""
+    return _regions([(10 * i, 0, 10 * i + 10, 10) for i in range(6)] + [(100, 0, 110, 10), (-70, 0, -60, 10)])
+
+
+def _island_tiles(result, island):
+    """Angle in steps between the tile of region *island* and the nearest tile of the six regions of the row."""
+    layout = result.layout_result
+    grid = _grid_of(result)
+    tile = layout.assignments[np.argsort(layout.tiles_gdf["geometry_id"].to_numpy(), kind="stable")]
+    chord = np.linalg.norm(grid.centers[tile[:6]] - grid.centers[tile[island]], axis=1).min()
+    return 2.0 * np.arcsin(chord / 2.0) / grid.step
+
+
+def test_connected_and_spaced_set_islands_against_the_mainland_at_compactness_1(mainland_and_islands):
+    near = {}
+    for components in ("separate", "connected", "spaced"):
+        result = _tiles(mainland_and_islands, layout=TileLayout(components=components, compactness=1.0))
+        assert result.layout_result.metrics.algorithm.regions_correct == 8
+        near[components] = [_island_tiles(result, i) for i in (6, 7)]
+    assert min(near["separate"]) > 3.0
+    assert max(near["connected"]) == pytest.approx(1.0, abs=0.1)  # a neighbor tile of the block
+    assert min(near["spaced"]) > 1.5 and max(near["spaced"]) < 2.2  # one unused tile between
+
+
+def test_connected_sets_an_island_on_the_side_of_its_position(mainland_and_islands):
+    result = _tiles(mainland_and_islands, layout=TileLayout(components="connected", compactness=1.0))
+    layout = result.layout_result
+    grid = _grid_of(result)
+    tile = layout.assignments[np.argsort(layout.tiles_gdf["geometry_id"].to_numpy(), kind="stable")]
+    lon = np.degrees(np.arctan2(grid.centers[tile][:, 1], grid.centers[tile][:, 0]))
+    assert lon[6] > lon[:6].max()  # the island that lies east of the row is east of its block
+    assert lon[7] < lon[:6].min()
+
+
+@pytest.mark.parametrize("components", ["connected", "spaced"])
+def test_components_with_tile_counts_keep_the_counts_and_the_islands_near(mainland_and_islands, components):
+    gdf = mainland_and_islands.assign(n=[2, 1, 2, 1, 2, 1, 3, 2])
+    separate = _tiles(gdf, tile_count="n", layout=TileLayout(compactness=0.8))
+    result = _tiles(gdf, tile_count="n", layout=TileLayout(components=components, compactness=0.8))
+    algorithm = result.layout_result.metrics.algorithm
+    assert algorithm.regions_correct == 8 and algorithm.n_split_groups == 0
+    assert result.layout_result.tiles_gdf.geometry.is_valid.all()
+
+    def gap(r):
+        grid = _grid_of(r)
+        layout = r.layout_result
+        owner = layout.tiles_gdf["geometry_id"].to_numpy()
+        main, island = layout.assignments[owner < 6], layout.assignments[owner == 6]
+        chord = np.linalg.norm(grid.centers[island][:, None] - grid.centers[main][None], axis=2).min()
+        return 2.0 * np.arcsin(chord / 2.0) / grid.step
+
+    assert gap(result) < gap(separate)
+
+
+def test_components_use_the_great_circle_over_longitude_180():
+    # a mainland that continues over longitude 180 and an island to its west
+    row = [
+        (170 + 10 * i, 0, 180 + 10 * i, 10) if i < 1 else (-180 + 10 * (i - 1), 0, -170 + 10 * (i - 1), 10)
+        for i in range(4)
+    ]
+    regions = _regions([*row, (120, 0, 130, 10)])
+    result = _tiles(regions, layout=TileLayout(components="connected", compactness=1.0))
+    layout = result.layout_result
+    assert layout.metrics.algorithm.regions_correct == 5
+    grid = _grid_of(result)
+    tile = layout.assignments[np.argsort(layout.tiles_gdf["geometry_id"].to_numpy(), kind="stable")]
+    chord = np.linalg.norm(grid.centers[tile[:4]] - grid.centers[tile[4]], axis=1).min()
+    assert 2.0 * np.arcsin(chord / 2.0) / grid.step < 1.2  # next to the block, which lies across the seam
+
+
+def test_a_land_mass_is_ranked_as_the_outline_carried_to_its_anchor():
+    plane = to_plane(_regions([(0, 0, 20, 8), (20, 0, 40, 8)])).geometry
+    outlines = [shapely.union_all(plane.values)]
+    grid = build_grid(8, 0)
+    rank = _on_sphere._tile_order(outlines, grid, grid.step)
+    free = np.arange(len(grid.centers))
+    middle = _on_sphere._centers_of(outlines)[0]
+    own = free[rank(0, free, False, middle)]
+    elsewhere = np.array([0.0, 1.0, 0.0])
+    moved = free[rank(0, free, False, elsewhere)]
+    # the first tiles of the order surround the point where the outline is placed
+    assert (grid.centers[own[:3]] @ middle).min() > 0.95
+    assert (grid.centers[moved[:3]] @ elsewhere).min() > 0.95
+
+    # carried by the rotation along the great circle, so the outline keeps its orientation: wider than high
+    def aspect(tiles, east):
+        return np.ptp(tiles @ east) / np.ptp(tiles[:, 2])
+
+    here = aspect(grid.centers[own[:40]], np.cross([0.0, 0.0, 1.0], middle))
+    there = aspect(grid.centers[moved[:40]], np.array([-1.0, 0.0, 0.0]))
+    assert here > 1.5 and abs(there - here) < 0.35 * here
+
+
+def test_turn_takes_one_point_to_another_along_their_great_circle():
+    for source, target in [
+        ((1, 0, 0), (0, 1, 0)),
+        ((0, 0, 1), (0, 0, -1)),
+        ((1, 0, 0), (1, 0, 0)),
+        ((0, 0, 1), (1, 0, 1)),
+    ]:
+        a, b = (np.array(v, dtype=float) / np.linalg.norm(v) for v in (source, target))
+        turn = _on_sphere._turn(a, b)
+        np.testing.assert_allclose(turn @ a, b, atol=1e-12)
+        np.testing.assert_allclose(turn @ turn.T, np.eye(3), atol=1e-12)
+
+
+def test_the_planar_lattice_returns_directions_as_they_are():
+    lattice = Lattice.planar(np.array([[0.0, 0.0], [1.0, 0.0]]), [[1], [0]])
+    vectors = np.array([[0.6, 0.8, 0.0], [0.0, 0.0, 0.0]])
+    np.testing.assert_array_equal(lattice.tangent(vectors, 0), vectors)
+
+
+def test_the_sphere_lattice_projects_directions_onto_the_tangent_plane_keeping_length():
+    grid = build_grid(3, 0)
+    lattice = grid.lattice()
+    t = 5
+    vectors = np.array([[1.0, 0.0, 0.0], [0.3, -0.4, 0.5], [0.0, 0.0, 0.0]])
+    tangent = lattice.tangent(vectors, t)
+    np.testing.assert_allclose(tangent @ lattice.normals[t], 0.0, atol=1e-12)
+    np.testing.assert_allclose(np.linalg.norm(tangent, axis=1), np.linalg.norm(vectors, axis=1), atol=1e-12)
+    np.testing.assert_allclose(
+        lattice.tangent(lattice.normals[t][None], t), 0.0, atol=1e-12
+    )  # no direction along the normal
+
+
+@pytest.mark.parametrize("latitude", [0.0, 40.0, 75.0])
+def test_the_coast_of_a_region_points_away_from_its_neighbor_in_the_tangent_plane(latitude):
+    plane = to_plane(_regions([(0, latitude, 10, latitude + 10), (10, latitude, 20, latitude + 10)])).geometry
+    shapes = list(plane.values)
+    vectors = _on_sphere._centers_of(shapes)
+    problem = _on_sphere._SphereProblem.__new__(_on_sphere._SphereProblem)
+    problem._vectors = vectors
+    share, direction = problem._coasts(shapes, 0.1)
+    assert np.all((share > 0.5) & (share < 0.9))  # three of the four sides have no neighbor
+    for r, sign in ((0, -1.0), (1, 1.0)):
+        east = np.cross([0.0, 0.0, 1.0], vectors[r])
+        east /= np.linalg.norm(east)
+        assert np.linalg.norm(direction[r]) == pytest.approx(1.0)
+        assert abs(direction[r] @ vectors[r]) < 1e-9
+        assert sign * (direction[r] @ east) > 0.9
+
+
+def test_the_coast_side_of_a_coastal_region_is_the_neighbor_tile_toward_its_coast(monkeypatch):
+    seen = []
+    original = _on_sphere.solve_problem
+
+    def capture(problem, usable=None):
+        seen.append(problem)
+        return original(problem, usable)
+
+    monkeypatch.setattr(_on_sphere, "solve_problem", capture)
+    _tiles(_regions([(0, 0, 10, 10), (10, 0, 20, 10), (20, 0, 30, 10)]))
+    problem = seen[0]
+    terms = problem.terms()
+    lattice = problem.lattice
+    assert (terms.coast > 0).all()
+    for r, west in ((0, True), (2, False)):
+        near = np.argsort(-(lattice.centers @ problem.position[r]))[:5]  # the tiles around the region
+        for t in near:
+            u = terms.side[r, t]
+            assert u >= 0
+            east = np.cross([0.0, 0.0, 1.0], lattice.centers[t])
+            toward = lattice.centers[u] - lattice.centers[t]
+            assert (toward @ east < 0) == west
+
+
+@pytest.mark.parametrize("turn", [72.0, -72.0, 360.0])
+def test_the_grid_repeats_every_72_degrees_about_the_polar_axis(turn):
+    plain, turned = build_grid(6, 3), build_grid(6, 3, turn)
+    distance, _ = cKDTree(plain.centers).query(turned.centers)
+    assert distance.max() < 1e-9
+    distance, _ = cKDTree(plain.centers).query(build_grid(6, 3, 36.0).centers)
+    assert distance.max() > 1e-3  # a half period gives a different grid
+
+
+def test_the_pentagons_other_than_the_polar_ones_turn_with_the_grid():
+    def pentagons(grid):
+        return np.array([c for c, around in zip(grid.centers, grid.neighbors, strict=True) if len(around) == 5])
+
+    plain, turned = pentagons(build_grid(6, 3)), pentagons(build_grid(6, 3, 30.0))
+    assert len(plain) == len(turned) == 12
+    assert (np.abs(plain[:, 2]) > 0.99).sum() == 2
+    unmoved = [bool(np.min(np.linalg.norm(plain - c, axis=1)) < 1e-9) for c in turned]
+    assert sum(unmoved) == 2  # only the two polar pentagons stay in place
 
 
 def test_a_world_with_tile_counts_has_every_count(world):

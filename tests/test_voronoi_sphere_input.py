@@ -118,9 +118,18 @@ def test_land_that_must_change_hands_between_landmasses_is_reported_before_the_r
     messages = [str(c.message) for c in caught]
     assert messages[0].startswith("About ")
     assert "change hands between parts of it that do not touch" in messages[0]
-    # the warning for the result refers back to it
-    assert not result.metrics["converged"]
-    assert any("deviate" in m and "As warned before" in m for m in messages)
+    # the cells take land across the water and reach the weights
+    assert result.metrics["converged"] and result.metrics["max_area_error_pct"] < 1
+
+
+def test_the_warning_for_cells_in_separate_groups_refers_back_to_the_warning_before():
+    from carto_flow.voronoi_cartogram.sphere import _after
+
+    group, target = np.array([0, 0, 1]), np.array([0.3, 0.3, 0.4])
+    share = np.array([0.25, 0.25, 0.5])  # the groups hold 0.5 and 0.5 of the land, but their weights are 0.6 and 0.4
+    assert "As warned before" in _after(group, share, target, 0.01, warned=True)
+    assert "As warned before" not in _after(group, share, target, 0.01, warned=False)
+    assert _after(group, target, target, 0.01, warned=True) == ""
 
 
 def test_no_warning_for_regions_that_touch_or_with_a_boundary_in_one_piece():

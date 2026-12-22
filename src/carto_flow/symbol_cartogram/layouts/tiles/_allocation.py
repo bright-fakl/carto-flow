@@ -183,6 +183,7 @@ def _attach_anchor(
     quota: int,
     adjacency: csr_array,
     gap: bool,
+    sphere: bool = False,
 ) -> tuple[NDArray[np.floating], int | None, NDArray[np.bool_]]:
     """Anchor, first tile and free tiles that put a part against the chosen block.
 
@@ -198,6 +199,9 @@ def _attach_anchor(
     true position, and the part grows outward from there: the new anchor lies
     about the radius of a round patch of ``quota`` tiles (``step * sqrt(quota / pi)``)
     beyond the seed, away from the block.
+
+    With *sphere* the centers and the anchor are unit vectors, *step* is an angle in radians, the block lies at its
+    mean direction, and the new anchor is reached from the seed along the great circle that leaves the block.
     """
     block = chosen.astype(float)
     # Multiplying the adjacency matrix by 0/1 indicators finds the neighbors of a set of tiles:
@@ -210,10 +214,28 @@ def _attach_anchor(
         edge, free = np.flatnonzero(ring1), ~chosen
     if len(edge) == 0:
         return anchor, None, ~chosen
+    if sphere:
+        seed = int(edge[np.argmin(np.linalg.norm(centers[edge] - anchor, axis=1))])
+        return _beyond(centers[seed], centers[chosen].mean(axis=0), step * np.sqrt(quota / np.pi)), seed, free
     seed = int(edge[np.argmin(np.hypot(*(centers[edge] - anchor).T))])  # edge tile nearest the true position
     direction = centers[seed] - centers[chosen].mean(axis=0)  # from the block outward through the seed
     direction = direction / max(float(np.hypot(*direction)), 1e-12)
     return centers[seed] + direction * step * np.sqrt(quota / np.pi), seed, free
+
+
+def _beyond(seed: NDArray[np.floating], block: NDArray[np.floating], angle: float) -> NDArray[np.floating]:
+    """The unit vector *angle* radians from the unit vector *seed*, along the great circle that leaves *block*.
+
+    *block* is a point in or on the sphere (the mean of unit vectors) that gives the direction: away from it, in the
+    tangent plane at *seed*. If it gives none (it lies on the axis of *seed*), the direction is any tangent.
+    """
+    away = seed - block
+    away = away - (away @ seed) * seed
+    length = float(np.linalg.norm(away))
+    if length < 1e-9:
+        away = np.cross(seed, [0.0, 0.0, 1.0] if abs(seed[2]) < 0.9 else [1.0, 0.0, 0.0])
+        length = float(np.linalg.norm(away))
+    return np.cos(angle) * seed + np.sin(angle) * away / length
 
 
 def _add_spare(
@@ -368,7 +390,9 @@ def allocate_tiles(
     adjacency: csr_array,
     size: int,
     components: str,
-    rank: Callable[[int, NDArray[np.intp], bool], NDArray[np.intp]] | None = None,
+    rank: Callable[[int, NDArray[np.intp], bool, NDArray[np.floating]], NDArray[np.intp]] | None = None,
+    positions: NDArray[np.floating] | None = None,
+    sphere: bool = False,
 ) -> Allocation:
     """Choose *size* tiles by the silhouette of the land parts.
 
@@ -396,8 +420,15 @@ def allocate_tiles(
     components : {"separate", "connected", "spaced"}
         How the land parts are positioned relative to each other.
     rank : callable, optional
-        ``rank(part, free, single)`` returns the positions in *free*, the free tiles, in the order in which land part
-        *part* takes them; *single* says that the part needs one tile. The default orders them by the silhouette of the outline in the plane.
+        ``rank(part, free, single, anchor)`` returns the positions in *free*, the free tiles, in the order in which
+        land part *part* takes them; *single* says that the part needs one tile, and *anchor* is the point at which
+        the part is placed (its own position, or the point set against the block with ``"connected"`` and
+        ``"spaced"``). The default orders them by the silhouette of the outline in the plane.
+    positions : NDArray[np.floating], optional
+        Position of each land part in the space of *centers*; the default is the centroid of its outline.
+    sphere : bool
+        Whether *centers* and *positions* are unit vectors on the sphere and distances angles. The step between
+        neighboring tiles is then taken as the angle between their centers.
 
     Returns
     -------
@@ -414,6 +445,8 @@ def allocate_tiles(
     # Distance between neighboring tile centers, from a sample of tiles.
     sample = cdist(centers[: min(m, 50)], centers)
     step = float(np.where(sample > 0, sample, np.inf).min()) if m > 1 else 1.0
+    if sphere:
+        step = 2.0 * float(np.arcsin(min(step / 2.0, 1.0)))
 
     chosen = np.zeros(m, dtype=bool)  # whether each tile is usable
     owner = np.full(m, -1, dtype=np.intp)  # land part of each usable tile
@@ -427,19 +460,21 @@ def allocate_tiles(
     sequence = range(len(outlines)) if attached else [*range(1, len(outlines)), 0]
     for j in sequence:
         outline = outlines[j]
-        anchor = np.asarray(outline.centroid.coords[0], dtype=float)
+        anchor = np.asarray(outline.centroid.coords[0] if positions is None else positions[j], dtype=float)
         take = int(first[j])
         free: NDArray[np.bool_] = ~chosen
         seeds: list[int] = []
         if attached and j > 0:
-            anchor, seed, free = _attach_anchor(anchor, chosen, centers, step, take, adj, components == "spaced")
+            anchor, seed, free = _attach_anchor(
+                anchor, chosen, centers, step, take, adj, components == "spaced", sphere
+            )
             if seed is not None:
                 chosen[seed], owner[seed], take = True, j, take - 1
                 seeds.append(seed)
                 free[seed] = False
         free_idx = np.flatnonzero(free)
         if rank is not None:
-            order = free_idx[rank(j, free_idx, quota[j] == 1 and not attached)]
+            order = free_idx[rank(j, free_idx, quota[j] == 1 and not attached, anchor)]
         elif quota[j] == 1 and not attached:
             # A part that needs a single tile is smaller than a tile, so a silhouette scale would
             # say little; it takes the free tile nearest to it instead.

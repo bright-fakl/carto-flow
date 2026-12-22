@@ -596,6 +596,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Changed
 
+- **`PackingLayoutOptions.expansion` defaults to `None`** instead of 1.0. `None` is full expansion, and with
+  `projection="sphere"` none, without a warning, if the symbols do not lie within a hemisphere. A number above 0 that
+  cannot be applied there still warns. Results are unchanged.
 - **Straight cuts of `split` are computed instead of searched**, in the `sequential` and `treemap` strategies and in
   `partition_geometries(method="split")`. The position of a cut follows from the sides of the outline, so each part has
   the requested area, however small; before, `tol` bounded the position of the line in coordinate units, and a share

@@ -194,10 +194,13 @@ class TopologyPreservingSimulator:
         average radius. Default: 1e-4
     expansion_max_iterations : int
         Maximum Gauss-Seidel iterations for overlap resolution. Default: 20
-    expansion : float
+    expansion : float or None
         Stage 1 expansion fraction (0-1). 0 = GS-only; 1 = full exact
-        expansion (default); intermediate = partial expansion with GS
-        handling residuals. Default: 1.0
+        expansion; intermediate = partial expansion with GS handling residuals.
+        None (default) acts as 1 where expansion can be applied and as 0 where
+        it cannot (on the sphere, if the symbols do not lie within a
+        hemisphere), without a warning. A number above 0 that cannot be applied
+        warns.
     neighbor_weight : float
         Neighbor tangency force coefficient. Default: 0.5
     origin_weight : float
@@ -257,7 +260,7 @@ class TopologyPreservingSimulator:
         topology_weight: float = 0.3,
         overlap_tolerance: float = 1e-4,
         expansion_max_iterations: int = 20,
-        expansion: float = 1.0,
+        expansion: float | None = None,
         neighbor_weight: float = 0.5,
         origin_weight: float = 0.0,
         group_ids: NDArray[np.intp] | None = None,
@@ -666,7 +669,8 @@ class TopologyPreservingSimulator:
            expansion has a direction to act on them.
         B) Single global expansion scaled by ``expansion`` (0-1), capped at
            ``_MAX_EXPANSION_FACTOR`` — pure radial scale, fully topology-preserving.
-           ``expansion=0`` skips this step (GS-only).
+           ``expansion=0`` skips this step (GS-only). None acts as 1, or as 0 where
+           the expansion cannot be applied.
         C) Gauss-Seidel sequential local separation to full convergence, handling
            residual overlaps left by the capped expansion.
 
@@ -685,17 +689,22 @@ class TopologyPreservingSimulator:
         if self.sphere:
             from .._sphere import expand_about_mean
 
-        if self.expansion > 0:
+        # None is tried as 1. Whether the expansion can be applied is only known below, once the factor is computed;
+        # where it cannot, the positions stay as they are, which is what 0 does.
+        expansion = 1.0 if self.expansion is None else self.expansion
+        if expansion > 0:
             C = self._weighted_centroid()
             s = self._global_expansion_factor()
             if s > 1.0:
                 s = min(s, _MAX_EXPANSION_FACTOR)
-                s_applied = 1.0 + self.expansion * (s - 1.0)
+                s_applied = 1.0 + expansion * (s - 1.0)
                 if not self.sphere:
                     self.positions = C + s_applied * (self.positions - C)
                 elif (expanded := expand_about_mean(self.positions, C, s_applied)) is not None:
                     self.positions = expanded
-                else:
+                # The symbols do not lie within a hemisphere, so the positions stay as they are. With None this is
+                # the same as 0 and nothing the caller asked for is dropped: only a number warns.
+                elif self.expansion is not None:
                     warnings.warn(
                         "projection='sphere': expansion has no effect, because the symbols do not lie within a "
                         "hemisphere",

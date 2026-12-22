@@ -142,10 +142,14 @@ class PackingLayoutOptions:
     max_iterations : int
         Maximum Stage 2 packing iterations. 0 = Stage 1 only (no compaction).
         Default: 500
-    expansion : float
+    expansion : float or None
         Stage 1 expansion fraction (0-1). 0 = GS-only (most topology-
-        preserving); 1 = full exact expansion (fastest, default); intermediate
-        = partial expansion with GS handling residuals. Default: 1.0
+        preserving); 1 = full exact expansion (fastest); intermediate
+        = partial expansion with GS handling residuals. None acts as 1 where
+        expansion can be applied and as 0 where it cannot
+        (``projection="sphere"`` and symbols that do not lie within a
+        hemisphere), without a warning; a number above 0 that cannot be applied
+        warns. Default: None
     convergence_tolerance : float
         Convergence threshold for mean relative displacement. Default: 0.025
     shape : {"circle", "square", "rectangle"}
@@ -166,8 +170,9 @@ class PackingLayoutOptions:
 
         With ``projection="sphere"``, ``compactness`` pulls along great circles toward the direction of the
         area-weighted mean of the symbol positions; symbols that surround the sphere have no such direction, and then
-        it warns and has no effect. ``expansion`` scales the arcs from that mean direction; it warns and has no effect
-        if the symbols do not lie within a hemisphere around it. ``shape="square"`` and ``shape="rectangle"`` raise.
+        it warns and has no effect. ``expansion`` scales the arcs from that mean direction; if the symbols do not lie
+        within a hemisphere around it, it has no effect, and a number above 0 warns. ``shape="square"`` and
+        ``shape="rectangle"`` raise.
     compactness : float
         Global centroid attraction strength (0-1). Pulls all circles toward
         the weighted centroid of the layout. Default: 0.1
@@ -208,7 +213,7 @@ class PackingLayoutOptions:
 
     # Convergence / Stage 1
     max_iterations: int = 500
-    expansion: float = 1.0
+    expansion: float | None = None
     convergence_tolerance: float = 0.025
 
     # Geometry
@@ -243,7 +248,7 @@ class PackingLayoutOptions:
             errors.append(f"push_rule must be one of {', '.join(map(repr, PUSH_RULES))}, got {self.push_rule!r}")
         if self.max_iterations < 0:
             errors.append("max_iterations must be non-negative (0 = Stage 1 only)")
-        if not 0 <= self.expansion <= 1:
+        if self.expansion is not None and not 0 <= self.expansion <= 1:
             errors.append("expansion must be between 0 and 1")
         if self.convergence_tolerance <= 0:
             errors.append("convergence_tolerance must be positive")

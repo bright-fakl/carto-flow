@@ -337,8 +337,8 @@ def _crossings(a: NDArray, tangent: NDArray, normal: NDArray, span: float, rings
                             angles = grown
                         angles[count] = angle
                         count += 1
-    angles = np.sort(angles[:count])
-    return angles, inside != (np.sum(angles < half) % 2 == 1)
+    ordered = np.sort(angles[:count])
+    return ordered, inside != (np.sum(ordered < half) % 2 == 1)
 
 
 @njit(cache=True)

@@ -58,9 +58,6 @@ class PackingAdvancedOptions:
     expansion_max_iterations : int
         Maximum Gauss-Seidel passes for Stage 1 overlap resolution. Exits
         early when max overlap falls below ``overlap_tolerance``. Default: 500
-    topology_gate_distance : float
-        Topology forces only act when circles are within
-        ``topology_gate_distance * (r_i + r_j)`` of each other. Default: 2.5
     contact_tolerance : float
         Contact detection threshold as fraction of radii sum. Default: 0.02
     contact_iterations : int
@@ -90,9 +87,6 @@ class PackingAdvancedOptions:
     local_step_fraction: float = 0.5
     expansion_max_iterations: int = 500
 
-    # Stage 2: force gating
-    topology_gate_distance: float = 2.5
-
     # Stage 2: contact reaction
     contact_tolerance: float = 0.02
     contact_iterations: int = 3
@@ -114,8 +108,6 @@ class PackingAdvancedOptions:
             errors.append("local_step_fraction must be > 0 and <= 1")
         if self.expansion_max_iterations < 1:
             errors.append("expansion_max_iterations must be >= 1")
-        if self.topology_gate_distance <= 0:
-            errors.append("topology_gate_distance must be positive")
         if not 0 < self.contact_tolerance < 1:
             errors.append("contact_tolerance must be > 0 and < 1")
         if self.contact_iterations < 1:
@@ -486,7 +478,6 @@ class PackingLayout(Layout):
             overlap_tolerance=self._options.overlap_tolerance,
             expansion_max_iterations=adv.expansion_max_iterations,
             expansion=self._options.expansion,
-            topology_gate_distance=adv.topology_gate_distance,
             neighbor_weight=self._options.neighbor_weight,
             origin_weight=self._options.origin_weight,
             group_ids=data.group_ids,

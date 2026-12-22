@@ -162,7 +162,7 @@ class TopologyPreservingSimulator:
     - **Overlap Resolution Phase**: Global expansion + overlap projection
       to reach a non-overlapping state
     - **Packing Phase**: Force-based refinement with:
-      - Distance-gated angular topology force (preserves neighbor directions)
+      - Angular topology force (preserves neighbor directions)
       - Neighbor tangency spring (pulls separated neighbors together)
       - Global centroid attraction force (pulls toward original centroid)
       - Origin attraction force (pulls each circle toward its original position)
@@ -198,8 +198,6 @@ class TopologyPreservingSimulator:
         Stage 1 expansion fraction (0-1). 0 = GS-only; 1 = full exact
         expansion (default); intermediate = partial expansion with GS
         handling residuals. Default: 1.0
-    topology_gate_distance : float
-        Topology force gate distance (in sum of radii). Default: 2.5
     neighbor_weight : float
         Neighbor tangency force coefficient. Default: 0.5
     origin_weight : float
@@ -246,13 +244,6 @@ class TopologyPreservingSimulator:
     push_rule : {"axis", "axis_min", "line"}
         Line along which boxes touch and are pushed apart, see `PackingLayoutOptions`. Default: "axis"
 
-    Notes
-    -----
-    The topology force uses distance gating: it only acts when circles
-    are within ``topology_gate_distance * (r_i + r_j)`` distance. This prevents distant
-    circles from exerting topology forces, focusing preservation on
-    local relationships.
-
     """
 
     def __init__(
@@ -267,7 +258,6 @@ class TopologyPreservingSimulator:
         overlap_tolerance: float = 1e-4,
         expansion_max_iterations: int = 20,
         expansion: float = 1.0,
-        topology_gate_distance: float = 2.5,
         neighbor_weight: float = 0.5,
         origin_weight: float = 0.0,
         group_ids: NDArray[np.intp] | None = None,
@@ -340,7 +330,6 @@ class TopologyPreservingSimulator:
         self.overlap_tolerance = overlap_tolerance
         self.expansion_max_iterations = expansion_max_iterations
         self.expansion = expansion
-        self.topology_gate_distance = topology_gate_distance
         self.neighbor_weight = neighbor_weight
         self.origin_weight = origin_weight
         self.group_weight = group_weight
@@ -732,7 +721,7 @@ class TopologyPreservingSimulator:
         """
         F = np.zeros_like(self.positions)
 
-        # --- Distance-gated angular topology force ---
+        # --- Angular topology force ---
         if self.topology_weight > 0 and np.any(self.topo_valid):
             # Compute current vectors for all pairs
             v = self.positions[self.adj_pairs[:, 1]] - self.positions[self.adj_pairs[:, 0]]  # (m, 2)
@@ -741,28 +730,19 @@ class TopologyPreservingSimulator:
             # Valid current distances mask (combine with precomputed topo_valid)
             valid = self.topo_valid & (d > 1e-10)
             if np.any(valid):
-                # Compute gap (same definition as neighbor force: distance - sum of radii - spacing)
-                dist, touch = self._measure(v, self.adj_reach, d)
-                gap = dist[valid] - touch[valid] - self.spacing
+                idx = np.where(valid)[0]
+                # Current unit vectors
+                u = v[idx] / d[idx, None]  # (p, 2)
 
-                # Smooth decay weight: w=1 for gap<=0, w=0 for gap>topology_gate_distance, smooth decay in between
-                w = np.clip(1 - gap / self.topology_gate_distance, 0, 1) ** 2  # (k,)
+                u0 = self.u0[idx]
+                if self.sphere:  # carry the original direction along to where the pair is now
+                    u0 = _carried(u0, self.original_positions, self.positions, self.adj_pairs[idx])
+                # Topology force (u0 precomputed), weighted by adjacency
+                Ft = self.topology_weight * self.adj_weights[idx, None] * (u0 - u)  # (p, 2)
 
-                # Get indices of pairs with non-zero weight
-                idx = np.where(valid)[0][w > 0]
-                if len(idx) > 0:
-                    # Current unit vectors for pairs with non-zero weight
-                    u = v[idx] / d[idx, None]  # (p, 2)
-
-                    u0 = self.u0[idx]
-                    if self.sphere:  # carry the original direction along to where the pair is now
-                        u0 = _carried(u0, self.original_positions, self.positions, self.adj_pairs[idx])
-                    # Topology force (u0 precomputed), weighted by adjacency
-                    Ft = self.topology_weight * w[w > 0, None] * self.adj_weights[idx, None] * (u0 - u)  # (p, 2)
-
-                    # Accumulate forces using np.add.at for unbuffered accumulation
-                    np.add.at(F, self.adj_pairs[idx, 0], -Ft)
-                    np.add.at(F, self.adj_pairs[idx, 1], Ft)
+                # Accumulate forces using np.add.at for unbuffered accumulation
+                np.add.at(F, self.adj_pairs[idx, 0], -Ft)
+                np.add.at(F, self.adj_pairs[idx, 1], Ft)
 
         # --- Neighbor tangency force ---
         if len(self.adj_pairs) > 0:

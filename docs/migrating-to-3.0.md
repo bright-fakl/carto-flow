@@ -324,6 +324,14 @@ long as the minimum can fall on the other side of the threshold. `mean_region_di
 **If you change nothing:** importing an old class name raises `ImportError` ("CirclePackingLayout was removed in carto-flow
 3.0.0; use PackingLayout."), and `layout="topology"` raises `ValueError` as an unknown layout.
 
+## Packing topology force
+
+`PackingAdvancedOptions` has no `topology_gate_distance`. The topology force acts on every pair of neighbors at any
+distance; `topology_weight` of `PackingLayoutOptions` sets its strength.
+
+**If you change nothing:** passing `topology_gate_distance` raises `TypeError`. Layouts differ slightly from 2.x: the
+force is no longer reduced for neighbors with a gap between them.
+
 ## Coordinates of the computation
 
 `create_flow_cartogram`, `create_voronoi_cartogram`, `create_noncontiguous_cartogram`, `partition_geometries`,

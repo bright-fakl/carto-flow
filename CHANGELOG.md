@@ -14,6 +14,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **`PackingAdvancedOptions` has no `topology_gate_distance`.** The topology force of the packing layout acts on every
+  pair of neighbors at any distance. Passing the option raises `TypeError`.
 - **`split` has no `tol` argument.** Every cut gives the requested area. Arguments after `strategy` that were passed by
   position move up by one.
 - **`SymbolCartogram.to_geodataframe` keeps the index of the input**, as the other cartograms do; it numbered the rows

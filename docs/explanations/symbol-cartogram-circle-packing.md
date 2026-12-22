@@ -192,7 +192,7 @@ where:
 
 ![Neighbor Tangency Force Diagram](../diagrams/stage2-neighbor-tangency-force_v2.svg)
 
-#### 2.4 Distance-Gated Angular Topology Force
+#### 2.4 Angular Topology Force
 
 Preserves the angular relationship between adjacent circles by trying to align their current direction vector with the original direction vector.
 
@@ -206,32 +206,15 @@ $$
 \hat{\mathbf{u}} = \frac{\mathbf{p}_j - \mathbf{p}_i}{\|\mathbf{p}_j - \mathbf{p}_i\|} \quad \text{(current unit direction)}
 $$
 
-$$
-g = d_{ij} - (r_i + r_j + \sigma) \quad \text{(gap, same as neighbor force)}
-$$
-
-**Distance gate function:**
-
-$$
-w(g) = \begin{cases}
-1 & \text{if } g \leq 0 \text{ (touching/overlapping)} \\
-\left(1 - \frac{g}{g_{\max}}\right)^2 & \text{if } 0 < g < g_{\max} \\
-0 & \text{if } g \geq g_{\max}
-\end{cases}
-$$
-
 **Force formula:**
 
 $$
-\mathbf{F}_{ij}^{\text{topo}} = w_{\text{topo}} \cdot w_{ij} \cdot w(g) \cdot (\hat{\mathbf{u}}_0 - \hat{\mathbf{u}})
+\mathbf{F}_{ij}^{\text{topo}} = w_{\text{topo}} \cdot w_{ij} \cdot (\hat{\mathbf{u}}_0 - \hat{\mathbf{u}})
 $$
 
 where $w_{ij}$ is the adjacency weight for the pair.
 
-**Behavior:**
-- When circles are touching ($g \leq 0$): full force strength to restore original orientation
-- When circles are separated by up to $g_{\max}$: smoothly decaying force
-- When circles are far apart ($g \geq g_{\max}$): no topology force (prevents distant circles from affecting each other)
+The force acts on every pair of adjacent circles, at any distance.
 
 **Key insight**: The force direction $(\hat{\mathbf{u}}_0 - \hat{\mathbf{u}})$ rotates the current direction toward the original direction, preserving the angular relationship without changing the distance.
 
@@ -410,7 +393,6 @@ The system converges when the smoothed fraction of negative drift rates falls be
 | `max_expansion_factor` | $s_{\text{max}}$ | float | 2.0 | Maximum expansion factor clamp per iteration |
 | `global_step_fraction` | $\rho^{\text{global}}$ | float | 0.5 | Fraction of global expansion to apply per iteration |
 | `local_step_fraction` | $\rho^{\text{local}}$ | float | 0.5 | Fraction of local separation to apply per iteration |
-| `topology_gate_distance` | $g_{\max}$ | float | 2.5 | Topology force gate distance (in sum of radii) |
 | `contact_tolerance` | - | float | 0.02 | Contact detection tolerance (fraction of sum of radii) |
 | `contact_iterations` | - | int | 3 | Number of contact reaction passes per packing step |
 | `contact_transfer_ratio` | - | float | 0.5 | Balance between cancel (0) and transfer (1) of compressive forces |
@@ -441,7 +423,6 @@ layout = sym.PackingLayout(
         max_iterations=500,
         convergence_tolerance=0.025,
         advanced=sym.PackingAdvancedOptions(
-            topology_gate_distance=2.5,  # gate topology forces at 2.5 * (r_i + r_j)
             contact_tolerance=0.02,  # contact detection tolerance
             contact_elasticity=0.0,  # neutral compression behavior
             size_sensitivity=0.0,  # uniform step size for all circles

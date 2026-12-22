@@ -144,6 +144,7 @@ def _sphere_voronoi(
         land = boundary
     shapely.prepare(land)
     samples = _samples(land, backend.resolution)
+    blocks = kernels.sample_blocks(samples)
 
     start = np.array([_central_point(regions[i : i + 1]) for i in range(n)])
     present = np.flatnonzero(values > 0)  # a region with weight 0 has no cell
@@ -169,10 +170,10 @@ def _sphere_voronoi(
     solver = _Offsets(len(present), 0.2 * land_area / (np.pi * len(present)))
     for iteration in range(options.n_iter):
         for _ in range(_SAMPLE_STEPS):
-            owner = _owners(samples, generators, offsets)
+            owner = _owners(samples, generators, offsets, blocks)
             share = np.bincount(owner, minlength=len(present)) / len(samples)
             offsets = solver.update(offsets, target - share)
-        owner = _owners(samples, generators, offsets)
+        owner = _owners(samples, generators, offsets, blocks)
         share = np.bincount(owner, minlength=len(present)) / len(samples)
         total = np.zeros_like(generators)
         np.add.at(total, owner, samples)
@@ -333,8 +334,9 @@ def _samples(land: Any, rows: int) -> NDArray:
     return _unit_vectors(lon[inside], lat[inside])
 
 
-def _owners(samples: NDArray, generators: NDArray, offsets: NDArray) -> NDArray:
-    return kernels.owners(samples, generators * np.exp(offsets / 2.0)[:, None])
+def _owners(samples: NDArray, generators: NDArray, offsets: NDArray, blocks: tuple[NDArray, ...]) -> NDArray:
+    """For every sample the generator whose weighted dot product is largest; *blocks* are those of the samples."""
+    return kernels.owners(samples, generators * np.exp(offsets / 2.0)[:, None], *blocks)
 
 
 def _neighbors(points: NDArray) -> list:

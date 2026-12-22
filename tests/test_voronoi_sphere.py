@@ -18,12 +18,14 @@ from carto_flow import plot_globe, to_globe_html
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import MorphOptions
 from carto_flow.geo_utils import equal_area_crs, geodesic_area
+from carto_flow.geo_utils.sphere import _unit_vectors
 from carto_flow.voronoi_cartogram import (
     SphereBackend,
     VoronoiCartogram,
     VoronoiOptions,
     create_voronoi_cartogram,
 )
+from carto_flow.voronoi_cartogram import _sphere_kernels as kernels
 
 pytestmark = pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor")
 
@@ -281,7 +283,7 @@ def six_cells():
 def test_the_area_vector_is_the_gradient_of_a_concave_dual(six_cells):
     sphere, land, generators, w = six_cells
     samples = sphere._samples(land, 300)
-    owner = sphere._owners(samples, generators, 2.0 * w)
+    owner = sphere._owners(samples, generators, 2.0 * w, kernels.sample_blocks(samples))
     shares = np.bincount(owner, minlength=len(w)) / len(samples)
     target = np.full(len(w), 1.0 / len(w))
     # the gradient of the dual is target - area (exactly, for the points that stand for the land)
@@ -490,3 +492,59 @@ def test_the_177_countries_with_premorph_reach_the_tolerance(world):
     measured = measured / measured.sum()
     large = target > 1e-4
     np.testing.assert_allclose(measured[large], (target * (1 + result.area_errors / 100))[large], rtol=2e-5)
+
+
+def _brute_owners(samples, scaled):
+    value = samples[:, :1] * scaled[:, 0] + samples[:, 1:2] * scaled[:, 1] + samples[:, 2:] * scaled[:, 2]
+    return value.argmax(axis=1)  # the first of equal values
+
+
+def _owner_cases():
+    rng = np.random.default_rng(3)
+    lon, lat = rng.uniform(-180, 180, 4000), np.degrees(np.arcsin(rng.uniform(-1, 1, 4000)))
+    ring = np.linspace(-180, 180, 600)
+    edge = np.concatenate([ring, 180.0 * np.ones(50), -180.0 * np.ones(50), np.zeros(10), np.zeros(10)])
+    edge_lat = np.concatenate([
+        np.zeros(600),
+        np.linspace(-90, 90, 50),
+        np.linspace(-90, 90, 50),
+        np.full(10, 90.0),
+        np.full(10, -90.0),
+    ])
+    samples = {
+        "random": _unit_vectors(lon, lat),
+        "seam and poles": _unit_vectors(edge, edge_lat),
+        "one pole": _unit_vectors(lon[:50], np.full(50, 90.0)),
+    }
+    gen = _unit_vectors(rng.uniform(-180, 180, 40), np.degrees(np.arcsin(rng.uniform(-1, 1, 40))))
+    poles = _unit_vectors(np.array([0.0, 90.0, 180.0, -180.0, 0.0]), np.array([90.0, 0.0, -90.0, 0.0, 0.0]))
+    return samples, {
+        "random weights": (gen, 1.5 * rng.standard_normal(40)),
+        "near the limit": (gen, np.where(np.arange(40) % 2, 12.0, -12.0) + rng.standard_normal(40)),
+        "equal weights": (gen, np.zeros(40)),
+        "duplicate generators": (np.vstack([gen, gen[:5]]), np.zeros(45)),
+        "poles and the seam": (poles, np.array([0.0, 0.3, -0.2, 0.0, 0.1])),
+        "a single region": (gen[:1], np.array([0.7])),
+        "two regions": (gen[:2], np.array([-2.0, 2.0])),
+        "a region without a cell": (gen, np.concatenate([[-30.0], rng.standard_normal(39)])),
+    }
+
+
+@pytest.mark.parametrize("name", list(_owner_cases()[1]))
+@pytest.mark.parametrize("points", list(_owner_cases()[0]))
+def test_the_pruned_owner_search_equals_the_brute_force_one(points, name):
+    samples = _owner_cases()[0][points]
+    generators, offsets = _owner_cases()[1][name]
+    scaled = generators * np.exp(offsets / 2.0)[:, None]
+    for size in (np.radians(8.0), np.radians(0.5), np.pi):  # also groups that are one point or the whole sphere
+        owner = kernels.owners(samples, scaled, *kernels.sample_blocks(samples, size))
+        np.testing.assert_array_equal(owner, _brute_owners(samples, scaled))
+
+
+def test_the_pruned_owner_search_on_a_dense_cover_of_the_earth():
+    lon, lat = np.meshgrid(np.linspace(-180, 180, 400), np.linspace(-90, 90, 200))
+    samples = _unit_vectors(lon.ravel(), lat.ravel())
+    generators, offsets = _owner_cases()[1]["random weights"]
+    scaled = generators * np.exp(offsets / 2.0)[:, None]
+    owner = kernels.owners(samples, scaled, *kernels.sample_blocks(samples))
+    np.testing.assert_array_equal(owner, _brute_owners(samples, scaled))

@@ -11,20 +11,58 @@ from numba import njit, prange
 from numpy.typing import NDArray
 
 
+def sample_blocks(samples: NDArray, size: float = math.radians(8.0)) -> tuple[NDArray, NDArray, NDArray, NDArray]:
+    """Groups of nearby samples, for `owners`.
+
+    Returns the sample indices ordered by group, the first position of every group in that order (and the end), the
+    unit vector of the middle of every group and an angle around it that holds the group.
+    """
+    lon, lat = np.arctan2(samples[:, 1], samples[:, 0]), np.arcsin(np.clip(samples[:, 2], -1.0, 1.0))
+    key = np.floor(lat / size).astype(np.int64) * 100000 + np.floor(lon / size).astype(np.int64)
+    order = np.argsort(key, kind="stable")
+    starts = np.flatnonzero(np.diff(key[order], prepend=key[order[0]] - 1))
+    centers = np.add.reduceat(samples[order], starts)
+    centers /= np.linalg.norm(centers, axis=1, keepdims=True)
+    group = np.repeat(np.arange(len(starts)), np.diff(starts, append=len(order)))
+    cosines = np.minimum.reduceat(np.einsum("ij,ij->i", samples[order], centers[group]), starts)
+    # the added angle covers the rounding of the bounds that use it
+    radii = np.arccos(np.clip(cosines, -1.0, 1.0)) + 1e-9
+    return order, np.append(starts, len(order)), centers, radii
+
+
 @njit(cache=True, parallel=True)
-def owners(samples: NDArray, scaled: NDArray) -> NDArray:
-    """For every sample the row of *scaled* with the largest dot product."""
+def owners(
+    samples: NDArray, scaled: NDArray, order: NDArray, starts: NDArray, centers: NDArray, radii: NDArray
+) -> NDArray:
+    """For every sample the row of *scaled* with the largest dot product (the first of equal ones).
+
+    A row only competes for the samples of a group if its largest dot product there, |row| cos(max(angle - radius, 0))
+    with the angle to the middle of the group, reaches the smallest dot product of the best row, |row| cos(angle + radius).
+    """
     out = np.empty(len(samples), dtype=np.int64)
-    for s in prange(len(samples)):
-        x, y, z = samples[s, 0], samples[s, 1], samples[s, 2]
-        best = -np.inf
-        which = 0
+    size = np.sqrt(scaled[:, 0] ** 2 + scaled[:, 1] ** 2 + scaled[:, 2] ** 2)
+    for g in prange(len(centers)):
+        cos_r, sin_r = math.cos(radii[g]), math.sin(radii[g])
+        upper = np.empty(len(scaled))
+        floor = -np.inf
         for j in range(len(scaled)):
-            value = x * scaled[j, 0] + y * scaled[j, 1] + z * scaled[j, 2]
-            if value > best:
-                best = value
-                which = j
-        out[s] = which
+            c = centers[g, 0] * scaled[j, 0] + centers[g, 1] * scaled[j, 1] + centers[g, 2] * scaled[j, 2]
+            c = min(max(c / size[j], -1.0), 1.0) if size[j] > 0.0 else 0.0
+            s = math.sqrt(1.0 - c * c)
+            upper[j] = size[j] * (c * cos_r + s * sin_r if c <= cos_r else 1.0)
+            floor = max(floor, size[j] * (c * cos_r - s * sin_r if c >= -cos_r else -1.0))
+        near = np.flatnonzero(upper >= floor)
+        for k in range(starts[g], starts[g + 1]):
+            i = order[k]
+            x, y, z = samples[i, 0], samples[i, 1], samples[i, 2]
+            best = -np.inf
+            which = 0
+            for j in near:
+                value = x * scaled[j, 0] + y * scaled[j, 1] + z * scaled[j, 2]
+                if value > best:
+                    best = value
+                    which = j
+            out[i] = which
     return out
 
 

@@ -987,6 +987,11 @@ The breaking changes below make the next release 3.0.0. The
   `premorph` take 5 s and 12 s instead of 26 s and 59 s, the 177 countries 15 to 20 s instead of 43 to 49 s. The reported
   area error is now that of the exact cell, and the polygons of the cells have points 0.1 degrees apart along the
   arcs (0.5 before), so the area of a polygon measured on its own agrees with it to about 1e-5.
+- **`projection="sphere"` Voronoi cartograms search the owner of each sample only among nearby generators.** The relaxation
+  assigned every sample of the land to the generator with the largest weighted dot product by testing all generators. A
+  generator is now skipped for a group of nearby samples when its largest possible value there is below the smallest value
+  of the best generator, so the owners are the same. With the 177 countries the owner search takes 0.6 s instead of 4.7 s
+  and a run 5.5 s instead of 9.6 s (7.1 s instead of 11.5 s with `premorph`); the results are identical.
 
 ## [2.0.0] - 2026-09-24
 

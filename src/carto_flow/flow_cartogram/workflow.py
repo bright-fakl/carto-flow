@@ -49,6 +49,7 @@ from .grid import Grid, LadderSpec, build_multilevel_grids
 from .history import CartogramSnapshot, History
 from .options import MorphOptions, MorphStatus
 from .resolution import (
+    MAX_RESOLUTION,
     auto_levels,
     auto_start,
     check_grid,
@@ -360,7 +361,8 @@ class CartogramWorkflow:
         targets = np.asarray(self._original_gdf.area).sum() * values / values.sum()
         # What resolves the regions depends on the sphere and on the grids up to the finest one: the warning before the
         # run says it, and this one does not repeat it
-        if self._domain == "sphere" or smallest_resolution(result.grid.bounds, targets, 0.0, False) is None:
+        needed = smallest_resolution(result.grid.bounds, targets, 0.0, False)
+        if self._domain == "sphere" or needed is None or needed > MAX_RESOLUTION:
             advice = "See the Grid resolution warning of this run."
         elif ladder:
             advice = "Use a finer grid."

@@ -48,7 +48,7 @@ from .displacement import (
     max_abs_velocity,
     max_velocity_magnitude,
 )
-from .errors import compute_error_metrics, count_unresolved, effective_log_errors, lagging_error
+from .errors import compute_error_metrics, count_unresolved, effective_log_errors, floor_areas, lagging_error
 from .history import (
     CartogramInternalsSnapshot,
     CartogramSnapshot,
@@ -623,7 +623,7 @@ def morph_geometries(
         # Refinement: target_density provided in scaled units, derive unscaled for algorithm
         unscaled_target_density = target_density * options.area_scale
     target_areas = values_array / unscaled_target_density
-    error_eps = options.error_floor * float(np.mean(target_areas))
+    error_eps = floor_areas(target_areas, options.error_floor)
 
     # PRE-SCALING (Feature 1 — remove this block to disable)
     prescaling = None
@@ -665,7 +665,7 @@ def morph_geometries(
         build: Any = component_flow if sphere_rings is None else sphere_component_flow
         scaling = build(
             geometries if sphere_rings is None else sphere_rings,
-            np.maximum(target_areas, error_eps),  # floored like the errors: a finite size change for a value of 0
+            np.where(target_areas > 0, target_areas, error_eps),  # the floor for a value of 0: a finite size change
             grid,
             strength=options.component_strength,
             width=options.component_blend_width,

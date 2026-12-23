@@ -305,12 +305,15 @@ class MorphOptions:
     error_floor: float = 1e-3
     """Smallest area the error metrics resolve, as a fraction of the mean target area.
 
-    Before taking the log2 ratio, both the current and the target area of a region are raised to
-    ``error_floor * mean(target areas)``, so a collapsed or zero-valued region has a finite error and
-    a region below the floor counts as on target while it stays below it. The floor does not depend
-    on the grid, so the reported errors (``mean_error_pct``, ``max_error_pct``, the convergence history
-    and the snapshot errors) are comparable between grid sizes and between the levels of a
-    multiresolution morph. ``0`` disables the floor (a zero area then gives an infinite error).
+    Before taking the log2 ratio, both the current and the target area of a region are raised to a
+    floor: ``error_floor * mean(target areas)``, and for a region with a positive value at most a
+    quarter of its target area. A collapsed or zero-valued region therefore has a finite error, a
+    region with value 0 counts as on target while its area stays below the floor, and a region with a
+    positive value is measured against its own target. With ``component_scaling="flow"``, the floor
+    is also the target area of a region with value 0. The floor does not depend on the grid, so the
+    reported errors (``mean_error_pct``, ``max_error_pct``, the convergence history and the snapshot
+    errors) are comparable between grid sizes and between the levels of a multiresolution morph.
+    ``0`` disables the floor (a zero area then gives an infinite error).
     """
 
     area_tol_cells: float = 0.0

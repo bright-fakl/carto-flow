@@ -7,7 +7,7 @@ from typing import Literal
 
 import numpy as np
 
-from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_aspects, shape_sizes, shape_symbol
+from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_aspects, shape_sizes, shape_symbol, symbol_extents
 from ..base import Layout, _apply_kwargs_to_options
 from ..data_prep import LayoutData
 from ..layout_result import LayoutResult, Transform
@@ -42,6 +42,13 @@ class CentroidLayoutOptions:
         the width / height ratio ``aspect`` of `create_layout` (default 1; one ratio for all or one per region); the
         canonical symbol is a `RectangleSymbol`, and ``LayoutResult.aspects`` holds the ratios if they differ. ``"square"`` is the rectangle with the aspect 1 under its own name: it raises for another
         ``aspect``, and so does ``"circle"``.
+
+        With ``projection="sphere"`` each box is north-up in the equal-area projection centered on it, so two boxes
+        far apart in longitude at high latitudes are turned against each other. A pair is compared in a flat frame
+        along the great circle between the centers (separating-axis test), and the push rules use the four face
+        normals of the two boxes as axes. The test is an approximation: boxes that are large compared to the sphere
+        can overlap slightly, mostly with ``spacing`` near 0. Boxes are kept 0.6 % of their size farther apart than
+        they need to be on a sphere, because they are drawn on the ellipsoid.
     push_rule : {"axis", "axis_min", "line"}
         The line along which two overlapping symbols are pushed apart, for ``"square"`` and ``"rectangle"``; circles
         ignore it.
@@ -278,10 +285,15 @@ class CentroidLayout(Layout):
                     overlap_tolerance=self._options.overlap_tolerance,
                     global_step_fraction=0.0,
                     local_step_fraction=1.0,
+                    shape=self._options.shape,
+                    aspect=data.aspect,
+                    push_rule=self._options.push_rule,
                 )
                 info["cleanup_iterations"] = info.get("cleanup_iterations", 0) + last["iterations"]
                 info["cleanup_max_overlap"] = last["final_max_overlap"]
-                final_overlaps = count_overlaps(positions, radii)
+                final_overlaps = count_overlaps(
+                    positions, symbol_extents(radii, self._options.shape, data.aspect, sphere=True)
+                )
             positions, data, _ = to_result_coordinates(positions, data, None)
 
         # Compute base_size as average size

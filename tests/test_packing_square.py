@@ -102,19 +102,21 @@ def make_simulator(positions, half, shape):
 def test_square_pair_distance_and_directions_follow_the_larger_axis():
     sim = make_simulator([[0, 0], [1, 0]], [0.5, 0.5], "square")
     diff = np.array([[3.0, 1.0], [-1.0, -4.0]])
-    dist, touch = sim._measure(diff, sim.all_reach[[0, 0]])
+    dist, touch = sim._measure(sim.all_pairs_i[[0, 0]], diff, sim.all_reach[[0, 0]])
     assert np.array_equal(dist, [3.0, 4.0])
     assert np.array_equal(touch, [sim.radii.sum()] * 2)
-    assert np.array_equal(sim._unit_directions(diff, dist, sim.all_reach[[0, 0]]), [[1.0, 0.0], [0.0, -1.0]])
+    assert np.array_equal(
+        sim._unit_directions(sim.all_pairs_i[[0, 0]], diff, dist, sim.all_reach[[0, 0]]), [[1.0, 0.0], [0.0, -1.0]]
+    )
 
 
 def test_circle_pair_distance_and_directions_are_euclidean():
     sim = make_simulator([[0, 0], [1, 0]], [0.5, 0.5], "circle")
     diff = np.array([[3.0, 4.0]])
-    dist, touch = sim._measure(diff, sim.all_reach)
+    dist, touch = sim._measure(sim.all_pairs_i, diff, sim.all_reach)
     assert np.array_equal(dist, [5.0])
     assert np.array_equal(touch, [sim.radii.sum()])
-    assert np.allclose(sim._unit_directions(diff, dist, sim.all_reach), [[0.6, 0.8]])
+    assert np.allclose(sim._unit_directions(sim.all_pairs_i, diff, dist, sim.all_reach), [[0.6, 0.8]])
 
 
 def test_overlapping_squares_separate_along_one_axis():

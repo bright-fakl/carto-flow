@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ...options import ForceMode
-from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_aspects, shape_sizes, shape_symbol
+from .._pairs import BOX_SHAPES, PUSH_RULES, PushRule, shape_aspects, shape_sizes, shape_symbol, symbol_extents
 from ..base import Layout, _apply_kwargs_to_options, _build_force_layout_result
 from ..data_prep import LayoutData
 from ..layout_result import LayoutResult
@@ -159,6 +159,13 @@ class PackingLayoutOptions:
         ``"rectangle"`` packs axis-aligned rectangles with the same area and the width / height ratio ``aspect`` (one for all or one per region) of
         `create_layout` (default 1); the canonical symbol is a `RectangleSymbol`. ``"square"`` is the rectangle with the
         aspect 1 under its own name: it raises for another ``aspect``, and so does ``"circle"``. Default: "circle"
+
+        With ``projection="sphere"`` each box is north-up in the equal-area projection centered on it, so two boxes
+        far apart in longitude at high latitudes are turned against each other. A pair is compared in a flat frame
+        along the great circle between the centers (separating-axis test), and the push rules use the four face
+        normals of the two boxes as axes. The test is an approximation: boxes that are large compared to the sphere
+        can overlap slightly, mostly with ``spacing`` near 0. Boxes are kept 0.6 % of their size farther apart than
+        they need to be on a sphere, because they are drawn on the ellipsoid.
     push_rule : {"axis", "axis_min", "line"}
         The line along which two overlapping or touching symbols are pushed apart, for ``"square"`` and
         ``"rectangle"``; circles ignore it. ``"axis"`` uses the coordinate axis on which the offset between the centers is largest relative to
@@ -171,8 +178,8 @@ class PackingLayoutOptions:
         With ``projection="sphere"``, ``compactness`` pulls along great circles toward the direction of the
         area-weighted mean of the symbol positions; symbols that surround the sphere have no such direction, and then
         it warns and has no effect. ``expansion`` scales the arcs from that mean direction; if the symbols do not lie
-        within a hemisphere around it, it has no effect, and a number above 0 warns. ``shape="square"`` and
-        ``shape="rectangle"`` raise.
+        within a hemisphere around it, it has no effect, and a number above 0 warns. For ``shape="square"`` and
+        ``shape="rectangle"`` on the sphere, see ``shape``.
     compactness : float
         Global centroid attraction strength (0-1). Pulls all circles toward
         the weighted centroid of the layout. Default: 0.1
@@ -511,7 +518,9 @@ class PackingLayout(Layout):
         )
         if sphere:
             # symbols that cover most of the sphere cannot be separated
-            if count_overlaps(positions, angular_radii(sizes)):
+            if count_overlaps(
+                positions, symbol_extents(angular_radii(sizes), self._options.shape, data.aspect, sphere=True)
+            ):
                 info["converged"] = False
             positions, data, history = to_result_coordinates(positions, data, history)
 

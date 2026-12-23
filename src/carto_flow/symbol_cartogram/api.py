@@ -94,11 +94,12 @@ def create_symbol_cartogram(
           of the coordinates over the area), clipped to 1/3 to 3.
 
         The ratios are finite and positive; the default for rectangles is 1. The geometry-derived names read the
-        polygons in the coordinates the layout is computed in (see ``projection``) and raise for point input.
+        polygons in the coordinates the layout is computed in (see ``projection``) and raise for point input. On the
+        sphere each region is read in the equal-area projection centered on it (``"geometry"``: centered on its
+        largest polygon).
         Ratios of 1 are accepted for every layout and shape (``shape="square"`` is the rectangle with the aspect 1);
         any other ratio raises ``ValueError`` for layouts without ``supports_aspect`` and for the shapes
-        ``"square"`` and ``"circle"``. Raises with ``projection="sphere"``, as the other boxes do. The ratios of the
-        symbols are ``LayoutResult.aspects``.
+        ``"square"`` and ``"circle"``. The ratios of the symbols are ``LayoutResult.aspects``.
     layout : Layout or str
         Layout instance or string shorthand, e.g. "packing", "tiles",
         or "centroid". Defaults to "packing".
@@ -163,7 +164,9 @@ def create_symbol_cartogram(
         whole earth). ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
         the weighted mean direction of the symbols. If the symbols have no such direction, ``compactness`` has no effect,
         with a warning. If they do not lie within a hemisphere around it, ``expansion`` has no effect, with a warning
-        only for a number above 0. ``save_history`` with the centroid layout, ``shape="square"`` and ``pre_scale``
+        only for a number above 0. ``shape="square"`` and ``"rectangle"`` symbols are north-up in the
+        projection centered on each of them; their overlaps are found in a flat approximation per pair, so that very
+        large symbols can overlap slightly. ``save_history`` with the centroid layout and ``pre_scale``
         raise with ``"sphere"``, and with ``"auto"`` for data computed on the sphere. The other layouts raise with
         ``"sphere"``; with ``"auto"`` they use the Equal Earth projection, with a warning. ``to_geodataframe`` returns
         the coordinate system of the input;
@@ -439,7 +442,9 @@ def create_layout(
         whole earth). ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
         the weighted mean direction of the symbols. If the symbols have no such direction, ``compactness`` has no effect,
         with a warning. If they do not lie within a hemisphere around it, ``expansion`` has no effect, with a warning
-        only for a number above 0. ``save_history`` with the centroid layout, ``shape="square"`` and ``pre_scale``
+        only for a number above 0. ``shape="square"`` and ``"rectangle"`` symbols are north-up in the
+        projection centered on each of them; their overlaps are found in a flat approximation per pair, so that very
+        large symbols can overlap slightly. ``save_history`` with the centroid layout and ``pre_scale``
         raise with ``"sphere"``, and with ``"auto"`` for data computed on the sphere. The other layouts raise with
         ``"sphere"``; with ``"auto"`` they use the Equal Earth projection, with a warning. ``to_geodataframe`` returns
         the coordinate system of the input;
@@ -491,7 +496,7 @@ def create_layout(
     from ..geo_utils.projection import resolve_projection
     from ..geo_utils.validity import collections_to_polygons, reject_empty
     from .layouts import check_aspect_support, check_group_by_support, get_layout, prepare_layout_data
-    from .layouts._aspect import check_aspect_for_points, check_aspect_value
+    from .layouts._aspect import check_aspect_for_points, check_aspect_value, is_geometry_aspect
     from .layouts._points import (
         boundary_frame,
         build_point_input,
@@ -502,7 +507,7 @@ def create_layout(
         point_rows,
         resolve_point_shapes,
     )
-    from .layouts._sphere import sphere_data, to_sphere_input, unsupported_options
+    from .layouts._sphere import local_aspects, sphere_data, to_sphere_input, unsupported_options
 
     # Resolve layout
     if isinstance(layout, str):
@@ -567,6 +572,9 @@ def create_layout(
             raise ValueError("No row is left: every point lies outside the boundary or has no value")
         build = build_sphere_point_input if resolution.sphere else build_point_input
         points = build(xy[inside], outline, shapes)
+
+    if resolution.sphere and isinstance(aspect, str) and is_geometry_aspect(aspect):
+        aspect = local_aspects(np.asarray(gdf.geometry.values, dtype=object), aspect)
 
     # Preprocess
     data = prepare_layout_data(

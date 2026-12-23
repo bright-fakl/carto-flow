@@ -323,14 +323,3 @@ class TestValidation:
             with pytest.raises(ValueError, match=r"does not support aspect.*centroid, packing"):
                 create_layout(regions(), "v", aspect=aspect, layout="tiles", show_progress=False)
         assert not TileLayout.supports_aspect
-
-    @pytest.mark.parametrize("layout", LAYOUTS)
-    @pytest.mark.parametrize("aspect", ["r", "geometry", "bbox", "moments"])
-    def test_rectangles_with_ratios_per_region_raise_on_the_sphere(self, layout, aspect):
-        world = gpd.GeoDataFrame(
-            {"v": [1.0, 2.0], "r": [0.5, 2.0]}, geometry=[box(0, 0, 10, 10), box(100, 20, 110, 30)], crs="EPSG:4326"
-        )
-        with pytest.raises(ValueError, match="rectangle"):
-            create_layout(
-                world, "v", aspect=aspect, layout=layout(shape="rectangle"), projection="sphere", show_progress=False
-            )

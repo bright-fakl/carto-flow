@@ -229,9 +229,6 @@ def test_arguments(world):
         create_symbol_cartogram(world, "pop_est", projection="EPSG:3857", show_progress=False)
     with pytest.raises(ValueError, match="has no method for the sphere"):
         _sphere(world, "pop_est", layout="flow_density")
-    for layout in (PackingLayout(shape="square"), CentroidLayout(shape="square")):
-        with pytest.raises(ValueError, match="square"):
-            _sphere(world, "pop_est", layout=layout)
     with pytest.raises(ValueError, match="pre_scale"):
         _sphere(world, "pop_est", pre_scale=True)
 

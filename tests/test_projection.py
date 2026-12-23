@@ -357,12 +357,11 @@ def test_voronoi_of_the_continents_in_an_equal_area_projection():
 
 
 def test_a_symbol_argument_that_the_sphere_lacks_raises_for_wide_data():
-    from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout
+    from carto_flow.symbol_cartogram import CentroidLayout
 
     world = load_world()
     cases = [
         ({"layout": CentroidLayout(), "save_history": True}, "save_history"),
-        ({"layout": PackingLayout(shape="square")}, "square"),
         ({"pre_scale": True}, "pre_scale"),
     ]
     for kwargs, cause in cases:

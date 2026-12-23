@@ -13,7 +13,6 @@ from numpy.typing import NDArray
 
 from ..symbols import CircleSymbol, Symbol
 from ._aspect import is_unit_aspect
-from ._pairs import BOX_SHAPES
 from .data_prep import LayoutData
 from .layout_result import LayoutResult, Transform
 
@@ -290,7 +289,7 @@ def check_sphere_support(layout: Layout) -> None:
     Raises
     ------
     ValueError
-        If the layout has no sphere mode, or it separates the symbols as squares.
+        If the layout has no sphere mode.
 
     """
     if not layout.supports_sphere:
@@ -298,10 +297,6 @@ def check_sphere_support(layout: Layout) -> None:
             f"Layout {type(layout).__name__} does not support projection='sphere'. "
             f"Layouts with a sphere mode: {', '.join(sphere_layouts()) or 'none'}."
         )
-    options = getattr(layout, "_options", None)
-    shape = getattr(options, "shape", None)
-    if shape in BOX_SHAPES:
-        raise ValueError(f"projection='sphere' does not support shape={shape!r}: boxes have no common axes on a sphere")
 
 
 class Layout(ABC):

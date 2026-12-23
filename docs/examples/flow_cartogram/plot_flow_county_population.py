@@ -42,11 +42,12 @@ print(
 # at least 2.5 cells and doubles it up to 2048. ``n_iter`` is the total
 # number of iterations of the ladder; counties need more than the default.
 
-# The run warns that the smallest counties are below one cell of every grid, and
-# that a few output polygons are not valid; both are expected here and handled
-# below, so the warnings are not repeated.
+# The run warns that the smallest counties are below one cell of every grid and
+# do not reach their targets, and that a few output polygons are not valid; this
+# is expected here and handled below, so the warnings are not repeated.
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore", message="Grid resolution")
+    warnings.filterwarnings("ignore", message="Small targets")
     warnings.filterwarnings("ignore", message=r"\d+ output regions are not valid")
     warnings.filterwarnings("ignore", message="Input geometries contain a straight segment")
     cartogram = flow.create_flow_cartogram(

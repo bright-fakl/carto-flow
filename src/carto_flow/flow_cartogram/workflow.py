@@ -48,7 +48,7 @@ from .errors import compute_error_metrics, floor_areas
 from .grid import Grid, LadderSpec, build_multilevel_grids
 from .history import CartogramSnapshot, History
 from .options import MorphOptions, MorphStatus
-from .resolution import auto_levels, auto_start, check_grid, check_resolution, check_segments
+from .resolution import auto_levels, auto_start, check_grid, check_resolution, check_segments, warn_small_targets
 from .sphere_component_flow import carry_components, sphere_polygon_components
 from .sphere_landmarks import coords_to_plane, landmarks_to_plane
 from .sphere_rings import SphereRings
@@ -328,14 +328,42 @@ class CartogramWorkflow:
         effective_options = self._effective_options(options, overrides)
         spec = effective_options.grid_spec
         if isinstance(spec, LadderSpec):
-            return self._returned(self._run_ladder(spec, effective_options))
+            return self._returned(self._run_ladder(spec, effective_options), ladder=True)
         return self._returned(self._morph(effective_options, check=True))
 
-    def _returned(self, result: Cartogram) -> Cartogram:
+    def _returned(self, result: Cartogram, ladder: bool = False) -> Cartogram:
         """``result``, after the warnings about what it holds."""
         if self._resolution is not None:
             warn_off_the_map(result._computed_geometry(), self._resolution.crs, stacklevel=4)
+        self._warn_small_targets(result, ladder)
         return self._warn_if_stalled(result)
+
+    def _warn_small_targets(self, result: Cartogram, ladder: bool) -> None:
+        """Warn when a run that did not converge leaves regions with a target below a grid cell off."""
+        errors = result.get_errors()
+        if result.status == MorphStatus.CONVERGED or errors is None or result.grid is None:
+            return
+        values = np.asarray(self._original_gdf[self._column], dtype=float)
+        cell = float(result.grid.dx * result.grid.dy)
+        options = result.options
+        if self._domain == "sphere":  # no ladder, and a finer grid hardly helps an input that is small on the globe
+            advice = (
+                "The grid of the sphere covers the whole globe: use a finer grid, or for a local input a flat "
+                'projection (projection="auto" or an equal-area CRS).'
+            )
+        elif ladder:
+            advice = "Use a finer grid."
+        else:
+            advice = 'Use a finer grid or grid="auto".'
+        warn_small_targets(
+            errors.log_errors,
+            np.asarray(self._original_gdf.area).sum() * values / values.sum(),
+            cell,
+            options.max_tol,  # type: ignore[union-attr]
+            options.area_tol_cells * cell,  # type: ignore[union-attr]
+            advice,
+            stacklevel=5,
+        )
 
     @staticmethod
     def _warn_if_stalled(result: Cartogram) -> Cartogram:
@@ -515,7 +543,7 @@ class CartogramWorkflow:
                 "the workflow with projection=None or an equal-area coordinate system"
             )
         spec = LadderSpec(min_resolution, levels, margin, square)
-        return self._returned(self._run_ladder(spec, options))
+        return self._returned(self._run_ladder(spec, options), ladder=True)
 
     def _run_ladder(self, spec: LadderSpec, options: MorphOptions | list[MorphOptions] | None) -> Cartogram:
         """Run the levels of ``spec`` from coarse to fine, one pass each, ending at the first converged level.

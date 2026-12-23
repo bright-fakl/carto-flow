@@ -800,6 +800,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Plots with a `projection` centered away from longitude 0 draw no shape across the whole map.** A symbol, cell,
+  region, tile or outline that crossed the left and right edge of a world or conic projection, such as
+  `"+proj=eqearth +lon_0=150"`, was drawn as a bar through the map. It is now cut at the edge. This applies to the plots
+  of all cartograms, partitions, dot density and compaction. Animations keep their vertices and are not cut. Views centered on a
+  point are not affected; orthographic ones are cut at the horizon (see `orthographic`).
 - **`plot_tiling(projection=...)` of the tile layout draws the tiles in the coordinates of the symbols.** Only the
   symbols were converted, so tiles and symbols were apart for a `projection` other than the one of the layout, also for
   `projection=None` with a reprojected input. Tiles without a position in the projection are left out, and

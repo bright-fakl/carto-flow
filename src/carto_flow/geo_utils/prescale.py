@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from collections.abc import Callable
 
 import numpy as np
 import shapely
@@ -152,11 +153,9 @@ def _scaled_about(geometries: np.ndarray, factor: float, center: tuple[float, fl
 
 
 def _limit_growth(geometries: list, scalings: list, components: list[list[int]]) -> list:
-    """The scalings with the growth of every component limited to the largest one without overlap.
+    """The scalings in the plane with the growth of every component limited to the largest one without overlap.
 
-    Shrinking components are scaled fully. The growing ones grow together, by the same fraction of their change of
-    area; a component stops where it first collides with another, and the others go on. Without a collision under the
-    full scaling, the scalings are returned unchanged.
+    Without a collision under the full scaling, the scalings are returned unchanged.
     """
     units = np.asarray(geometries, dtype=object)
     scaling_of = {tuple(members): (factor, center) for members, factor, center in scalings}
@@ -165,48 +164,112 @@ def _limit_growth(geometries: list, scalings: list, components: list[list[int]])
     groups += [[i] for i in range(len(units)) if i not in listed]
     full = [scaling_of.get(tuple(members), (1.0, (0.0, 0.0))) for members in groups]
     growing = {k for k, (factor, _) in enumerate(full) if factor > 1.0}
+
+    def place(k: int, fraction: float) -> np.ndarray:
+        factor, center = full[k]
+        moved = units[groups[k]]
+        if factor != 1.0:
+            moved = _scaled_about(moved, _partial_factor(factor, fraction), center)
+        return shapely.make_valid(moved)
+
+    limits = _growth_limits(len(groups), growing, place)
+    result = []
+    for members, factor, center in scalings:
+        k = groups.index(list(members))
+        if k in limits:
+            factor = _partial_factor(factor, limits[k])
+            if factor - 1.0 < 1e-8:
+                continue
+        result.append((members, factor, center))
+    return result
+
+
+def _growth_limits(
+    n: int,
+    growing: set[int],
+    place: Callable[[int, float], np.ndarray | None],
+    *,
+    period: float | None = None,
+    samples: tuple[float, ...] = (0.0, 1.0),
+) -> dict[int, float]:
+    """The fraction of its change of area at which every group that would collide stops growing.
+
+    The growing groups grow together, by the same fraction of their change of area; a group stops where it first
+    collides with another, and the others go on.
+
+    Parameters
+    ----------
+    n : int
+        Number of groups.
+    growing : set of int
+        The groups that grow.
+    place : callable
+        ``place(k, fraction)`` gives the valid geometries of group *k* with *fraction* of its growth, the other groups
+        with all of their scaling, or None where the group cannot be scaled that far.
+    period : float, optional
+        Width of one turn of an ``x`` axis that wraps around.
+    samples : tuple of float
+        Fractions whose bounding boxes together cover a growing group at every fraction.
+
+    Returns
+    -------
+    dict
+        The fraction of each group that stops; empty without a collision under the full scaling.
+    """
     if not growing:
-        return scalings
+        return {}
+    shapes: dict[tuple[int, float], np.ndarray | None] = {}
 
-    shapes: dict[tuple[int, float], np.ndarray] = {}
-
-    def at(k: int, fraction: float) -> np.ndarray:
-        """The geometries of group k with *fraction* of its growth, or with all of its shrinking."""
+    def at(k: int, fraction: float) -> np.ndarray | None:
         key = (k, fraction if k in growing else 1.0)
         if key not in shapes:
-            factor, center = full[k]
-            moved = units[groups[k]]
-            if factor != 1.0:
-                moved = _scaled_about(moved, _partial_factor(factor, key[1]), center)
-            shapes[key] = shapely.make_valid(moved)
+            shapes[key] = place(*key)
         return shapes[key]
 
     # pairs of groups that can meet: the boxes swept from no growth to full growth intersect
     swept = []
-    for k in range(len(groups)):
-        bounds = shapely.total_bounds(np.concatenate([at(k, 0.0), at(k, 1.0)]))
-        swept.append(shapely.box(*bounds))
-    j_all, k_all = shapely.STRtree(swept).query(swept, predicate="intersects")
-    pairs = [(j, k) for j, k in zip(j_all.tolist(), k_all.tolist(), strict=True) if j < k and {j, k} & growing]
+    for k in range(n):
+        states = [state for t in (samples if k in growing else (1.0,)) if (state := at(k, t)) is not None]
+        swept.append(shapely.box(*shapely.total_bounds(np.concatenate(states))))
+    shifts = (0.0,) if period is None else (0.0, -period, period)
+    tree = shapely.STRtree(swept)
+    found: set[tuple[int, int]] = set()
+    for shift in shifts:
+        moved = swept if not shift else shapely.transform(swept, lambda c, s=shift: c + np.array([s, 0.0]))
+        j_all, k_all = tree.query(moved, predicate="intersects")
+        found |= {(min(j, k), max(j, k)) for j, k in zip(j_all.tolist(), k_all.tolist(), strict=True) if j != k}
+    pairs = sorted(pair for pair in found if set(pair) & growing)
 
-    def shared(j: int, k: int, fraction_j: float, fraction_k: float) -> tuple[np.ndarray, np.ndarray]:
+    def shared(j: int, k: int, fraction_j: float, fraction_k: float) -> tuple[np.ndarray, np.ndarray] | None:
         """Area shared by every geometry of group j with every one of group k, and the area of the smaller of the two."""
         a, b = at(j, fraction_j), at(k, fraction_k)
+        if a is None or b is None:
+            return None
         area = np.zeros((len(a), len(b)))
-        m, n = shapely.STRtree(b).query(a, predicate="intersects")
-        area[m, n] = shapely.area(shapely.intersection(a[m], b[n]))
+        tree_b = shapely.STRtree(b)
+        for shift in shifts:
+            moved = a if not shift else shapely.transform(a, lambda c, s=shift: c + np.array([s, 0.0]))
+            m, q = tree_b.query(moved, predicate="intersects")
+            np.maximum.at(area, (m, q), shapely.area(shapely.intersection(moved[m], b[q])))
         return area, np.minimum.outer(shapely.area(a), shapely.area(b))
 
-    before = {(j, k): shared(j, k, 0.0, 0.0)[0] for j, k in pairs}  # overlap that no limit of the growth removes
+    before: dict[tuple[int, int], np.ndarray] = {}  # overlap that no limit of the growth removes
+    for j, k in pairs:
+        start = shared(j, k, 0.0, 0.0)
+        assert start is not None  # noqa: S101 - without growth every group can be placed
+        before[j, k] = start[0]
 
     def collide(j: int, k: int, fraction_j: float, fraction_k: float) -> bool:
-        area, smaller = shared(j, k, fraction_j, fraction_k)
+        both = shared(j, k, fraction_j, fraction_k)
+        if both is None:
+            return True
+        area, smaller = both
         return bool(np.any(area - before[j, k] > _CONTACT * smaller))
 
-    if not any(collide(j, k, 1.0, 1.0) for j, k in pairs):
-        return scalings
+    if not any(collide(j, k, 1.0, 1.0) for j, k in pairs) and all(at(k, 1.0) is not None for k in growing):
+        return {}
 
-    limit = [1.0] * len(groups)
+    limit = [1.0] * n
     stopped: set[int] = set()
 
     def first_collision(j: int, k: int) -> float | None:
@@ -242,16 +305,7 @@ def _limit_growth(geometries: list, scalings: list, components: list[list[int]])
         for other in pairs:
             if other != pair and set(other) & stop:
                 events[other] = first_collision(*other)
-
-    result = []
-    for members, factor, center in scalings:
-        k = groups.index(list(members))
-        if k in stopped:
-            factor = _partial_factor(factor, limit[k])
-            if factor - 1.0 < 1e-8:
-                continue
-        result.append((members, factor, center))
-    return result
+    return {k: limit[k] for k in stopped}
 
 
 # ---------------------------------------------------------------------------

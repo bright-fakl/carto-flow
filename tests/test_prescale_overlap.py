@@ -13,7 +13,7 @@ from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 from carto_flow.flow_cartogram.sphere_prescale import prescale_sphere
 from carto_flow.flow_cartogram.sphere_rings import SphereRings
 from carto_flow.geo_utils import prescale_connected_components
-from carto_flow.geo_utils.plane import to_plane
+from carto_flow.geo_utils.plane import from_plane, to_plane
 from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
 MESSAGE = "Pre-scaling makes components overlap"
@@ -196,7 +196,7 @@ def test_sphere_exact_grows_and_shrinks():
     np.testing.assert_allclose(after, target, rtol=1e-3)
     assert (after > before).any() and (after < before).any()
     _, without, _ = _sphere(geometries, [1.0, 3.0, 1.0], exact=False)
-    assert (without <= before * (1 + 1e-9)).all()
+    np.testing.assert_allclose(without, after, rtol=1e-12)  # no overlap: the same scaling
 
 
 @pytest.mark.parametrize("x0", [0, 165], ids=["center", "across longitude 180"])
@@ -206,6 +206,39 @@ def test_sphere_exact_raises_on_overlap(x0):
     geometries = [shapely.transform(g, lambda c: c - [360.0, 0.0]) if g.bounds[0] > 180 else g for g in geometries]
     with pytest.raises(ValueError, match=MESSAGE):
         _sphere(geometries, [10.0, 10.0, 1.0], exact=True)
+
+
+def _sphere_limited(boxes, values, polygon=None):
+    """Areas before and after ``"prescale"`` on the sphere, the targets and the scaled regions."""
+    geometries = shapely.segmentize(boxes, 0.5)
+    plane = list(to_plane(gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")).geometry)
+    rings = SphereRings(plane)
+    before = rings.compute_areas()
+    values = np.asarray(values, float)
+    density = values.sum() / before.sum()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        prescale_sphere(rings, plane, values, density)
+    return before, rings.compute_areas(), values / density, rings.geometries()
+
+
+@pytest.mark.parametrize("x0", [0, 169], ids=["center", "across longitude 180"])
+def test_sphere_growth_stops_at_contact(x0):
+    boxes = [box(x0, 0, x0 + 10, 10), box(x0 + 12, 0, x0 + 22, 10), box(x0 + 100, 0, x0 + 160, 40)]
+    boxes = [shapely.transform(g, lambda c: c - [360.0, 0.0]) if g.bounds[0] >= 180 else g for g in boxes]
+    before, after, target, scaled = _sphere_limited(boxes, [10.0, 10.0, 1.0])
+    # both small regions grow by about 1.44 in area, up to the gap between them, and the large one shrinks fully
+    np.testing.assert_allclose(after[:2] / before[:2], 1.44, rtol=3e-2)
+    np.testing.assert_allclose(after[2], target[2], rtol=1e-2)
+    west, east = from_plane(scaled[:2])
+    gap = (east.bounds[0] - west.bounds[2]) % 360.0
+    assert min(gap, 360.0 - gap) < 0.05
+
+
+def test_sphere_growth_stops_short_of_the_antipode():
+    thin, large = box(0, 0, 150, 2), box(180, -60, 330, 60)
+    before, after, target, _ = _sphere_limited([thin, large], [1000.0, 0.001])
+    assert before[0] < after[0] < target[0]
 
 
 def test_sphere_exact_raises_beyond_the_antipode():

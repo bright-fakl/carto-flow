@@ -72,8 +72,8 @@ faster, so that each side of a narrow strait moves with its own landmass.
 ## On the sphere
 
 With `projection="sphere"`, a landmass grows from its center along the surface of the globe, moves by turning about the
-center of the globe, and all distances are measured along the surface. On the sphere, `"prescale"` only shrinks groups
-of touching regions, whereas `"prescale-exact"` and `"flow"` also enlarge them. See
+center of the globe, and all distances are measured along the surface. On the sphere, `"prescale"` and `"prescale-exact"`
+follow the same rules as in the plane, with each group of touching regions scaled about its center on the globe. See
 [Flow Cartogram on the Sphere](flow-cartogram-sphere.md).
 
 ## Settings

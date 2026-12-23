@@ -251,8 +251,8 @@ class MorphOptions:
       ``density_mod`` modulates the density the flow solver works on.
 
     With ``projection="sphere"`` every group is scaled about its center in the equal-area projection centered on the
-    group. ``"prescale"`` only scales the groups that must shrink; a group that must grow is left as it is.
-    ``"prescale-exact"`` also scales the groups that must grow.
+    group, under the same rules. A growing group also stays short of the antipode of its center, and one without a
+    center or containing its antipode is left as it is by ``"prescale"``.
 
     None (default) means unset, which behaves as ``"none"``; ``create_voronoi_cartogram(premorph=...)`` then uses
     ``"prescale"`` when ``VoronoiOptions.prescale_components`` is True. An explicit value is used as given.

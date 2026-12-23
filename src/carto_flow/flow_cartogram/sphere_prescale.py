@@ -163,7 +163,7 @@ def _subset(rings: SphereRings, members: list[int], by_polygon: bool) -> SphereR
     """The rings of some regions, or of some polygons as regions of their own."""
     if by_polygon:
         polygons = np.asarray(members)
-        counts = np.ones(len(members), dtype=np.int64)
+        counts: NDArray = np.ones(len(members), dtype=np.int64)
         single = [True] * len(members)
     else:
         polygons = np.concatenate([np.arange(rings.geom_off[g], rings.geom_off[g + 1]) for g in members])

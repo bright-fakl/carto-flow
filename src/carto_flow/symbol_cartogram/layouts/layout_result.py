@@ -528,16 +528,13 @@ class TiledLayoutResult(LayoutResult):
         if tile_alpha is None:
             tile_alpha = st.reference_alpha if st.reference_alpha is not None else 0.5
 
+        polygons: Any
         if self.projection == "sphere":
-            raise ValueError(
-                "plot_tiling draws the tiles of a lattice in a plane, and the tiles of a layout on the sphere "
-                "(projection='sphere') are not one. Draw them with plot_globe(layout_result.tiles_gdf), or compute the "
-                "layout in a plane for plot_tiling."
-            )
-        if self.tiling_result is None:
+            polygons = _sphere_tiles(self, kwargs.get("projection", "auto"))
+        elif self.tiling_result is None:
             raise ValueError("Tiling data not available (result was deserialized without tiling).")
-
-        polygons = _plane_tiles(self, cartogram, kwargs.get("projection", "auto"))
+        else:
+            polygons = _plane_tiles(self, cartogram, kwargs.get("projection", "auto"))
 
         if ax is None:
             _, ax = plt.subplots(1, 1, figsize=(10, 8))
@@ -628,6 +625,17 @@ def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
     if not np.isfinite(shapely.bounds(tiles)).all(axis=1).any():
         raise ValueError("No tile has a position in the requested projection.")
     return tiles
+
+
+def _sphere_tiles(result: Any, projection: Any) -> Any:
+    """Every tile of the grid of a tile result on the sphere, in the coordinates of a plot with *projection*."""
+    import pyproj
+
+    from ...geo_utils.view import view_crs, view_geometries
+    from .tiles._on_sphere import grid_tiles
+
+    view = view_crs(projection, "sphere", None if result.input_crs is None else pyproj.CRS(result.input_crs))
+    return view_geometries(grid_tiles(result), pyproj.CRS.from_epsg(4326), view)
 
 
 def _assigned_color(st: Any) -> str:
@@ -743,6 +751,11 @@ class TileLayoutResult(TiledLayoutResult):
         ``show_symbols=False``. Data without a coordinate system is drawn unchanged. Tiles without a position in the
         projection, as behind the horizon of an orthographic one, are left out; ``ValueError`` is raised when no tile
         has a position, or when tiles reach beyond the area that the projection of the layout covers.
+
+        For a layout on the sphere (``projection="sphere"``) the tiles are those of the grid of the whole earth.
+        They are drawn like the symbols of ``plot()``: in Equal Earth by default, else in the coordinates of its
+        ``projection`` argument, which applies to the tiles also with ``show_symbols=False``. Tiles without a
+        position in that projection, as behind the horizon of an orthographic one, are left out.
         """
         allowed = self.allowed_tile_indices if show_allowed else None
         return self._draw_tiling(

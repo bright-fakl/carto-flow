@@ -803,6 +803,8 @@ def plot_tiling(
         Fill transparency for tiles. Default: the reference alpha of the style, else 0.5.
     **kwargs
         Passed to ``result.plot()`` if ``show_symbols=True``.
+        For a layout on the sphere (``projection="sphere"``) the tiles are those of the grid of the whole earth,
+        drawn in the coordinates of the ``projection`` argument of ``result.plot()`` (Equal Earth by default).
 
     Returns
     -------

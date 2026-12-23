@@ -803,8 +803,8 @@ The breaking changes below make the next release 3.0.0. The
 - **Plots with a `projection` centered away from longitude 0 draw no shape across the whole map.** A symbol, cell,
   region, tile or outline that crossed the left and right edge of a world or conic projection, such as
   `"+proj=eqearth +lon_0=150"`, was drawn as a bar through the map. It is now cut at the edge. This applies to the plots
-  of all cartograms, partitions, dot density and compaction. Animations keep their vertices and are not cut. Views centered on a
-  point are not affected; orthographic ones are cut at the horizon (see `orthographic`).
+  of all cartograms, partitions, dot density and compaction. Animations are covered below. Orthographic views
+  are cut at the horizon (see `orthographic`).
 - **`plot_tiling(projection=...)` of the tile layout draws the tiles in the coordinates of the symbols.** Only the
   symbols were converted, so tiles and symbols were apart for a `projection` other than the one of the layout, also for
   `projection=None` with a reprojected input. Tiles without a position in the projection are left out, and
@@ -991,6 +991,17 @@ The breaking changes below make the next release 3.0.0. The
   only the symbols: the links, nodes, arrows and original geometries stayed in other coordinates, also with the default
   `"auto"` for results on the sphere and for original geometries in longitude and latitude. A link that crosses the edge
   of the map is cut there, and `ValueError` is raised when nothing has a position in the projection.
+- **Animations cut shapes like the plots do.** `animate_morph_history`, `animate_workflow` and
+  `animate_geometry_keyframes` interpolate in the coordinates of the computation and convert each frame as it is
+  drawn. A rotated `projection` drew bars across the map, and an orthographic one moved hidden vertices onto the
+  horizon. Regions of a result on the sphere that have moved past longitude 180 are now cut there and drawn on the
+  other side; before, they were drawn outside the map, which could shrink the map to a part of the figure. Keyframes in
+  longitude and latitude are interpolated across longitude 180, not across the whole map. Geometry between keyframes
+  differs slightly, as it is interpolated in other coordinates.
+- **`animate_voronoi_history` with an orthographic `projection`** raised `ValueError` when a point was behind the
+  horizon.
+- **A region containing the point opposite the center of a `laea` or `aeqd` view** filled the whole disk. It is now
+  drawn as the part of the disk outside its boundary.
 
 ### Performance
 

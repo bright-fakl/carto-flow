@@ -25,7 +25,7 @@ from carto_flow import (
 )
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram.animation import animate_morph_history
-from carto_flow.geo_utils.view import view_geometries
+from carto_flow.geo_utils.view import to_horizon, view_geometries
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.voronoi_cartogram import create_voronoi_cartogram
 
@@ -265,12 +265,10 @@ def test_orthographic_cuts_shapes_at_the_horizon():
     assert out[4] is None
 
 
-def test_orthographic_keeps_the_vertices_without_densify():
-    view = orthographic((0, 0))
+def test_to_horizon_keeps_the_vertices():
     shapes = [box(60, -10, 120, 10), box(150, -10, 170, 10)]
-    out = view_geometries(shapes, pyproj.CRS(4326), view, densify=False)
+    out = [to_horizon(shape, (0, 0)) for shape in shapes]
     assert [shapely.get_num_coordinates(g) for g in out] == [5, 5]
-    assert np.isfinite(shapely.get_coordinates(out)).all()
     assert out[0].area > 0
     assert out[1].area == 0
 

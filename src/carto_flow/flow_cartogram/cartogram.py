@@ -392,18 +392,27 @@ class Cartogram:
             return None
         return view_crs(projection, resolution.used, resolution.input_crs)
 
-    def _view_geometries(self, geometries: Any, projection: Any, keep_vertices: bool = False) -> Any:
-        """Geometries in the coordinates of the computation, in the coordinates of a plot.
+    def _view_coordinates(self, projection: Any) -> tuple[Any, Any]:
+        """The coordinates of the computation (a CRS, or the plane of the sphere) and those of a plot of it.
 
-        With *keep_vertices*, as the animations need, no vertices are added and no polygon is split.
+        The second is None to draw the computed coordinates.
         """
-        from carto_flow.geo_utils.view import PLANE, view_geometries
+        from carto_flow.geo_utils.view import PLANE
 
         view = self._view(projection)
+        if view is None:
+            return None, None
+        resolution = self._resolution
+        return (PLANE if resolution.sphere else resolution.crs), view  # type: ignore[union-attr]
+
+    def _view_geometries(self, geometries: Any, projection: Any) -> Any:
+        """Geometries in the coordinates of the computation, in the coordinates of a plot."""
+        from carto_flow.geo_utils.view import view_geometries
+
+        source, view = self._view_coordinates(projection)
         if view is None or geometries is None:
             return geometries
-        source = PLANE if self._resolution.sphere else self._resolution.crs  # type: ignore[union-attr]
-        return view_geometries(geometries, source, view, densify=not keep_vertices)
+        return view_geometries(geometries, source, view)
 
     def _view_frame(self, frame: Any, projection: Any) -> Any:
         """A frame in the coordinates of the computation, in the coordinates of a plot."""

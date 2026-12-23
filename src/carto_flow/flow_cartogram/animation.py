@@ -108,6 +108,8 @@ def _extract_geometry_rings(geom: Any) -> list[np.ndarray]:
             for r in p.interiors:
                 rings.append(np.asarray(r.coords)[:, :2])
         return rings
+    elif geom.is_empty:
+        return []
     else:
         rings = [np.asarray(geom.exterior.coords)[:, :2]]
         for r in geom.interiors:
@@ -119,6 +121,8 @@ def _rings_to_mpl_path(rings: list[np.ndarray]) -> Any:
     """Build a matplotlib Path from a list of coordinate ring arrays."""
     from matplotlib.path import Path as MplPath
 
+    if not rings:  # an empty geometry: behind the horizon of an orthographic view
+        return MplPath(np.empty((0, 2)))
     return MplPath.make_compound_path(*[MplPath(ring) for ring in rings])
 
 
@@ -134,6 +138,12 @@ def _interpolate_rings_to_path(rings_a: list[np.ndarray], rings_b: list[np.ndarr
     ValueError
         If the keyframes differ in the number of rings or vertices.
     """
+    _check_same_vertices(rings_a, rings_b)
+    return _rings_to_mpl_path([a * (1.0 - t) + b * t for a, b in zip(rings_a, rings_b, strict=False)])
+
+
+def _check_same_vertices(rings_a: list[np.ndarray], rings_b: list[np.ndarray]) -> None:
+    """Raise ``ValueError`` if two geometries differ in the number of rings or vertices."""
     if len(rings_a) != len(rings_b) or any(a.shape != b.shape for a, b in zip(rings_a, rings_b, strict=True)):
         raise ValueError(
             "Linear interpolation needs keyframes with the same vertices, but the keyframes have different "
@@ -142,7 +152,6 @@ def _interpolate_rings_to_path(rings_a: list[np.ndarray], rings_b: list[np.ndarr
             "pole, and for a flow cartogram with validity='repair-crossings', which inserts vertices; for the latter, "
             "carto_flow.flow_cartogram.align_vertices or Cartogram.lift_geometries give equal vertex sets."
         )
-    return _rings_to_mpl_path([a * (1.0 - t) + b * t for a, b in zip(rings_a, rings_b, strict=False)])
 
 
 def _fast_precompute_paths(
@@ -152,6 +161,7 @@ def _fast_precompute_paths(
     n_keyframes: int,
     position_fn: Callable[[int], tuple[int, int, float]],
     interpolation: str,
+    draw: Callable[[np.ndarray, int], np.ndarray] | None = None,
 ) -> tuple[list, list, list]:
     """Fast precompute for polygon-geometry animations.
 
@@ -173,6 +183,9 @@ def _fast_precompute_paths(
         surrounding keyframe indices and t is the interpolation fraction in [0, 1].
     interpolation : str
         ``"nearest"`` or ``"linear"``.
+    draw : callable, optional
+        ``draw(geometries, frame)`` converts the interpolated geometries of a frame to the coordinates of the axes.
+        None draws them as they are.
 
     Returns
     -------
@@ -189,27 +202,42 @@ def _fast_precompute_paths(
     precomputed_colors: list = []
     precomputed_positions: list = []
 
+    _keyframe_geometries = [np.asarray(gdf.geometry.values, dtype=object) for gdf in gdfs]
+
+    def _paths(rings_by_geometry: list) -> list:
+        return [_rings_to_mpl_path(rings) for rings in rings_by_geometry]
+
+    def _drawn_paths(geometries: np.ndarray, frame: int) -> list:
+        return _paths([_extract_geometry_rings(g) for g in draw(geometries, frame)])  # type: ignore[misc]
+
     for _f in range(actual_n_frames):
         idx_a, idx_b, _t = position_fn(_f)
+        single: int | None = None  # the keyframe shown as it is
 
         if interpolation == "nearest":
-            idx = idx_a if _t < 0.5 else idx_b
-            paths = [_rings_to_mpl_path(rings) for rings in _keyframe_rings[idx]]
-            colors = keyframe_color_arrays[idx]
-            precomputed_positions.append((idx, 0.0))
+            single = idx_a if _t < 0.5 else idx_b
         elif _t <= 0 or idx_a == idx_b:
-            paths = [_rings_to_mpl_path(rings) for rings in _keyframe_rings[idx_a]]
-            colors = keyframe_color_arrays[idx_a]
-            precomputed_positions.append((idx_a, 0.0))
+            single = idx_a
         elif _t >= 1:
-            paths = [_rings_to_mpl_path(rings) for rings in _keyframe_rings[idx_b]]
-            colors = keyframe_color_arrays[idx_b]
-            precomputed_positions.append((idx_b, 0.0))
+            single = idx_b
+
+        if single is not None:
+            paths = _paths(_keyframe_rings[single]) if draw is None else _drawn_paths(_keyframe_geometries[single], _f)
+            colors = keyframe_color_arrays[single]
+            precomputed_positions.append((single, 0.0))
         else:
-            paths = [
-                _interpolate_rings_to_path(ra, rb, _t)
-                for ra, rb in zip(_keyframe_rings[idx_a], _keyframe_rings[idx_b], strict=False)
-            ]
+            if draw is None:
+                paths = [
+                    _interpolate_rings_to_path(ra, rb, _t)
+                    for ra, rb in zip(_keyframe_rings[idx_a], _keyframe_rings[idx_b], strict=False)
+                ]
+            else:
+                for ra, rb in zip(_keyframe_rings[idx_a], _keyframe_rings[idx_b], strict=False):
+                    _check_same_vertices(ra, rb)
+                start = shapely.get_coordinates(_keyframe_geometries[idx_a])
+                end = shapely.get_coordinates(_keyframe_geometries[idx_b])
+                between = shapely.set_coordinates(_keyframe_geometries[idx_a].copy(), start * (1.0 - _t) + end * _t)
+                paths = _drawn_paths(between, _f)
             ca = keyframe_color_arrays[idx_a]
             cb = keyframe_color_arrays[idx_b]
             colors = (ca * (1.0 - _t) + cb * _t) if (ca is not None and cb is not None) else ca
@@ -219,6 +247,42 @@ def _fast_precompute_paths(
         precomputed_colors.append(colors)
 
     return precomputed_paths, precomputed_colors, precomputed_positions
+
+
+def _frame_drawer(source: Any, view: Any) -> Callable[[np.ndarray, int], np.ndarray] | None:
+    """``draw(geometries, frame)`` for keyframes in the coordinates *source*; None if they are drawn as they are."""
+    from carto_flow.geo_utils.view import frame_geometries
+
+    if view is None or (not isinstance(source, str) and source == view and not source.is_geographic):
+        return None
+
+    def view_at(frame: int) -> Any:
+        return view  # the coordinates of the axes are a value of each frame
+
+    def draw(geometries: np.ndarray, frame: int) -> np.ndarray:
+        return frame_geometries(geometries, source, view_at(frame))
+
+    return draw
+
+
+def _drawn_frame(gdf: "GeoDataFrame", draw: Callable[[np.ndarray, int], np.ndarray] | None, frame: int) -> Any:
+    """A frame in the coordinates of the axes."""
+    if draw is None:
+        return gdf
+    import geopandas as gpd
+
+    geometries = draw(np.asarray(gdf.geometry.values, dtype=object), frame)
+    # no coordinate system: the one of the keyframe is not that of the axes
+    attributes = gdf.drop(columns=gdf.geometry.name)
+    return gpd.GeoDataFrame(attributes, geometry=gpd.GeoSeries(geometries, index=gdf.index))
+
+
+def _keyframe_limits(gdfs: list, draw: Callable[[np.ndarray, int], np.ndarray] | None) -> tuple:
+    """``(xmin, ymin, xmax, ymax)`` of all keyframes in the coordinates of the axes."""
+    bounds = np.array([_drawn_frame(gdf, draw, 0).total_bounds for gdf in gdfs])
+    if np.isnan(bounds).all():
+        raise ValueError("Nothing to draw: all shapes are behind the horizon of the orthographic projection.")
+    return (*np.nanmin(bounds[:, :2], axis=0), *np.nanmax(bounds[:, 2:], axis=0))
 
 
 def _create_patch_collection(
@@ -928,8 +992,8 @@ def animate_morph_history(
     projection : "auto", None or CRS, optional
         Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or Equal
         Earth for a result computed on the sphere. None is the coordinate system of the input. Areas are proportional on
-        screen only in an equal-area system. The animation keeps the vertices of the regions, so in Equal Earth a region of
-        a result on the sphere that has moved past longitude 180 is drawn outside the outline of the map.
+        screen only in an equal-area system. The animation interpolates in the coordinates of the computation and converts
+        each frame as it is drawn, cut at the edge of the map and at the horizon as :meth:`Cartogram.plot` does.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot()
 
@@ -1110,10 +1174,11 @@ def animate_morph_history(
     # Convert geometry arrays to GeoDataFrames for plotting
     import geopandas as gpd
 
-    gdfs = [
-        gpd.GeoDataFrame(geometry=list(cartogram._view_geometries(geom, projection, keep_vertices=True)))
-        for geom in geometries
-    ]
+    from carto_flow.geo_utils.view import keyframe_frames
+
+    gdfs = [gpd.GeoDataFrame(geometry=list(geom)) for geom in geometries]
+    gdfs, source, view = keyframe_frames([cartogram] * len(gdfs), gdfs, projection)
+    draw = _frame_drawer(source, view)
 
     # Determine coloring mode and compute global color limits
     use_coloring = color_values is not None
@@ -1161,11 +1226,7 @@ def animate_morph_history(
         fig, ax = plt.subplots(1, 1, figsize=figsize)
 
     # Get consistent bounds from all geometries
-    all_bounds = [gdf.total_bounds for gdf in gdfs]
-    xmin = min(b[0] for b in all_bounds)
-    ymin = min(b[1] for b in all_bounds)
-    xmax = max(b[2] for b in all_bounds)
-    ymax = max(b[3] for b in all_bounds)
+    xmin, ymin, xmax, ymax = _keyframe_limits(gdfs, draw)
 
     # Track colorbar (only add once)
     cbar_added = [False]
@@ -1273,7 +1334,7 @@ def animate_morph_history(
 
         _snap_colors = [get_color_values_for_snapshot(i) for i in range(n_snapshots)]
         _precomputed_paths, _precomputed_colors, _precomputed_meta = _fast_precompute_paths(
-            gdfs, _snap_colors, n_frames, n_snapshots, _pos_fn, interpolation
+            gdfs, _snap_colors, n_frames, n_snapshots, _pos_fn, interpolation, draw
         )
         _norm = _norm_obj
         _coll_kwargs = {k: v for k, v in kwargs.items() if k not in ("markersize", "marker")}
@@ -1295,6 +1356,7 @@ def animate_morph_history(
     elif precompute:
         for _f in range(n_frames):
             _gdf, _snap_idx, _iteration, _error, _colors, _t_val = get_frame_data(_f)
+            _gdf = _drawn_frame(_gdf, draw, _f)
             if use_coloring and _colors is not None and color_vmin is not None:
                 _plot_gdf = _gdf.assign(_plot_color=_colors)
                 _has_colors = True
@@ -1331,6 +1393,7 @@ def animate_morph_history(
                 plot_gdf, snapshot_idx, iteration, mean_error, _t_val, _has_colors = _precomputed[frame]
             else:
                 _gdf, snapshot_idx, iteration, mean_error, _colors, _t_val = get_frame_data(frame)
+                _gdf = _drawn_frame(_gdf, draw, frame)
                 if use_coloring and _colors is not None and color_vmin is not None:
                     plot_gdf = _gdf.assign(_plot_color=_colors)
                     _has_colors = True
@@ -1338,8 +1401,13 @@ def animate_morph_history(
                     plot_gdf = _gdf
                     _has_colors = False
 
+            # empty geometries are shapes behind the horizon of an orthographic view
+            plot_gdf = plot_gdf[~plot_gdf.is_empty]
+
             # Determine how to plot
-            if use_coloring and _has_colors and color_vmin is not None:
+            if not len(plot_gdf):
+                mappable = None
+            elif use_coloring and _has_colors and color_vmin is not None:
                 mappable = plot_gdf.plot(ax=ax, column="_plot_color", legend=False, norm=_norm_obj, cmap=cmap, **kwargs)
             else:
                 plot_gdf.plot(ax=ax, **kwargs)
@@ -1586,8 +1654,8 @@ def animate_geometry_keyframes(
     projection : "auto", None or CRS, optional
         Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or Equal
         Earth for a result computed on the sphere. None is the coordinate system of the input. Areas are proportional on
-        screen only in an equal-area system. The animation keeps the vertices of the regions, so in Equal Earth a region of
-        a result on the sphere that has moved past longitude 180 is drawn outside the outline of the map.
+        screen only in an equal-area system. The animation interpolates in the coordinates of the computation and converts
+        each frame as it is drawn, cut at the edge of the map and at the horizon as :meth:`Cartogram.plot` does.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot()
 
@@ -1661,7 +1729,8 @@ def animate_geometry_keyframes(
     # Extract GeoDataFrames from all keyframes
     from carto_flow.geo_utils.view import keyframe_frames
 
-    gdfs = keyframe_frames(keyframes, [_extract_geometries(kf) for kf in keyframes], projection)
+    gdfs, source, view = keyframe_frames(keyframes, [_extract_geometries(kf) for kf in keyframes], projection)
+    draw = _frame_drawer(source, view)
 
     # Validate all have same length
     lengths = [len(gdf) for gdf in gdfs]
@@ -1762,11 +1831,7 @@ def animate_geometry_keyframes(
         fig, ax = plt.subplots(1, 1, figsize=figsize)
 
     # Get consistent bounds from all geometries
-    all_bounds = [gdf.total_bounds for gdf in gdfs]
-    xmin = min(b[0] for b in all_bounds)
-    ymin = min(b[1] for b in all_bounds)
-    xmax = max(b[2] for b in all_bounds)
-    ymax = max(b[3] for b in all_bounds)
+    xmin, ymin, xmax, ymax = _keyframe_limits(gdfs, draw)
 
     # Track colorbar (only add once)
     cbar_added = [False]
@@ -1908,7 +1973,7 @@ def animate_geometry_keyframes(
 
         _kf_colors = [get_color_values_for_keyframe(i) for i in range(n_keyframes)]
         _precomputed_paths, _precomputed_colors, _precomputed_meta = _fast_precompute_paths(
-            gdfs, _kf_colors, actual_n_frames, n_keyframes, _pos_fn, interpolation
+            gdfs, _kf_colors, actual_n_frames, n_keyframes, _pos_fn, interpolation, draw
         )
         _norm = _norm_obj
         _coll_kwargs = {k: v for k, v in kwargs.items() if k not in ("markersize", "marker")}
@@ -1931,6 +1996,7 @@ def animate_geometry_keyframes(
         # Slow path: existing GeoDataFrame-based precomputation (unchanged)
         for _f in range(actual_n_frames):
             _gdf, _keyframe_idx, _t, _colors = get_frame_data(_f)
+            _gdf = _drawn_frame(_gdf, draw, _f)
             if use_coloring and _colors is not None and color_vmin is not None:
                 _plot_gdf = _gdf.assign(_plot_color=_colors)
                 _has_colors = True
@@ -1964,6 +2030,7 @@ def animate_geometry_keyframes(
                 plot_gdf, keyframe_idx, t, _has_colors = _precomputed[frame]
             else:
                 _gdf, keyframe_idx, t, _colors = get_frame_data(frame)
+                _gdf = _drawn_frame(_gdf, draw, frame)
                 if use_coloring and _colors is not None and color_vmin is not None:
                     plot_gdf = _gdf.assign(_plot_color=_colors)
                     _has_colors = True
@@ -1971,8 +2038,13 @@ def animate_geometry_keyframes(
                     plot_gdf = _gdf
                     _has_colors = False
 
+            # empty geometries are shapes behind the horizon of an orthographic view
+            plot_gdf = plot_gdf[~plot_gdf.is_empty]
+
             # Determine how to plot
-            if use_coloring and _has_colors and color_vmin is not None:
+            if not len(plot_gdf):
+                mappable = None
+            elif use_coloring and _has_colors and color_vmin is not None:
                 mappable = plot_gdf.plot(ax=ax, column="_plot_color", legend=False, norm=_norm_obj, cmap=cmap, **kwargs)
             elif use_coloring and column is not None and column in plot_gdf.columns and color_vmin is not None:
                 mappable = plot_gdf.plot(ax=ax, column=column, legend=False, norm=_norm_obj, cmap=cmap, **kwargs)
@@ -2626,8 +2698,8 @@ def animate_workflow(
     projection : "auto", None or CRS, optional
         Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one of the computation, or Equal
         Earth for a result computed on the sphere. None is the coordinate system of the input. Areas are proportional on
-        screen only in an equal-area system. The animation keeps the vertices of the regions, so in Equal Earth a region of
-        a result on the sphere that has moved past longitude 180 is drawn outside the outline of the map.
+        screen only in an equal-area system. The animation interpolates in the coordinates of the computation and converts
+        each frame as it is drawn, cut at the edge of the map and at the horizon as :meth:`Cartogram.plot` does.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot().
 
@@ -2683,10 +2755,7 @@ def animate_workflow(
         if latest is None or latest.geometry is None:
             raise ValueError("Cartogram has no geometry snapshot")
 
-        gdf = gpd.GeoDataFrame(
-            geometry=list(cartogram._view_geometries(latest.geometry, projection, keep_vertices=True))
-        )
-        keyframes.append(gdf)
+        keyframes.append(gpd.GeoDataFrame(geometry=list(latest.geometry)))
 
         # Collect per-keyframe error scalars for title format context
         errs = cartogram.get_errors()
@@ -2725,6 +2794,11 @@ def animate_workflow(
             pass  # handled after loop
         else:
             color_values.append(None)
+
+    from carto_flow.geo_utils.view import keyframe_frames
+
+    keyframes, source, view = keyframe_frames(list(workflow), keyframes, projection)
+    draw = _frame_drawer(source, view)
 
     n_keyframes = len(keyframes)
     n_frames = int(duration * fps)
@@ -2819,11 +2893,7 @@ def animate_workflow(
         fig, ax = plt.subplots(1, 1, figsize=figsize)
 
     # Get consistent bounds from all geometries
-    all_bounds = [gdf.total_bounds for gdf in keyframes]
-    xmin = min(b[0] for b in all_bounds)
-    ymin = min(b[1] for b in all_bounds)
-    xmax = max(b[2] for b in all_bounds)
-    ymax = max(b[3] for b in all_bounds)
+    xmin, ymin, xmax, ymax = _keyframe_limits(keyframes, draw)
 
     # Track colorbar (only add once)
     cbar_added = [False]
@@ -2932,7 +3002,7 @@ def animate_workflow(
             return kf_idx, min(kf_idx + 1, n_keyframes - 1), actual_t
 
         _precomputed_paths, _precomputed_colors, _precomputed_meta = _fast_precompute_paths(
-            keyframes, color_values, n_frames, n_keyframes, _pos_fn, interpolation
+            keyframes, color_values, n_frames, n_keyframes, _pos_fn, interpolation, draw
         )
         _norm = _norm_obj
         _coll_kwargs = {k: v for k, v in kwargs.items() if k not in ("markersize", "marker")}
@@ -2954,6 +3024,7 @@ def animate_workflow(
     elif precompute:
         for _f in range(n_frames):
             _gdf, _keyframe_idx, _t, _colors = get_frame_data(_f)
+            _gdf = _drawn_frame(_gdf, draw, _f)
             if use_coloring and _colors is not None and color_vmin is not None:
                 _plot_gdf = _gdf.assign(_plot_color=_colors)
                 _has_colors = True
@@ -2988,6 +3059,7 @@ def animate_workflow(
                 plot_gdf, keyframe_idx, t, _has_colors = _precomputed[frame]
             else:
                 _gdf, keyframe_idx, t, _colors = get_frame_data(frame)
+                _gdf = _drawn_frame(_gdf, draw, frame)
                 if use_coloring and _colors is not None and color_vmin is not None:
                     plot_gdf = _gdf.assign(_plot_color=_colors)
                     _has_colors = True
@@ -2995,8 +3067,13 @@ def animate_workflow(
                     plot_gdf = _gdf
                     _has_colors = False
 
+            # empty geometries are shapes behind the horizon of an orthographic view
+            plot_gdf = plot_gdf[~plot_gdf.is_empty]
+
             # Determine how to plot
-            if use_coloring and _has_colors and color_vmin is not None:
+            if not len(plot_gdf):
+                pass
+            elif use_coloring and _has_colors and color_vmin is not None:
                 plot_gdf.plot(ax=ax, column="_plot_color", legend=False, norm=_norm_obj, cmap=cmap, **kwargs)
             else:
                 plot_gdf.plot(ax=ax, **kwargs)

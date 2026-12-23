@@ -19,6 +19,7 @@ Examples
 from __future__ import annotations
 
 import numpy as np
+from numba import njit
 from numpy.typing import NDArray
 
 _COINCIDENT = 1e-10
@@ -61,70 +62,93 @@ def separating_axis(
     normal : (m, 3) array
         That direction, from the first box to the second, as a unit vector tangent to the sphere between them.
     """
-    length = np.linalg.norm(diff, axis=1)
-    arc = 2.0 * np.arcsin(np.clip(length / 2.0, 0.0, 1.0))
-    if skip_far:
-        # boxes overlap, with the spacing, only if the centers are closer than this
-        bound = np.hypot(reach[:, 0], reach[:, 1]) + np.hypot(reach[:, 2], reach[:, 3])
-        near = arc <= _FAR * (bound + 2.0 * spacing)
-        if not near.all():
-            dist, touch, normal = arc.copy(), bound, diff / np.maximum(length, _COINCIDENT)[:, None]
-            if near.any():
-                dist[near], touch[near], normal[near] = separating_axis(
-                    base[near], diff[near], reach[near], spacing, rule
-                )
-            return dist, touch, normal
-    # coincident centers have no great circle between them: the frame of the first box stands in
-    coincident = length <= _COINCIDENT
-    chord = np.where(coincident[:, None], _east(base), diff) if coincident.any() else diff
-    second = base + diff
-    cos_i, sin_i = _tilt(base, chord)
-    cos_j, sin_j = _tilt(second, chord)
-
-    # the four face normals (x, y) in the frame of the pair, and the sum of the half-widths of the boxes along each
-    x = np.stack([cos_i, -sin_i, cos_j, -sin_j], axis=1)  # (m, 4)
-    y = np.stack([sin_i, cos_i, sin_j, cos_j], axis=1)
-    support = np.zeros_like(x)
-    for cos, sin, k in ((cos_i, sin_i, 0), (cos_j, sin_j, 2)):
-        support += reach[:, k, None] * np.abs(x * cos[:, None] + y * sin[:, None])
-        support += reach[:, k + 1, None] * np.abs(y * cos[:, None] - x * sin[:, None])
-
-    along = _unit(chord)
-    if rule == "line":
-        with np.errstate(divide="ignore", invalid="ignore"):  # a normal across the line never separates along it
-            touching = np.where(np.abs(x) > 1e-12, (support + spacing) / np.abs(x), np.inf)
-        touch = np.where(coincident, support.min(axis=1), touching.min(axis=1) - spacing)
-        return arc, touch, along
-
-    offset = arc[:, None] * np.abs(x)
-    if rule == "axis_min":
-        k = (offset - support).argmax(axis=1)
-    else:
-        k = (offset / np.maximum(support + spacing, 1e-300)).argmax(axis=1)
-    rows = np.arange(len(diff))
-    side = _cross(_unit(base + 0.5 * diff), along)
-    normal = x[rows, k][:, None] * along + y[rows, k][:, None] * side
-    normal[x[rows, k] < 0] *= -1.0
-    return offset[rows, k], support[rows, k], normal
+    return _kernel(
+        np.ascontiguousarray(base, dtype=float),
+        np.ascontiguousarray(diff, dtype=float),
+        np.ascontiguousarray(reach, dtype=float),
+        float(spacing),
+        _RULES[rule],
+        skip_far,
+    )
 
 
-def _unit(vectors: NDArray[np.floating]) -> NDArray[np.floating]:
-    return vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-300)
+_RULES = {"axis": 0, "axis_min": 1, "line": 2}
 
 
-def _cross(a: NDArray[np.floating], b: NDArray[np.floating]) -> NDArray[np.floating]:
-    """``np.cross`` of rows of 3-vectors, without its overhead for the single pairs of a sequential pass."""
-    return a[:, [1, 2, 0]] * b[:, [2, 0, 1]] - a[:, [2, 0, 1]] * b[:, [1, 2, 0]]
+@njit(cache=True)
+def _tilt(px, py, pz, cx, cy, cz):
+    """Cosine and sine of the angle of east at p against the great circle that leaves it along the chord c.
+
+    East is the x axis of the projection centered on p, at a pole that of longitude 0.
+    """
+    d = cx * px + cy * py + cz * pz
+    ax, ay, az = cx - d * px, cy - d * py, cz - d * pz
+    length = max(np.sqrt(ax * ax + ay * ay + az * az), 1e-300)
+    ax, ay, az = ax / length, ay / length, az / length
+    lon = np.arctan2(py, px)
+    ex, ey = -np.sin(lon), np.cos(lon)
+    return ex * ax + ey * ay, ex * (py * az - pz * ay) + ey * (pz * ax - px * az)
 
 
-def _east(points: NDArray[np.floating]) -> NDArray[np.floating]:
-    """East at unit vectors, as the x axis of the projection centered on each: at a pole, that of longitude 0."""
-    longitude = np.arctan2(points[:, 1], points[:, 0])
-    return np.column_stack([-np.sin(longitude), np.cos(longitude), np.zeros(len(points))])
-
-
-def _tilt(points: NDArray[np.floating], chord: NDArray[np.floating]) -> tuple[NDArray, NDArray]:
-    """Cosine and sine of the angle of east at *points* against the great circle that leaves them along *chord*."""
-    along = _unit(chord - np.sum(chord * points, axis=1)[:, None] * points)
-    east = _east(points)
-    return np.sum(east * along, axis=1), np.sum(east * _cross(points, along), axis=1)
+@njit(cache=True)
+def _kernel(base, diff, reach, spacing, rule, skip_far):
+    """`separating_axis` pair by pair, with the rule as its number in ``_RULES``. Serial, so that runs are identical."""
+    n = len(diff)
+    dist, touch, normal = np.empty(n), np.empty(n), np.empty((n, 3))
+    x, y = np.empty(4), np.empty(4)
+    for m in range(n):
+        dx, dy, dz = diff[m, 0], diff[m, 1], diff[m, 2]
+        length = np.sqrt(dx * dx + dy * dy + dz * dz)
+        arc = 2.0 * np.arcsin(min(length / 2.0, 1.0))
+        wi, hi, wj, hj = reach[m, 0], reach[m, 1], reach[m, 2], reach[m, 3]
+        if skip_far:
+            bound = np.sqrt(wi * wi + hi * hi) + np.sqrt(wj * wj + hj * hj)
+            if arc > _FAR * (bound + 2.0 * spacing):
+                scale = max(length, _COINCIDENT)
+                dist[m], touch[m] = arc, bound
+                normal[m, 0], normal[m, 1], normal[m, 2] = dx / scale, dy / scale, dz / scale
+                continue
+        px, py, pz = base[m, 0], base[m, 1], base[m, 2]
+        coincident = length <= _COINCIDENT
+        cx, cy, cz = dx, dy, dz
+        if coincident:
+            lon = np.arctan2(py, px)
+            cx, cy, cz = -np.sin(lon), np.cos(lon), 0.0
+        cos_i, sin_i = _tilt(px, py, pz, cx, cy, cz)
+        cos_j, sin_j = _tilt(px + dx, py + dy, pz + dz, cx, cy, cz)
+        x[0], x[1], x[2], x[3] = cos_i, -sin_i, cos_j, -sin_j
+        y[0], y[1], y[2], y[3] = sin_i, cos_i, sin_j, cos_j
+        best, k, k_support, lowest, smallest = -np.inf, 0, 0.0, np.inf, np.inf
+        for a in range(4):
+            support = (
+                wi * abs(x[a] * cos_i + y[a] * sin_i)
+                + hi * abs(y[a] * cos_i - x[a] * sin_i)
+                + wj * abs(x[a] * cos_j + y[a] * sin_j)
+                + hj * abs(y[a] * cos_j - x[a] * sin_j)
+            )
+            smallest = min(smallest, support)
+            if rule == 2:
+                if abs(x[a]) > 1e-12:
+                    lowest = min(lowest, (support + spacing) / abs(x[a]))
+                continue
+            offset = arc * abs(x[a])
+            score = offset - support if rule == 1 else offset / max(support + spacing, 1e-300)
+            if score > best:
+                best, k, k_support = score, a, support
+        scale = max(np.sqrt(cx * cx + cy * cy + cz * cz), 1e-300)
+        ax, ay, az = cx / scale, cy / scale, cz / scale
+        if rule == 2:
+            dist[m] = arc
+            touch[m] = smallest if coincident else lowest - spacing
+            normal[m, 0], normal[m, 1], normal[m, 2] = ax, ay, az
+            continue
+        mx, my, mz = px + 0.5 * dx, py + 0.5 * dy, pz + 0.5 * dz
+        scale = max(np.sqrt(mx * mx + my * my + mz * mz), 1e-300)
+        mx, my, mz = mx / scale, my / scale, mz / scale
+        sx, sy, sz = my * az - mz * ay, mz * ax - mx * az, mx * ay - my * ax
+        sign = -1.0 if x[k] < 0 else 1.0
+        dist[m], touch[m] = arc * abs(x[k]), k_support
+        normal[m, 0] = sign * (x[k] * ax + y[k] * sx)
+        normal[m, 1] = sign * (x[k] * ay + y[k] * sy)
+        normal[m, 2] = sign * (x[k] * az + y[k] * sz)
+    return dist, touch, normal

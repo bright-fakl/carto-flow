@@ -164,7 +164,8 @@ class PackingLayoutOptions:
         far apart in longitude at high latitudes are turned against each other. A pair is compared in a flat frame
         along the great circle between the centers (separating-axis test), and the push rules use the four face
         normals of the two boxes as axes. The test is an approximation: boxes that are large compared to the sphere
-        can overlap slightly, mostly with ``spacing`` near 0.
+        can overlap slightly, mostly with ``spacing`` near 0. Boxes are kept 0.6 % of their size farther apart than
+        they need to be on a sphere, because they are drawn on the ellipsoid.
     push_rule : {"axis", "axis_min", "line"}
         The line along which two overlapping or touching symbols are pushed apart, for ``"square"`` and
         ``"rectangle"``; circles ignore it. ``"axis"`` uses the coordinate axis on which the offset between the centers is largest relative to
@@ -517,7 +518,9 @@ class PackingLayout(Layout):
         )
         if sphere:
             # symbols that cover most of the sphere cannot be separated
-            if count_overlaps(positions, symbol_extents(angular_radii(sizes), self._options.shape, data.aspect)):
+            if count_overlaps(
+                positions, symbol_extents(angular_radii(sizes), self._options.shape, data.aspect, sphere=True)
+            ):
                 info["converged"] = False
             positions, data, history = to_result_coordinates(positions, data, history)
 

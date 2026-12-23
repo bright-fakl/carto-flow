@@ -47,6 +47,10 @@ PUSH_RULES = ("axis", "axis_min", "line")
 PushRule = Literal["axis", "axis_min", "line"]
 
 _COINCIDENT = 1e-10
+#: Factor on the reach of boxes on the sphere. The layouts measure distances on a sphere, while the symbols are drawn
+#: on the WGS84 ellipsoid, where the same angle is up to 0.6 % shorter: without the margin, drawn boxes that touch in
+#: the layout can overlap. It changes where boxes are placed, not their drawn sizes.
+SPHERE_BOX_MARGIN = 1.006
 
 
 def shape_sizes(sizes: NDArray[np.floating], shape: str) -> NDArray[np.floating]:
@@ -75,25 +79,31 @@ def _same(values: NDArray[np.floating]) -> bool:
 
 
 def symbol_extents(
-    radii: NDArray[np.floating], shape: str, aspect: NDArray[np.floating] | float | None = None
+    radii: NDArray[np.floating], shape: str, aspect: NDArray[np.floating] | float | None = None, *, sphere: bool = False
 ) -> NDArray[np.floating]:
     """Half-extents of symbols: the radii, shape ``(n,)``, for circles; one column per axis, shape ``(n, 2)``, for
     boxes. For boxes *radii* are the half-sides of the squares with the same areas; a rectangle with the ratio
     *aspect* (width / height, one for all symbols or one per symbol, default 1) has the half-width ``sqrt(aspect)``
-    and the half-height ``1 / sqrt(aspect)`` times that. A square is the rectangle with the aspect 1."""
+    and the half-height ``1 / sqrt(aspect)`` times that. A square is the rectangle with the aspect 1.
+
+    On the sphere the radii are angles, ``2 asin(half-side / 2R)`` of the half-side in the projection of the symbol,
+    and the extents of a box are that angle of each of its own half-sides."""
     if shape not in BOX_SHAPES:
         return radii
     ratio = np.ones(len(radii)) if shape == "square" or aspect is None else np.broadcast_to(aspect, radii.shape)
-    return radii[:, None] * np.column_stack([np.sqrt(ratio), 1.0 / np.sqrt(ratio)])
+    factors = np.column_stack([np.sqrt(ratio), 1.0 / np.sqrt(ratio)])
+    if sphere:  # the sine of the half-angle is proportional to the length in the projection
+        return 2.0 * np.arcsin(np.clip(np.sin(radii / 2.0)[:, None] * factors, 0.0, 1.0))
+    return radii[:, None] * factors
 
 
 def pair_reach(
     extents: NDArray[np.floating], i: NDArray[np.intp], j: NDArray[np.intp], *, sphere: bool = False
 ) -> NDArray[np.floating]:
     """Reach of the pairs ``(i, j)``: the sums of the half-extents, shape ``(m,)`` or ``(m, 2)``. Boxes on the sphere
-    keep the half-extents of both symbols, shape ``(m, 4)``."""
+    keep the half-extents of both symbols, shape ``(m, 4)``, enlarged by `SPHERE_BOX_MARGIN`."""
     if sphere and extents.ndim == 2:
-        return np.hstack([extents[i], extents[j]])
+        return SPHERE_BOX_MARGIN * np.hstack([extents[i], extents[j]])
     return extents[i] + extents[j]
 
 

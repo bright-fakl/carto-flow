@@ -365,7 +365,7 @@ class TopologyPreservingSimulator:
         # reshape keeps the (m, 2) shape when there are no adjacent pairs at all
         self.adj_pairs = np.array(self.adjacency_pairs, dtype=np.intp).reshape(-1, 2)  # (m, 2)
         self.adj_weights = np.array(self._adj_weight_list, dtype=float)  # (m,)
-        self.extents = symbol_extents(self.radii, shape, aspect)
+        self.extents = symbol_extents(self.radii, shape, aspect, sphere=self.sphere)
         self.boxes = self.extents.ndim == 2
         self.adj_reach = pair_reach(self.extents, self.adj_pairs[:, 0], self.adj_pairs[:, 1], sphere=self.sphere)
 

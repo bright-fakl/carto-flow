@@ -47,7 +47,8 @@ class CentroidLayoutOptions:
         far apart in longitude at high latitudes are turned against each other. A pair is compared in a flat frame
         along the great circle between the centers (separating-axis test), and the push rules use the four face
         normals of the two boxes as axes. The test is an approximation: boxes that are large compared to the sphere
-        can overlap slightly, mostly with ``spacing`` near 0.
+        can overlap slightly, mostly with ``spacing`` near 0. Boxes are kept 0.6 % of their size farther apart than
+        they need to be on a sphere, because they are drawn on the ellipsoid.
     push_rule : {"axis", "axis_min", "line"}
         The line along which two overlapping symbols are pushed apart, for ``"square"`` and ``"rectangle"``; circles
         ignore it.
@@ -290,7 +291,9 @@ class CentroidLayout(Layout):
                 )
                 info["cleanup_iterations"] = info.get("cleanup_iterations", 0) + last["iterations"]
                 info["cleanup_max_overlap"] = last["final_max_overlap"]
-                final_overlaps = count_overlaps(positions, symbol_extents(radii, self._options.shape, data.aspect))
+                final_overlaps = count_overlaps(
+                    positions, symbol_extents(radii, self._options.shape, data.aspect, sphere=True)
+                )
             positions, data, _ = to_result_coordinates(positions, data, None)
 
         # Compute base_size as average size

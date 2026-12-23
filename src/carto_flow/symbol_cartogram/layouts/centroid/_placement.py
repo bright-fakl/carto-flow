@@ -168,7 +168,7 @@ def resolve_overlaps(
 
     # Precompute upper triangular indices for vectorized operations
     i_idx, j_idx = np.triu_indices(n, k=1)
-    extents = symbol_extents(radii_norm, shape, aspect)
+    extents = symbol_extents(radii_norm, shape, aspect, sphere=sphere)
     all_reach = pair_reach(extents, i_idx, j_idx, sphere=sphere)
     oriented = sphere and extents.ndim == 2  # boxes on the sphere, whose test needs the position of the first symbol
 

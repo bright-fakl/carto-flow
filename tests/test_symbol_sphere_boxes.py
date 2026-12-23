@@ -14,8 +14,14 @@ from carto_flow.geo_utils.plane import to_plane
 from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout, create_layout, create_symbol_cartogram
 from carto_flow.symbol_cartogram.layouts._aspect import geometry_aspects
 from carto_flow.symbol_cartogram.layouts._oriented import separating_axis
-from carto_flow.symbol_cartogram.layouts._pairs import PUSH_RULES, measure
-from carto_flow.symbol_cartogram.layouts._sphere import local_aspects
+from carto_flow.symbol_cartogram.layouts._pairs import (
+    PUSH_RULES,
+    SPHERE_BOX_MARGIN,
+    measure,
+    pair_reach,
+    symbol_extents,
+)
+from carto_flow.symbol_cartogram.layouts._sphere import angular_radii, local_aspects
 
 LAYOUTS = [CentroidLayout, PackingLayout]
 
@@ -192,3 +198,28 @@ def test_boxes_along_the_equator_are_boxes_of_the_plane():
         planar = measure(np.array([[0.3, 0.0]]), np.array([[0.4, 0.3]]), 0.0, rule=rule)
         np.testing.assert_allclose([dist[0], touch[0]], [planar[0][0], planar[1][0]])
         assert normal[0] @ base[0] < normal[0] @ second[0]
+
+
+def test_extents_on_the_sphere_are_the_angles_of_the_drawn_half_sides():
+    half_side = np.array([2e6])
+    radii = angular_radii(half_side)
+    extents = symbol_extents(radii, "rectangle", 4.0, sphere=True)
+    np.testing.assert_allclose(extents[0], angular_radii(half_side[0] * np.array([2.0, 0.5])))
+    np.testing.assert_allclose(symbol_extents(radii, "square", sphere=True)[0], np.repeat(radii, 2))
+    pair = pair_reach(extents, np.array([0]), np.array([0]), sphere=True)
+    np.testing.assert_allclose(pair[0], SPHERE_BOX_MARGIN * np.tile(extents[0], 2))
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_boxes_are_the_same_in_every_run(layout):
+    def positions():
+        result = create_symbol_cartogram(
+            _regions(SEAM),
+            "value",
+            layout=layout(shape="square"),
+            projection="sphere",
+            show_progress=False,
+        )
+        return result.symbols[["_symbol_x", "_symbol_y"]].to_numpy()
+
+    np.testing.assert_array_equal(positions(), positions())

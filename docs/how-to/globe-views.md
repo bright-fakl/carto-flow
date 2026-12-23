@@ -194,7 +194,8 @@ Symbols sized for the whole earth cover a large part of it. With similar sizes t
   Symbols that are far apart in longitude at high latitudes are therefore turned against each other, and in a flat
   map with one center they look tilted. Overlaps are found in a flat approximation per pair, along the great circle
   between the two symbols: symbols that are large compared to the earth have curved sides and can overlap slightly,
-  mostly with `spacing` near 0. `aspect="geometry"`, `"bbox"` and `"moments"` read each region in the equal-area
+  mostly with `spacing` near 0. The layout measures distances on a sphere and draws on the ellipsoid, which differ by
+  up to 0.6 %, so boxes are kept that fraction of their size farther apart; their drawn sizes are not changed. `aspect="geometry"`, `"bbox"` and `"moments"` read each region in the equal-area
   projection centered on it. Boxes take longer to place than circles.
 - `pre_scale`, `save_history` with the centroid layout, and the flow density layout raise
   a `ValueError`, and so does a symbol that would cover more than a hemisphere. With `"auto"`, the flow density

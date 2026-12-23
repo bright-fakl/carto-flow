@@ -621,7 +621,7 @@ def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
     """The tiles of a lattice in a plane, in the coordinates of ``plot()`` with *projection*."""
     import pyproj
 
-    from ...geo_utils.view import view_crs, view_geometries
+    from ...geo_utils.view import _AllHidden, view_crs, view_geometries
 
     polygons = result.tiling_result.polygons
     crs = result.crs if cartogram is None else cartogram.symbols.crs
@@ -631,9 +631,13 @@ def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
     view = view_crs(projection, crs, crs if result.input_crs is None else pyproj.CRS(result.input_crs))
     if view is None or view == crs:
         return polygons
-    tiles = view_geometries(polygons, crs, view)
+    message = "No tile has a position in the requested projection."
+    try:
+        tiles = view_geometries(polygons, crs, view)
+    except _AllHidden as error:
+        raise ValueError(message) from error
     if not np.isfinite(shapely.bounds(tiles)).all(axis=1).any():
-        raise ValueError("No tile has a position in the requested projection.")
+        raise ValueError(message)
     return tiles
 
 

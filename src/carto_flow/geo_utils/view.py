@@ -44,6 +44,10 @@ _MERIDIAN_EDGE = frozenset({
 })  # fmt: skip
 
 
+class _AllHidden(ValueError):
+    """All shapes of a plot are behind the horizon of its orthographic projection."""
+
+
 def view_crs(projection: Any, used: Any, input_crs: Any) -> Any:
     """The coordinate system of the axes, or None to draw the coordinates unchanged.
 
@@ -158,7 +162,7 @@ def _on_visible_side(series: Any, center: tuple[float, float], densify: bool) ->
             else:
                 out[i] = shapely.Polygon() if dimensions[i] == 2 else shapely.LineString()
         if all(geometry is None or geometry.is_empty for geometry in out):
-            raise ValueError("Nothing to draw: all shapes are behind the horizon of the orthographic projection.")
+            raise _AllHidden("Nothing to draw: all shapes are behind the horizon of the orthographic projection.")
     return gpd.GeoSeries(out, index=series.index, crs=series.crs)
 
 

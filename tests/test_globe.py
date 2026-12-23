@@ -300,6 +300,7 @@ def test_a_shape_in_view_is_not_cut_apart(center):
     view = orthographic(center)
     for side in (-85, 85):
         lat = center[1] / 2
-        shape = box(center[0] + side - 4, lat - 3, center[0] + side + 4, lat + 3)
+        lon = (center[0] + side + 180) % 360 - 180
+        shape = box(lon - 4, lat - 3, lon + 4, lat + 3)
         (out,) = view_geometries([shape], pyproj.CRS(4326), view)
         assert out.geom_type == "Polygon"

@@ -17,7 +17,7 @@ from numpy.typing import NDArray
 
 from ..geo_utils.components import periodic_components
 from ..geo_utils.plane import RADIUS
-from ..geo_utils.prescale import _share_by_area, _warn_component_overlap
+from ..geo_utils.prescale import _check_component_overlap, _share_by_area
 from .sphere_rings import SphereRings, _same_turn, _unit
 
 __all__ = ["prescale_points", "prescale_sphere", "scale_unit_vectors"]
@@ -51,6 +51,7 @@ def prescale_sphere(
     target_density: float,
     *,
     polygon_components: list[list[int]] | None = None,
+    exact: bool = False,
 ) -> list[tuple[list[int], float, NDArray]]:
     """Scale every group of touching regions to its target area on the sphere, in place.
 
@@ -67,14 +68,16 @@ def prescale_sphere(
     polygon_components : list of list of int, optional
         Groups of single polygons to scale instead of the groups of touching regions, as indices into
         ``shapely.get_parts(geometries)``. The value of a region is shared among its polygons by area.
+    exact : bool, optional
+        Scale also the groups that have to grow, and raise instead of warning when groups overlap.
 
     Returns
     -------
     list of (indices, scale factor, center)
         For every group that is scaled, the indices of its regions, the factor of length it is scaled by and the unit
         vector of its center. With *polygon_components*, the indices are polygon indices. Only groups whose target
-        area is smaller than their area are scaled; groups that would grow, and groups whose values are all zero, are
-        left as they are.
+        area is smaller than their area are scaled, or with *exact* also those whose target area is larger; groups
+        that would grow without *exact*, and groups whose values are all zero, are left as they are.
 
     A ``UserWarning`` is issued when regions or polygons of different groups overlap after the scaling by more than
     before it, by over 1 % of the area of the smaller one.
@@ -82,7 +85,8 @@ def prescale_sphere(
     Raises
     ------
     ValueError
-        If a group contains the antipode of its center (it surrounds more than a hemisphere).
+        If a group contains the antipode of its center (it surrounds more than a hemisphere). With *exact*, also if
+        groups overlap, or if a group would have to grow beyond the antipode of its center.
     """
     values = np.asarray(values, dtype=float)
     # the units that are grouped and scaled: the regions, or their polygons
@@ -105,7 +109,7 @@ def prescale_sphere(
         if current <= 0 or target <= 0:
             continue
         factor = math.sqrt(target / current)
-        if factor > 1.0 - 1e-8:
+        if (abs(factor - 1.0) < 1e-8) if exact else (factor > 1.0 - 1e-8):
             continue
         vector = centers[group].sum(axis=0)
         named = list(dict.fromkeys(int(unit_region[i]) for i in group))[:5]  # regions, for the messages
@@ -120,12 +124,20 @@ def prescale_sphere(
                 f"projection='sphere': component_scaling='prescale' cannot scale the regions {named}: the group contains the "
                 "antipode of its center, so it surrounds more than a hemisphere"
             )
+        if factor > 1.0:
+            # sin(t / 2) of the point farthest from the center, times the factor, stays below 1
+            along = p[np.isin(ring_unit[np.repeat(np.arange(len(ring_unit)), np.diff(rings.ring_off))], group)] @ center
+            if factor * math.sqrt(max(0.0, (1.0 - float(along.min())) / 2.0)) >= 1.0:
+                raise ValueError(
+                    f"projection='sphere': component_scaling='prescale-exact' cannot scale the regions {named}: they "
+                    "would grow beyond the antipode of their center"
+                )
         scalings.append((list(group), factor, center))
 
     if scalings:
         _apply(rings, scalings, p, ring_unit)
         scaled = rings.geometries() if polygon_components is None else rings.polygons()
-        _warn_component_overlap(units, scaled, groups, unit_region, _TURN)
+        _check_component_overlap(units, scaled, groups, unit_region, _TURN, error=exact)
     return scalings
 
 

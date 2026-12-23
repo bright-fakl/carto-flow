@@ -445,7 +445,7 @@ def create_voronoi_cartogram(
         w_for_prescale = weights_arr if weights_arr is not None else np.ones(len(geometries), dtype=np.float64)
         total_area = float(areas.sum())
         target_density = float(np.sum(w_for_prescale)) / total_area if total_area > 0 else 1.0
-        geometries = prescale_connected_components(geometries, w_for_prescale, target_density)
+        geometries = prescale_connected_components(geometries, w_for_prescale, target_density, overlap="limit")
 
     union_boundary = unary_union(geometries)  # always the data union, for AdhesiveBoundary mask
     outer_full = _make_outer_boundary(geometries, boundary, _union=union_boundary)

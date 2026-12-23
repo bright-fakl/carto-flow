@@ -571,7 +571,7 @@ class CartogramWorkflow:
                 f"{'Refining' if self.is_morphed else 'Morphing'} with {grid.sx}x{grid.sy} grid"
             )
 
-            if level > 0 and level_options.component_scaling == "prescale":  # type: ignore[union-attr]
+            if level > 0 and level_options.component_scaling in ("prescale", "prescale-exact"):  # type: ignore[union-attr]
                 # Pre-scaling is a one-time correction on the initial geometry; suppress it on refinement levels where
                 # geometry is already scaled. "flow" runs on every level.
                 level_options.component_scaling = "none"  # type: ignore[union-attr]

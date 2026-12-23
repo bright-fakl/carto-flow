@@ -82,16 +82,28 @@ def _overlap_areas(geometries: list, label: np.ndarray, period: float | None) ->
     return areas
 
 
-def _warn_component_overlap(
-    before: list, after: list, components: list[list[int]], row: np.ndarray, period: float | None = None
+def _labels(n: int, components: list[list[int]]) -> np.ndarray:
+    """The component of every geometry; a geometry outside every component has a label of its own."""
+    label = -1 - np.arange(n)
+    for k, members in enumerate(components):
+        label[members] = k
+    return label
+
+
+def _check_component_overlap(
+    before: list,
+    after: list,
+    components: list[list[int]],
+    row: np.ndarray,
+    period: float | None = None,
+    *,
+    error: bool = False,
 ) -> None:
     """Warn if geometries of different components overlap after the scaling by more than they did before it.
 
-    *row* is the input row of every geometry, for the message.
+    *row* is the input row of every geometry, for the message. With *error*, raise instead of warning.
     """
-    label = -1 - np.arange(len(after))  # a geometry outside every component is one of its own
-    for k, members in enumerate(components):
-        label[members] = k
+    label = _labels(len(after), components)
     overlap = _overlap_areas(after, label, period)
     if not overlap:
         return
@@ -107,13 +119,139 @@ def _warn_component_overlap(
         return
     (a, b), largest = max(share.items(), key=lambda item: item[1])
     where = f"rows {row[a]} and {row[b]}" if row[a] != row[b] else f"two parts of row {row[a]}"
-    warnings.warn(
+    message = (
         f"Pre-scaling makes components overlap: {len(share)} pair(s) of geometries from different components, the "
-        f"largest by {min(largest, 1.0):.0%} of the smaller one ({where}). A morph of overlapping regions may not "
-        "converge.",
-        UserWarning,
-        stacklevel=3,
+        f"largest by {min(largest, 1.0):.0%} of the smaller one ({where})."
     )
+    if error:
+        raise ValueError(
+            f"{message} Use component_scaling='prescale', which stops before components overlap, or 'flow'."
+        )
+    warnings.warn(f"{message} A morph of overlapping regions may not converge.", UserWarning, stacklevel=4)
+
+
+# ---------------------------------------------------------------------------
+# Largest scaling without overlap
+# ---------------------------------------------------------------------------
+
+#: A collision of two components is an overlap above this share of the area of the smaller of the two geometries.
+_CONTACT = 1e-6
+#: The first collision of two components is looked for in this many steps of the change of area and then bisected.
+_STEPS = 32
+_BISECTIONS = 10
+
+
+def _partial_factor(factor: float, fraction: float) -> float:
+    """The factor of length that carries out *fraction* of the change of area of the scaling by *factor*."""
+    return factor if fraction >= 1.0 else math.sqrt(1.0 + fraction * (factor**2 - 1.0))
+
+
+def _scaled_about(geometries: np.ndarray, factor: float, center: tuple[float, float]) -> np.ndarray:
+    origin = np.asarray(center)
+    return shapely.transform(geometries, lambda c: origin + factor * (c - origin))
+
+
+def _limit_growth(geometries: list, scalings: list, components: list[list[int]]) -> list:
+    """The scalings with the growth of every component limited to the largest one without overlap.
+
+    Shrinking components are scaled fully. The growing ones grow together, by the same fraction of their change of
+    area; a component stops where it first collides with another, and the others go on. Without a collision under the
+    full scaling, the scalings are returned unchanged.
+    """
+    units = np.asarray(geometries, dtype=object)
+    scaling_of = {tuple(members): (factor, center) for members, factor, center in scalings}
+    groups = [list(members) for members in components]
+    listed = {i for members in groups for i in members}
+    groups += [[i] for i in range(len(units)) if i not in listed]
+    full = [scaling_of.get(tuple(members), (1.0, (0.0, 0.0))) for members in groups]
+    growing = {k for k, (factor, _) in enumerate(full) if factor > 1.0}
+    if not growing:
+        return scalings
+
+    shapes: dict[tuple[int, float], np.ndarray] = {}
+
+    def at(k: int, fraction: float) -> np.ndarray:
+        """The geometries of group k with *fraction* of its growth, or with all of its shrinking."""
+        key = (k, fraction if k in growing else 1.0)
+        if key not in shapes:
+            factor, center = full[k]
+            moved = units[groups[k]]
+            if factor != 1.0:
+                moved = _scaled_about(moved, _partial_factor(factor, key[1]), center)
+            shapes[key] = shapely.make_valid(moved)
+        return shapes[key]
+
+    # pairs of groups that can meet: the boxes swept from no growth to full growth intersect
+    swept = []
+    for k in range(len(groups)):
+        bounds = shapely.total_bounds(np.concatenate([at(k, 0.0), at(k, 1.0)]))
+        swept.append(shapely.box(*bounds))
+    j_all, k_all = shapely.STRtree(swept).query(swept, predicate="intersects")
+    pairs = [(j, k) for j, k in zip(j_all.tolist(), k_all.tolist(), strict=True) if j < k and {j, k} & growing]
+
+    def shared(j: int, k: int, fraction_j: float, fraction_k: float) -> tuple[np.ndarray, np.ndarray]:
+        """Area shared by every geometry of group j with every one of group k, and the area of the smaller of the two."""
+        a, b = at(j, fraction_j), at(k, fraction_k)
+        area = np.zeros((len(a), len(b)))
+        m, n = shapely.STRtree(b).query(a, predicate="intersects")
+        area[m, n] = shapely.area(shapely.intersection(a[m], b[n]))
+        return area, np.minimum.outer(shapely.area(a), shapely.area(b))
+
+    before = {(j, k): shared(j, k, 0.0, 0.0)[0] for j, k in pairs}  # overlap that no limit of the growth removes
+
+    def collide(j: int, k: int, fraction_j: float, fraction_k: float) -> bool:
+        area, smaller = shared(j, k, fraction_j, fraction_k)
+        return bool(np.any(area - before[j, k] > _CONTACT * smaller))
+
+    if not any(collide(j, k, 1.0, 1.0) for j, k in pairs):
+        return scalings
+
+    limit = [1.0] * len(groups)
+    stopped: set[int] = set()
+
+    def first_collision(j: int, k: int) -> float | None:
+        """The last fraction of growth before groups j and k collide, or None if they do not."""
+        if not (({j, k} & growing) - stopped):
+            return None
+        clear = 0.0
+        for step in range(1, _STEPS + 1):
+            t = step / _STEPS
+            if not collide(j, k, min(t, limit[j]), min(t, limit[k])):
+                clear = t
+                continue
+            for _ in range(_BISECTIONS):
+                middle = 0.5 * (clear + t)
+                if collide(j, k, min(middle, limit[j]), min(middle, limit[k])):
+                    t = middle
+                else:
+                    clear = middle
+            return clear
+        return None
+
+    events = {pair: first_collision(*pair) for pair in pairs}
+    while True:
+        due = [(t, pair) for pair, t in events.items() if t is not None]
+        if not due:
+            break
+        t, pair = min(due)
+        stop = (set(pair) & growing) - stopped
+        for k in stop:
+            limit[k] = t
+        stopped |= stop
+        events[pair] = None
+        for other in pairs:
+            if other != pair and set(other) & stop:
+                events[other] = first_collision(*other)
+
+    result = []
+    for members, factor, center in scalings:
+        k = groups.index(list(members))
+        if k in stopped:
+            factor = _partial_factor(factor, limit[k])
+            if factor - 1.0 < 1e-8:
+                continue
+        result.append((members, factor, center))
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +380,7 @@ def prescale_connected_components(
     components: list[list[int]] | None = None,
     distance_tolerance: float | None = None,
     polygon_components: list[list[int]] | None = None,
+    overlap: str = "warn",
 ) -> list:
     """Pre-scale each connected component to its target total area.
 
@@ -269,6 +408,13 @@ def prescale_connected_components(
     polygon_components : list of list of int, optional
         Components of single polygons, as indices into ``shapely.get_parts(geometries)``, which must be Polygons
         or MultiPolygons. They replace *components*. The value of a geometry is shared among its polygons by area.
+    overlap : {"warn", "limit", "raise"}
+        What to do about components that would overlap:
+
+        - ``"warn"`` (default): scale every component fully and warn.
+        - ``"limit"``: scale a shrinking component fully and limit the growth of a growing one to the largest scaling
+          without overlap, separately for every component.
+        - ``"raise"``: scale every component fully and raise a ``ValueError``.
 
     Returns
     -------
@@ -287,10 +433,39 @@ def prescale_connected_components(
     whole dataset sums to zero), there is nothing to redistribute space by,
     and all geometries are returned unchanged.
 
-    Components are scaled without regard to each other. A ``UserWarning`` is issued when geometries of different
-    components overlap afterwards by more than they did before, by over 1 % of the area of the smaller one.
+    Components overlap when geometries of different components share more area afterwards than before, by over
+    1 % of the area of the smaller one; with ``overlap="warn"`` and ``"raise"`` this is reported. With
+    ``overlap="limit"`` the growing components grow together, each by the same fraction of its change of area, until a
+    component collides with another (an added overlap of over 0.0001 % of the smaller geometry); it keeps the size it
+    has then, and the others go on. A component therefore does not reach its target area where there is no room for
+    it. Shrinking can still make a component cover another one inside it, which is reported as with ``"warn"``.
     """
+    return _prescale(
+        geometries,
+        values,
+        target_density,
+        components=components,
+        distance_tolerance=distance_tolerance,
+        polygon_components=polygon_components,
+        overlap=overlap,
+    )[0]
+
+
+def _prescale(
+    geometries: list,
+    values: np.ndarray,
+    target_density: float,
+    *,
+    components: list[list[int]] | None = None,
+    distance_tolerance: float | None = None,
+    polygon_components: list[list[int]] | None = None,
+    overlap: str = "warn",
+) -> tuple[list, list[tuple[list[int], float, tuple[float, float]]]]:
+    """:func:`prescale_connected_components`, which also returns the scalings it applied."""
     from shapely import affinity
+
+    if overlap not in ("warn", "limit", "raise"):
+        raise ValueError(f"overlap must be 'warn', 'limit' or 'raise', got {overlap!r}")
 
     # the units that are grouped and scaled: the geometries, or their polygons
     units, row = list(geometries), np.arange(len(geometries))
@@ -302,13 +477,15 @@ def prescale_connected_components(
 
     scaled = list(units)
     scalings = prescale_scalings(units, values, target_density, components=components)
+    if overlap == "limit":
+        scalings = _limit_growth(units, scalings, components)
     for indices, scale_factor, center in scalings:
         for idx in indices:
             scaled[idx] = affinity.scale(units[idx], scale_factor, scale_factor, origin=center)
     if scalings:
-        _warn_component_overlap(units, scaled, components, row)
+        _check_component_overlap(units, scaled, components, row, error=overlap == "raise")
     if polygon_components is None:
-        return scaled
+        return scaled, scalings
 
     result = list(geometries)
     for i in np.unique(row):
@@ -317,4 +494,4 @@ def prescale_connected_components(
             parts = [scaled[k] for k in members]
             single = geometries[i].geom_type == "Polygon"
             result[i] = parts[0] if single else shapely.MultiPolygon(parts)
-    return result
+    return result, scalings

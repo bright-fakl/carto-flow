@@ -230,13 +230,17 @@ class MorphOptions:
     """Scaling of the separate landmasses of the input toward their target areas.
 
     - ``"none"``: no scaling.
-    - ``"prescale"``: every group of adjacent geometries (connected component) is uniformly scaled so that its total
-      area equals the area implied by the global target density, before the morph starts. This reduces distortion of
-      the outer boundary, especially for maps with disconnected regions (archipelagos, separate land masses): the
-      morph then redistributes area within each component. The landmarks are scaled with the component that
-      contains them; the displacement coordinates are only with ``prescale_coords``. A landmark outside every
-      geometry (for example in water) is not moved, with a ``UserWarning``; ``"flow"`` moves it. Components are
-      scaled without regard to each other; a ``UserWarning`` is issued when the scaling makes them overlap.
+    - ``"prescale"``: every group of adjacent geometries (connected component) is uniformly scaled toward the area
+      implied by the global target density, before the morph starts. This reduces distortion of the outer boundary,
+      especially for maps with disconnected regions (archipelagos, separate land masses): the morph then mostly
+      redistributes area within each component. A component that shrinks is scaled fully; a component that grows
+      stops before it overlaps another one, and the morph carries out what it can of the rest. A ``UserWarning`` is
+      issued when components overlap anyway, which shrinking around another component can cause. The landmarks are
+      scaled with the component that contains them; the displacement coordinates are only with ``prescale_coords``.
+      A landmark outside every geometry (for example in water) is not moved, with a ``UserWarning``; ``"flow"``
+      moves it.
+    - ``"prescale-exact"``: as ``"prescale"``, but every component is scaled to its target area, and a ``ValueError``
+      is raised when that makes components overlap by over 1 % of the area of the smaller geometry.
     - ``"flow"``: the landmasses grow and shrink as whole shapes during the morph, and the flow moves area only between
       the regions within a landmass. Landmarks and displacement coordinates are carried by the combined motion. A
       landmass is a set of polygons that share borders, with the polygons of a region that lie close to each other
@@ -246,8 +250,9 @@ class MorphOptions:
       it. ``Dx``/``Dy`` and ``anisotropy`` shape the flow between the regions, not the scaling of the landmasses;
       ``density_mod`` modulates the density the flow solver works on.
 
-    With ``projection="sphere"`` and ``"prescale"`` only the groups that must shrink are scaled, each about its center in the equal-area
-    projection centered on the group; a group that must grow is left as it is, because it would overlap its neighbors.
+    With ``projection="sphere"`` every group is scaled about its center in the equal-area projection centered on the
+    group. ``"prescale"`` only scales the groups that must shrink; a group that must grow is left as it is.
+    ``"prescale-exact"`` also scales the groups that must grow.
 
     None (default) means unset, which behaves as ``"none"``; ``create_voronoi_cartogram(premorph=...)`` then uses
     ``"prescale"`` when ``VoronoiOptions.prescale_components`` is True. An explicit value is used as given.
@@ -264,7 +269,8 @@ class MorphOptions:
     """With ``component_scaling="flow"``: the distance, in the units of the coordinates of the computation, over which
     landmasses affect each other's motion. None (default): ``0.163 * sqrt(total land area)``."""
     prescale_coords: bool = False
-    """Also scale the displacement coordinates with the component that contains them when ``component_scaling`` is "prescale".
+    """Also scale the displacement coordinates with the component that contains them when ``component_scaling`` is "prescale" or
+    "prescale-exact".
 
     The landmarks follow the geometries they refer to, so they are always scaled with them. Displacement coordinates
     are not tied to the geometries: a grid of points that is carried along to show the deformation of the plane may
@@ -830,8 +836,14 @@ class MorphOptions:
         # Outer-boundary distortion reduction options
         elif field_name == "adaptive_dt" and not isinstance(value, bool):
             return "adaptive_dt must be a boolean"
-        elif field_name == "component_scaling" and value not in (None, "none", "prescale", "flow"):
-            return 'component_scaling must be "none", "prescale", "flow" or None'
+        elif field_name == "component_scaling" and value not in (
+            None,
+            "none",
+            "prescale",
+            "prescale-exact",
+            "flow",
+        ):
+            return 'component_scaling must be "none", "prescale", "prescale-exact", "flow" or None'
         elif field_name == "component_strength":
             if not isinstance(value, int | float) or isinstance(value, bool) or not 0 <= value <= 1:
                 return "component_strength must be a number from 0 to 1"

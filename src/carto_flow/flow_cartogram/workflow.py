@@ -44,7 +44,7 @@ from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, collections_to_polygons, reject_points_with_value
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
-from .errors import compute_error_metrics
+from .errors import compute_error_metrics, floor_areas
 from .grid import Grid, LadderSpec, build_multilevel_grids
 from .history import CartogramSnapshot, History
 from .options import MorphOptions, MorphStatus
@@ -261,9 +261,7 @@ class CartogramWorkflow:
         original_areas = np.array(self._original_gdf.area)
         target_areas = np.sum(original_areas) * values / np.sum(values)
 
-        errors = compute_error_metrics(
-            original_areas, target_areas, eps=options.error_floor * float(np.mean(target_areas))
-        )
+        errors = compute_error_metrics(original_areas, target_areas, eps=floor_areas(target_areas, options.error_floor))
         # Apply area_scale for density calculation (e.g., m² to km²)
         density = np.divide(
             values, original_areas * options.area_scale, out=np.zeros(len(values)), where=original_areas > 0

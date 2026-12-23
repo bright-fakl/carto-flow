@@ -19,7 +19,6 @@ Examples
 
 from __future__ import annotations
 
-import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -108,6 +107,8 @@ def animate_voronoi_history(
     import shapely
     from matplotlib.animation import FuncAnimation
 
+    from ..geo_utils.view import frame_geometries
+
     if result.history is None:
         raise RuntimeError("result.history is None — re-run with VoronoiOptions(record_history=True)")
 
@@ -115,18 +116,16 @@ def animate_voronoi_history(
     if not snapshots:
         raise RuntimeError("result.history is empty — no snapshots were recorded")
 
-    import dataclasses
-
     source_crs, view = result._view(projection)
-    if view is not None and view != source_crs:
-        snapshots = [
-            dataclasses.replace(
-                snap,
-                cells=None if snap.cells is None else result._view_geometries(snap.cells, projection),
-                positions=shapely.get_coordinates(result._view_geometries(shapely.points(snap.positions), projection)),
-            )
-            for snap in snapshots
-        ]
+
+    def view_at(frame: int) -> Any:
+        return view  # the coordinates of the axes are a value of each frame
+
+    def positions_in_view(snap: Any, frame: int) -> np.ndarray:
+        points = frame_geometries(shapely.points(snap.positions), source_crs, view_at(frame))
+        xy = shapely.get_coordinates(points)
+        # points behind the horizon of an orthographic view are not drawn
+        return np.where(np.isfinite(xy), xy, np.nan)
 
     st = resolve_style(style)
 
@@ -150,9 +149,9 @@ def animate_voronoi_history(
     has_cells = show_cells and any(s.cells is not None for s in snapshots)
 
     # Compute axis bounds from final positions + small margin
-    all_pos = np.vstack([s.positions for s in snapshots])
-    x_min, y_min = all_pos.min(axis=0)
-    x_max, y_max = all_pos.max(axis=0)
+    all_pos = np.vstack([positions_in_view(s, i) for i, s in enumerate(snapshots)])
+    x_min, y_min = np.nanmin(all_pos, axis=0)
+    x_max, y_max = np.nanmax(all_pos, axis=0)
     pad_x = (x_max - x_min) * 0.05 or 1.0
     pad_y = (y_max - y_min) * 0.05 or 1.0
 
@@ -166,28 +165,23 @@ def animate_voronoi_history(
     # Get CRS from source GDF if available
     crs = view if view is not None else getattr(getattr(result, "_source_gdf", None), "crs", None)
 
-    # Artists updated each frame
-    _scatter: list[Any] = [None]
-    _collection_list: list = []
-
-    def _draw_frame(snap: Any) -> None:
-        # Clear previous cell patches
-        for coll in _collection_list:
-            with contextlib.suppress(Exception):
-                coll.remove()
-        _collection_list.clear()
+    def _draw_frame(frame: int) -> None:
+        snap = snapshots[frame]
+        # Clear the cells and points of the frame before; the axes hold nothing else
+        for coll in list(ax.collections):
+            coll.remove()
 
         # Draw cells
         if has_cells and snap.cells is not None:
-            gdf_cells = gpd.GeoDataFrame(geometry=list(snap.cells), crs=crs)
-            gdf_cells.plot(ax=ax, **_cell_kw)
-            _collection_list.extend(ax.collections[-len(gdf_cells) :])
+            cells = frame_geometries(snap.cells, source_crs, view_at(frame))
+            gdf_cells = gpd.GeoDataFrame(geometry=list(cells), crs=crs)
+            if not gdf_cells.is_empty.all():
+                gdf_cells.plot(ax=ax, **_cell_kw)
 
         # Draw / update scatter
         if show_points:
-            if _scatter[0] is not None:
-                _scatter[0].remove()
-            _scatter[0] = ax.scatter(snap.positions[:, 0], snap.positions[:, 1], **_pt_kw)
+            positions = positions_in_view(snap, frame)
+            ax.scatter(positions[:, 0], positions[:, 1], **_pt_kw)
 
         # Title
         if show_convergence_title:
@@ -198,10 +192,10 @@ def animate_voronoi_history(
 
     # Draw first frame immediately so the figure is not blank
     with st.rc_context():
-        _draw_frame(snapshots[0])
+        _draw_frame(0)
 
     def _update(frame_idx: int) -> None:
-        _draw_frame(snapshots[frame_idx])
+        _draw_frame(frame_idx)
 
     interval_ms = max(1, round(1000 / fps))
     anim = FuncAnimation(

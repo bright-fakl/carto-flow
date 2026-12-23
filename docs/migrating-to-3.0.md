@@ -376,6 +376,11 @@ options = MorphOptions(component_scaling="prescale")
 
 `VoronoiOptions.prescale_components` keeps its name.
 
+**Pre-scaling stops before landmasses overlap.** `component_scaling="prescale"` and
+`VoronoiOptions.prescale_components` scale a shrinking landmass to its target area, and enlarge a growing one only as
+far as it does not overlap another. 2.x scaled every landmass to its target area, also where landmasses then covered
+each other. `component_scaling="prescale-exact"` scales to the target areas and raises `ValueError` on overlap.
+
 **If you change nothing:** `MorphOptions(prescale_components=...)` raises `TypeError`, `copy_with(prescale_components=...)`
 raises `ValueError`, and assigning the attribute raises `AttributeError`.
 

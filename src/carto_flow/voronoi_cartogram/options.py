@@ -99,7 +99,8 @@ class VoronoiOptions:
     prescale_components : bool
         If ``True``, detect connected-component groups (sets of geometries that
         touch or share a boundary) and uniformly scale each group to its target
-        total area before running relaxation.  Important when disconnected
+        total area before running relaxation; a group that grows stops before it
+        overlaps another one.  Important when disconnected
         components (e.g. Alaska, Hawaii) start at very different sizes relative
         to their weights.  With ``premorph``, the flow-cartogram morph pre-scales its
         components too, unless the ``MorphOptions`` given as ``premorph`` sets

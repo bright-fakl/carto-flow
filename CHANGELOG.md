@@ -36,7 +36,13 @@ The breaking changes below make the next release 3.0.0. The
 - **`MorphOptions.component_scaling` replaces `prescale_components`.** `component_scaling="prescale"` does what
   `prescale_components=True` did and `"none"` what `False` did; `None`, the default, is unset and behaves as `"none"`.
   Passing `prescale_components` to `MorphOptions` raises `TypeError`, and assigning it raises `AttributeError`.
-  `VoronoiOptions.prescale_components` is unchanged.
+  `VoronoiOptions.prescale_components` keeps its name.
+- **Pre-scaling stops before landmasses overlap.** With `component_scaling="prescale"` and
+  `VoronoiOptions.prescale_components`, a landmass that grows stops where it would overlap another one, so it can start
+  the morph below its target area; a landmass that shrinks is scaled fully. Before, every landmass was scaled to its
+  target area with a `UserWarning` about overlaps. `component_scaling="prescale-exact"` scales every landmass to its
+  target area and raises `ValueError` when landmasses overlap by over 1 % of the smaller region; with
+  `projection="sphere"` it also enlarges landmasses, which `"prescale"` does not do there.
 - **`morph_geometries` and the flow cartogram raise for input without a cartogram.** Values that are all zero raise
   `ValueError` (the morph ended without a result before). `morph_geometries` also raises for a null or empty geometry
   and for a region collapsed to a point with a value other than zero, as `create_flow_cartogram` does.
@@ -240,9 +246,10 @@ The breaking changes below make the next release 3.0.0. The
   polygon. After a `premorph` with `"flow"`, `create_voronoi_cartogram` skips its own
   pre-scaling.
 - **A warning when pre-scaling makes components overlap.** Components are scaled without regard to each other.
-  `component_scaling="prescale"`, `VoronoiOptions(prescale_components=True)`, the symbol functions with
-  `pre_scale=True` and `prescale_connected_components` now issue a `UserWarning` that names the rows when geometries of
-  different components overlap afterwards by over 1 % of the smaller one. Results are unchanged.
+  The symbol functions with `pre_scale=True` and `prescale_connected_components` now issue a `UserWarning` that names
+  the rows when geometries of different components overlap afterwards by over 1 % of the smaller one; their results
+  are unchanged. `component_scaling="prescale"` issues it only for overlaps that stopping the growth cannot prevent.
+  `prescale_connected_components` has a new argument `overlap` (`"warn"`, `"limit"` or `"raise"`).
 - **Symbol cartograms on the sphere.** `create_symbol_cartogram(..., projection="sphere")` and
   `create_layout(..., projection="sphere")` place the symbols of the packing or the centroid layout on the whole earth:
   without overlap across longitude 180 and the poles, each drawn with its area on the earth, in longitude and latitude.

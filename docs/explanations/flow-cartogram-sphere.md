@@ -49,8 +49,8 @@ The band starts at longitude 180 if no ring of the region crosses it.
   projection centered on the group: a point at angle `t` from the center moves along its great circle to the angle
   `t'` with `sin(t'/2) = f sin(t/2)`, which multiplies every area by `f**2`. The center is the area-weighted centroid
   direction of the group. A group whose target area is larger than its area, a group whose values are all zero and the
-  groups of a map that covers the whole earth are not scaled, because a group that grows overlaps its neighbors and the
-  morph then ends further from the targets than without pre-scaling. A group that contains the antipode of its center
+  groups of a map that covers the whole earth are not scaled. `component_scaling="prescale-exact"` also enlarges the
+  groups whose target area is larger, and raises an error when groups then overlap. A group that contains the antipode of its center
   or has no center raises an error. Landmarks move with their group, and so do displacement coordinates with
   `prescale_coords=True`.
 - **Component scaling** (`component_scaling="flow"`) grows and shrinks the landmasses as whole shapes during the morph,

@@ -87,7 +87,7 @@ flowchart LR
 
 1. Compute initial polygon areas and target density $\rho^*$.
 2. Build a `Grid` covering the input bounds (with optional margin).
-3. Optionally pre-scale connected components (`component_scaling="prescale"`): each group of geometrically adjacent polygons is uniformly scaled to its target combined area before morphing begins. This reduces over-deformation of outer polygons. Components are scaled without regard to each other, and a warning is issued when that makes them overlap, because a morph of overlapping regions may not converge. See [Reduce Boundary Distortion](../how-to/reduce-boundary-distortion.ipynb).
+3. Optionally pre-scale connected components (`component_scaling="prescale"`): each group of geometrically adjacent polygons is uniformly scaled to its target combined area before morphing begins. This reduces over-deformation of outer polygons. A component that shrinks is scaled fully; a component that grows stops before it overlaps another one, because a morph of overlapping regions may not converge. `component_scaling="prescale-exact"` scales every component to its target area and raises an error on overlap. See [Scaling of Separate Landmasses](flow-cartogram-component-scaling.md#pre-scaling-without-overlap). See [Reduce Boundary Distortion](../how-to/reduce-boundary-distortion.ipynb).
 
 ### Component scaling during the morph
 
@@ -280,11 +280,11 @@ The methods, their diagrams, the memory budget, the vertex lineage and the anima
 | `anisotropy` | `None` | `VelocityModulator` applied after the FFT solve |
 | `density_mod` | `None` | `DensityModulator` applied after rasterization |
 | `area_scale` | 1.0 | Multiplier applied to polygon areas before density computation |
-| `component_scaling` | `None` (`"none"`) | `"prescale"` pre-scales connected components to their target areas; the landmarks are scaled with their component (the displacement coordinates with `prescale_coords`). `"flow"` scales the components during the morph (see [Component scaling during the morph](#component-scaling-during-the-morph)). `create_voronoi_cartogram(premorph=...)` sets it from `VoronoiOptions.prescale_components` when it is None |
+| `component_scaling` | `None` (`"none"`) | `"prescale"` pre-scales connected components toward their target areas without overlap, `"prescale-exact"` to their target areas or raises; the landmarks are scaled with their component (the displacement coordinates with `prescale_coords`). `"flow"` scales the components during the morph (see [Component scaling during the morph](#component-scaling-during-the-morph)). `create_voronoi_cartogram(premorph=...)` sets it from `VoronoiOptions.prescale_components` when it is None |
 | `component_strength` | 1.0 | With `"flow"`: fraction of a component's size change that the scaling carries out |
 | `component_blend_width` | `None` | With `"flow"`: distance over which a component's motion fades away from its land, in map units |
 | `component_reach` | `None` | With `"flow"`: distance over which components affect each other's motion, in map units |
-| `prescale_coords` | `False` | Scale the displacement coordinates with their component when `component_scaling` is `"prescale"` |
+| `prescale_coords` | `False` | Scale the displacement coordinates with their component when `component_scaling` is `"prescale"` or `"prescale-exact"` |
 | `save_internals` | `False` | Save density/velocity grids in `Cartogram.internals` |
 
 Three preset factory methods are available:

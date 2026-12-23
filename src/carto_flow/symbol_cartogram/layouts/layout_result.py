@@ -534,7 +534,7 @@ class TiledLayoutResult(LayoutResult):
         elif self.tiling_result is None:
             raise ValueError("Tiling data not available (result was deserialized without tiling).")
         else:
-            polygons = self.tiling_result.polygons
+            polygons = _plane_tiles(self, cartogram, kwargs.get("projection", "auto"))
 
         if ax is None:
             _, ax = plt.subplots(1, 1, figsize=(10, 8))
@@ -605,6 +605,26 @@ class TiledLayoutResult(LayoutResult):
             allowed_tiles=pc_allowed,
             symbols=symbols_result,
         )
+
+
+def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
+    """The tiles of a lattice in a plane, in the coordinates of ``plot()`` with *projection*."""
+    import pyproj
+
+    from ...geo_utils.view import view_crs, view_geometries
+
+    polygons = result.tiling_result.polygons
+    crs = result.crs if cartogram is None else cartogram.symbols.crs
+    if crs is None:  # as plot(): without a coordinate system there is nothing to convert
+        return polygons
+    crs = pyproj.CRS(crs)
+    view = view_crs(projection, crs, crs if result.input_crs is None else pyproj.CRS(result.input_crs))
+    if view is None or view == crs:
+        return polygons
+    tiles = view_geometries(polygons, crs, view)
+    if not np.isfinite(shapely.bounds(tiles)).all(axis=1).any():
+        raise ValueError("No tile has a position in the requested projection.")
+    return tiles
 
 
 def _sphere_tiles(result: Any, projection: Any) -> Any:
@@ -727,6 +747,11 @@ class TileLayoutResult(TiledLayoutResult):
 
         Notes
         -----
+        The tiles are drawn in the coordinates of the ``projection`` argument of ``plot()``, also with
+        ``show_symbols=False``. Data without a coordinate system is drawn unchanged. Tiles without a position in the
+        projection, as behind the horizon of an orthographic one, are left out; ``ValueError`` is raised when no tile
+        has a position, or when tiles reach beyond the area that the projection of the layout covers.
+
         For a layout on the sphere (``projection="sphere"``) the tiles are those of the grid of the whole earth.
         They are drawn like the symbols of ``plot()``: in Equal Earth by default, else in the coordinates of its
         ``projection`` argument, which applies to the tiles also with ``show_symbols=False``. Tiles without a

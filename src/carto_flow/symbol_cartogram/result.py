@@ -213,9 +213,9 @@ class SymbolCartogram:
         """Visualize the tiling grid underlying a tile layout.
 
         Delegates to ``layout_result.plot_tiling()``; further keyword arguments
-        (for example ``show_allowed`` for a tile result, or ``projection`` for a
-        layout on the sphere) are passed on. Raises ``TypeError`` if the layout
-        does not use a tiling.
+        (for example ``show_allowed`` for a tile result) are passed on.
+        ``projection``, as in :meth:`plot`, applies to the tiles and the symbols.
+        Raises ``TypeError`` if the layout does not use a tiling.
         """
         from .layouts.layout_result import TileLayoutResult
 

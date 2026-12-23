@@ -505,7 +505,6 @@ class TiledLayoutResult(LayoutResult):
         allowed_set: set[int],
         allowed_edgecolor: str | None,
         marked_linewidth: float,
-        view: Any = None,
         **kwargs: Any,
     ) -> TilingPlotResult:
         """Draw the tiles; *allowed_set* holds the tiles given their own edge color when *marked*."""
@@ -529,28 +528,10 @@ class TiledLayoutResult(LayoutResult):
         if tile_alpha is None:
             tile_alpha = st.reference_alpha if st.reference_alpha is not None else 0.5
 
-        if view is not None:
-            if "projection" in kwargs:
-                raise ValueError("pass view, for a globe, or projection, for a flat map, not both")
-            if self.projection != "sphere":
-                raise ValueError("view draws a globe and needs a layout on the sphere (projection='sphere')")
-            empty = (unassigned_facecolor, tile_edgecolor, tile_linewidth)
-            occupied = (assigned_facecolor, tile_edgecolor, tile_linewidth)
-            marked_empty = (unassigned_facecolor, allowed_edgecolor, marked_linewidth)
-            marked_occupied = (assigned_facecolor, allowed_edgecolor, marked_linewidth)
-            # drawn in this order, as on the plane
-            layers = {
-                "other_unassigned": empty if show_unassigned else None,
-                "allowed_unassigned": marked_empty if marked else None,
-                "other_assigned": occupied if show_assigned else None,
-                "allowed_assigned": (marked_occupied if marked else occupied) if show_assigned else None,
-            }
-            symbols = cartogram if show_symbols else None
-            return _draw_globe_tiling(self, symbols, ax, view, layers, allowed_set, marked, tile_alpha, kwargs)
-
         polygons: Any
+        globe = None  # the orthographic coordinate system and center of a tiling drawn as a globe
         if self.projection == "sphere":
-            polygons = _sphere_tiles(self, kwargs.get("projection", "auto"))
+            polygons, globe = _sphere_tiles(self, kwargs.get("projection", "auto"))
         elif self.tiling_result is None:
             raise ValueError("Tiling data not available (result was deserialized without tiling).")
         else:
@@ -588,6 +569,15 @@ class TiledLayoutResult(LayoutResult):
             ax.add_collection(pc)
             return pc
 
+        limits = None
+        if globe is not None:
+            # The empty tiles cover the globe and have the reference fill, the default ocean of a globe: they are drawn
+            # over the page color, as on a flat map, to stand out.
+            page = st.rc_params().get("figure.facecolor", "white")
+            ocean = page if show_unassigned else st.pick("reference_facecolor", "#dde8f0")
+            view, center = globe
+            limits = _draw_ocean(ax, view, center, ocean)
+
         pc_unassigned = None
         if show_unassigned:
             pc_unassigned = _pc(buckets["other_unassigned"], unassigned_facecolor, tile_edgecolor, tile_linewidth)
@@ -611,7 +601,7 @@ class TiledLayoutResult(LayoutResult):
         if show_symbols and cartogram is not None:
             symbols_result = cartogram.plot(ax=ax, **kwargs)
 
-        west, south, east, north = shapely.total_bounds([p for _, p in drawn])
+        west, south, east, north = shapely.total_bounds([p for _, p in drawn]) if limits is None else limits
         ax.set_xlim(west, east)
         ax.set_ylim(south, north)
         ax.set_aspect("equal")
@@ -647,144 +637,52 @@ def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
     return tiles
 
 
-#: Arguments of ``plot()`` that the symbols of a globe take.
-_GLOBE_SYMBOL_ARGUMENTS = (
-    "facecolor",
-    "cmap",
-    "norm",
-    "vmin",
-    "vmax",
-    "center",
-    "categorical",
-    "legend",
-    "legend_kwargs",
-    "edgecolor",
-    "linewidth",
-    "alpha",
-    "source_gdf",
-)
+def _sphere_tiles(result: Any, projection: Any) -> tuple[Any, Any]:
+    """Every tile of the grid of a tile result on the sphere, in the coordinates of a plot with *projection*.
 
-
-def _draw_globe_tiling(
-    result: Any,
-    cartogram: Any,
-    ax: Any,
-    view: Any,
-    layers: dict[str, tuple[str, str, float] | None],
-    allowed_set: set[int],
-    marked: bool,
-    tile_alpha: float,
-    kwargs: dict[str, Any],
-) -> TilingPlotResult:
-    """The tiles of a layout on the sphere, and the symbols of *cartogram* if given, on a globe seen as *view* says.
-
-    *layers* gives the fill, edge color and line width of each group of tiles, None for a group that is not drawn.
+    The second value is those coordinates and their center if they are orthographic, else None.
     """
-    import geopandas as gpd
-    from matplotlib.colors import to_hex, to_rgba
-
-    from ...globe import plot_globe
-    from ..plot_results import SymbolsPlotResult, TilingPlotResult
-    from ..visualization import _find_column, _is_column, _map_colors
-    from .tiles._on_sphere import grid_tiles
-
-    if cartogram is not None:
-        unsupported = sorted(set(kwargs) - set(_GLOBE_SYMBOL_ARGUMENTS))
-        if unsupported:
-            raise TypeError(
-                f"a globe view does not take {', '.join(unsupported)}; its symbols take "
-                f"{', '.join(_GLOBE_SYMBOL_ARGUMENTS)}"
-            )
-
-    tiles = gpd.GeoDataFrame(geometry=list(grid_tiles(result)), crs="EPSG:4326")
-    # The first call draws the globe, also when no tile is shown. The empty tiles cover all of it and have the reference
-    # fill, the default ocean of a globe: they are drawn over the page color, as on the plane, to stand out.
-    page = resolve_style().rc_params().get("figure.facecolor", "white")
-    ocean = page if layers["other_unassigned"] is not None else None
-    globe = plot_globe(tiles.iloc[:0], "none", view=view, ax=ax, ocean=ocean)
-    ax, view = globe.ax, globe.view
-
-    assigned = set(result.assignments.tolist()) if result.assignments is not None else set()
-    keys = [
-        f"{'allowed' if i in allowed_set else 'other'}_{'assigned' if i in assigned else 'unassigned'}"
-        for i in range(len(tiles))
-    ]
-    drawn: dict[str, Any] = {}
-    for name, look in layers.items():
-        subset = tiles[[key == name for key in keys]]
-        if look is None or not len(subset):
-            continue
-        face, edge, width = look
-        layer = plot_globe(
-            subset,
-            to_hex(face, keep_alpha=True),
-            view=view,
-            ax=ax,
-            edgecolor=to_rgba(edge, tile_alpha),
-            linewidth=width,
-            alpha=tile_alpha,
-        )
-        drawn[name] = layer.collections[0] if layer.collections else None
-
-    symbols_result = None
-    if cartogram is not None:
-        st = resolve_style()
-        options = dict(kwargs)
-        facecolor = options.pop("facecolor", None)
-        source = options.pop("source_gdf", None)
-        data = cartogram.symbols
-        values = None
-        if isinstance(facecolor, str) and _is_column(facecolor, cartogram, source):
-            values = np.asarray(_find_column(facecolor, cartogram, source))
-            data = data.assign(**{facecolor: values})
-        elif facecolor is not None and not isinstance(facecolor, str):
-            array = np.asarray(facecolor)
-            values = array if array.ndim == 1 and array.dtype.kind in "iuf" else None
-        if values is not None:  # the colors of plot(): plot_globe would order categories and scale numbers differently
-            mapping = _map_colors(
-                values,
-                options.get("cmap"),
-                options.get("norm"),
-                options.pop("vmin", None),
-                options.pop("vmax", None),
-                st,
-                center=options.pop("center", None),
-                categorical=options.get("categorical"),
-            )
-            if mapping.cat_colors is None:
-                options["cmap"], options["norm"] = mapping.cmap, mapping.norm
-            else:
-                options["cmap"] = {category: to_hex(color) for category, color in mapping.cat_colors.items()}
-                if isinstance(facecolor, str):
-                    data = data.assign(**{facecolor: values.astype(str)})
-        for key, channel, default in (("alpha", "alpha", 0.9), ("edgecolor", "edge", "none")):
-            if options.get(key) is None:
-                options[key] = st.channel_value(channel, default)
-        if options.get("linewidth") is None:
-            options["linewidth"] = st.channel_value("linewidth", 0.5)
-        layer = plot_globe(data, facecolor, view=view, ax=ax, **options)
-        symbols_result = SymbolsPlotResult(ax=ax, collections=layer.collections, legend=ax.get_legend())
-
-    ax.set_title("Tiling Grid")
-    occupied = drawn.get("other_assigned", drawn.get("allowed_assigned"))
-    return TilingPlotResult(
-        ax=ax,
-        assigned_tiles=None if marked else occupied,
-        unassigned_tiles=drawn.get("other_unassigned"),
-        allowed_tiles=drawn.get("allowed_unassigned"),
-        symbols=symbols_result,
-    )
-
-
-def _sphere_tiles(result: Any, projection: Any) -> Any:
-    """Every tile of the grid of a tile result on the sphere, in the coordinates of a plot with *projection*."""
     import pyproj
 
-    from ...geo_utils.view import view_crs, view_geometries
-    from .tiles._on_sphere import grid_tiles
+    from ...geo_utils.view import orthographic_center, to_horizon, view_crs, view_geometries
+    from .tiles._on_sphere import grid_outlines, grid_tiles
 
     view = view_crs(projection, "sphere", None if result.input_crs is None else pyproj.CRS(result.input_crs))
-    return view_geometries(grid_tiles(result), pyproj.CRS.from_epsg(4326), view)
+    center = orthographic_center(view)
+    if center is None:
+        return view_geometries(grid_tiles(result), pyproj.CRS.from_epsg(4326), view), None
+    # The outlines of the tiles are not split at longitude 180 or closed along a pole, which would show as edges of a
+    # globe. A tile wholly behind the horizon has all its vertices in one point and is left out.
+    project = pyproj.Transformer.from_crs(4326, view, always_xy=True)
+    tiles = []
+    for outline in grid_outlines(result):
+        ring = shapely.get_coordinates(to_horizon(shapely.linestrings(outline), center))
+        polygon = shapely.Polygon()
+        if np.ptp(ring, axis=0).any():
+            polygon = shapely.Polygon(np.column_stack(project.transform(ring[:, 0], ring[:, 1])))
+        tiles.append(polygon)
+    return tiles, (view, center)
+
+
+def _draw_ocean(ax: Any, view: Any, center: tuple[float, float], color: Any) -> tuple[float, float, float, float]:
+    """The disk and graticule of a globe in the orthographic coordinates *view*; returns the limits of the axes."""
+    import pyproj
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import Polygon as MplPolygon
+
+    from ...geo_utils.view import horizon, view_geometries
+    from ...globe import _graticule
+
+    limb = horizon(center, np.linspace(0.0, 2.0 * np.pi, 361))
+    project = pyproj.Transformer.from_crs(4326, view, always_xy=True)
+    disk = np.column_stack(project.transform(limb[:, 0], limb[:, 1]))
+    ax.add_patch(MplPolygon(disk, closed=True, facecolor=color, edgecolor="#888888", linewidth=0.6, zorder=0))
+    lines = view_geometries(_graticule(30.0), pyproj.CRS.from_epsg(4326), view)
+    segments = [shapely.get_coordinates(line) for line in shapely.get_parts(lines) if not line.is_empty]
+    ax.add_collection(LineCollection(segments, colors="#999999", linewidths=0.3, zorder=0.5), autolim=False)
+    (west, south), (east, north) = disk.min(axis=0), disk.max(axis=0)
+    margin = 0.01 * (east - west)
+    return west - margin, south - margin, east + margin, north + margin
 
 
 def _assigned_color(st: Any) -> str:
@@ -858,7 +756,6 @@ class TileLayoutResult(TiledLayoutResult):
         tile_edgecolor: str | None = None,
         tile_linewidth: float | None = None,
         tile_alpha: float | None = None,
-        view: Any = None,
         **kwargs: Any,
     ) -> TilingPlotResult:
         """Visualize the tiling grid underlying this layout result.
@@ -892,10 +789,6 @@ class TileLayoutResult(TiledLayoutResult):
             Line width of the tile outlines. Default: the reference line width of the style, else 0.5.
         tile_alpha : float, optional
             Fill transparency of the tiles. Default: the reference alpha of the style, else 0.5.
-        view : (longitude, latitude), geometry, GeoSeries or GeoDataFrame, optional
-            Draw a globe seen from this point, or centered on these geometries, as ``view`` of
-            :func:`~carto_flow.globe.plot_globe`. Only for a layout on the sphere (``projection="sphere"``), and
-            not together with ``projection``.
         **kwargs
             Forwarded to ``cartogram.plot()`` when ``show_symbols=True``.
 
@@ -911,11 +804,8 @@ class TileLayoutResult(TiledLayoutResult):
         ``projection`` argument, which applies to the tiles also with ``show_symbols=False``. Tiles without a
         position in that projection, as behind the horizon of an orthographic one, are left out.
 
-        With ``view`` the tiles and symbols are drawn as by :func:`~carto_flow.globe.plot_globe`, cut off at the
-        horizon, over its ocean and graticule. The symbols then take the arguments ``facecolor``, ``cmap``,
-        ``norm``, ``vmin``, ``vmax``, ``center``, ``categorical``, ``legend``, ``legend_kwargs``, ``edgecolor``,
-        ``linewidth``, ``alpha`` and ``source_gdf`` of ``plot()``; others raise ``TypeError``. In the returned
-        result, ``symbols`` holds the fill collections and the legend of the symbols, not a colorbar.
+        With an orthographic ``projection``, as from :func:`~carto_flow.globe.orthographic`, such a layout is drawn
+        as a globe: an ocean disk and a graticule, and the tiles and symbols cut off at the horizon.
         """
         allowed = self.allowed_tile_indices if show_allowed else None
         return self._draw_tiling(
@@ -933,7 +823,6 @@ class TileLayoutResult(TiledLayoutResult):
             allowed_set=set(allowed.tolist()) if allowed is not None else set(),
             allowed_edgecolor=allowed_edgecolor,
             marked_linewidth=1.5,
-            view=view,
             **kwargs,
         )
 

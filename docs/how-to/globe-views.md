@@ -23,8 +23,7 @@ plot_globe(cartogram, "pop_est", view=(20, 10))
 ## Centering the view
 
 `view` also takes a geometry, a GeoSeries or a GeoDataFrame and puts its center on the sphere in the middle, weighted
-by the size of its parts. `to_globe_html` and `plot_tiling` of [tiles on the sphere](#tiles-on-the-sphere) take the same
-values.
+by the size of its parts. `to_globe_html` takes the same values.
 
 ```python
 world = load_world()
@@ -36,6 +35,27 @@ plot_globe(cartogram, "pop_est", view=world[world.continent == "South America"])
 - A geometry without a coordinate system is taken as longitude and latitude. Projected data is converted.
 - A `ValueError` is raised for data without geometry, and for geometries without a center: those that cover more than
   half of the earth, such as the whole earth, or that lie on opposite sides of it.
+
+## Plot functions on a globe
+
+The globe functions, `plot_globe` and `to_globe_html`, take `view=`. The other map plot functions take `projection=`,
+and draw a globe with the orthographic coordinate system that [`orthographic`][carto_flow.globe.orthographic] returns
+for a center, given as `view`.
+
+```python
+from carto_flow import orthographic
+
+kenya = orthographic(world[world.name == "Kenya"])
+
+cartogram.plot(projection=kenya)
+cartogram.plot(projection=orthographic((20, 30)))
+```
+
+- Shapes are cut off at the horizon. Points and labels behind it are not drawn.
+- An orthographic projection is not equal-area: areas shrink toward the edge of the globe.
+- The plot has the options of the flat map and no ocean or graticule, except for
+  [tiles on the sphere](#tiles-on-the-sphere).
+- Animations keep the vertices of the shapes: those behind the horizon are moved onto it.
 
 ## A globe that turns
 
@@ -210,19 +230,13 @@ plot_globe(tiles, "pop_est", view=(90, 25))
 - `plot_tiling` draws every tile of the grid, used or not, in Equal Earth, with the symbols on top. It takes the
   `projection` argument of `plot()`.
 
-With `view`, `plot_tiling` draws the tiles and symbols on a globe, cut off at the horizon, with ocean and graticule.
+With an orthographic `projection`, `plot_tiling` draws a globe: ocean, graticule, and tiles and symbols cut off at the
+horizon.
 
 ```python
-world = load_world()
-
-tiles.plot_tiling(view=(20, 30))
-tiles.plot_tiling(view=world[world.name == "Kenya"], facecolor="pop_est")
+tiles.plot_tiling(projection=orthographic((20, 30)))
+tiles.plot_tiling(projection=orthographic(world[world.name == "Kenya"]), facecolor="pop_est")
 ```
-
-- `show_symbols`, `show_assigned`, `show_unassigned`, `show_allowed` and the tile colors apply as in the flat map.
-- The symbols take `facecolor`, `cmap`, `norm`, `vmin`, `vmax`, `center`, `categorical`, `legend`, `legend_kwargs`,
-  `edgecolor`, `linewidth`, `alpha` and `source_gdf` of `plot()`.
-- `view` and `projection` cannot be combined, and `view` raises a `ValueError` for a layout in a plane.
 
 ## Layers
 

@@ -358,8 +358,8 @@ def _tile_lonlat(lon: float, lat: float, local: shapely.Polygon) -> Any:
     return _convert(shapely.segmentize(local, DEFAULT_DENSIFY), unproject, split=True)
 
 
-def grid_tiles(result: TileLayoutResult) -> list:
-    """Every tile of the grid of *result*, used or not, in longitude and latitude, in the order of the grid.
+def _result_grid(result: TileLayoutResult) -> Any:
+    """The grid of *result*.
 
     The indices of the grid follow from the number of tiles, and the rotation about the polar axis from the position
     of one used tile.
@@ -373,7 +373,17 @@ def grid_tiles(result: TileLayoutResult) -> list:
     used = np.asarray(result.assignments)
     i = int(np.argmin(np.abs(grid.centers[used, 2])))
     placed = math.degrees(result.transforms[i].position[0] / RADIUS)  # the positions are in the plane
-    grid = build_grid(m, k, placed - float(_lonlat(grid.centers[used[i : i + 1]])[0, 0]))
+    return build_grid(m, k, placed - float(_lonlat(grid.centers[used[i : i + 1]])[0, 0]))
+
+
+def grid_outlines(result: TileLayoutResult) -> list:
+    """The outline of every tile of the grid of *result* as one ring in longitude and latitude, not split anywhere."""
+    return [_lonlat(_outline(corners)) for corners in _result_grid(result).corners]
+
+
+def grid_tiles(result: TileLayoutResult) -> list:
+    """Every tile of the grid of *result*, used or not, in longitude and latitude, in the order of the grid."""
+    grid = _result_grid(result)
     return [
         _tile_lonlat(lon, lat, _local_tile(lon, lat, corners))
         for (lon, lat), corners in zip(_lonlat(grid.centers), grid.corners, strict=True)

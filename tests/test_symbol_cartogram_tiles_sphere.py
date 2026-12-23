@@ -11,13 +11,13 @@ import warnings
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
+import pyproj
 import pytest
 import shapely
-from matplotlib.colors import LogNorm, to_hex
 from scipy.spatial import cKDTree
 from shapely.geometry import Point, box
 
-from carto_flow import create_symbol_cartogram, plot_globe
+from carto_flow import create_symbol_cartogram, orthographic, plot_globe
 from carto_flow.data import load_world
 from carto_flow.geo_utils import geodesic_area
 from carto_flow.geo_utils.plane import RADIUS, to_plane
@@ -969,85 +969,38 @@ def test_the_call_reads_the_attribute_and_not_the_name_of_a_layout(world):
 
 
 # ---------------------------------------------------------------------------
-# plot_tiling on a globe
+# plot_tiling in an orthographic projection
 # ---------------------------------------------------------------------------
 
 
-def test_plot_tiling_on_a_globe(belt):
+def test_plot_tiling_draws_a_globe_in_an_orthographic_projection(belt):
     result = _tiles(belt)
     n_tiles = result.layout_result.metrics.algorithm.n_tiles
-    plot = result.plot_tiling(view=(20, 30), facecolor="value")
-    assert plot.ax.get_xlim() == pytest.approx((-1.02, 1.02))
-    assert plot.assigned_tiles is not None and plot.unassigned_tiles is not None
-    assert plot.allowed_tiles is None
-    assert len(plot.symbols.collections) == 1
-    # the far side is cut off
-    assert len(plot.unassigned_tiles.get_paths()) < n_tiles
-    assert np.abs(np.concatenate([p.vertices for p in plot.unassigned_tiles.get_paths()])).max() <= 1.0
-    plt.close("all")
-
-    by_data = result.plot_tiling(view=belt.iloc[:1], show_symbols=False)
-    assert by_data.symbols is None
-    assert by_data.ax._carto_globe_view == pytest.approx(plot_globe(belt.iloc[:1]).view)
+    plot = result.plot_tiling(projection=orthographic((20, 30)), facecolor="value", label="value")
+    radius = plot.ax.get_xlim()[1]
+    assert radius == pytest.approx(RADIUS, rel=0.03)
+    # the far side is left out and no tile reaches beyond the disk
+    tiles = plot.unassigned_tiles.get_paths() + plot.assigned_tiles.get_paths()
+    assert len(tiles) < n_tiles
+    assert max(np.hypot(*path.vertices.T).max() for path in tiles) <= RADIUS
+    assert len(plot.symbols.labels) == len(result.symbols)
     plt.close("all")
 
 
-def test_plot_tiling_on_a_globe_shows_what_is_asked_for(belt):
-    result = _tiles(belt)
-    nothing = result.plot_tiling(view=(20, 30), show_symbols=False, show_assigned=False, show_unassigned=False)
-    assert nothing.assigned_tiles is None and nothing.unassigned_tiles is None
-    assert nothing.ax.patches  # the ocean
-    marked = result.plot_tiling(view=(20, 30), show_allowed=True)
-    assert marked.assigned_tiles is None and marked.allowed_tiles is not None
-    plt.close("all")
-
-
-def test_plot_tiling_on_a_globe_draws_no_line_from_the_pole(belt):
-    plot = _tiles(belt).plot_tiling(view=(20, 60), show_symbols=False, ax=None)
-    # the graticule, below the tiles, has that meridian
-    outlines = [c for c in plot.ax.collections if hasattr(c, "get_segments") and c.get_zorder() >= 1]
-    segments = [s for c in outlines for s in c.get_segments()]
-    lines = shapely.multilinestrings([shapely.linestrings(s) for s in segments if len(s) > 1])
-    # the pentagon on the north pole is cut along longitude 180; points inside it on that meridian
+def test_plot_tiling_of_a_globe_draws_no_line_from_the_pole(belt):
+    plot = _tiles(belt).plot_tiling(projection=orthographic((20, 60)), show_symbols=False)
+    tiles = plot.unassigned_tiles.get_paths() + plot.assigned_tiles.get_paths()
+    lines = shapely.multilinestrings([shapely.linestrings(path.vertices) for path in tiles])
+    # the pentagon on the north pole: points inside it on the meridian 180
+    to_view = pyproj.Transformer.from_crs(4326, orthographic((20, 60)), always_xy=True)
     for lat in (89.0, 88.0):
-        x = np.cos(np.radians(lat)) * np.sin(np.radians(180.0 - 20.0))
-        y = np.cos(np.radians(60.0)) * np.sin(np.radians(lat))
-        y -= np.sin(np.radians(60.0)) * np.cos(np.radians(lat)) * np.cos(np.radians(180.0 - 20.0))
-        assert lines.distance(Point(x, y)) > 0.01
+        assert lines.distance(Point(*to_view.transform(180.0, lat))) > 50_000
     plt.close("all")
 
 
-def test_plot_tiling_on_a_globe_takes_the_color_scale_of_plot(belt):
-    result = _tiles(belt.assign(wide=np.logspace(0, 5, len(belt))))
-    flat = result.plot(facecolor="wide")
-    globe = result.plot_tiling(view=(20, 30), facecolor="wide", legend=False)
-    assert isinstance(flat.colorbar.norm, LogNorm)
-    assert isinstance(globe.symbols.collections[0].norm, LogNorm)
-    plt.close("all")
-
-
-def test_plot_tiling_on_a_globe_takes_the_category_colors_of_plot(belt):
-    result = _tiles(belt.assign(kind=list("cab" * 4)))
-
-    def colors(legend):
-        return {t.get_text(): h.get_markerfacecolor() for t, h in zip(legend.texts, legend.legend_handles, strict=True)}
-
-    flat = result.plot(facecolor="kind")
-    globe = result.plot_tiling(view=(20, 30), facecolor="kind")
-    expected = {
-        t.get_text(): to_hex(h.get_facecolor())
-        for t, h in zip(flat.legend.texts, flat.legend.legend_handles, strict=True)
-    }
-    assert {k: to_hex(v) for k, v in colors(globe.symbols.legend).items()} == expected
-    plt.close("all")
-
-
-def test_plot_tiling_view_errors(belt, belt_result):
-    with pytest.raises(ValueError, match="not both"):
-        belt_result.plot_tiling(view=(0, 0), projection=None)
-    with pytest.raises(TypeError, match="labels"):
-        belt_result.plot_tiling(view=(0, 0), labels="value")
-    flat = create_symbol_cartogram(belt, "value", layout=TileLayout(), show_progress=False)
-    with pytest.raises(ValueError, match="sphere"):
-        flat.plot_tiling(view=(0, 0))
+def test_plot_tiling_takes_any_orthographic_projection(belt_result):
+    plot = belt_result.plot_tiling(projection="+proj=ortho +lat_0=30 +lon_0=20", show_symbols=False)
+    assert plot.ax.patches  # the ocean
+    flat = belt_result.plot_tiling(show_symbols=False)
+    assert not flat.ax.patches
     plt.close("all")

@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     import geopandas as gpd
     from matplotlib.axes import Axes
 
-__all__ = ["GlobeHTML", "GlobePlotResult", "plot_globe", "to_globe_html"]
+__all__ = ["GlobeHTML", "GlobePlotResult", "orthographic", "plot_globe", "to_globe_html"]
 
 #: Longest edge in degrees. Longer edges are curves in the orthographic view, and d3 joins vertices by great circles,
 #: which leave parallels.
@@ -125,6 +125,52 @@ def _view_point(view: Any) -> tuple[float, float]:
     return _central_point(geometries)
 
 
+def orthographic(center: Any) -> pyproj.CRS:
+    """The coordinate system of a view of the earth from far away, centered on a point or on geometries.
+
+    Pass it as ``projection`` to a plot function to draw a map as a globe. The far side of the earth has no place in
+    it: shapes are cut off at the horizon, and points and labels behind it are not drawn.
+
+    Parameters
+    ----------
+    center : (longitude, latitude), geometry, GeoSeries or GeoDataFrame
+        The point at the center, as ``view`` of :func:`~carto_flow.globe.plot_globe`.
+
+    Returns
+    -------
+    pyproj.CRS
+        An orthographic projection of a sphere, in meters.
+
+    Raises
+    ------
+    ValueError
+        For no geometry, and for geometries without a center, as those that cover more than half of the earth. A plot
+        function raises it when all its shapes are behind the horizon.
+
+    Examples
+    --------
+    >>> from carto_flow import orthographic
+    >>> from carto_flow.data import load_world
+    >>> world = load_world()
+    >>> kenya = orthographic(world[world.name == "Kenya"])
+    >>> _ = cartogram.plot(projection=orthographic((-95, 40)))
+    """
+    lon, lat = _view_point(center)
+    return pyproj.CRS.from_proj4(f"+proj=ortho +lat_0={lat} +lon_0={lon} +R=6371000 +units=m +no_defs")
+
+
+def _graticule(spacing: float) -> list:
+    """Meridians and parallels every *spacing* degrees, in longitude and latitude."""
+    meridians = [
+        shapely.LineString([(lon, lat) for lat in np.arange(-90.0, 90.5, 1.0)])
+        for lon in np.arange(-180.0, 180.0, spacing)
+    ]
+    return meridians + [
+        shapely.LineString([(lon, lat) for lon in np.arange(-180.0, 180.5, 1.0)])
+        for lat in np.arange(-90.0 + spacing, 90.0, spacing)
+    ]
+
+
 def _orthographic(coordinates: NDArray, view: tuple[float, float]) -> NDArray:
     lon = np.radians(coordinates[:, 0] - view[0])
     lat, lat0 = np.radians(coordinates[:, 1]), np.radians(view[1])
@@ -196,15 +242,7 @@ def _draw_globe(ax: Any, view: tuple[float, float], visible: Any, st: Any, ocean
     color = st.pick("reference_facecolor", "#dde8f0") if ocean is None else ocean
     ax.add_patch(Circle((0, 0), 1.0, facecolor=color, edgecolor="#888888", linewidth=0.6, zorder=0))
     if graticule:
-        lines = [
-            shapely.LineString([(lon, lat) for lat in np.arange(-90.0, 90.5, 1.0)])
-            for lon in np.arange(-180.0, 180.0, graticule)
-        ]
-        lines += [
-            shapely.LineString([(lon, lat) for lon in np.arange(-180.0, 180.5, 1.0)])
-            for lat in np.arange(-90.0 + graticule, 90.0, graticule)
-        ]
-        _draw_lines(ax, lines, view, visible, colors="#999999", linewidths=0.3, zorder=0.5)
+        _draw_lines(ax, _graticule(graticule), view, visible, colors="#999999", linewidths=0.3, zorder=0.5)
     ax.set_xlim(-1.02, 1.02)
     ax.set_ylim(-1.02, 1.02)
     ax.set_aspect("equal")

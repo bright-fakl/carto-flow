@@ -143,9 +143,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
-- **Center a globe view on geometries, and draw the tiling on a globe.** `view` of `plot_globe` and `to_globe_html`
-  takes a geometry, GeoSeries or GeoDataFrame as well as `(longitude, latitude)`, and centers on it. `plot_tiling` of a
-  tile layout on the sphere takes the same `view` and then draws the tiles and symbols on a globe.
+- **Center a globe view on geometries.** `view` of `plot_globe` and `to_globe_html` takes a geometry, GeoSeries or
+  GeoDataFrame as well as `(longitude, latitude)`, and centers on it.
+- **Draw any map plot as a globe.** The new `orthographic(center)` returns the orthographic coordinate system centered
+  on such a point or geometries, to pass as `projection`. Plots and animations with an orthographic `projection` cut the
+  shapes off at the horizon, and `plot_tiling` of a tile layout on the sphere draws an ocean disk and a graticule.
 
 - **`CentroidLayout(shape="rectangle")` and `PackingLayout(shape="rectangle")` place rectangles with one aspect ratio.**
   The ratio (width / height, default 1) is the new argument `aspect` of `create_layout` and `create_symbol_cartogram`; each

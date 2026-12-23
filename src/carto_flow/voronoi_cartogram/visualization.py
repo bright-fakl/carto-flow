@@ -265,6 +265,8 @@ def plot_cartogram(
             else:
                 label_texts = [str(x) for x in labels]
             for idx, (cell, txt) in enumerate(zip(cells, label_texts, strict=False)):
+                if label_location != "generator" and cell.is_empty:  # behind the horizon of an orthographic view
+                    continue
                 pt: tuple | np.ndarray
                 if label_location == "centroid":
                     pt = (cell.centroid.x, cell.centroid.y)
@@ -276,6 +278,8 @@ def plot_cartogram(
                     if view is not None and view != source_crs:
                         point = gpd.GeoSeries([Point(pt)], crs=source_crs).to_crs(view).iloc[0]
                         pt = (point.x, point.y)
+                if not np.isfinite(pt).all():
+                    continue
                 ax.annotate(
                     txt,
                     xy=pt,  # type: ignore[arg-type]

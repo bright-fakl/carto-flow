@@ -7,6 +7,7 @@ computed in, or Equal Earth for a result computed on the sphere.
 
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import numpy as np
@@ -14,9 +15,17 @@ import pyproj
 import shapely
 from numpy.typing import NDArray
 
-from .sphere import to_lonlat
+from .sphere import _unit_vectors, to_lonlat
 
-__all__ = ["PLANE", "view_crs", "view_frame", "view_geometries"]
+__all__ = [
+    "PLANE",
+    "horizon",
+    "orthographic_center",
+    "to_horizon",
+    "view_crs",
+    "view_frame",
+    "view_geometries",
+]
 
 #: Marks geometries in the cylindrical plane of the flow cartogram on the sphere.
 PLANE = "plane"
@@ -52,6 +61,10 @@ def view_geometries(geometries: Any, source: Any, view: Any, densify: bool = Tru
 
     With ``densify=False`` no vertices are added and no polygon is split, so that each vertex of the result is one of
     the input, as animations need.
+
+    An orthographic *view* shows one side of the earth. Polygons and lines are cut off at the horizon, and empty when
+    wholly behind it (``ValueError`` when all of them are); with ``densify=False`` the vertices behind it are moved onto it instead, and a geometry wholly
+    behind it has all its vertices in one point. Points behind it have no finite coordinates.
     """
     import geopandas as gpd
 
@@ -61,18 +74,118 @@ def view_geometries(geometries: Any, source: Any, view: Any, densify: bool = Tru
     if not isinstance(source, str) and _is_plane(source):
         source = PLANE
     if isinstance(source, str):  # PLANE
-        if not densify:
+        if not densify and orthographic_center(view) is None:
             return _plane_vertices(array, view)
-        from .plane import from_plane
+        if not densify:  # vertex by vertex to longitude and latitude, which the horizon is applied to below
+            array = _plane_vertices(array, pyproj.CRS.from_epsg(4326))
+        else:
+            from .plane import from_plane
 
-        array, source = np.asarray(from_plane(array), dtype=object), pyproj.CRS.from_epsg(4326)
+            array = np.asarray(from_plane(array), dtype=object)
+        source = pyproj.CRS.from_epsg(4326)
     series = gpd.GeoSeries(array, crs=source)
     if series.crs == view:
         return array
     if densify and not series.geom_type.isin(["Point", "MultiPoint"]).all():
         # an edge that is straight here is a curve in the view: add vertices before the conversion
         series = _densified(series)
+    center = orthographic_center(view)
+    if center is not None:
+        series = _on_visible_side(series, center, densify)
     return np.asarray(series.to_crs(view).values, dtype=object)
+
+
+def orthographic_center(view: Any) -> tuple[float, float] | None:
+    """Longitude and latitude at the center of *view* if it is an orthographic projection, else None."""
+    if view is None:
+        return None
+    with warnings.catch_warnings():  # the PROJ form of a CRS does not hold all of it
+        warnings.simplefilter("ignore", UserWarning)
+        parameters = view.to_dict()
+    if parameters.get("proj") != "ortho":
+        return None
+    return float(parameters.get("lon_0", 0.0)), float(parameters.get("lat_0", 0.0))
+
+
+def _on_visible_side(series: Any, center: tuple[float, float], densify: bool) -> Any:
+    """Polygons and lines, without the part behind the horizon seen from above *center*; points are unchanged."""
+    import geopandas as gpd
+
+    from ..globe import _visible_side
+
+    dimensions = shapely.get_dimensions(np.asarray(series.values, dtype=object))
+    shapes = np.flatnonzero((dimensions > 0) & ~shapely.is_empty(np.asarray(series.values, dtype=object)))
+    if not len(shapes):
+        return series
+    if not series.crs.is_geographic:
+        series = series.to_crs(series.crs.geodetic_crs)
+    out = np.asarray(series.values, dtype=object).copy()
+    if not densify:
+        for i in shapes:
+            out[i] = to_horizon(out[i], center)
+    else:
+        visible = _visible_side(center)
+        # a polygon collapsed to a point (a region of value zero) has no part to cut off
+        collapsed = (shapely.area(out[shapes]) == 0) & (shapely.length(out[shapes]) == 0)
+        for i in shapes[collapsed]:
+            if not shapely.intersects(out[i], visible):
+                out[i] = shapely.Polygon()
+        shapes = shapes[~collapsed]
+        clipped = shapely.intersection(shapely.make_valid(out[shapes]), visible)
+        for i, geometry in zip(shapes, clipped, strict=True):
+            # without the points and lines left where a shape only touches the horizon
+            parts = shapely.get_parts(shapely.get_parts(geometry))
+            parts = parts[(shapely.get_dimensions(parts) == dimensions[i]) & ~shapely.is_empty(parts)]
+            many = shapely.multipolygons if dimensions[i] == 2 else shapely.multilinestrings
+            if len(parts) == 1:
+                out[i] = parts[0]
+            elif len(parts):
+                out[i] = many(parts)
+            else:
+                out[i] = shapely.Polygon() if dimensions[i] == 2 else shapely.LineString()
+        if all(geometry is None or geometry.is_empty for geometry in out):
+            raise ValueError("Nothing to draw: all shapes are behind the horizon of the orthographic projection.")
+    return gpd.GeoSeries(out, index=series.index, crs=series.crs)
+
+
+#: Angle from the center of an orthographic view to the horizon drawn, just inside the true one.
+_HORIZON = 0.999 * np.pi / 2
+
+
+def horizon(center: tuple[float, float], angle: NDArray) -> NDArray:
+    """Longitude and latitude of the points of the horizon seen from above *center*, at the azimuths *angle*."""
+    c = _unit_vectors(np.array([center[0]]), np.array([center[1]]))[0]
+    lon = np.radians(center[0])
+    east = np.array([-np.sin(lon), np.cos(lon), 0.0])
+    north = np.cross(c, east)
+    toward = np.cos(angle)[:, None] * east + np.sin(angle)[:, None] * north
+    x, y, z = (np.cos(_HORIZON) * c + np.sin(_HORIZON) * toward).T
+    return np.column_stack([np.degrees(np.arctan2(y, x)), np.degrees(np.arctan2(z, np.hypot(x, y)))])
+
+
+def to_horizon(geometry: Any, center: tuple[float, float]) -> Any:
+    """*geometry* in longitude and latitude with the vertices behind the horizon moved onto it.
+
+    The number and order of the vertices are kept. A geometry wholly behind the horizon has all of them in one point.
+    """
+    c = _unit_vectors(np.array([center[0]]), np.array([center[1]]))[0]
+    lon = np.radians(center[0])
+    east = np.array([-np.sin(lon), np.cos(lon), 0.0])
+    north = np.cross(c, east)
+
+    def convert(xy: NDArray) -> NDArray:
+        vectors = _unit_vectors(xy[:, 0], xy[:, 1])
+        hidden = vectors @ c < np.cos(_HORIZON)
+        # the same places: PROJ rejects longitudes more than about 570 degrees from 0
+        xy = np.where(np.abs(xy[:, :1]) > 180.0, np.column_stack([(xy[:, 0] + 180.0) % 360.0 - 180.0, xy[:, 1]]), xy)
+        if not hidden.any():
+            return xy
+        moved = horizon(center, np.arctan2(vectors @ north, vectors @ east))
+        if hidden.all():
+            moved = np.tile(moved[0], (len(xy), 1))
+        return np.where(hidden[:, None], moved, xy)
+
+    return shapely.transform(geometry, convert)
 
 
 def _densified(series: Any) -> Any:

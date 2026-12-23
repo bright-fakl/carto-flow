@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import shapely
 from numpy.typing import NDArray
 from shapely.geometry import Polygon
 
@@ -509,9 +510,9 @@ class TiledLayoutResult(LayoutResult):
         """Draw the tiles; *allowed_set* holds the tiles given their own edge color when *marked*."""
         import matplotlib.pyplot as plt
         from matplotlib.collections import PatchCollection
-        from matplotlib.patches import Polygon as MplPolygon
 
         from ..plot_results import TilingPlotResult
+        from ..visualization import _symbol_patch
 
         st = resolve_style()
         if assigned_facecolor is None:
@@ -536,24 +537,28 @@ class TiledLayoutResult(LayoutResult):
         if self.tiling_result is None:
             raise ValueError("Tiling data not available (result was deserialized without tiling).")
 
+        polygons = _plane_tiles(self, cartogram, kwargs.get("projection", "auto"))
+
         if ax is None:
             _, ax = plt.subplots(1, 1, figsize=(10, 8))
 
         assigned_set = set(self.assignments.tolist()) if self.assignments is not None else set()
 
         # Classify each tile: allowed or not, occupied or not.
-        buckets: dict[str, list[MplPolygon]] = {
+        buckets: dict[str, list[Patch]] = {
             "other_unassigned": [],
             "allowed_unassigned": [],
             "allowed_assigned": [],
             "other_assigned": [],
         }
-        for i, poly in enumerate(self.tiling_result.polygons):
-            patch = MplPolygon(np.array(poly.exterior.coords), closed=True)
+        # a tile behind the horizon of an azimuthal projection has no position
+        drawn = [(i, p) for i, p in enumerate(polygons) if np.isfinite(p.bounds).all()]
+        for i, poly in drawn:
+            patch = _symbol_patch(poly)  # a tile on the sphere has two parts where longitude 180 cuts it
             kind = "allowed" if i in allowed_set else "other"
             buckets[f"{kind}_{'assigned' if i in assigned_set else 'unassigned'}"].append(patch)
 
-        def _pc(patches: list[MplPolygon], facecolor: str, edgecolor: str, linewidth: float) -> PatchCollection | None:
+        def _pc(patches: list[Patch], facecolor: str, edgecolor: str, linewidth: float) -> PatchCollection | None:
             if not patches:
                 return None
             pc = PatchCollection(
@@ -589,9 +594,9 @@ class TiledLayoutResult(LayoutResult):
         if show_symbols and cartogram is not None:
             symbols_result = cartogram.plot(ax=ax, **kwargs)
 
-        all_coords = np.vstack([np.array(p.exterior.coords) for p in self.tiling_result.polygons])
-        ax.set_xlim(all_coords[:, 0].min(), all_coords[:, 0].max())
-        ax.set_ylim(all_coords[:, 1].min(), all_coords[:, 1].max())
+        west, south, east, north = shapely.total_bounds([p for _, p in drawn])
+        ax.set_xlim(west, east)
+        ax.set_ylim(south, north)
         ax.set_aspect("equal")
         ax.set_axis_off()
         ax.set_title("Tiling Grid")
@@ -603,6 +608,26 @@ class TiledLayoutResult(LayoutResult):
             allowed_tiles=pc_allowed,
             symbols=symbols_result,
         )
+
+
+def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
+    """The tiles of a lattice in a plane, in the coordinates of ``plot()`` with *projection*."""
+    import pyproj
+
+    from ...geo_utils.view import view_crs, view_geometries
+
+    polygons = result.tiling_result.polygons
+    crs = result.crs if cartogram is None else cartogram.symbols.crs
+    if crs is None:  # as plot(): without a coordinate system there is nothing to convert
+        return polygons
+    crs = pyproj.CRS(crs)
+    view = view_crs(projection, crs, crs if result.input_crs is None else pyproj.CRS(result.input_crs))
+    if view is None or view == crs:
+        return polygons
+    tiles = view_geometries(polygons, crs, view)
+    if not np.isfinite(shapely.bounds(tiles)).all(axis=1).any():
+        raise ValueError("No tile has a position in the requested projection.")
+    return tiles
 
 
 def _assigned_color(st: Any) -> str:
@@ -711,6 +736,13 @@ class TileLayoutResult(TiledLayoutResult):
             Fill transparency of the tiles. Default: the reference alpha of the style, else 0.5.
         **kwargs
             Forwarded to ``cartogram.plot()`` when ``show_symbols=True``.
+
+        Notes
+        -----
+        The tiles are drawn in the coordinates of the ``projection`` argument of ``plot()``, also with
+        ``show_symbols=False``. Data without a coordinate system is drawn unchanged. Tiles without a position in the
+        projection, as behind the horizon of an orthographic one, are left out; ``ValueError`` is raised when no tile
+        has a position, or when tiles reach beyond the area that the projection of the layout covers.
         """
         allowed = self.allowed_tile_indices if show_allowed else None
         return self._draw_tiling(
@@ -735,6 +767,7 @@ class TileLayoutResult(TiledLayoutResult):
 # Import at end to avoid circular import
 if TYPE_CHECKING:
     import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
 
     from ..plot_results import TilingPlotResult
     from ..result import SymbolCartogram

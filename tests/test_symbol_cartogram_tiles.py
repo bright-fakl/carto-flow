@@ -5,6 +5,7 @@ from __future__ import annotations
 import warnings
 
 import geopandas as gpd
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from shapely.geometry import MultiPolygon, Point, box
@@ -190,3 +191,26 @@ def test_states_smoke():
     assert len(lr.transforms) == len(states)
     assert sorted(lr.source_indices.tolist()) == list(range(len(states)))
     assert lr.metrics.algorithm.n_allowed == lr.metrics.algorithm.n_tiles
+
+
+@pytest.mark.parametrize("projection", ["auto", None, "EPSG:3857", "+proj=eqearth +lon_0=150"])
+def test_plot_tiling_draws_tiles_and_symbols_in_the_same_coordinates(projection):
+    gdf = gpd.GeoDataFrame(geometry=[box(x, y, x + 5, y + 5) for x in (-110, -105) for y in (35, 40)], crs=4326)
+    result = create_symbol_cartogram(gdf, layout=TileLayout(), show_progress=False)
+    plot = result.plot_tiling(projection=projection)
+    occupied = [p.get_extents().bounds for p in plot.assigned_tiles.get_paths()]
+    symbols = [p.get_extents().bounds for p in plot.symbols.collections[0].get_paths()]
+    plt.close("all")
+    # every symbol lies on an occupied tile
+    centers = [(x + w / 2, y + h / 2) for x, y, w, h in symbols]
+    assert len(centers) == len(occupied) == 4
+    for cx, cy in centers:
+        assert any(np.hypot(cx - x - w / 2, cy - y - h / 2) < 0.05 * w for x, y, w, h in occupied)
+
+
+def test_plot_tiling_raises_when_no_tile_has_a_position():
+    gdf = gpd.GeoDataFrame(geometry=[box(-110, 35, -105, 40), box(-105, 35, -100, 40)], crs=4326)
+    result = create_symbol_cartogram(gdf, layout=TileLayout(), show_progress=False)
+    with pytest.raises(ValueError, match="No tile has a position"):
+        result.plot_tiling(projection="+proj=ortho +lon_0=75")
+    plt.close("all")

@@ -192,6 +192,13 @@ plot_globe(tiles, "pop_est", view=(90, 25))
 - `plot_tiling` draws every tile of the grid, used or not, in Equal Earth, with the symbols on top. It takes the
   `projection` argument of `plot()`.
 
+For a globe view, pass as `projection` an orthographic coordinate system centered on the view, here 30 degrees north
+and 20 degrees east; the tiles behind the horizon are left out.
+
+```python
+tiles.plot_tiling(projection="+proj=ortho +lat_0=30 +lon_0=20")
+```
+
 ## Layers
 
 A second call on the same axes draws on the same globe, above everything drawn before, borders included. For example,

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import shapely
 from numpy.typing import NDArray
 from shapely.geometry import Polygon
 
@@ -509,9 +510,9 @@ class TiledLayoutResult(LayoutResult):
         """Draw the tiles; *allowed_set* holds the tiles given their own edge color when *marked*."""
         import matplotlib.pyplot as plt
         from matplotlib.collections import PatchCollection
-        from matplotlib.patches import Polygon as MplPolygon
 
         from ..plot_results import TilingPlotResult
+        from ..visualization import _symbol_patch
 
         st = resolve_style()
         if assigned_facecolor is None:
@@ -527,14 +528,13 @@ class TiledLayoutResult(LayoutResult):
         if tile_alpha is None:
             tile_alpha = st.reference_alpha if st.reference_alpha is not None else 0.5
 
+        polygons: Any
         if self.projection == "sphere":
-            raise ValueError(
-                "plot_tiling draws the tiles of a lattice in a plane, and the tiles of a layout on the sphere "
-                "(projection='sphere') are not one. Draw them with plot_globe(layout_result.tiles_gdf), or compute the "
-                "layout in a plane for plot_tiling."
-            )
-        if self.tiling_result is None:
+            polygons = _sphere_tiles(self, kwargs.get("projection", "auto"))
+        elif self.tiling_result is None:
             raise ValueError("Tiling data not available (result was deserialized without tiling).")
+        else:
+            polygons = self.tiling_result.polygons
 
         if ax is None:
             _, ax = plt.subplots(1, 1, figsize=(10, 8))
@@ -542,18 +542,20 @@ class TiledLayoutResult(LayoutResult):
         assigned_set = set(self.assignments.tolist()) if self.assignments is not None else set()
 
         # Classify each tile: allowed or not, occupied or not.
-        buckets: dict[str, list[MplPolygon]] = {
+        buckets: dict[str, list[Patch]] = {
             "other_unassigned": [],
             "allowed_unassigned": [],
             "allowed_assigned": [],
             "other_assigned": [],
         }
-        for i, poly in enumerate(self.tiling_result.polygons):
-            patch = MplPolygon(np.array(poly.exterior.coords), closed=True)
+        # a tile behind the horizon of an azimuthal projection has no position
+        drawn = [(i, p) for i, p in enumerate(polygons) if np.isfinite(p.bounds).all()]
+        for i, poly in drawn:
+            patch = _symbol_patch(poly)  # a tile on the sphere has two parts where longitude 180 cuts it
             kind = "allowed" if i in allowed_set else "other"
             buckets[f"{kind}_{'assigned' if i in assigned_set else 'unassigned'}"].append(patch)
 
-        def _pc(patches: list[MplPolygon], facecolor: str, edgecolor: str, linewidth: float) -> PatchCollection | None:
+        def _pc(patches: list[Patch], facecolor: str, edgecolor: str, linewidth: float) -> PatchCollection | None:
             if not patches:
                 return None
             pc = PatchCollection(
@@ -589,9 +591,9 @@ class TiledLayoutResult(LayoutResult):
         if show_symbols and cartogram is not None:
             symbols_result = cartogram.plot(ax=ax, **kwargs)
 
-        all_coords = np.vstack([np.array(p.exterior.coords) for p in self.tiling_result.polygons])
-        ax.set_xlim(all_coords[:, 0].min(), all_coords[:, 0].max())
-        ax.set_ylim(all_coords[:, 1].min(), all_coords[:, 1].max())
+        west, south, east, north = shapely.total_bounds([p for _, p in drawn])
+        ax.set_xlim(west, east)
+        ax.set_ylim(south, north)
         ax.set_aspect("equal")
         ax.set_axis_off()
         ax.set_title("Tiling Grid")
@@ -603,6 +605,17 @@ class TiledLayoutResult(LayoutResult):
             allowed_tiles=pc_allowed,
             symbols=symbols_result,
         )
+
+
+def _sphere_tiles(result: Any, projection: Any) -> Any:
+    """Every tile of the grid of a tile result on the sphere, in the coordinates of a plot with *projection*."""
+    import pyproj
+
+    from ...geo_utils.view import view_crs, view_geometries
+    from .tiles._on_sphere import grid_tiles
+
+    view = view_crs(projection, "sphere", None if result.input_crs is None else pyproj.CRS(result.input_crs))
+    return view_geometries(grid_tiles(result), pyproj.CRS.from_epsg(4326), view)
 
 
 def _assigned_color(st: Any) -> str:
@@ -711,6 +724,13 @@ class TileLayoutResult(TiledLayoutResult):
             Fill transparency of the tiles. Default: the reference alpha of the style, else 0.5.
         **kwargs
             Forwarded to ``cartogram.plot()`` when ``show_symbols=True``.
+
+        Notes
+        -----
+        For a layout on the sphere (``projection="sphere"``) the tiles are those of the grid of the whole earth.
+        They are drawn like the symbols of ``plot()``: in Equal Earth by default, else in the coordinates of its
+        ``projection`` argument, which applies to the tiles also with ``show_symbols=False``. Tiles without a
+        position in that projection, as behind the horizon of an orthographic one, are left out.
         """
         allowed = self.allowed_tile_indices if show_allowed else None
         return self._draw_tiling(
@@ -735,6 +755,7 @@ class TileLayoutResult(TiledLayoutResult):
 # Import at end to avoid circular import
 if TYPE_CHECKING:
     import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
 
     from ..plot_results import TilingPlotResult
     from ..result import SymbolCartogram

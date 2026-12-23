@@ -186,9 +186,18 @@ plot_globe(tiles, "pop_est", view=(90, 25))
   without the coast term and the push along straight lines of the lattice.
 - `layout_result.tiles_gdf` holds the used tiles and `layout_result.regions_gdf` the tile of every region, in longitude
   and latitude and split at longitude 180. Each symbol is drawn in the equal-area projection centered on its tile.
-- `tile_count` other than 1, `group_by`, `compactness`, `components` other than `"separate"`, `pre_morph`, `offset`, a
-  tiling other than the hexagon, point input and `pre_scale` raise a `ValueError`. So do `plot_tiling` and
-  `to_tilegram` of the result: draw `layout_result.tiles_gdf` with `plot_globe` instead.
+- `tile_count`, `group_by`, `compactness`, `components`, `pre_morph` and point input work as in the plane, where
+  `pre_morph` raises for points as well. `offset`, a tiling other than the hexagon and `pre_scale` raise a
+  `ValueError`, and so does `to_tilegram` of the result.
+- `plot_tiling` draws every tile of the grid, used or not, in Equal Earth, with the symbols on top. It takes the
+  `projection` argument of `plot()`.
+
+For a globe view, pass as `projection` an orthographic coordinate system centered on the view, here 30 degrees north
+and 20 degrees east; tiles that reach behind the horizon are left out.
+
+```python
+tiles.plot_tiling(projection="+proj=ortho +lat_0=30 +lon_0=20")
+```
 
 ## Layers
 

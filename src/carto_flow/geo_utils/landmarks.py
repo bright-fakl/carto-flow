@@ -63,6 +63,9 @@ def _move(points: np.ndarray, owners: np.ndarray, regions: Sequence[Any], cells:
         if not cell.area > 0:
             out[index] = shapely.get_coordinates(cell)[0]
             continue
+        if not regions[k].area > 0:  # a region collapsed to a point has no outline to follow
+            out[index] = shapely.get_coordinates(cell.representative_point())[0]
+            continue
         region = _main_outline(regions[k])
         target = _main_outline(cell)
         inside = np.array([inside_region(p, region) for p in out[index]])
@@ -92,7 +95,7 @@ def _paired_parts(regions: Sequence[Any], cells: Sequence[Any]) -> tuple[list[An
         parts = sorted(shapely.get_parts(region), key=shapely.area, reverse=True)
         cell_parts = sorted(shapely.get_parts(cell), key=shapely.area, reverse=True)
         n = 0
-        if cell.area > 0:
+        if cell.area > 0 and region.area > 0:
             while (
                 n < min(len(parts), len(cell_parts))
                 and parts[n].area >= _MAIN_SHARE * region.area
@@ -140,6 +143,8 @@ def place_landmarks(
     of its region is placed like the nearest point of the largest part. A polygon on the largest part is moved vertex
     by vertex; a polygon on another part keeps its shape, is scaled like its region, moves with its representative
     point, far enough inward to lie in the cell where it fits. A landmark of a region whose cell is a point goes to that point.
+    A region collapsed to a point with a cell of positive area sends its point landmarks to the representative point of the
+    cell; a polygon keeps its size, moves there with its representative point and is clipped to the cell.
 
     A region with several main parts (at least 2 % of its area each), such as a mainland and a large island, is
     mapped part by part when its cell has as many main parts: the k-th largest part of the region goes to the k-th
@@ -171,7 +176,7 @@ def place_landmarks(
         for part in shapely.get_parts(geometries[n]):
             anchor = part.representative_point()
             k = owner_of(anchor)
-            by_vertex = k >= 0 and _main_outline(regions[k]).intersects(anchor)
+            by_vertex = k >= 0 and regions[k].area > 0 and _main_outline(regions[k]).intersects(anchor)
             if by_vertex:
                 part = shapely.segmentize(part, np.sqrt(regions[k].area) / 40)
                 xy = shapely.get_coordinates(part)
@@ -194,7 +199,8 @@ def place_landmarks(
         elif by_vertex:
             result = shapely.make_valid(shapely.set_coordinates(shapely.transform(part, lambda c: c.copy()), after))
         else:
-            factor = np.sqrt(_main_outline(cells[k]).area / _main_outline(regions[k]).area)
+            sized = regions[k].area > 0  # a region collapsed to a point gives no scale
+            factor = np.sqrt(_main_outline(cells[k]).area / _main_outline(regions[k]).area) if sized else 1.0
             result = shapely.transform(part, lambda c, b=before[0], a=after[0], f=factor: (c - b) * f + a)
             result = _moved_inside(shapely.make_valid(result), cells[k])
             clipped = shapely.intersection(result, cells[k])

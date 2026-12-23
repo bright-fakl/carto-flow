@@ -147,6 +147,8 @@ The breaking changes below make the next release 3.0.0. The
   (`projection="sphere"`, and `"auto"` for data that covers much of the earth), where they raised before. Each symbol
   is north-up in the projection centered on it, and overlaps are found by a separating-axis test in a flat
   approximation per pair. `aspect="geometry"`, `"bbox"` and `"moments"` read each region in its own projection there.
+- A flow cartogram that does not converge warns when regions with a target below one grid cell are still off, and
+  gives their number.
 - **Center a globe view on geometries.** `view` of `plot_globe` and `to_globe_html` takes a geometry, GeoSeries or
   GeoDataFrame as well as `(longitude, latitude)`, and centers on it.
 - **Draw any map plot as a globe.** The new `orthographic(center)` returns the orthographic coordinate system centered
@@ -804,12 +806,14 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **A Voronoi cartogram with a landmark on a region collapsed to a point and a weight above zero raises no
+  `GEOSException`.** The landmark moves into the region's cell, as it moves with the cell for weight zero: a point to
+  the representative point of the cell, a polygon at its own size, clipped to the cell.
 - **The flow cartogram shrinks a region of tiny weight to its target.** A region with a positive value and a target
   below `error_floor * mean(target areas)` counted as on target at that floor, and `component_scaling="flow"` scaled
   it only to the floor. The floor of such a region is now at most a quarter of its target, and the component scaling
   uses its target. Regions with value 0 keep the floor. A run whose tiny target cannot be reached can now end
   `stalled` or `completed` with a large error instead of `converged`.
-
 - **Flow and Voronoi cartograms on the sphere accept a region collapsed to a point**, as in a flat projection. A
   region of value zero raised in both; a Voronoi cartogram also raised for one with a weight above zero, which gets a
   cell. The flow moves the point, and a Voronoi cell of weight zero is a point.

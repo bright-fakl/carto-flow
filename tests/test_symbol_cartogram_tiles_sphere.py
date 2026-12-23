@@ -25,6 +25,7 @@ from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout, SymbolCar
 from carto_flow.symbol_cartogram.layouts import Layout
 from carto_flow.symbol_cartogram.layouts.tiles import _on_sphere, _sphere_grid
 from carto_flow.symbol_cartogram.layouts.tiles._lattice import Lattice
+from carto_flow.symbol_cartogram.layouts.tiles._on_sphere import grid_tiles
 from carto_flow.symbol_cartogram.layouts.tiles._sphere_grid import SphereLattice, build_grid, grid_indices, tile_count
 
 # ---------------------------------------------------------------------------
@@ -480,9 +481,29 @@ def test_pre_scale_raises(belt):
         _tiles(belt, pre_scale=True)
 
 
-def test_plot_tiling_and_the_tilegram_raise_for_a_result_on_the_sphere(belt_result):
-    with pytest.raises(ValueError, match=r"plot_tiling.*sphere.*plot_globe"):
-        belt_result.layout_result.plot_tiling(belt_result)
+def test_plot_tiling_draws_every_tile_of_the_grid(belt, tmp_path):
+    result = _tiles(belt, layout=TileLayout(rotation=17.0))
+    n_tiles = result.layout_result.metrics.algorithm.n_tiles
+    # the rotation of the grid is recovered: the used tiles are those of the result
+    drawn = grid_tiles(result.layout_result)
+    used = [drawn[t] for t in result.layout_result.assignments]
+    assert shapely.hausdorff_distance(used, result.layout_result.tiles_gdf.geometry.values).max() < 1e-6
+
+    result.save(tmp_path / "tiles.json")
+    for cartogram in (result, SymbolCartogram.load(tmp_path / "tiles.json")):
+        plot = cartogram.plot_tiling()
+        assert len(plot.assigned_tiles.get_paths()) == 12
+        assert len(plot.unassigned_tiles.get_paths()) == n_tiles - 12
+        assert plot.symbols is not None
+        assert plot.ax.get_xlim()[1] > 1.6e7  # Equal Earth, as plot()
+        degrees = cartogram.plot_tiling(projection=None, show_symbols=False)
+        assert degrees.ax.get_xlim() == pytest.approx((-180.0, 180.0))
+        front = cartogram.plot_tiling(projection="+proj=ortho", show_symbols=False)
+        assert len(front.unassigned_tiles.get_paths()) < n_tiles - 12
+        plt.close("all")
+
+
+def test_the_tilegram_raises_for_a_result_on_the_sphere(belt_result):
     with pytest.raises(ValueError, match=r"tilegram.*plane.*sphere"):
         belt_result.to_tilegram()
     plt.close("all")

@@ -358,6 +358,28 @@ def _tile_lonlat(lon: float, lat: float, local: shapely.Polygon) -> Any:
     return _convert(shapely.segmentize(local, DEFAULT_DENSIFY), unproject, split=True)
 
 
+def grid_tiles(result: TileLayoutResult) -> list:
+    """Every tile of the grid of *result*, used or not, in longitude and latitude, in the order of the grid.
+
+    The indices of the grid follow from the number of tiles, and the rotation about the polar axis from the position
+    of one used tile.
+    """
+    algorithm = None if result.metrics is None else result.metrics.algorithm
+    if algorithm is None or result.assignments is None:
+        raise ValueError("Tiling data not available (the result holds no tile count or assignment).")
+    m, k = grid_indices(algorithm.n_tiles)
+    grid = build_grid(m, k)
+    # the used tile farthest from the poles, and its longitude in the grid and in the result
+    used = np.asarray(result.assignments)
+    i = int(np.argmin(np.abs(grid.centers[used, 2])))
+    placed = math.degrees(result.transforms[i].position[0] / RADIUS)  # the positions are in the plane
+    grid = build_grid(m, k, placed - float(_lonlat(grid.centers[used[i : i + 1]])[0, 0]))
+    return [
+        _tile_lonlat(lon, lat, _local_tile(lon, lat, corners))
+        for (lon, lat), corners in zip(_lonlat(grid.centers), grid.corners, strict=True)
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Tiles for the parts of regions and groups: what depends on the surface
 # ---------------------------------------------------------------------------

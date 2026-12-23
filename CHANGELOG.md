@@ -168,8 +168,10 @@ The breaking changes below make the next release 3.0.0. The
   one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,
   of nearly equal area and with edges along great circles. `tile_scale` sets the tile count in steps, `rotation` turns
   the grid about the polar axis, neighbors across longitude 180 count, and `tiles_gdf` and `regions_gdf` are in longitude
-  and latitude. `offset` and a tiling other than the hexagon raise `ValueError` on the sphere, and so do
-  `plot_tiling` and `to_tilegram` of the result.
+  and latitude. `offset` and a tiling other than the hexagon raise `ValueError` on the sphere, and so does
+  `to_tilegram` of the result.
+- **`plot_tiling` for the tile layout on the sphere.** It draws every tile of the grid, used or not, in Equal Earth with
+  the symbols on top, or in the coordinates of its `projection` argument, also for a saved and loaded result.
 - **`tile_count`, `group_by` and `compactness` for the tile layout on the sphere.** More than one tile per region and
   groups of regions work as on the plane: the allocation, the transport of tiles to the parts of a region or group and
   the repair of split groups are the planar ones, with great-circle distances. A region or group of several separate

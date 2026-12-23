@@ -149,6 +149,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- A flow cartogram that does not converge warns when regions with a target below one grid cell are still off, and
+  gives their number.
 - **Center a globe view on geometries.** `view` of `plot_globe` and `to_globe_html` takes a geometry, GeoSeries or
   GeoDataFrame as well as `(longitude, latitude)`, and centers on it.
 - **Draw any map plot as a globe.** The new `orthographic(center)` returns the orthographic coordinate system centered

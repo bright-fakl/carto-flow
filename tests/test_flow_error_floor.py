@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import geopandas as gpd
 import numpy as np
 import pytest
+from shapely.geometry import box
 
 from carto_flow import data
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, MorphStatus, create_flow_cartogram
+from carto_flow.flow_cartogram.errors import floor_areas
 
 
 @pytest.fixture(scope="module")
@@ -72,3 +75,33 @@ class TestMorphUnchangedForNormalRegions:
         result = create_flow_cartogram(states, "Population", options=MorphOptions(show_progress=False))
         assert result.status == MorphStatus.CONVERGED
         assert result.niterations == 112
+
+
+def _squares(tiny: float) -> gpd.GeoDataFrame:
+    """A 3 x 3 coverage and a separate square of weight *tiny*."""
+    cells = [box(x * 10, y * 10, (x + 1) * 10, (y + 1) * 10) for y in range(3) for x in range(3)]
+    return gpd.GeoDataFrame({"value": [1.0] * 9 + [tiny]}, geometry=[*cells, box(45, 10, 55, 20)])
+
+
+class TestTinyPositiveWeight:
+    """A region with a positive value has a floor of at most a quarter of its target (issue 361)."""
+
+    def test_floor_areas(self):
+        targets = np.array([0.0, 1e-6, 0.2, 3.0])
+        floor = 0.1 * targets.mean()
+        np.testing.assert_array_equal(floor_areas(targets, 0.1), [floor, 0.25e-6, 0.05, floor])
+        np.testing.assert_array_equal(floor_areas(targets, 0.0), np.zeros(4))
+
+    def test_unmorphed_error_is_the_true_error(self):
+        gdf = _squares(1e-5)
+        workflow = CartogramWorkflow(gdf, "value", options=MorphOptions(show_progress=False))
+        target = gdf.area.sum() * 1e-5 / gdf["value"].sum()
+        assert workflow.original.get_errors().log_errors[-1] == pytest.approx(np.log2(100.0 / target))
+
+    def test_separate_region_reaches_its_target(self):
+        gdf = _squares(1e-4)
+        options = MorphOptions(grid=128, component_scaling="flow", show_progress=False)
+        result = create_flow_cartogram(gdf, "value", options=options)
+        target = gdf.area.sum() * 1e-4 / gdf["value"].sum()
+        assert result.status == MorphStatus.CONVERGED
+        assert result.to_geodataframe().area.iloc[-1] == pytest.approx(target, rel=options.max_tol)

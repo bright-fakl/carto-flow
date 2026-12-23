@@ -800,6 +800,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **The flow cartogram shrinks a region of tiny weight to its target.** A region with a positive value and a target
+  below `error_floor * mean(target areas)` counted as on target at that floor, and `component_scaling="flow"` scaled
+  it only to the floor. The floor of such a region is now at most a quarter of its target, and the component scaling
+  uses its target. Regions with value 0 keep the floor. A run whose tiny target cannot be reached can now end
+  `stalled` or `completed` with a large error instead of `converged`.
+
 - **Flow and Voronoi cartograms on the sphere accept a region collapsed to a point**, as in a flat projection. A
   region of value zero raised in both; a Voronoi cartogram also raised for one with a weight above zero, which gets a
   cell. The flow moves the point, and a Voronoi cell of weight zero is a point.

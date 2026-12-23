@@ -971,6 +971,10 @@ The breaking changes below make the next release 3.0.0. The
   boundary:** when a rebuilt ring was self-intersecting, `make_valid` returned a
   geometry collection and only items of type `Polygon` were kept.
   ([#111](https://github.com/bright-fakl/carto-flow/pull/111))
+- **`plot_adjacency` and `plot_displacement` draw every layer in the coordinates of the symbols.** `projection` moved
+  only the symbols: the links, nodes, arrows and original geometries stayed in other coordinates, also with the default
+  `"auto"` for results on the sphere and for original geometries in longitude and latitude. A link that crosses the edge
+  of the map is cut there, and `ValueError` is raised when nothing has a position in the projection.
 
 ### Performance
 

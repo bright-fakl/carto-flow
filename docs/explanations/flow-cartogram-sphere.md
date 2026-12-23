@@ -44,17 +44,18 @@ The band starts at longitude 180 if no ring of the region crosses it.
 - **Vertices move on the sphere.** Each step moves a vertex along the velocity in three dimensions and puts it back on
   the sphere, so vertices cross longitude 180 and the poles. A region on a pole, such as Antarctica, can leave it, and
   another region then takes its place. The size of a step follows the largest speed on the sphere.
-- **Pre-scaling** (`component_scaling="prescale"`) shrinks every group of touching regions, also across longitude 180, to
-  its target area before the first step. A group is scaled about its center in the Lambert azimuthal equal-area
+- **Pre-scaling** (`component_scaling="prescale"`) scales every group of touching regions, also across longitude 180,
+  toward its target area before the first step. A group is scaled about its center in the Lambert azimuthal equal-area
   projection centered on the group: a point at angle `t` from the center moves along its great circle to the angle
   `t'` with `sin(t'/2) = f sin(t/2)`, which multiplies every area by `f**2`. The center is the area-weighted centroid
-  direction of the group. A group whose target area is larger than its area, a group whose values are all zero and the
-  groups of a map that covers the whole earth are not scaled, because a group that grows overlaps its neighbors and the
-  morph then ends further from the targets than without pre-scaling. A group that contains the antipode of its center
-  or has no center raises an error. Landmarks move with their group, and so do displacement coordinates with
-  `prescale_coords=True`.
+  direction of the group. A group that has to shrink is scaled fully; a group that has to grow stops before it overlaps
+  another group or reaches the antipode of its center. A group whose values are all zero and the groups of a map that
+  covers the whole earth are not scaled. A group that has to shrink and contains the antipode of its center, or has no
+  center, raises an error; a growing one is left as it is. `component_scaling="prescale-exact"` scales every group to
+  its target area and raises an error when groups then overlap. Landmarks move with their group, and so do displacement
+  coordinates with `prescale_coords=True`.
 - **Component scaling** (`component_scaling="flow"`) grows and shrinks the landmasses as whole shapes during the morph,
-  also landmasses that grow. The center of a landmass is the area-weighted centroid direction of its polygons. A landmass
+  and moves landmasses to make room for those that grow. The center of a landmass is the area-weighted centroid direction of its polygons. A landmass
   grows along the great circles through its center, equally in all directions, so that its area changes at the wanted
   rate, and it moves by a rotation of the sphere. See
   [Scaling of Separate Landmasses](flow-cartogram-component-scaling.md).

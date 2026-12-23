@@ -7,7 +7,8 @@ the surrounding water. `MorphOptions(component_scaling=...)` selects how the siz
 | `component_scaling` | How the size of a landmass changes |
 |---|---|
 | `"none"` (default) | The flow moves the coastline, step by step, as it moves every other border. |
-| `"prescale"` | Before the flow starts, each group of touching regions is scaled to its target area in one step. |
+| `"prescale"` | Before the flow starts, each group of touching regions is scaled toward its target area in one step, without overlapping another group. |
+| `"prescale-exact"` | As `"prescale"`, but each group is scaled to its target area; overlapping groups raise an error. |
 | `"flow"` | While the flow runs, each landmass grows or shrinks as a whole shape. |
 
 With `"none"`, a coastline that the flow moves a long way can lose its shape: it can be drawn out into a thin thread,
@@ -15,9 +16,9 @@ and some maps never reach their target areas.
 
 `"prescale"` is fast, but `"flow"` has two advantages over it:
 
-- **Landmasses do not end up on top of each other.** `"prescale"` scales the landmasses one by one, without regard to
-  their neighbors, so a growing landmass can cover the landmass next to it. The morph that follows often cannot undo
-  such an overlap. With `"flow"`, landmasses grow and move together, step by step, and make room for each other.
+- **Growing landmasses get room.** `"prescale"` scales each landmass about its own center and does not move it, so a
+  growing landmass stops where it would cover the landmass next to it, and the morph has to do the rest by moving
+  coastlines. With `"flow"`, landmasses grow and move together, step by step, and make room for each other.
 - **Landmarks and displacement coordinates stay consistent with the map.** See
   [Landmarks and displacement coordinates](#landmarks-and-displacement-coordinates).
 
@@ -36,6 +37,17 @@ A region that consists of several polygons can therefore belong to several landm
 territory is a landmass of its own.
 
 A map with only one landmass gives the same result with `"flow"` as with `"none"`.
+
+## Pre-scaling without overlap
+
+A landmass that has to shrink is scaled to its target area. The landmasses that have to grow are grown together, each
+by the same fraction of its change of area. Where two landmasses meet, the growing ones of the pair keep the size they
+have then, and the others grow on. Each landmass therefore stops on its own, and a small island next to a coast also
+stops the landmass behind that coast. Shrinking can still make a landmass cover another one that it surrounds; a
+warning reports this.
+
+`"prescale-exact"` scales every landmass to its target area and raises a `ValueError` when two landmasses then overlap
+by more than 1 % of the area of the smaller region. It suits maps whose landmasses have room to grow.
 
 ## What happens during the morph
 
@@ -60,8 +72,8 @@ faster, so that each side of a narrow strait moves with its own landmass.
 ## On the sphere
 
 With `projection="sphere"`, a landmass grows from its center along the surface of the globe, moves by turning about the
-center of the globe, and all distances are measured along the surface. On the sphere, `"prescale"` only shrinks groups
-of touching regions, whereas `"flow"` also enlarges landmasses. See
+center of the globe, and all distances are measured along the surface. On the sphere, `"prescale"` and `"prescale-exact"`
+follow the same rules as in the plane, with each group of touching regions scaled about its center on the globe. See
 [Flow Cartogram on the Sphere](flow-cartogram-sphere.md).
 
 ## Settings
@@ -86,7 +98,7 @@ carried along with the map.
 
 - With `"flow"`, every point moves with the same continuous movement as the geometries, on land and in the water. Lines
   that cross a coast stay connected.
-- With `"prescale"`, a landmark on land is scaled with its landmass, but a point in the water is not moved by the
+- With `"prescale"` or `"prescale-exact"`, a landmark on land is scaled with its landmass, but a point in the water is not moved by the
   scaling. A line or a polygon that crosses a coast is therefore broken apart at the coast. Displacement coordinates are
   not scaled at all, unless `prescale_coords=True`, and then in the same way as landmarks.
 

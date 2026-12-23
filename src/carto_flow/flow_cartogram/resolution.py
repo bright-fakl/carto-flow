@@ -2,7 +2,8 @@
 
 A region whose target area is a few cells or fewer cannot be represented by the density
 field, so the coarsest grid is chosen from the smallest target region and a warning names
-the regions the finest grid still cannot resolve.
+the regions the finest grid still cannot resolve. After a run that did not converge, another warning counts the regions
+with a target below a cell that are still off.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ MAX_START = 512
 MAX_RESOLUTION = 2048
 # Share of regions with a target below one cell above which the finest grid triggers a warning.
 SUBCELL_SHARE = 0.01
+# Target size, in cells, below which a region that is off at the end of a run is reported.
+SMALL_TARGET_CELLS = 1.0
 # Length, in cells of the finest grid, that a segment may reach once the morph has enlarged its region, and the
 # share of the segments that may exceed it before the input is reported.
 SEGMENT_CELLS = 4
@@ -123,6 +126,36 @@ def check_grid(grid: Any, bounds: Any, target_areas: Any, margin: float = 0.5, s
     messages = _messages(targets, cell, cell, label, label, _suggestion("grid", bounds, targets, margin, square))
     if messages:
         warnings.warn("Grid resolution: " + "; ".join(messages) + ".", UserWarning, stacklevel=5)
+
+
+def warn_small_targets(
+    log_errors: Any, target_areas: Any, cell: float, max_tol: float, abs_tol: float, auto: bool, stacklevel: int
+) -> None:
+    """Warn about the regions with a target below ``SMALL_TARGET_CELLS`` cells that are off at the end of a run.
+
+    A region is off when its log2 area error reaches ``log2(1 + max_tol)`` and its area differs from its target by
+    more than ``abs_tol``. Regions with a target of zero are not counted. ``auto`` adds ``grid="auto"`` to the
+    suggestion.
+    """
+    targets = np.asarray(target_areas, dtype=float)
+    errors = np.asarray(log_errors, dtype=float)
+    off = (
+        (targets > 0)
+        & (targets < SMALL_TARGET_CELLS * cell)
+        & (np.abs(errors) >= math.log2(1.0 + max_tol))
+        & (np.abs(targets * np.exp2(errors) - targets) > abs_tol)
+    )
+    count = int(off.sum())
+    if not count:
+        return
+    what = "region with a target" if count == 1 else "regions with targets"
+    finer = 'a finer grid or grid="auto"' if auto else "a finer grid"
+    warnings.warn(
+        f"Small targets: {count} {what} below one grid cell did not reach the target area; the grid is too coarse to "
+        f"resolve such regions. Use {finer}.",
+        UserWarning,
+        stacklevel=stacklevel,
+    )
 
 
 def check_segments(geometries: Any, target_areas: Any, cell: float, stacklevel: int = 4) -> None:

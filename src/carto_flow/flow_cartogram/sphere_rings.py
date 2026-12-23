@@ -20,6 +20,7 @@ from numba import njit
 from numpy.typing import NDArray
 
 from ..geo_utils.plane import RADIUS
+from ..geo_utils.validity import collapsed_indices
 from .density import _exact_fields
 from .grid import Grid
 
@@ -392,6 +393,17 @@ class SphereRings:
                 raise ValueError(f"domain='sphere' needs polygons, region {index} is empty")
             polygons = _polygons(shapely.orient_polygons(geometry))
             self._single.append(isinstance(geometry, shapely.Polygon))
+            if collapsed_indices([geometry]).size:  # a region collapsed to a point: it keeps its vertices and moves
+                for polygon in polygons:
+                    xy = shapely.get_coordinates(polygon.exterior)[:-1].copy()
+                    snap = np.abs(xy[:, 1]) > RADIUS * (1.0 - _POLE_SNAP)
+                    xy[snap, 1] = np.sign(xy[snap, 1]) * RADIUS
+                    rings.append(xy)
+                    exterior.append(True)
+                    whole.append(0)
+                    poly_off.append(len(rings))
+                geom_off.append(len(poly_off) - 1)
+                continue
             for polygon in polygons:
                 cleaned = [self._clean(shapely.get_coordinates(ring)[:-1], False) for ring in polygon.interiors]
                 holes = [xy for xy in cleaned if xy is not None]

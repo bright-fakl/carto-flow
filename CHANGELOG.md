@@ -794,6 +794,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Flow and Voronoi cartograms on the sphere accept a region collapsed to a point**, as in a flat projection. A
+  region of value zero raised in both; a Voronoi cartogram also raised for one with a weight above zero, which gets a
+  cell. The flow moves the point, and a Voronoi cell of weight zero is a point.
 - **Plots with a `projection` centered away from longitude 0 draw no shape across the whole map.** A symbol, cell,
   region, tile or outline that crossed the left and right edge of a world or conic projection, such as
   `"+proj=eqearth +lon_0=150"`, was drawn as a bar through the map. It is now cut at the edge. This applies to the plots

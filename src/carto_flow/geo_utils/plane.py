@@ -128,6 +128,17 @@ def from_plane(geometries: Any) -> NDArray[np.object_]:
         if geometry.area > 0 or geometry.length > 0:
             geometry = segmentize_exact_array([geometry], DEFAULT_DENSIFY)[0]
         converted = _convert(geometry, plane_to_lonlat, split=True)
+        if (
+            geometry.area == 0
+            and geometry.length == 0
+            and isinstance(geometry, (shapely.Polygon, shapely.MultiPolygon))
+        ):
+            # a region collapsed to a point has nothing to split and no parts to merge: only its longitude is wrapped
+            x = shapely.get_x(shapely.centroid(converted))
+            if abs(x) > 180.0:
+                converted = shapely.transform(converted, lambda c, x=x: c - [360.0 * np.round(x / 360.0), 0.0])
+            out[i] = converted
+            continue
         if isinstance(converted, shapely.MultiPolygon) and not converted.is_valid:
             # parts that were on both sides of the antimeridian in the plane can share a border after the split
             merged = shapely.union_all(list(converted.geoms))

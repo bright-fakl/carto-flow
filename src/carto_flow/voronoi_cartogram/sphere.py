@@ -311,6 +311,8 @@ def _normalize(vectors: NDArray) -> NDArray:
 
 def _area(geometry: Any) -> float:
     """Area on the unit sphere, in steradians, of a geometry in longitude and latitude."""
+    if shapely.area(geometry) == 0:  # a region collapsed to a point, which segmentize rejects
+        return 0.0
     dense = shapely.segmentize(geometry, 0.5)
     return float(
         shapely.area(

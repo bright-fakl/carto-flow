@@ -430,7 +430,7 @@ def _warn_landmarks_outside(landmarks: Any, geometries: list, sphere: bool) -> N
     if n:
         warnings.warn(
             f"{n} of {len(landmarks)} landmarks lie partly or entirely outside every geometry. "
-            "component_scaling='prescale' moves only the points inside a geometry, so these landmarks do not follow "
+            "Pre-scaling moves only the points inside a geometry, so these landmarks do not follow "
             "the scaling of their landmass. Use component_scaling='flow' for landmarks in water.",
             UserWarning,
             stacklevel=3,
@@ -628,25 +628,24 @@ def morph_geometries(
     # PRE-SCALING (Feature 1 — remove this block to disable)
     prescaling = None
     sphere_prescaling = None
-    if options.component_scaling == "prescale" and sphere_rings is not None:
+    prescale = options.component_scaling in ("prescale", "prescale-exact")
+    exact = options.component_scaling == "prescale-exact"
+    if prescale and sphere_rings is not None:
         from .sphere_prescale import prescale_sphere
 
         sphere_prescaling = (
             list(geometries),
-            prescale_sphere(sphere_rings, geometries, values_array, unscaled_target_density),
+            prescale_sphere(sphere_rings, geometries, values_array, unscaled_target_density, exact=exact),
         )
         geometries = sphere_rings.geometries()
-    elif options.component_scaling == "prescale":
-        from ..geo_utils.prescale import compute_connected_components, prescale_connected_components, prescale_scalings
+    elif prescale:
+        from ..geo_utils.prescale import _prescale
 
-        _, _components = compute_connected_components(geometries)
-        prescaling = (
-            list(geometries),
-            prescale_scalings(geometries, values_array, unscaled_target_density, components=_components),
+        scaled, scalings = _prescale(
+            geometries, values_array, unscaled_target_density, overlap="raise" if exact else "limit"
         )
-        geometries = list(
-            prescale_connected_components(geometries, values_array, unscaled_target_density, components=_components)
-        )
+        prescaling = (list(geometries), scalings)
+        geometries = list(scaled)
 
     # 4. Initialize algorithm state
     flat_geoms: Any = sphere_rings if sphere_rings is not None else unpack_geometries(geometries)

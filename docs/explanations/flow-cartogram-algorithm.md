@@ -87,7 +87,7 @@ flowchart LR
 
 1. Compute initial polygon areas and target density $\rho^*$.
 2. Build a `Grid` covering the input bounds (with optional margin).
-3. Optionally pre-scale connected components (`component_scaling="prescale"`): each group of geometrically adjacent polygons is uniformly scaled to its target combined area before morphing begins. This reduces over-deformation of outer polygons. Components are scaled without regard to each other, and a warning is issued when that makes them overlap, because a morph of overlapping regions may not converge. See [Reduce Boundary Distortion](../how-to/reduce-boundary-distortion.ipynb).
+3. Optionally pre-scale connected components (`component_scaling="prescale"`): each group of geometrically adjacent polygons is uniformly scaled to its target combined area before morphing begins. This reduces over-deformation of outer polygons. A component that shrinks is scaled fully; a component that grows stops before it overlaps another one, because a morph of overlapping regions may not converge. `component_scaling="prescale-exact"` scales every component to its target area and raises an error on overlap. See [Scaling of Separate Landmasses](flow-cartogram-component-scaling.md#pre-scaling-without-overlap). See [Reduce Boundary Distortion](../how-to/reduce-boundary-distortion.ipynb).
 
 ### Component scaling during the morph
 
@@ -219,11 +219,13 @@ A region whose target area is a few grid cells or fewer is not represented by th
 `create_flow_cartogram` and `CartogramWorkflow` warn before the first level of a ladder when
 
 - the smallest target region covers fewer than 2.5 cells at the coarsest grid (the message gives the smallest `min_resolution` that satisfies this), or
-- more than 1 % of the target regions are smaller than one cell at the finest grid, which a morph is unlikely to resolve.
+- more than 1 % of the target regions are smaller than one cell at the finest grid, which may not reach their target areas.
 
 The same two conditions apply to a single grid, and the message names the smallest `grid` that satisfies the first. A ladder is checked once, not at each level.
 
-A run that does not converge also warns afterwards when regions with a target below one grid cell are still off by `max_tol` or more, and gives their number. For a ladder the cell is that of the last level that ran. Regions with a target of zero are not counted. The grid of the sphere covers the whole globe, so an input that is small on the globe lies far below one cell of it; a flat projection puts the grid on the input. A region below one cell does not necessarily fail: with `component_scaling="flow"` a region that is its own landmass is sized directly and can reach its target.
+On the sphere the grid covers the whole globe, and the suggested `grid` is computed for it, with the cells at the equator; no grid is suggested when none up to 2048 gives the smallest region 2.5 cells. For an input that a flat projection can hold (one that `projection="auto"` would not compute on the sphere) the message also names a flat projection, which puts the grid on the input.
+
+A run that does not converge also warns afterwards when regions with a target below one grid cell are still off by `max_tol` or more, and gives their number. For a ladder the cell is that of the last level that ran. Regions with a target of zero are not counted. On the sphere, and when no grid up to 2048 resolves the smallest target, this warning refers to the one before the run instead of advising a finer grid. A region below one cell does not necessarily fail: with `component_scaling="flow"` a region that is its own landmass is sized directly and can reach its target.
 
 `LadderSpec(min_resolution="auto", levels="auto")`, also written `grid="auto"`, takes the smallest power of two from 64 to 512 at which the smallest target region covers 2.5 cells (512 if none does) as the coarsest resolution and doubles up to a finest grid of 2048. The morph ends at the first level that converges, so on inputs without small regions only the coarsest level runs. `n_iter` is the total number of iterations of a ladder: a level that ends early (converged or stalled) leaves the rest to the finer levels, and the ladder stops when the total is used up. A list of `MorphOptions` gives each level its own `n_iter`. With `wait_for_lagging_regions=True` and one set of options only the finest level waits for the lagging regions, because the smallest regions of the coarse levels cannot be resolved and would use the iterations of the finest one.
 
@@ -282,11 +284,11 @@ The methods, their diagrams, the memory budget, the vertex lineage and the anima
 | `anisotropy` | `None` | `VelocityModulator` applied after the FFT solve |
 | `density_mod` | `None` | `DensityModulator` applied after rasterization |
 | `area_scale` | 1.0 | Multiplier applied to polygon areas before density computation |
-| `component_scaling` | `None` (`"none"`) | `"prescale"` pre-scales connected components to their target areas; the landmarks are scaled with their component (the displacement coordinates with `prescale_coords`). `"flow"` scales the components during the morph (see [Component scaling during the morph](#component-scaling-during-the-morph)). `create_voronoi_cartogram(premorph=...)` sets it from `VoronoiOptions.prescale_components` when it is None |
+| `component_scaling` | `None` (`"none"`) | `"prescale"` pre-scales connected components toward their target areas without overlap, `"prescale-exact"` to their target areas or raises; the landmarks are scaled with their component (the displacement coordinates with `prescale_coords`). `"flow"` scales the components during the morph (see [Component scaling during the morph](#component-scaling-during-the-morph)). `create_voronoi_cartogram(premorph=...)` sets it from `VoronoiOptions.prescale_components` when it is None |
 | `component_strength` | 1.0 | With `"flow"`: fraction of a component's size change that the scaling carries out |
 | `component_blend_width` | `None` | With `"flow"`: distance over which a component's motion fades away from its land, in map units |
 | `component_reach` | `None` | With `"flow"`: distance over which components affect each other's motion, in map units |
-| `prescale_coords` | `False` | Scale the displacement coordinates with their component when `component_scaling` is `"prescale"` |
+| `prescale_coords` | `False` | Scale the displacement coordinates with their component when `component_scaling` is `"prescale"` or `"prescale-exact"` |
 | `save_internals` | `False` | Save density/velocity grids in `Cartogram.internals` |
 
 Three preset factory methods are available:

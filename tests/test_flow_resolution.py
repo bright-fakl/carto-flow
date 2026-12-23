@@ -161,6 +161,42 @@ def test_ladder_warns_once(districts):
     assert sum("Grid resolution" in str(r.message) for r in record) == 1
 
 
+def _squares_on_the_globe(side, corners):
+    """Squares of ``side`` degrees as input for the sphere."""
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    geoms = [box(x, y, x + side, y + side) for x, y in corners]
+    return gpd.GeoDataFrame({"v": np.arange(1.0, len(geoms) + 1)}, geometry=geoms, crs=4326)
+
+
+def _sphere_message(gdf, grid=None):
+    options = MorphOptions(grid=grid, n_iter=1, show_progress=False)
+    with pytest.warns(UserWarning, match="Grid resolution") as record:
+        create_flow_cartogram(gdf, "v", options=options, projection="sphere")
+    (message,) = [str(w.message) for w in record if str(w.message).startswith("Grid resolution")]
+    return message
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_sphere_suggests_a_grid_of_the_globe_and_a_flat_projection_for_a_local_input():
+    gdf = _squares_on_the_globe(1.0, [(0, 0), (1, 0)])
+    message = _sphere_message(gdf)
+    assert "(grid=1024; for this local input a flat projection" in message
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Grid resolution")
+        create_flow_cartogram(gdf, "v", options=MorphOptions(grid=1024, show_progress=False), projection="sphere")
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize(("side", "suggestion"), [(1.0, "(grid=1024)"), (0.01, "(no grid up to 2048 does)")])
+def test_sphere_names_no_flat_projection_for_a_wide_input(side, suggestion):
+    message = _sphere_message(_squares_on_the_globe(side, [(-120, 0), (0, 0), (120, 0)]))
+    assert suggestion in message
+    assert "flat projection" not in message
+    assert "may not reach their target areas" in message or side == 1.0
+
+
 class TestSegmentCheck:
     """Segments that will outgrow the finest grid when their region is enlarged are reported with a densification."""
 

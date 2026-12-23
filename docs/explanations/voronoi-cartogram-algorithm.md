@@ -266,6 +266,8 @@ the Lloyd iteration starts. This is the same routine used by the flow cartogram
 (`prescale_connected_components()` from
 [`geo_utils/prescale.py`](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/geo_utils/prescale.py)).
 
+A group that shrinks is scaled fully; a group that grows stops before it overlaps another group.
+
 Prescaling reduces initial area CV, allowing faster convergence with fewer
 iterations. It is particularly effective when some regions are far from their
 target areas at the start.

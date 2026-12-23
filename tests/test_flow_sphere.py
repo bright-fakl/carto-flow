@@ -429,26 +429,24 @@ def _prescale(gdf, values):
     return before, rings.compute_areas(), values / density, scalings, rings
 
 
-def test_prescale_scales_a_group_on_a_pole_and_leaves_the_others():
-    # a cap around the south pole that has to shrink to a thousandth of its area, and a block that is not scaled
+def test_prescale_scales_a_group_on_a_pole_and_the_others():
+    # a cap around the south pole that has to shrink to a thousandth of its area, and a block that grows
     cap = box(-180, -80, 180, -90)
     block = box(10, 0, 50, 30)
     gdf = gpd.GeoDataFrame({"value": [1.0, 1000.0]}, geometry=shapely.segmentize([cap, block], 5), crs="EPSG:4326")
     before, after, target, scalings, rings = _prescale(gdf, gdf["value"])
-    assert [group for group, _, _ in scalings] == [[0]]
-    np.testing.assert_allclose(after[0], target[0], rtol=1e-3)
-    np.testing.assert_allclose(after[1], before[1], rtol=1e-12)
+    assert [group for group, _, _ in scalings] == [[0], [1]]
+    np.testing.assert_allclose(after, target, rtol=2e-2)
     assert after[0] / before[0] < 0.01
     assert rings.compute_areas().min() > 0
 
 
-def test_prescale_does_not_move_a_group_that_grows():
-    gdf = gpd.GeoDataFrame(
-        {"value": [1.0, 1000.0]}, geometry=[box(10, 0, 50, 30), box(100, 0, 140, 30)], crs="EPSG:4326"
-    )
-    before, after, _, scalings, _ = _prescale(gdf, gdf["value"])
-    assert [group for group, _, _ in scalings] == [[0]]
-    np.testing.assert_array_equal(after[1], before[1])
+def test_prescale_grows_a_group_that_has_room_to_its_target():
+    geometry = shapely.segmentize([box(10, 0, 50, 30), box(100, 0, 140, 30)], 1)
+    gdf = gpd.GeoDataFrame({"value": [1.0, 3.0]}, geometry=geometry, crs="EPSG:4326")
+    _, after, target, scalings, _ = _prescale(gdf, gdf["value"])
+    assert [group for group, _, _ in scalings] == [[0], [1]]
+    np.testing.assert_allclose(after, target, rtol=1e-3)
 
 
 def test_prescale_scales_regions_across_longitude_180_as_one_group():
@@ -456,7 +454,7 @@ def test_prescale_scales_regions_across_longitude_180_as_one_group():
     c = box(-100, 0, 100, 30)
     gdf = gpd.GeoDataFrame({"value": [1.0, 1.0, 1000.0]}, geometry=shapely.segmentize([a, b, c], 2), crs="EPSG:4326")
     before, after, target, scalings, rings = _prescale(gdf, gdf["value"])
-    assert [sorted(group) for group, _, _ in scalings] == [[0, 1]]
+    assert [sorted(group) for group, _, _ in scalings] == [[0, 1], [2]]
     np.testing.assert_allclose(after[:2].sum(), target[:2].sum(), rtol=1e-3)
     np.testing.assert_allclose(after[0] / before[0], after[1] / before[1], rtol=1e-3)
     out = from_plane(rings.geometries())
@@ -485,13 +483,13 @@ def test_prescale_of_polygon_groups_of_whole_regions_matches_the_region_groups()
     density = values.sum() / by_region.compute_areas().sum()
     first = prescale_sphere(by_region, plane, values, density)
     second = prescale_sphere(by_polygon, plane, values, density, polygon_components=[[0], [1], [2]])
-    assert [group for group, _, _ in first] == [[0]]
-    assert [group for group, _, _ in second] == [[0], [1]]  # each polygon about its own center
+    assert [group for group, _, _ in first] == [[0], [1]]
+    assert [group for group, _, _ in second] == [[0], [1], [2]]  # each polygon about its own center
     np.testing.assert_allclose(by_polygon.compute_areas(), by_region.compute_areas(), rtol=1e-3)
 
     again = SphereRings(plane)
     joined = prescale_sphere(again, plane, values, density, polygon_components=[[0, 1], [2]])
-    assert [group for group, _, _ in joined] == [[0, 1]]
+    assert [group for group, _, _ in joined] == [[0, 1], [2]]
     np.testing.assert_allclose(again.coords, by_region.coords, atol=1e-6)
 
 
@@ -509,7 +507,7 @@ def test_prescale_of_polygon_groups_scales_each_polygon_about_its_center_and_mov
     after = SphereRings(list(shapely.get_parts(np.asarray(rings.geometries(), dtype=object)))).compute_areas()
     share = before[:2] / before[:2].sum()
     np.testing.assert_allclose(after[:2], share * values[0] / density, rtol=1e-3)
-    np.testing.assert_allclose(after[2], before[2], rtol=1e-12)
+    np.testing.assert_allclose(after[2], values[1] / density, rtol=2e-2)
 
     centers = shapely.get_coordinates(shapely.centroid(np.asarray(polygons, dtype=object)))
     moved = prescale_points(centers, polygons, scalings)
@@ -561,7 +559,7 @@ def _shrinking_cap():
     return gpd.GeoDataFrame({"value": [0.1, 5.0, 10.0]}, geometry=geometry, crs="EPSG:4326")
 
 
-# three points in the cap that shrinks, one in a region that does not
+# three points in the cap that shrinks, one in a region that grows
 _MARKS = np.array([[0.0, -70.0], [100.0, -80.0], [-179.0, -66.0], [0.0, 40.0]])
 
 
@@ -585,7 +583,9 @@ def test_prescale_moves_landmarks_and_coords_with_their_region():
     coords = np.asarray(result.get_coords())
     np.testing.assert_allclose(coords, shapely.get_coordinates(moved[:4]), atol=1e-6)
     assert np.all(coords[:3, 1] < _MARKS[:3, 1])  # toward the pole, the center of the cap
-    np.testing.assert_allclose(coords[3], _MARKS[3], atol=1e-6)
+    rest = result.to_geodataframe().geometry.iloc[2]
+    assert rest.distance(shapely.Point(coords[3])) < 1e-6
+    assert not np.allclose(coords[3], _MARKS[3], atol=1e-3)  # moved with its growing region
 
 
 def test_prescale_leaves_coords_without_prescale_coords():

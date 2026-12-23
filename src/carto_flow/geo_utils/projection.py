@@ -284,6 +284,17 @@ def _enclosing_cap(geometries: NDArray) -> tuple[float, float, float]:
     )
 
 
+def _cap_of(gdf: Any) -> tuple[float, float, float]:
+    """:func:`_enclosing_cap` of the geometries of a GeoDataFrame with a coordinate system."""
+    lonlat = gdf.geometry.to_crs(gdf.crs.geodetic_crs) if gdf.crs.is_projected else gdf.geometry
+    return _enclosing_cap(np.asarray(lonlat.values, dtype=object))
+
+
+def fits_flat_projection(gdf: Any) -> bool:
+    """Whether the data is small enough for one local projection, as ``projection="auto"`` decides it."""
+    return gdf.crs is not None and _cap_of(gdf)[2] <= SPHERE_RADIUS
+
+
 def _laea(lon: float, lat: float) -> pyproj.CRS:
     """A named Lambert azimuthal equal-area projection centered on a point."""
     definition = pyproj.CRS.from_proj4(
@@ -364,8 +375,7 @@ def resolve_projection(
     if input_crs is None or _is_equal_area(geometries, input_crs):
         return Resolution(False, input_crs, input_crs)
 
-    lonlat = gdf.geometry.to_crs(input_crs.geodetic_crs) if input_crs.is_projected else gdf.geometry
-    lon, lat, radius = _enclosing_cap(np.asarray(lonlat.values, dtype=object))
+    lon, lat, radius = _cap_of(gdf)
     if radius <= SPHERE_RADIUS:
         crs = _laea(round(lon, 3), round(lat, 3))
         _report(

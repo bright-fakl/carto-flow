@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import math
 import warnings
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 
+from ._sphere import sphere_grid
 from .grid import build_multilevel_grids
 
 # Smallest target region, in cells, that the coarsest grid should resolve.
@@ -37,6 +39,12 @@ def _cell_area(bounds: Any, resolution: int, margin: float, square: bool) -> flo
     return float(grid.dx * grid.dy)
 
 
+def _sphere_cell_area(resolution: int) -> float:
+    """Area of a cell at the equator of the grid of the sphere with ``resolution`` cells around it."""
+    grid = sphere_grid(resolution)
+    return float(grid.dx * grid.dy)
+
+
 def _positive(target_areas: Any) -> np.ndarray:
     targets = np.asarray(target_areas, dtype=float)
     return targets[targets > 0]
@@ -45,13 +53,18 @@ def _positive(target_areas: Any) -> np.ndarray:
 def smallest_resolution(bounds: Any, target_areas: Any, margin: float = 0.5, square: bool = True) -> int | None:
     """Smallest power-of-two resolution, from ``MIN_START``, at which every target region covers
     at least ``MIN_CELLS`` cells; None if the inputs are empty or no resolution up to 2**16 does."""
+    return _first_resolution(target_areas, lambda n: _cell_area(bounds, n, margin, square))
+
+
+def _first_resolution(target_areas: Any, cell_area: Callable[[int], float]) -> int | None:
+    """``smallest_resolution`` for grids whose cells have the area ``cell_area(n)`` at resolution ``n``."""
     targets = _positive(target_areas)
     if targets.size == 0:
         return None
     smallest = float(targets.min())
     n = MIN_START
     while n <= 2**16:
-        if smallest / _cell_area(bounds, n, margin, square) >= MIN_CELLS:
+        if smallest / cell_area(n) >= MIN_CELLS:
             return n
         n *= 2
     return None
@@ -82,13 +95,12 @@ def _messages(
     if below > SUBCELL_SHARE * targets.size:
         messages.append(
             f"{below} of {targets.size} target regions ({100 * below / targets.size:.0f} %) are smaller than one "
-            f"cell at {fine_label}; they cannot be resolved and the morph is unlikely to converge"
+            f"cell at {fine_label} and may not reach their target areas"
         )
     return messages
 
 
-def _suggestion(name: str, bounds: Any, targets: np.ndarray, margin: float, square: bool) -> str:
-    needed = smallest_resolution(bounds, targets, margin, square)
+def _suggestion(name: str, needed: int | None) -> str:
     if needed is not None and needed <= MAX_RESOLUTION:
         return f"{name}={needed}"
     return f"no grid up to {MAX_RESOLUTION} does"
@@ -109,21 +121,43 @@ def check_resolution(
         cell / 4 ** (levels - 1),
         f"the coarsest grid ({min_resolution})",
         f"the finest grid ({min_resolution * 2 ** (levels - 1)})",
-        _suggestion("min_resolution", bounds, targets, margin, square),
+        _suggestion("min_resolution", smallest_resolution(bounds, targets, margin, square)),
     )
     if messages:
         warnings.warn("Grid resolution: " + "; ".join(messages) + ".", UserWarning, stacklevel=4)
 
 
-def check_grid(grid: Any, bounds: Any, target_areas: Any, margin: float = 0.5, square: bool = True) -> None:
+def check_grid(
+    grid: Any,
+    bounds: Any,
+    target_areas: Any,
+    margin: float = 0.5,
+    square: bool = True,
+    *,
+    sphere: bool = False,
+    local: bool = False,
+) -> None:
     """Warn when ``grid`` is too coarse for the smallest target region or leaves more than
-    ``SUBCELL_SHARE`` of the regions below one cell."""
+    ``SUBCELL_SHARE`` of the regions below one cell.
+
+    With ``sphere``, the suggested grid covers the whole globe and ``bounds``, ``margin`` and ``square`` are not used.
+    ``local`` says that the input is small enough for a flat projection, which the message then names.
+    """
     targets = _positive(target_areas)
     if targets.size == 0:
         return
     label = f"the grid ({max(grid.sx, grid.sy)})"
     cell = float(grid.dx * grid.dy)
-    messages = _messages(targets, cell, cell, label, label, _suggestion("grid", bounds, targets, margin, square))
+    if sphere:
+        suggestion = _suggestion("grid", _first_resolution(targets, _sphere_cell_area))
+        if local:
+            suggestion += (
+                '; for this local input a flat projection, projection="auto" or an equal-area CRS, puts the grid '
+                "on the input"
+            )
+    else:
+        suggestion = _suggestion("grid", smallest_resolution(bounds, targets, margin, square))
+    messages = _messages(targets, cell, cell, label, label, suggestion)
     if messages:
         warnings.warn("Grid resolution: " + "; ".join(messages) + ".", UserWarning, stacklevel=5)
 

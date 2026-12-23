@@ -51,11 +51,6 @@ def test_sphere_distance_is_the_arc_of_the_chord():
     assert dist[0] == pytest.approx(np.pi / 2)
 
 
-def test_boxes_are_not_supported_on_the_sphere():
-    with pytest.raises(ValueError, match="sphere"):
-        measure(np.ones((1, 3)), np.ones((1, 2)), 0.0, sphere=True)
-
-
 def test_box_distance_and_reach_are_taken_along_the_axis_of_the_pair():
     reach = np.array([[3.0, 3.0], [1.5, 1.5]])
     dist, touch = measure(np.array([[3.0, 1.0], [-0.5, -1.0]]), reach, spacing=0.0)

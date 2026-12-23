@@ -149,6 +149,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- `shape="square"` and `shape="rectangle"` of the centroid and packing layouts work on the sphere
+  (`projection="sphere"`, and `"auto"` for data that covers much of the earth), where they raised before. Each symbol
+  is north-up in the projection centered on it, and overlaps are found by a separating-axis test in a flat
+  approximation per pair. `aspect="geometry"`, `"bbox"` and `"moments"` read each region in its own projection there.
 - A flow cartogram that does not converge warns when regions with a target below one grid cell are still off, and
   gives their number.
 - **Center a globe view on geometries.** `view` of `plot_globe` and `to_globe_html` takes a geometry, GeoSeries or
@@ -163,7 +167,7 @@ The breaking changes below make the next release 3.0.0. The
   the rectangle with the aspect 1 under its own name and gives the same positions as `shape="rectangle"`; its canonical symbol
   stays `SquareSymbol`, and the new `RectangleSymbol(aspect)` is kept by `serialize` and `from_serialized`. An `aspect` of 1
   is accepted everywhere; another value raises `ValueError` for `shape="square"`, for circles and for layouts without an
-  aspect ratio (the class attribute `supports_aspect`). Rectangles raise with `projection="sphere"`, like squares.
+  aspect ratio (the class attribute `supports_aspect`).
 - **The option `push_rule` of the centroid and packing layouts sets the line along which overlapping squares and rectangles
   are pushed apart.** `"axis"` (default) uses the coordinate axis on which the offset between the centers is largest relative
   to the extent of the pair, `"axis_min"` the axis with the smaller penetration, and `"line"` the line between the centers.
@@ -175,7 +179,7 @@ The breaking changes below make the next release 3.0.0. The
   keep the area that the value gives; the centroid and packing layouts separate them with the extents of each pair.
   `LayoutResult.aspects` holds the ratio of each symbol (None when all share one), `symbol_of(i)` gives its
   `RectangleSymbol`, and `serialize` and `from_serialized` keep the ratios. The derived ratios raise for point input, and
-  every ratio other than 1 raises for squares, circles, layouts without an aspect and `projection="sphere"`, as a
+  every ratio other than 1 raises for squares, circles and layouts without an aspect, as a
   single ratio does. Results with a number, and of circles and squares, are unchanged.
 
 - **Tile layout on the sphere.** `create_symbol_cartogram(..., layout="tiles", projection="sphere")` gives every region

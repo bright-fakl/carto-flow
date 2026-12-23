@@ -83,14 +83,24 @@ def _pair(side: float) -> gpd.GeoDataFrame:
 
 
 @pytest.mark.parametrize("side", [10.0, 1000.0])
-def test_small_input_on_the_sphere_warns_and_suggests_a_flat_projection(side: float) -> None:
+def test_small_input_on_the_sphere_names_a_flat_projection_once(side: float) -> None:
     with pytest.warns(UserWarning, match=MATCH) as record:
         result = create_flow_cartogram(_pair(side), "v", options=MorphOptions(show_progress=False), projection="sphere")
     assert result.status != MorphStatus.CONVERGED
     (message,) = [str(w.message) for w in record if MATCH in str(w.message)]
     assert "2 regions" in message
-    assert "flat projection" in message
-    assert 'grid="auto"' not in message
+    assert "Grid resolution warning" in message
+    assert "finer grid" not in message
+    (before,) = [str(w.message) for w in record if "Grid resolution:" in str(w.message)]
+    assert "no grid up to 2048 does; for this local input a flat projection" in before
+    assert "grid=" not in before
+
+
+def test_no_finer_grid_is_advised_when_none_up_to_the_maximum_resolves_the_target() -> None:
+    _, messages = _run(1e-6, MorphOptions(grid=64, n_iter=20, show_progress=False))
+    (message,) = messages
+    assert "Grid resolution warning" in message
+    assert "finer grid" not in message
 
 
 def test_voronoi_premorph_of_a_small_input_on_the_sphere_warns() -> None:

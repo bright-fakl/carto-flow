@@ -806,6 +806,11 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **The grid resolution warning of the flow cartogram suggests a grid for the globe on the sphere.** It sized the
+  suggested `grid` from the extent of the input, which gave a grid coarser than the one in use. It now suggests none
+  when no grid up to 2048 is enough, and names a flat projection for a local input. It also says that regions below
+  one cell "may not reach their target areas" instead of "the morph is unlikely to converge". The warning after a run
+  about small targets refers to it on the sphere and when no grid is enough. Results are unchanged.
 - **A Voronoi cartogram with a landmark on a region collapsed to a point and a weight above zero raises no
   `GEOSException`.** The landmark moves into the region's cell, as it moves with the cell for weight zero: a point to
   the representative point of the cell, a polygon at its own size, clipped to the cell.

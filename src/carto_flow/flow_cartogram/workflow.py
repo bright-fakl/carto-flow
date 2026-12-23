@@ -40,7 +40,7 @@ import pyproj
 from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.landmark_sets import check_sets, is_transient, join_geometries
 from ..geo_utils.plane import to_plane
-from ..geo_utils.projection import resolve_projection, warn_off_the_map
+from ..geo_utils.projection import fits_flat_projection, resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, collections_to_polygons, reject_points_with_value
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
@@ -48,7 +48,16 @@ from .errors import compute_error_metrics, floor_areas
 from .grid import Grid, LadderSpec, build_multilevel_grids
 from .history import CartogramSnapshot, History
 from .options import MorphOptions, MorphStatus
-from .resolution import auto_levels, auto_start, check_grid, check_resolution, check_segments, warn_small_targets
+from .resolution import (
+    MAX_RESOLUTION,
+    auto_levels,
+    auto_start,
+    check_grid,
+    check_resolution,
+    check_segments,
+    smallest_resolution,
+    warn_small_targets,
+)
 from .sphere_component_flow import carry_components, sphere_polygon_components
 from .sphere_landmarks import coords_to_plane, landmarks_to_plane
 from .sphere_rings import SphereRings
@@ -198,7 +207,10 @@ class CartogramWorkflow:
         )
         # On the sphere the whole workflow runs in the equal-area plane of the sphere
         self._domain = "sphere" if self._resolution.sphere else "plane"
+        # whether a flat projection would hold the input, which the warning about the grid of the sphere then names
+        self._local = False
         if self._resolution.sphere:
+            self._local = fits_flat_projection(gdf)
             gdf = to_plane(gdf)
             options = (options or MorphOptions()).copy_with(domain="sphere")
             if coords is not None:
@@ -346,18 +358,19 @@ class CartogramWorkflow:
         values = np.asarray(self._original_gdf[self._column], dtype=float)
         cell = float(result.grid.dx * result.grid.dy)
         options = result.options
-        if self._domain == "sphere":  # no ladder, and a finer grid hardly helps an input that is small on the globe
-            advice = (
-                "The grid of the sphere covers the whole globe: use a finer grid, or for a local input a flat "
-                'projection (projection="auto" or an equal-area CRS).'
-            )
+        targets = np.asarray(self._original_gdf.area).sum() * values / values.sum()
+        # What resolves the regions depends on the sphere and on the grids up to the finest one: the warning before the
+        # run says it, and this one does not repeat it
+        needed = smallest_resolution(result.grid.bounds, targets, 0.0, False)
+        if self._domain == "sphere" or needed is None or needed > MAX_RESOLUTION:
+            advice = "See the Grid resolution warning of this run."
         elif ladder:
             advice = "Use a finer grid."
         else:
             advice = 'Use a finer grid or grid="auto".'
         warn_small_targets(
             errors.log_errors,
-            np.asarray(self._original_gdf.area).sum() * values / values.sum(),
+            targets,
             cell,
             options.max_tol,  # type: ignore[union-attr]
             options.area_tol_cells * cell,  # type: ignore[union-attr]
@@ -427,6 +440,8 @@ class CartogramWorkflow:
                 np.sum(original_areas) * values / np.sum(values),
                 0.0 if self._domain == "sphere" else getattr(spec, "margin", 0.5),
                 getattr(spec, "square", False),
+                sphere=self._domain == "sphere",
+                local=getattr(self, "_local", False),  # absent in workflows saved by earlier versions
             )
             check_segments(
                 latest.geometry,  # type: ignore[union-attr]

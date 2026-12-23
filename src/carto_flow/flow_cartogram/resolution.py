@@ -129,13 +129,12 @@ def check_grid(grid: Any, bounds: Any, target_areas: Any, margin: float = 0.5, s
 
 
 def warn_small_targets(
-    log_errors: Any, target_areas: Any, cell: float, max_tol: float, abs_tol: float, auto: bool, stacklevel: int
+    log_errors: Any, target_areas: Any, cell: float, max_tol: float, abs_tol: float, advice: str, stacklevel: int
 ) -> None:
     """Warn about the regions with a target below ``SMALL_TARGET_CELLS`` cells that are off at the end of a run.
 
     A region is off when its log2 area error reaches ``log2(1 + max_tol)`` and its area differs from its target by
-    more than ``abs_tol``. Regions with a target of zero are not counted. ``auto`` adds ``grid="auto"`` to the
-    suggestion.
+    more than ``abs_tol``. Regions with a target of zero are not counted. ``advice`` ends the message.
     """
     targets = np.asarray(target_areas, dtype=float)
     errors = np.asarray(log_errors, dtype=float)
@@ -149,10 +148,9 @@ def warn_small_targets(
     if not count:
         return
     what = "region with a target" if count == 1 else "regions with targets"
-    finer = 'a finer grid or grid="auto"' if auto else "a finer grid"
     warnings.warn(
         f"Small targets: {count} {what} below one grid cell did not reach the target area; the grid is too coarse to "
-        f"resolve such regions. Use {finer}.",
+        f"resolve such regions. {advice}",
         UserWarning,
         stacklevel=stacklevel,
     )

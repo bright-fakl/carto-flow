@@ -346,14 +346,22 @@ class CartogramWorkflow:
         values = np.asarray(self._original_gdf[self._column], dtype=float)
         cell = float(result.grid.dx * result.grid.dy)
         options = result.options
+        if self._domain == "sphere":  # no ladder, and a finer grid hardly helps an input that is small on the globe
+            advice = (
+                "The grid of the sphere covers the whole globe: use a finer grid, or for a local input a flat "
+                'projection (projection="auto" or an equal-area CRS).'
+            )
+        elif ladder:
+            advice = "Use a finer grid."
+        else:
+            advice = 'Use a finer grid or grid="auto".'
         warn_small_targets(
             errors.log_errors,
             np.asarray(self._original_gdf.area).sum() * values / values.sum(),
             cell,
             options.max_tol,  # type: ignore[union-attr]
             options.area_tol_cells * cell,  # type: ignore[union-attr]
-            # the sphere has no ladder of grids, and a run of a ladder has used it
-            auto=self._domain != "sphere" and not ladder,
+            advice,
             stacklevel=5,
         )
 

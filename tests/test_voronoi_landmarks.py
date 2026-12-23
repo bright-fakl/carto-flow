@@ -71,3 +71,28 @@ def test_landmarks_must_be_points_or_polygons():
 
 def test_without_landmarks():
     assert create_voronoi_cartogram(squares()).landmarks is None
+
+
+@pytest.mark.parametrize("premorph", [False, True])
+@pytest.mark.parametrize("projection", [None, "sphere"])
+def test_landmarks_on_a_collapsed_region_with_a_weight(premorph, projection):
+    point = shapely.Polygon([(5, 15)] * 4)
+    gdf = gpd.GeoDataFrame(
+        {"w": [1.0, 2.0, 1.0]},
+        geometry=[box(0, 0, 10, 10), box(10, 0, 20, 10), point],
+        crs="EPSG:4326" if projection == "sphere" else None,
+    )
+    marks = gpd.GeoDataFrame(
+        geometry=[shapely.Point(5, 15), shapely.Point(5, 15), box(4, 14, 6, 16), point, shapely.Point(5, 16)],
+        crs=gdf.crs,
+    )
+    result = create_voronoi_cartogram(
+        gdf, weights="w", landmarks={"m": marks}, projection=projection, premorph=premorph
+    )
+    out = result.landmarks["m"].geometry
+    cell = result.cells[2]
+    assert cell.area > 0
+    assert cell.contains(out.iloc[0]) and out.iloc[1] == out.iloc[0]
+    assert out.iloc[2].area > 0 and cell.buffer(1e-6).contains(out.iloc[2])
+    assert cell.contains(out.iloc[3].representative_point())
+    assert out.iloc[4] == marks.geometry.iloc[4]  # near the point but not on it: outside every region

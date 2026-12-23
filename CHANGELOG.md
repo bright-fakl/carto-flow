@@ -800,6 +800,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **A Voronoi cartogram with a landmark on a region collapsed to a point and a weight above zero raises no
+  `GEOSException`.** The landmark moves into the region's cell, as it moves with the cell for weight zero: a point to
+  the representative point of the cell, a polygon at its own size, clipped to the cell.
 - **Flow and Voronoi cartograms on the sphere accept a region collapsed to a point**, as in a flat projection. A
   region of value zero raised in both; a Voronoi cartogram also raised for one with a weight above zero, which gets a
   cell. The flow moves the point, and a Voronoi cell of weight zero is a point.

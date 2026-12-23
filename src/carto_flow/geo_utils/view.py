@@ -7,6 +7,8 @@ computed in, or Equal Earth for a result computed on the sphere.
 
 from __future__ import annotations
 
+import warnings
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -24,6 +26,14 @@ PLANE = "plane"
 _EQUAL_EARTH = 8857
 #: Largest step (degrees) of an edge before it is projected.
 _STEP = 0.5
+#: Distance (degrees) kept from the edge of a map, so that each side of a cut is drawn on its own side.
+_OFF_SEAM = 1e-7
+#: PROJ projections that cut the world along the meridian half a turn from their central one.
+_MERIDIAN_EDGE = frozenset({
+    "aea", "bonne", "cea", "collg", "eck1", "eck2", "eck3", "eck4", "eck5", "eck6", "eqc", "eqdc", "eqearth",
+    "gall", "hammer", "kav7", "lcc", "leac", "merc", "mill", "moll", "natearth", "natearth2", "poly", "robin",
+    "sinu", "vandg", "wag1", "wag2", "wag3", "wag4", "wag5", "wag6", "wintri", "aitoff",
+})  # fmt: skip
 
 
 def view_crs(projection: Any, used: Any, input_crs: Any) -> Any:
@@ -50,6 +60,9 @@ def view_crs(projection: Any, used: Any, input_crs: Any) -> Any:
 def view_geometries(geometries: Any, source: Any, view: Any, densify: bool = True) -> NDArray:
     """Geometries in the coordinates *source* (a CRS, or :data:`PLANE`), in the coordinates *view*.
 
+    A polygon or line that crosses the left and right edge of a world or conic map in *view* is cut there, and
+    becomes a multi-part geometry.
+
     With ``densify=False`` no vertices are added and no polygon is split, so that each vertex of the result is one of
     the input, as animations need.
     """
@@ -72,6 +85,7 @@ def view_geometries(geometries: Any, source: Any, view: Any, densify: bool = Tru
     if densify and not series.geom_type.isin(["Point", "MultiPoint"]).all():
         # an edge that is straight here is a curve in the view: add vertices before the conversion
         series = _densified(series)
+        series = _cut_at_edge(series, view)
     return np.asarray(series.to_crs(view).values, dtype=object)
 
 
@@ -90,6 +104,60 @@ def _densified(series: Any) -> Any:
     dense = np.asarray(series.to_crs(geographic).values, dtype=object).copy()
     dense[edges] = np.asarray(to_lonlat(series[edges]).values, dtype=object)
     return gpd.GeoSeries(dense, crs=geographic)
+
+
+def _edge_meridian(view: Any) -> float | None:
+    """The longitude of the left and right edge of a map in *view*, if it is not 180."""
+    with warnings.catch_warnings():  # the PROJ form of a CRS does not hold all of it
+        warnings.simplefilter("ignore", UserWarning)
+        parameters = view.to_dict()
+    central = float(parameters.get("lon_0", 0.0))
+    if parameters.get("proj") not in _MERIDIAN_EDGE or central % 360.0 == 0.0:
+        return None  # geometries in longitude and latitude are already split at 180
+    return (central + 360.0) % 360.0 - 180.0
+
+
+def _cut_at_edge(series: Any, view: Any) -> Any:
+    """Polygons and lines split where they cross the edge of the map; else they are drawn across all of it."""
+    import geopandas as gpd
+
+    edge = _edge_meridian(view)
+    if edge is None:
+        return series
+    geographic = view.geodetic_crs
+    if series.crs != geographic:
+        series = series.to_crs(geographic)
+    array = np.asarray(series.values, dtype=object)
+    west, _, east, _ = shapely.bounds(array).T
+    # the first meridian of the edge, turn by turn, that is not west of the geometry
+    first = edge + 360.0 * np.ceil((west - _OFF_SEAM - edge) / 360.0)
+    # a polygon collapsed to a point (a region of value zero) has nothing to cut
+    crossing = (first <= east + _OFF_SEAM) & ~((shapely.area(array) == 0) & (shapely.length(array) == 0))
+    if not crossing.any():
+        return series
+    out = array.copy()
+    for i in np.flatnonzero(crossing):
+        out[i] = _split_at_meridians(array[i], np.arange(first[i], east[i] + _OFF_SEAM, 360.0))
+    return gpd.GeoSeries(out, index=series.index, crs=geographic)
+
+
+def _split_at_meridians(geometry: Any, meridians: NDArray) -> Any:
+    """A polygon or line in longitude and latitude, split at *meridians*."""
+    west, south, east, north = geometry.bounds
+    limits = [west - 1.0, *meridians, east + 1.0]
+    dimension = shapely.get_dimensions(geometry)
+    parts: list = []
+    for left, right in pairwise(limits):
+        left, right = left + _OFF_SEAM, right - _OFF_SEAM
+        piece = shapely.clip_by_rect(geometry, left, south - 1.0, right, north + 1.0)
+        # clipping leaves points and lines where a polygon only touches the edge
+        pieces = shapely.get_parts(shapely.get_parts(piece))
+        parts += list(pieces[(shapely.get_dimensions(pieces) == dimension) & ~shapely.is_empty(pieces)])
+    if not parts:  # narrower than the distance kept from the edge
+        return geometry
+    split = shapely.multipolygons(parts) if dimension == 2 else shapely.multilinestrings(parts)
+    # the edge of the map is a curve in the view
+    return shapely.segmentize(split, _STEP)
 
 
 def view_frame(frame: Any, view: Any, columns: tuple[str, ...] | None = None) -> Any:

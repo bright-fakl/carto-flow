@@ -141,6 +141,118 @@ def plot_comparison(
     )
 
 
+# Largest step (degrees) of a link before it is projected, and the distance kept from the edge of the map.
+_LINK_STEP = 0.5
+_OFF_SEAM = 1e-7
+
+
+def _view_positions(xy: NDArray, crs: Any, view: Any, sphere: bool) -> NDArray:
+    """Points in the coordinates of the symbols, in those of the axes; NaN where the projection has no position."""
+    import shapely
+
+    from ..geo_utils.view import view_geometries
+
+    if view is None:
+        return xy
+    if view != crs:
+        xy = shapely.get_coordinates(view_geometries(shapely.points(xy), crs, view))
+    xy = np.where(np.isfinite(xy).all(axis=1)[:, None], xy, np.nan)
+    if sphere and view.is_geographic:  # as the symbols, which are cut at longitude 180
+        xy = np.column_stack([(xy[:, 0] + 180.0) % 360.0 - 180.0, xy[:, 1]])
+    if len(xy) and np.isnan(xy).all():
+        raise ValueError("No position to draw in the requested projection.")
+    return xy
+
+
+def _central_meridian(view: Any) -> float:
+    """The longitude in the middle of a map in *view*; the map is cut half a turn from it."""
+    with warnings.catch_warnings():  # the PROJ form of a CRS does not hold all of it
+        warnings.simplefilter("ignore", UserWarning)
+        return float(view.to_dict().get("lon_0", 0.0))
+
+
+def _view_segments(segments: list, crs: Any, view: Any, sphere: bool) -> list:
+    """Straight links in the coordinates of the symbols, as lines in the coordinates of the axes.
+
+    A link becomes a curve, and is cut where it crosses the edge of the map; the parts are separated by a row of NaN.
+    """
+    import shapely
+
+    from ..flow_cartogram.sphere_landmarks import _split_line
+    from ..geo_utils.view import view_geometries
+
+    if not segments or view is None or (view == crs and not sphere):
+        return segments
+    geographic = crs.geodetic_crs
+    lines = view_geometries(shapely.linestrings(np.asarray(segments)), crs, geographic)
+    middle = _central_meridian(view)
+    out = []
+    for line in lines:
+        xy = shapely.get_coordinates(line).copy()
+        xy[:, 0] = np.unwrap(xy[:, 0], period=360.0) - middle
+        xy[:, 0] -= 360.0 * np.round(xy[0, 0] / 360.0)
+        parts = shapely.get_parts(_split_line(shapely.segmentize(shapely.LineString(xy), _LINK_STEP)))
+        drawn: list = []
+        for part in parts:
+            vertices = shapely.get_coordinates(part)
+            vertices[:, 0] = np.clip(vertices[:, 0], _OFF_SEAM - 180.0, 180.0 - _OFF_SEAM) + middle
+            points = view_geometries(shapely.points(vertices), geographic, view)
+            vertices = shapely.get_coordinates(points)
+            vertices[~np.isfinite(vertices).all(axis=1)] = np.nan
+            drawn += [vertices, np.full((1, 2), np.nan)]
+        out.append(np.vstack(drawn[:-1]))
+    return out
+
+
+def _view_arrows(
+    result: SymbolCartogram, origins: NDArray, displacements: NDArray, view: Any
+) -> tuple[NDArray, NDArray]:
+    """Start points and vectors of the displacement arrows in the coordinates of the axes."""
+    import shapely
+
+    from ..geo_utils.view import view_geometries
+
+    crs = result.symbols.crs
+    sphere = result.layout_result is not None and result.layout_result.projection == "sphere"
+    if view is None or (view == crs and not sphere):
+        return origins, displacements
+    ends = origins + displacements
+    start = _view_positions(origins, crs, view, sphere)
+    end = _view_positions(ends, crs, view, sphere)
+    if sphere:
+        # an arrow across the edge of the map leaves it, and does not run across the whole map
+        middle = _central_meridian(view)
+        turns = (origins[:, 0] - middle + 180.0) % 360.0 - 180.0 + displacements[:, 0]
+        turns = np.where(turns > 180.0, 1, np.where(turns < -180.0, -1, 0))
+        crossing = np.flatnonzero(turns)
+        if len(crossing):
+            east, west = (
+                shapely.get_coordinates(
+                    view_geometries(
+                        shapely.points(np.full(len(crossing), middle + side), ends[crossing, 1]),
+                        crs.geodetic_crs,
+                        view,
+                    )
+                )
+                for side in (180.0 - _OFF_SEAM, _OFF_SEAM - 180.0)
+            )
+            end[crossing] += turns[crossing, None] * (east - west)
+    return start, end - start
+
+
+def _view_outlines(gdf: gpd.GeoDataFrame, view: Any) -> gpd.GeoDataFrame:
+    """*gdf* in the coordinates of the axes, converted as ``plot()`` converts ``source_gdf``."""
+    import shapely
+
+    from ..geo_utils.view import view_frame
+
+    shown = view_frame(gdf, view)
+    if shown is gdf:
+        return gdf
+    # a geometry behind the horizon of an azimuthal projection has no position
+    return shown[np.isfinite(shapely.bounds(np.asarray(shown.geometry.values))).all(axis=1)]
+
+
 @deprecated_to_dict("arrows_kwargs", arrow_color="color", arrow_alpha="alpha")
 @styled
 def plot_displacement(
@@ -167,17 +279,25 @@ def plot_displacement(
     show_symbols : bool
         Whether to show symbols underneath arrows.
     **kwargs
-        Passed to result.plot() if show_symbols=True.
+        Passed to result.plot() if show_symbols=True. ``projection``, as in :meth:`SymbolCartogram.plot`, applies to
+        the arrows and the symbols, also with ``show_symbols=False``.
 
     Returns
     -------
     DisplacementPlotResult
         Result with the axes and captured artists.
 
+    Raises
+    ------
+    ValueError
+        If there are no original positions, or none has a position in the projection.
+
     """
     import matplotlib.pyplot as plt
 
     from .plot_results import DisplacementPlotResult
+
+    view = result._view_target(kwargs.get("projection", "auto"))
 
     if ax is None:
         _, ax = plt.subplots(1, 1, figsize=(10, 8))
@@ -202,6 +322,8 @@ def plot_displacement(
         origins = np.array([[g.centroid.x, g.centroid.y] for g in source_geoms])
     else:
         raise ValueError("No original positions available for displacement plot")
+
+    origins, displacements = _view_arrows(result, origins, displacements, view)
 
     # Plot arrows
     quiver_artist = ax.quiver(
@@ -305,12 +427,19 @@ def plot_adjacency(
         ``shrink``, ``label``, ``orientation``, ``pad``.  Defaults to
         ``{"shrink": 0.6, "label": "adjacency weight"}``.
     **kwargs
-        Passed to ``result.plot()`` if ``show_symbols=True``.
+        Passed to ``result.plot()`` if ``show_symbols=True``. ``projection``, as in :meth:`SymbolCartogram.plot`,
+        applies to the symbols, links, nodes and original geometries, also with ``show_symbols=False``.
 
     Returns
     -------
     AdjacencyPlotResult
-        Result with the axes and captured artists.
+        Result with the axes and captured artists. A link that the projection cuts, as at longitude 180, has its
+        parts in one segment, separated by a row of NaN.
+
+    Raises
+    ------
+    ValueError
+        If there is no adjacency matrix or no original position, or no node has a position in the projection.
 
     """
     import matplotlib.pyplot as plt
@@ -339,14 +468,16 @@ def plot_adjacency(
         )
 
     sphere = result.layout_result is not None and result.layout_result.projection == "sphere"
-    if sphere and original_gdf is not None:
-        original_gdf = original_gdf.to_crs(result.symbols.crs)
+    crs = result.symbols.crs
+    view = result._view_target(kwargs.get("projection", "auto"))
 
     # Show underlay — capture original geometry collections
     original_collections: list = []
     if show_original and original_gdf is not None:
         before = len(ax.collections)
-        original_gdf.plot(ax=ax, facecolor="none", edgecolor=st.rc.get("axes.edgecolor", "lightgray"), linewidth=0.5)
+        _view_outlines(original_gdf, view).plot(
+            ax=ax, facecolor="none", edgecolor=st.rc.get("axes.edgecolor", "lightgray"), linewidth=0.5
+        )
         original_collections = list(ax.collections[before:])
 
     symbols_result = None
@@ -357,15 +488,14 @@ def plot_adjacency(
     if use_original_positions:
         # on the sphere the layout holds the middle of every region
         if original_gdf is not None and not sphere:
-            geoms = original_gdf.geometry
+            geoms = _view_outlines(original_gdf, crs).geometry
             centers = np.array([[g.centroid.x, g.centroid.y] for g in geoms])
         elif result.layout_result is not None:
             centers = result.layout_result.positions
         elif result._source_gdf is not None:
+            source = _view_outlines(result._source_gdf, crs)
             source_geoms = (
-                result._source_gdf.loc[result._valid_mask].geometry
-                if result._valid_mask is not None
-                else result._source_gdf.geometry
+                source.loc[result._valid_mask].geometry if result._valid_mask is not None else source.geometry
             )
             centers = np.array([[g.centroid.x, g.centroid.y] for g in source_geoms])
         else:
@@ -409,15 +539,17 @@ def plot_adjacency(
                 weights.append(w)
                 edge_pairs.append((i, j))
 
+    segments = _view_segments(segments, crs, view, sphere)
+    centers = _view_positions(centers, crs, view, sphere)
+
     edge_collection = None
     colorbar_art = None
     if segments:
-        segments_arr = np.array(segments)
         weights_arr = np.array(weights)
 
         if link_color is not None:
             lc = LineCollection(
-                segments_arr,  # type: ignore[arg-type]
+                segments,
                 colors=link_color,
                 alpha=link_alpha,
                 linewidths=link_linewidth,
@@ -429,7 +561,7 @@ def plot_adjacency(
             cmap_obj = plt.get_cmap(link_cmap)
             colors = cmap_obj(norm(weights_arr))
             lc = LineCollection(
-                segments_arr,  # type: ignore[arg-type]
+                segments,
                 colors=colors,
                 alpha=link_alpha,
                 linewidths=link_linewidth,

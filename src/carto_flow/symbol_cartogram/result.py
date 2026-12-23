@@ -572,19 +572,26 @@ class SymbolCartogram:
             return frame if input_crs.is_geographic else frame.to_crs(input_crs)
         return frame.set_geometry(resolution.backward(frame.geometry), crs=resolution.input_crs)
 
+    def _view_target(self, projection: Any) -> Any:
+        """The coordinate system of the axes for a ``projection`` argument, or None without a coordinate system."""
+        import pyproj
+
+        from ..geo_utils.view import view_crs
+
+        crs = self.symbols.crs
+        if crs is None:
+            return None
+        input_crs = None if self.layout_result is None else self.layout_result.input_crs
+        return view_crs(projection, self.projection, crs if input_crs is None else pyproj.CRS(input_crs))
+
     def _view(self, projection: Any, source_gdf: Any) -> tuple[SymbolCartogram, Any]:
         """This cartogram and *source_gdf* in the coordinates of a plot."""
         import dataclasses
 
-        import pyproj
-
-        from ..geo_utils.view import view_crs, view_frame, view_geometries
+        from ..geo_utils.view import view_frame, view_geometries
 
         crs = self.symbols.crs
-        if crs is None:
-            return self, source_gdf
-        input_crs = None if self.layout_result is None else self.layout_result.input_crs
-        view = view_crs(projection, self.projection, crs if input_crs is None else pyproj.CRS(input_crs))
+        view = self._view_target(projection)
         if view is None or view == crs:
             return self, source_gdf
         symbols = view_frame(self.symbols, view)

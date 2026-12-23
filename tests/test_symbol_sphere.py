@@ -86,8 +86,8 @@ def test_neighbors_across_longitude_180(layout):
     assert distance[0, 1] < 1.2 * (radius[0] + radius[1])
     assert np.abs(result.symbols["_symbol_x"].to_numpy()[:2]).min() > 150
     # the link between them is drawn the short way
-    links = plot_adjacency(result).edges.get_segments()
-    assert max(abs(a[0] - b[0]) for a, b in links) < 180
+    for link in plot_adjacency(result, projection=None).edges.get_paths():
+        assert np.nanmax(np.abs(np.diff(link.vertices[:, 0]))) < 1
     plt.close("all")
 
 

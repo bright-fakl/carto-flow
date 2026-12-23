@@ -592,3 +592,50 @@ def test_prescale_leaves_coords_without_prescale_coords():
     result = _prescaled()
     np.testing.assert_allclose(np.asarray(result.get_coords()), _MARKS, atol=1e-6)
     assert result.get_landmarks()["marks"].geometry.values[0].y < -75  # landmarks always move with their region
+
+
+def _plane_ring(lons, lats) -> np.ndarray:
+    return np.column_stack([RADIUS * np.radians(lons), RADIUS * np.sin(np.radians(lats))])
+
+
+def _box_ring(west, south, east, north) -> np.ndarray:
+    return _plane_ring([west, east, east, west], [south, south, north, north])
+
+
+#: Area of the cap south of 87 degrees south.
+_SMALL_CAP = 2 * np.pi * RADIUS**2 * (1 - np.sin(np.radians(87)))
+
+
+def test_folded_ring_around_a_pole_keeps_its_area():
+    """An outline that goes around a pole the wrong way has a small negative area; it does not enclose both poles."""
+    start = _box_ring(0, -88, 90, -86)
+    rings = SphereRings([shapely.Polygon(start)])
+    area = rings.compute_areas()
+    # eastward around the south pole with the region on the left: the region would be everything north of the ring
+    rings.coords = _plane_ring([0, 90, 180, 270], [-87] * 4)
+    np.testing.assert_allclose(rings.compute_areas(), -_SMALL_CAP, rtol=1e-9)
+    np.testing.assert_allclose(shapely.area(rings.geometries()[0]), _SMALL_CAP, rtol=1e-9)
+    rings.coords = start
+    np.testing.assert_allclose(rings.compute_areas(), area, rtol=1e-9)
+
+
+def test_folded_hole_around_a_pole_keeps_its_area():
+    outline, start = _box_ring(-60, -89, 100, -80), _box_ring(0, -88, 90, -86)[::-1]
+    rings = SphereRings([shapely.Polygon(outline, [start])])
+    hole = shapely.area(shapely.Polygon(start))
+    area = rings.compute_areas()
+    rings.coords = np.vstack([outline, _plane_ring([90, 0, -90, -180], [-87] * 4)])
+    np.testing.assert_allclose(rings.compute_areas(), area + hole + _SMALL_CAP, rtol=1e-9)
+    rings.geometries()
+    rings.coords = np.vstack([outline, start])
+    np.testing.assert_allclose(rings.compute_areas(), area, rtol=1e-9)
+
+
+def test_region_that_folds_over_a_pole_does_not_end_the_run():
+    """One of four blocks near the pole grows so much that an outline folds over and goes around the pole."""
+    blocks = [box(lon, 65, lon + 10, 75) for lon in (0, 10, 20, 30)]
+    gdf = gpd.GeoDataFrame({"value": [1.0, 1e5, 1.0, 1.0]}, geometry=shapely.segmentize(blocks, 1.0), crs="EPSG:4326")
+    result = _morph(gdf, grid=32)
+    assert result.get_errors().max_error_pct < _morph(gdf, grid=32, n_iter=1).get_errors().max_error_pct
+    areas = result.to_geodataframe().geometry
+    assert not areas.is_empty.any()

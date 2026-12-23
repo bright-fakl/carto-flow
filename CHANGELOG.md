@@ -806,6 +806,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- The flow cartogram on the sphere no longer raises "a hole has come to enclose both poles" for a ring that has folded
+  over, as around a region much smaller than the grid cells, and carried its fold over a pole. Such a ring keeps its
+  small area. The error names the outline or a hole according to the ring.
 - **A Voronoi cartogram with a landmark on a region collapsed to a point and a weight above zero raises no
   `GEOSException`.** The landmark moves into the region's cell, as it moves with the cell for weight zero: a point to
   the representative point of the cell, a polygon at its own size, clipped to the cell.

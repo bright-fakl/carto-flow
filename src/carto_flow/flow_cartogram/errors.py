@@ -65,7 +65,18 @@ class MorphErrors:
         return f"MorphErrors(mean_log={self.mean_log_error:.4f}, max_log={self.max_log_error:.4f}, mean_pct={self.mean_error_pct:.1f}%, max_pct={self.max_error_pct:.1f}%)"
 
 
-def compute_error_metrics(current_areas: np.ndarray, target_areas: np.ndarray, eps: float = 0.0) -> MorphErrors:
+def floor_areas(target_areas: np.ndarray, error_floor: float) -> np.ndarray:
+    """Floor area of each region for the errors, see ``MorphOptions.error_floor``.
+
+    ``error_floor * mean(target_areas)``, and at most a quarter of the target of a region with a positive target.
+    """
+    floor = error_floor * float(np.mean(target_areas))
+    return np.where(target_areas > 0, np.minimum(floor, 0.25 * target_areas), floor)
+
+
+def compute_error_metrics(
+    current_areas: np.ndarray, target_areas: np.ndarray, eps: float | np.ndarray = 0.0
+) -> MorphErrors:
     """Compute error metrics based on log2 ratio of current to target areas.
 
     Parameters
@@ -74,9 +85,9 @@ def compute_error_metrics(current_areas: np.ndarray, target_areas: np.ndarray, e
         Current areas of geometries
     target_areas : np.ndarray
         Target areas
-    eps : float, optional
+    eps : float or np.ndarray, optional
         Floor applied to both current and target areas before taking the
-        log2 ratio. Areas at or below this value are treated as equal to it,
+        log2 ratio, one value or one per geometry. Areas at or below this value are treated as equal to it,
         so a zero (or near-zero) area no longer produces an infinite error.
         Defaults to 0.0, which leaves the ratio unclamped.
 

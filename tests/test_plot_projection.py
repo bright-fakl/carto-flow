@@ -12,13 +12,14 @@ import pytest
 import shapely
 from shapely.geometry import LineString, Point, Polygon, box
 
-from carto_flow import compact_coverage, create_symbol_cartogram
+from carto_flow import compact_coverage, create_symbol_cartogram, orthographic
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 from carto_flow.flow_cartogram.animation import animate_geometry_keyframes, animate_morph_history, morph_timeline
 from carto_flow.flow_cartogram.visualization import plot_comparison
 from carto_flow.geo_utils import equal_area_crs
-from carto_flow.geo_utils.view import view_geometries
+from carto_flow.geo_utils.plane import RADIUS
+from carto_flow.geo_utils.view import PLANE, frame_geometries, view_geometries
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import (
     partition_geometries,
@@ -133,10 +134,14 @@ def test_animation_of_the_sphere_keeps_the_structure():
     keyframes, times = morph_timeline(flow)
     animation = animate_geometry_keyframes(keyframes[:3], keyframe_times=times[:3], duration=1.0)
     assert np.abs(_draw(animation)).max() > 1.5e7
-    computed = flow._computed_geometry()
-    assert [
-        len(g.__geo_interface__["coordinates"]) for g in flow._view_geometries(computed, "auto", keep_vertices=True)
-    ] == [len(g.__geo_interface__["coordinates"]) for g in computed]
+    computed = np.asarray(flow._computed_geometry(), dtype=object)
+    source, view = flow._view_coordinates("auto")
+    drawn = frame_geometries(computed, source, view)
+    # only the regions across longitude 180 are changed
+    same = shapely.get_num_coordinates(drawn) == shapely.get_num_coordinates(computed)
+    assert same.sum() > 170
+    minx, _, maxx, _ = shapely.total_bounds(drawn)
+    assert -1.73e7 < minx < maxx < 1.73e7
 
 
 @pytest.fixture(scope="module")
@@ -170,12 +175,9 @@ def test_animations_of_regions_across_the_poles(pole_result, projection):
         assert np.isfinite(_draw(animation)).all()
 
 
-def test_animations_of_reprojected_results_keep_the_vertices():
+def test_animations_of_reprojected_results():
     gdf = _blocks()
     flow = create_flow_cartogram(gdf, "v", options=MorphOptions(grid=64, show_progress=False, snapshot_every=5))
-    computed = flow._computed_geometry()
-    drawn = flow._view_geometries(computed, None, keep_vertices=True)
-    assert [shapely.get_num_coordinates(g) for g in drawn] == [shapely.get_num_coordinates(g) for g in computed]
     assert np.isfinite(_draw(animate_morph_history(flow, projection=None, interpolation="linear"))).all()
 
 
@@ -220,13 +222,6 @@ def test_views_without_a_cut(view):
     assert drawn.geom_type == "Polygon"
 
 
-def test_no_cut_without_added_vertices():
-    geometry = box(-40, 30, -20, 50)
-    view = pyproj.CRS("+proj=eqearth +lon_0=150")
-    (drawn,) = view_geometries([geometry], pyproj.CRS(4326), view, densify=False)
-    assert shapely.get_num_coordinates(drawn) == shapely.get_num_coordinates(geometry)
-
-
 @pytest.mark.parametrize("lon_0", [150, -90])
 def test_symbols_of_a_sphere_result_are_cut_at_the_edge_of_the_view(lon_0):
     edge = lon_0 - 180 if lon_0 > 0 else lon_0 + 180
@@ -239,3 +234,154 @@ def test_symbols_of_a_sphere_result_are_cut_at_the_edge_of_the_view(lon_0):
     for path in vertices:
         for ring in path.to_polygons():
             assert np.ptp(ring[:, 0]) < 2e6  # a symbol is a few degrees wide, the map 34e6 m
+
+
+def _geographic(geometries):
+    return gpd.GeoDataFrame(geometry=list(geometries), crs="EPSG:4326")
+
+
+def _area_on_the_earth(geometry):
+    oriented = shapely.geometry.polygon.orient if geometry.geom_type == "Polygon" else (lambda g: g)
+    return abs(pyproj.Geod(ellps="WGS84").geometry_area_perimeter(shapely.segmentize(oriented(geometry), 0.1))[0])
+
+
+#: A view whose center is opposite the point (-60, -10).
+_FAR = "+lat_0=10 +lon_0=120"
+
+
+@pytest.mark.parametrize("name", ["laea", "aeqd"])
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        box(-70, -20, -50, 0),
+        Polygon(box(-70, -20, -50, 0).exterior, [box(-55, -8, -52, -5).exterior]),  # a hole beside the point
+        Polygon(box(-80, -30, -40, 10).exterior, [box(-65, -15, -55, -5).exterior]),  # a hole around it
+    ],
+    ids=["region", "hole beside", "hole around"],
+)
+def test_a_region_around_the_antipode_is_the_edge_of_the_disk(name, geometry):
+    view = pyproj.CRS(f"+proj={name} {_FAR} +ellps=WGS84")
+    (drawn,) = view_geometries([geometry], pyproj.CRS(4326), view)
+    assert drawn.is_valid
+    center = Point(0, 0)
+    assert not drawn.contains(center)
+    # the disk, up to the region
+    radius = np.hypot(*shapely.get_coordinates(drawn).T).max()
+    assert radius > 1.2e7
+    assert drawn.area < 0.2 * np.pi * radius**2
+    if name == "laea":  # equal area
+        assert drawn.area == pytest.approx(_area_on_the_earth(geometry), rel=0.01)
+
+
+def test_the_antipode_on_the_split_at_longitude_180():
+    geometry = shapely.MultiPolygon([box(170, -10, 180, 10), box(-180, -10, -170, 10)])
+    (drawn,) = view_geometries([geometry], pyproj.CRS(4326), pyproj.CRS("+proj=laea +ellps=WGS84"))
+    assert drawn.is_valid
+    assert drawn.area == pytest.approx(_area_on_the_earth(geometry), rel=0.01)
+
+
+def test_a_polar_region_around_the_antipode():
+    geometry = box(-180, -90, 180, -70)
+    (drawn,) = view_geometries([geometry], pyproj.CRS(4326), pyproj.CRS("+proj=laea +lat_0=80 +ellps=WGS84"))
+    assert drawn.is_valid
+    assert drawn.area == pytest.approx(_area_on_the_earth(geometry), rel=0.01)
+
+
+def test_frames_of_projected_results_are_unchanged():
+    geometries = np.array([box(0, 0, 1e5, 1e5)], dtype=object)
+    crs = pyproj.CRS(3857)
+    assert frame_geometries(geometries, crs, crs)[0] is geometries[0]
+
+
+def _plane_box(west, east):
+    """A rectangle in the plane of the sphere between two longitudes, which may be beyond 180."""
+    meters = np.radians(1.0) * RADIUS
+    return box(west * meters, 0, east * meters, 1e6)
+
+
+def test_frames_from_the_plane_are_cut_at_the_edge_of_the_view():
+    geometries = np.array([_plane_box(0, 10), _plane_box(175, 185), _plane_box(400, 410)], dtype=object)
+    inside, across, wound = frame_geometries(geometries, PLANE, pyproj.CRS(8857))
+    assert shapely.get_num_coordinates(inside) == 5  # vertex by vertex
+    assert len(across.geoms) == 2
+    assert across.bounds[0] < -1.6e7 < 1.6e7 < across.bounds[2] < 1.73e7
+    assert 0 < wound.bounds[0] < wound.bounds[2] < 6e6  # 40 to 50 degrees east
+    (rotated,) = frame_geometries(geometries[1:2], PLANE, pyproj.CRS("+proj=eqearth +lon_0=150"))
+    assert rotated.geom_type == "Polygon"
+    assert _longest_edge(rotated) < 2e5
+
+
+def test_a_frame_behind_the_horizon_is_empty():
+    geometries = np.array([_plane_box(170, 190)], dtype=object)
+    (drawn,) = frame_geometries(geometries, PLANE, orthographic((0, 0)))
+    assert drawn.is_empty
+
+
+def _paths(animation, frame):
+    animation._func(frame)
+    return [path for collection in animation._fig.axes[0].collections for path in collection.get_paths()]
+
+
+def _widest_step(paths):
+    """The longest step along a ring in x."""
+    return max(np.abs(np.diff(ring[:, 0])).max() for path in paths for ring in path.to_polygons(closed_only=False))
+
+
+@pytest.mark.parametrize("precompute", [True, False])
+@pytest.mark.parametrize("color", [None, "v"])
+def test_keyframes_are_interpolated_before_they_are_cut(precompute, color):
+    first = _geographic([box(-60, 0, -50, 10)]).assign(v=1.0)
+    second = _geographic([box(-20, 0, -10, 10)]).assign(v=2.0)
+    animation = animate_geometry_keyframes(
+        [first, second],
+        duration=1.0,
+        fps=5,
+        facecolor=color,
+        precompute=precompute,
+        projection="+proj=eqearth +lon_0=150",
+    )
+    animation._init_draw()
+    for frame in range(5):  # the edge of the view is at 30 degrees west
+        assert _widest_step(_paths(animation, frame)) < 2e5
+
+
+def test_keyframes_across_longitude_180_take_the_short_way():
+    keyframes = [_geographic([box(171, 0, 177, 10)]), _geographic([box(-177, 0, -171, 10)])]
+    animation = animate_geometry_keyframes(keyframes, duration=1.0, fps=5, projection="EPSG:4326")
+    animation._init_draw()
+    paths = _paths(animation, 2)  # halfway: 177 east to 177 west
+    xs = np.concatenate([path.vertices[:, 0] for path in paths])
+    assert np.abs(xs).min() > 176
+    assert _widest_step(paths) < 4
+
+
+@pytest.mark.parametrize("precompute", [True, False])
+def test_vertices_behind_the_horizon_are_cut_from_each_frame(precompute):
+    # the second square is always behind the horizon, the first moves over it
+    first = _geographic([box(60, -5, 70, 5), box(170, -5, 175, 5)])
+    second = _geographic([box(100, -5, 110, 5), box(175, -5, 180, 5)])
+    view = orthographic((0, 0))
+    animation = animate_geometry_keyframes(
+        [first, second],
+        duration=1.0,
+        fps=5,
+        facecolor=[np.array([1.0, 3.0])] * 2,
+        precompute=precompute,
+        projection=view,
+    )
+    animation._init_draw()
+    (path,) = [p for p in _paths(animation, 2) if len(p.vertices)]
+    (expected,) = view_geometries([box(80, -5, 90, 5)], pyproj.CRS(4326), view)
+    assert shapely.Polygon(path.vertices).area == pytest.approx(expected.area, rel=1e-6)
+    (collection,) = animation._fig.axes[0].collections
+    np.testing.assert_allclose(np.unique(collection.get_array()).min(), 1.0)
+    assert _paths(animation, 4) is not None  # wholly behind the horizon
+
+
+def test_voronoi_animation_with_an_orthographic_projection():
+    gdf = _blocks()
+    result = create_voronoi_cartogram(gdf, weights="v", options=VoronoiOptions(n_iter=5, record_history=True))
+    animation = animate_voronoi_history(result, projection=orthographic((95, 45)))  # part of the blocks is hidden
+    animation._init_draw()
+    assert np.isfinite(_paths(animation, 0)[0].vertices).all()
+    assert np.isfinite(animation._fig.axes[0].get_xlim()).all()

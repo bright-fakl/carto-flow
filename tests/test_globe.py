@@ -292,3 +292,14 @@ def test_animation_with_an_orthographic_projection():
 def test_plot_of_shapes_behind_the_horizon_raises():
     with pytest.raises(ValueError, match="behind the horizon"):
         view_geometries([box(150, -10, 170, 10)], pyproj.CRS(4326), orthographic((0, 0)))
+
+
+@pytest.mark.parametrize("center", [(37.5, 0.3), (20, 30), (-100, 0), (0, -50)])
+def test_a_shape_in_view_is_not_cut_apart(center):
+    # a shape across the meridian a quarter turn east or west of the center, inside the horizon
+    view = orthographic(center)
+    for side in (-85, 85):
+        lat = center[1] / 2
+        shape = box(center[0] + side - 4, lat - 3, center[0] + side + 4, lat + 3)
+        (out,) = view_geometries([shape], pyproj.CRS(4326), view)
+        assert out.geom_type == "Polygon"

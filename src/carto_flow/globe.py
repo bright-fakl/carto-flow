@@ -184,7 +184,9 @@ def _visible_side(view: tuple[float, float]) -> Any:
     angle = np.linspace(0.0, 2.0 * np.pi, 721)
     disk = shapely.Polygon(_HORIZON * 6_371_000 * np.column_stack([np.cos(angle), np.sin(angle)]))
     crs = pyproj.CRS.from_proj4(f"+proj=aeqd +lon_0={view[0]} +lat_0={view[1]} +R=6371000 +units=m +no_defs")
-    return shapely.make_valid(to_lonlat(disk, crs, densify=50_000))
+    visible = shapely.make_valid(to_lonlat(disk, crs, densify=50_000))
+    # the conversion leaves parts that share a meridian, which would cut the clipped shapes in two along it
+    return shapely.union_all(shapely.get_parts(visible), grid_size=1e-9)
 
 
 def _project(geometries: Any, view: tuple[float, float]) -> NDArray:

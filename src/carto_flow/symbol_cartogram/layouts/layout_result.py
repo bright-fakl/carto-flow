@@ -685,7 +685,7 @@ def _draw_globe_tiling(
 
     from ...globe import plot_globe
     from ..plot_results import SymbolsPlotResult, TilingPlotResult
-    from ..visualization import _find_column, _is_column
+    from ..visualization import _find_column, _is_column, _map_colors
     from .tiles._on_sphere import grid_tiles
 
     if cartogram is not None:
@@ -733,16 +733,30 @@ def _draw_globe_tiling(
         facecolor = options.pop("facecolor", None)
         source = options.pop("source_gdf", None)
         data = cartogram.symbols
+        values = None
         if isinstance(facecolor, str) and _is_column(facecolor, cartogram, source):
-            data = data.assign(**{facecolor: _find_column(facecolor, cartogram, source)})
-        # plot_globe takes a linear scale for a column by default; take the scale of the style, as plot() does
-        limits = [options.get(key) for key in ("norm", "vmin", "vmax", "center")]
-        if facecolor is not None and all(limit is None for limit in limits) and not options.get("categorical"):
-            values = np.asarray(
-                data[facecolor] if isinstance(facecolor, str) and facecolor in data.columns else facecolor
+            values = np.asarray(_find_column(facecolor, cartogram, source))
+            data = data.assign(**{facecolor: values})
+        elif facecolor is not None and not isinstance(facecolor, str):
+            array = np.asarray(facecolor)
+            values = array if array.ndim == 1 and array.dtype.kind in "iuf" else None
+        if values is not None:  # the colors of plot(): plot_globe would order categories and scale numbers differently
+            mapping = _map_colors(
+                values,
+                options.get("cmap"),
+                options.get("norm"),
+                options.pop("vmin", None),
+                options.pop("vmax", None),
+                st,
+                center=options.pop("center", None),
+                categorical=options.get("categorical"),
             )
-            if values.ndim == 1 and values.dtype.kind in "iuf":
-                options["norm"] = st.resolve_norm(None, "sequential", values)
+            if mapping.cat_colors is None:
+                options["cmap"], options["norm"] = mapping.cmap, mapping.norm
+            else:
+                options["cmap"] = {category: to_hex(color) for category, color in mapping.cat_colors.items()}
+                if isinstance(facecolor, str):
+                    data = data.assign(**{facecolor: values.astype(str)})
         for key, channel, default in (("alpha", "alpha", 0.9), ("edgecolor", "edge", "none")):
             if options.get(key) is None:
                 options[key] = st.channel_value(channel, default)

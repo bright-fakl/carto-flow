@@ -340,7 +340,7 @@ def plot_globe(
         categories = list(np.unique(frame[fill.column].dropna()))
         frame = frame.copy()
         frame[fill.column] = frame[fill.column].astype("category").cat.set_categories(categories)
-    elif fill.role is not None and (norm is None or isinstance(norm, str)):
+    elif fill.role not in (None, "categorical") and (norm is None or isinstance(norm, str)):
         values = np.asarray(frame[fill.column], dtype=float)
         values = values[np.isfinite(values)]
         if len(values) and center is None and fill.role == "sequential":

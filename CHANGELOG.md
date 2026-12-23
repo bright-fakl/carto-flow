@@ -802,6 +802,7 @@ The breaking changes below make the next release 3.0.0. The
   symbols were converted, so tiles and symbols were apart for a `projection` other than the one of the layout, also for
   `projection=None` with a reprojected input. Tiles without a position in the projection are left out, and
   `ValueError` is raised when no tile has one.
+- **`plot_globe` of a categorical column takes a `{category: color}` dict as `cmap`**; it raised `ValueError`.
 - **Voronoi cartogram on the sphere: the cells of regions with a tiny weight reach their areas.** The solve for the
   cell areas now maximizes the concave dual function of the optimal transport of the land to the generators with the
   cost `-log(cos)`, whose gradient is the area deficit, and sets the offset of each cell off its target to the maximum

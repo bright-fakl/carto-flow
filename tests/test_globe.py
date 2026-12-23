@@ -230,3 +230,8 @@ def test_view_without_geometry_or_longitude_and_latitude_raises():
 
 def test_html_view_takes_geometries():
     assert '"view":[37.' in to_globe_html(load_world(), view=_kenya())
+
+
+def test_categorical_column_takes_a_color_per_category():
+    result = plot_globe(load_world(), "continent", cmap={"Africa": "red"}, view=(20, 0))
+    assert result.ax.get_legend() is not None

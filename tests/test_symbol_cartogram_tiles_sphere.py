@@ -13,7 +13,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import shapely
-from matplotlib.colors import LogNorm
+from matplotlib.colors import LogNorm, to_hex
 from scipy.spatial import cKDTree
 from shapely.geometry import Point, box
 
@@ -1023,6 +1023,22 @@ def test_plot_tiling_on_a_globe_takes_the_color_scale_of_plot(belt):
     globe = result.plot_tiling(view=(20, 30), facecolor="wide", legend=False)
     assert isinstance(flat.colorbar.norm, LogNorm)
     assert isinstance(globe.symbols.collections[0].norm, LogNorm)
+    plt.close("all")
+
+
+def test_plot_tiling_on_a_globe_takes_the_category_colors_of_plot(belt):
+    result = _tiles(belt.assign(kind=list("cab" * 4)))
+
+    def colors(legend):
+        return {t.get_text(): h.get_markerfacecolor() for t, h in zip(legend.texts, legend.legend_handles, strict=True)}
+
+    flat = result.plot(facecolor="kind")
+    globe = result.plot_tiling(view=(20, 30), facecolor="kind")
+    expected = {
+        t.get_text(): to_hex(h.get_facecolor())
+        for t, h in zip(flat.legend.texts, flat.legend.legend_handles, strict=True)
+    }
+    assert {k: to_hex(v) for k, v in colors(globe.symbols.legend).items()} == expected
     plt.close("all")
 
 

@@ -7,16 +7,18 @@ matplotlib.use("Agg")
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
+import pyproj
 import pytest
 import shapely
-from shapely.geometry import Point, box
+from shapely.geometry import LineString, Point, Polygon, box
 
-from carto_flow import compact_coverage
+from carto_flow import compact_coverage, create_symbol_cartogram
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 from carto_flow.flow_cartogram.animation import animate_geometry_keyframes, animate_morph_history, morph_timeline
 from carto_flow.flow_cartogram.visualization import plot_comparison
 from carto_flow.geo_utils import equal_area_crs
+from carto_flow.geo_utils.view import view_geometries
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import (
     partition_geometries,
@@ -175,3 +177,65 @@ def test_animations_of_reprojected_results_keep_the_vertices():
     drawn = flow._view_geometries(computed, None, keep_vertices=True)
     assert [shapely.get_num_coordinates(g) for g in drawn] == [shapely.get_num_coordinates(g) for g in computed]
     assert np.isfinite(_draw(animate_morph_history(flow, projection=None, interpolation="linear"))).all()
+
+
+def _longest_edge(geometry):
+    """The longest step between two vertices, in the units of the geometry."""
+    lines = shapely.get_parts(shapely.boundary(geometry) if shapely.get_dimensions(geometry) == 2 else geometry)
+    return max(np.hypot(*np.diff(shapely.get_coordinates(line), axis=0).T).max() for line in lines)
+
+
+@pytest.mark.parametrize("source", ["EPSG:4326", "EPSG:8857"])
+@pytest.mark.parametrize("name", ["eqearth", "robin", "merc", "lcc +lat_1=20 +lat_2=60"])
+def test_a_polygon_across_the_edge_of_the_view_is_cut(source, name):
+    view = pyproj.CRS(f"+proj={name} +lon_0=150")
+    # the edge of the view is at 30 degrees west; a hole lies across it too
+    polygon = Polygon(box(-40, 30, -20, 50).exterior, [box(-35, 35, -25, 45).exterior])
+    geometry = gpd.GeoSeries([polygon], crs="EPSG:4326").to_crs(source).iloc[0]
+    (drawn,) = view_geometries([geometry], pyproj.CRS(source), view)
+    assert len(drawn.geoms) == 2
+    assert drawn.is_valid
+    assert _longest_edge(drawn) < 2e5  # half a degree, not the width of the map
+    whole = view_geometries([geometry], pyproj.CRS(source), pyproj.CRS(f"+proj={name} +lon_0=-30"))[0]
+    assert drawn.area == pytest.approx(whole.area, rel=1e-3)
+
+
+def test_lines_and_collapsed_polygons_at_the_edge_of_the_view():
+    view = pyproj.CRS("+proj=eqearth +lon_0=150")
+    line = LineString([(-40, 30), (-20, 50)])
+    point = Polygon([(-30, 40)] * 4)
+    drawn = view_geometries([line, point, None], pyproj.CRS(4326), view)
+    assert len(drawn[0].geoms) == 2
+    assert _longest_edge(drawn[0]) < 2e5
+    assert drawn[1].geom_type == "Polygon"
+    assert drawn[1].area == 0
+    assert drawn[2] is None
+
+
+@pytest.mark.parametrize(
+    "view", ["+proj=eqearth", "+proj=ortho +lat_0=30 +lon_0=-30", "+proj=laea +lat_0=30 +lon_0=150"]
+)
+def test_views_without_a_cut(view):
+    (drawn,) = view_geometries([box(-40, 30, -20, 50)], pyproj.CRS(4326), pyproj.CRS(view))
+    assert drawn.geom_type == "Polygon"
+
+
+def test_no_cut_without_added_vertices():
+    geometry = box(-40, 30, -20, 50)
+    view = pyproj.CRS("+proj=eqearth +lon_0=150")
+    (drawn,) = view_geometries([geometry], pyproj.CRS(4326), view, densify=False)
+    assert shapely.get_num_coordinates(drawn) == shapely.get_num_coordinates(geometry)
+
+
+@pytest.mark.parametrize("lon_0", [150, -90])
+def test_symbols_of_a_sphere_result_are_cut_at_the_edge_of_the_view(lon_0):
+    edge = lon_0 - 180 if lon_0 > 0 else lon_0 + 180
+    geometries = [box(edge + x, y, edge + x + 4, y + 4) for y in (0, 5) for x in (-7, -2, 3)]
+    gdf = gpd.GeoDataFrame({"v": np.ones(6)}, geometry=geometries, crs="EPSG:4326")
+    result = create_symbol_cartogram(gdf, "v", layout="centroid", projection="sphere")
+    ax = result.plot(projection=f"+proj=eqearth +lon_0={lon_0}").ax
+    vertices = [path for collection in ax.collections for path in collection.get_paths()]
+    assert vertices
+    for path in vertices:
+        for ring in path.to_polygons():
+            assert np.ptp(ring[:, 0]) < 2e6  # a symbol is a few degrees wide, the map 34e6 m

@@ -937,6 +937,8 @@ def plot_tiling(
         Passed to ``result.plot()`` if ``show_symbols=True``.
         For a layout on the sphere (``projection="sphere"``) the tiles are those of the grid of the whole earth,
         drawn in the coordinates of the ``projection`` argument of ``result.plot()`` (Equal Earth by default).
+        Such a layout also takes ``view``, which draws them on a globe (see
+        :meth:`~carto_flow.symbol_cartogram.layouts.TileLayoutResult.plot_tiling`).
 
     Returns
     -------

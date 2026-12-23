@@ -27,7 +27,7 @@ from matplotlib.colors import Colormap, ListedColormap, Normalize, to_hex
 from numpy.typing import NDArray
 
 from ._fill import fill_plan, plot_fill
-from .geo_utils.sphere import _central_point, _unit_vectors, to_lonlat
+from .geo_utils.sphere import _central_point, _mean_direction, _unit_vectors, to_lonlat
 from .style import _si, resolve_style, styled
 
 if TYPE_CHECKING:
@@ -44,6 +44,8 @@ _HORIZON = 0.999 * np.pi / 2
 #: Longitudes and latitudes this close to ±180 or ±90 lie on a cut of the map.
 _ON_CUT = 1e-7
 _BUILTINS = {"errors_pct": "_morph_error_pct", "density": "_morph_density"}
+#: Shortest mean of the unit vectors of the parts of geometries that gives a center to view them from.
+_MIN_MEAN_LENGTH = 0.1
 
 
 @dataclass
@@ -85,6 +87,42 @@ def _lonlat(data: Any) -> gpd.GeoDataFrame:
             return data.to_crs("EPSG:4326")
         return to_lonlat(data)
     return data
+
+
+def _view_point(view: Any) -> tuple[float, float]:
+    """Longitude and latitude at the center of a view given as such a pair or as geometries to center on."""
+    import geopandas as gpd
+    from shapely.geometry.base import BaseGeometry
+
+    if isinstance(view, BaseGeometry):
+        view = gpd.GeoSeries([view])
+    if not isinstance(view, (gpd.GeoDataFrame, gpd.GeoSeries)):
+        lon, lat = float(view[0]), float(view[1])
+        if not -90.0 <= lat <= 90.0:
+            raise ValueError(f"the latitude of view must be in [-90, 90], got {lat}")
+        return lon, lat
+
+    geometries = np.asarray(view.geometry.values, dtype=object)
+    present = ~(shapely.is_missing(geometries) | shapely.is_empty(geometries))
+    if not present.any():
+        raise ValueError("view has no geometry to center on")
+    view = view[present]
+    if view.crs is not None and view.crs.is_projected:
+        view = _lonlat(view)
+    geometries = np.asarray(view.geometry.values, dtype=object)
+    if view.crs is None and np.abs(shapely.total_bounds(geometries)[[1, 3]]).max() > 90.0:
+        raise ValueError("view has no coordinate system and is not in longitude and latitude; set it with set_crs")
+
+    # more than half of the sphere, from the area in the cylindrical equal-area map of the unit sphere
+    covered = shapely.union_all(shapely.make_valid(shapely.segmentize(geometries, _STEP)))
+    covered = shapely.transform(covered, lambda c: np.column_stack([np.radians(c[:, 0]), np.sin(np.radians(c[:, 1]))]))
+    mean = _mean_direction(geometries)
+    if covered.area > 2.0 * np.pi or mean is None or np.linalg.norm(mean) < _MIN_MEAN_LENGTH:
+        raise ValueError(
+            "the geometries of view have no center: they cover most of the earth or lie on opposite sides of it; "
+            "pass view as (longitude, latitude)"
+        )
+    return _central_point(geometries)
 
 
 def _orthographic(coordinates: NDArray, view: tuple[float, float]) -> NDArray:
@@ -178,7 +216,7 @@ def plot_globe(
     data: Any,
     facecolor: Any = None,
     *,
-    view: tuple[float, float] | None = None,
+    view: Any = None,
     cmap: Any = None,
     norm: Any = None,
     center: float | None = None,
@@ -203,9 +241,12 @@ def plot_globe(
     facecolor : str, array-like, or None
         Fill: a column of the data, ``"errors_pct"`` or ``"density"`` of a flow cartogram, one number per row, or a
         color. ``None`` takes the fill of the style.
-    view : (longitude, latitude), optional
-        The point of the earth at the center of the view. Defaults to the middle of the data, or to the view of
-        ``ax`` if it already holds a globe.
+    view : (longitude, latitude), geometry, GeoSeries or GeoDataFrame, optional
+        The point of the earth at the center of the view, or geometries to center the view on, such as one country
+        of a world map: their center on the sphere, weighted by the size of their parts. Geometries without a
+        coordinate system are taken as longitude and latitude. ``ValueError`` is raised for no geometry and for
+        geometries without a center, as those that cover more than half of the earth. Defaults to the middle of the
+        data, or to the view of ``ax`` if it already holds a globe.
     cmap, norm, center, categorical, legend, legend_kwargs, legend_label
         As in the other plot functions: the colormap and normalization of data, ``center`` for diverging data, and
         the colorbar or legend.
@@ -234,6 +275,12 @@ def plot_globe(
     --------
     >>> from carto_flow import plot_globe
     >>> _ = plot_globe(cartogram, "pop_est", view=(20, 10))
+
+    Center the view on a country:
+
+    >>> from carto_flow.data import load_world
+    >>> world = load_world()
+    >>> _ = plot_globe(cartogram, "pop_est", view=world[world.name == "Kenya"])
     """
     import matplotlib.pyplot as plt
 
@@ -243,11 +290,10 @@ def plot_globe(
     drawn_on = getattr(ax, "_carto_globe_view", None)
     if view is None:
         view = drawn_on or _central_point(geometries)
-    elif drawn_on is not None and tuple(view) != drawn_on:
-        raise ValueError(f"ax already holds a globe seen from {drawn_on}; use that view or other axes")
-    view = (float(view[0]), float(view[1]))
-    if not -90.0 <= view[1] <= 90.0:
-        raise ValueError(f"the latitude of view must be in [-90, 90], got {view[1]}")
+    else:
+        view = _view_point(view)
+        if drawn_on is not None and view != drawn_on:
+            raise ValueError(f"ax already holds a globe seen from {drawn_on}; use that view or other axes")
     if ax is None:
         _, ax = plt.subplots(figsize=(7, 7))
     visible = _visible_side(view)
@@ -376,7 +422,7 @@ def to_globe_html(
     path: str | Path | None = None,
     facecolor: Any = None,
     *,
-    view: tuple[float, float] | None = None,
+    view: Any = None,
     cmap: Any = None,
     norm: Any = None,
     center: float | None = None,
@@ -402,8 +448,9 @@ def to_globe_html(
         File to write the page to.
     facecolor : str, array-like, or None
         Fill, as for :func:`~carto_flow.globe.plot_globe`.
-    view : (longitude, latitude), optional
-        The point at the center when the page opens. Defaults to the middle of the data.
+    view : (longitude, latitude), geometry, GeoSeries or GeoDataFrame, optional
+        The center when the page opens, as for :func:`~carto_flow.globe.plot_globe`. Defaults to the middle of the
+        data.
     cmap, norm, center, categorical, legend, legend_label
         As in the other plot functions.
     tooltip : str or sequence of str, optional
@@ -428,9 +475,7 @@ def to_globe_html(
     st = resolve_style(style)
     frame = _lonlat(data)
     geometries = np.asarray(frame.geometry.values, dtype=object)
-    view = _central_point(geometries) if view is None else (float(view[0]), float(view[1]))
-    if not -90.0 <= view[1] <= 90.0:
-        raise ValueError(f"the latitude of view must be in [-90, 90], got {view[1]}")
+    view = _central_point(geometries) if view is None else _view_point(view)
 
     columns = frame.columns
     geometry_name = frame.geometry.name

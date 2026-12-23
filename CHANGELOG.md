@@ -143,6 +143,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Center a globe view on geometries, and draw the tiling on a globe.** `view` of `plot_globe` and `to_globe_html`
+  takes a geometry, GeoSeries or GeoDataFrame as well as `(longitude, latitude)`, and centers on it. `plot_tiling` of a
+  tile layout on the sphere takes the same `view` and then draws the tiles and symbols on a globe.
+
 - **`CentroidLayout(shape="rectangle")` and `PackingLayout(shape="rectangle")` place rectangles with one aspect ratio.**
   The ratio (width / height, default 1) is the new argument `aspect` of `create_layout` and `create_symbol_cartogram`; each
   rectangle has the area of the circle it replaces, so its area stays proportional to the value. `shape="square"` is

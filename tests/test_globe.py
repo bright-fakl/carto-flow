@@ -19,7 +19,9 @@ from carto_flow import (
     create_symbol_cartogram,
     partition_geometries,
     plot_globe,
+    to_globe_html,
 )
+from carto_flow.data import load_world
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.voronoi_cartogram import create_voronoi_cartogram
 
@@ -176,3 +178,55 @@ def test_invalid_input():
 def test_style_argument():
     result = plot_globe(_blocks(), view=(0, 0), style="dark")
     assert result.ax.patches[0].get_facecolor() != plot_globe(_blocks(), view=(0, 0)).ax.patches[0].get_facecolor()
+
+
+def _kenya():
+    world = load_world()
+    return world[world["name"] == "Kenya"]
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        lambda k: k,
+        lambda k: k.geometry,
+        lambda k: k.geometry.iloc[0],
+        lambda k: k.set_crs(None, allow_override=True),
+        lambda k: k.to_crs("EPSG:3857"),
+    ],
+    ids=["frame", "series", "geometry", "no-crs", "projected"],
+)
+def test_view_centers_on_geometries(view):
+    result = plot_globe(load_world(), view=view(_kenya()))
+    assert result.view == pytest.approx((37.8, 0.3), abs=0.5)
+    plt.close("all")
+
+
+def test_view_of_geometries_across_longitude_180():
+    result = plot_globe(load_world(), view=gpd.GeoSeries([box(170, -5, 180, 5), box(-180, -5, -170, 5)]))
+    assert abs(result.view[0]) == pytest.approx(180.0)
+    plt.close("all")
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        box(-180, -90, 180, 90),
+        gpd.GeoSeries([Point(0, 0), Point(180, 0)], crs="EPSG:4326"),
+    ],
+    ids=["whole-earth", "opposite"],
+)
+def test_view_without_a_center_raises(view):
+    with pytest.raises(ValueError, match="no center"):
+        plot_globe(load_world(), view=view)
+
+
+def test_view_without_geometry_or_longitude_and_latitude_raises():
+    with pytest.raises(ValueError, match="no geometry"):
+        plot_globe(load_world(), view=_kenya().iloc[:0])
+    with pytest.raises(ValueError, match="no coordinate system"):
+        plot_globe(load_world(), view=box(0, 0, 500_000, 500_000))
+
+
+def test_html_view_takes_geometries():
+    assert '"view":[37.' in to_globe_html(load_world(), view=_kenya())

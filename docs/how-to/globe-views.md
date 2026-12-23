@@ -190,7 +190,13 @@ Symbols sized for the whole earth cover a large part of it. With similar sizes t
 - `PackingLayout`: `expansion` multiplies the arc of every symbol from that mean direction. If the symbols do not lie
   within a hemisphere around it, as on a map of the world, `expansion` has no effect. With the default `None` this is
   silent; a number above 0 gives a `UserWarning`.
-- `shape="square"`, `pre_scale`, `save_history` with the centroid layout, and the flow density layout raise
+- `shape="square"` and `shape="rectangle"` draw each symbol north-up in the equal-area projection centered on it.
+  Symbols that are far apart in longitude at high latitudes are therefore turned against each other, and in a flat
+  map with one center they look tilted. Overlaps are found in a flat approximation per pair, along the great circle
+  between the two symbols: symbols that are large compared to the earth have curved sides and can overlap slightly,
+  mostly with `spacing` near 0. `aspect="geometry"`, `"bbox"` and `"moments"` read each region in the equal-area
+  projection centered on it. Boxes take longer to place than circles.
+- `pre_scale`, `save_history` with the centroid layout, and the flow density layout raise
   a `ValueError`, and so does a symbol that would cover more than a hemisphere. With `"auto"`, the flow density
   layout uses the Equal Earth projection, with a warning; the arguments still raise for data computed on the sphere.
 - `adjacency_mode` applies to regions that touch across longitude 180 as it does elsewhere.

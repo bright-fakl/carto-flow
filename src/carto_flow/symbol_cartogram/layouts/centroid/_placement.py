@@ -85,7 +85,7 @@ def resolve_overlaps(
     positions : (n, 2) array
         Symbol center positions, or unit vectors of shape (n, 3) on the sphere. On the sphere the radii are angles in
         radians, distances are arcs, and the global expansion scales the arcs from the mean direction, if the
-        symbols lie within a hemisphere around it.
+        symbols lie within a hemisphere around it. Boxes are north-up where they are, see ``_oriented``.
     radii : (n,) array
         Circle radii, or the half-sides of the squares with the same areas for the box shapes.
     shape : {"circle", "square", "rectangle"}
@@ -168,7 +168,12 @@ def resolve_overlaps(
 
     # Precompute upper triangular indices for vectorized operations
     i_idx, j_idx = np.triu_indices(n, k=1)
-    all_reach = pair_reach(symbol_extents(radii_norm, shape, aspect), i_idx, j_idx)  # (m,) or (m, 2)
+    extents = symbol_extents(radii_norm, shape, aspect)
+    all_reach = pair_reach(extents, i_idx, j_idx, sphere=sphere)
+    oriented = sphere and extents.ndim == 2  # boxes on the sphere, whose test needs the position of the first symbol
+
+    def first_positions(pairs: NDArray[np.intp]) -> NDArray[np.floating] | None:
+        return positions_norm[pairs] if oriented else None
 
     def weighted_centroid() -> NDArray[np.floating]:
         """Compute area-weighted centroid.
@@ -185,7 +190,9 @@ def resolve_overlaps(
     def global_expansion_factor() -> float:
         """Compute the exact global expansion factor to resolve all overlaps."""
         diff = positions_norm[j_idx] - positions_norm[i_idx]
-        d, touch = measure(diff, all_reach, spacing_norm, sphere=sphere, rule=push_rule)
+        d, touch = measure(
+            diff, all_reach, spacing_norm, sphere=sphere, rule=push_rule, base=first_positions(i_idx), skip_far=True
+        )
         d_min = touch + spacing_norm
 
         valid = (d > 1e-10) & (d < d_min)
@@ -198,7 +205,9 @@ def resolve_overlaps(
     def separate_overlapping_pairs_partial(step_fraction: float = 0.5) -> float:
         """Single pass pushing overlapping circles apart with partial steps."""
         diff = positions_norm[j_idx] - positions_norm[i_idx]
-        d, touch = measure(diff, all_reach, spacing_norm, sphere=sphere, rule=push_rule)
+        d, touch = measure(
+            diff, all_reach, spacing_norm, sphere=sphere, rule=push_rule, base=first_positions(i_idx), skip_far=True
+        )
         d_min = touch + spacing_norm
         overlap = d_min - d
 
@@ -225,6 +234,7 @@ def resolve_overlaps(
                 spacing_norm,
                 sphere=sphere,
                 rule=push_rule,
+                base=first_positions(i_idx[idx][valid_dist]),
             )
 
         if np.any(~valid_dist):

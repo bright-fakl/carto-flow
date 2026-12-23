@@ -3,7 +3,9 @@
 A pair has a *reach*: the center distance at which the two symbols touch. It is one number for circles (the sum of
 the radii) and one number per axis for axis-aligned boxes (the sums of the half-widths and of the half-heights).
 Squares are boxes with equal extents. The array that holds the reach says which kind of pair it describes:
-``reach.ndim == 1`` for circles, ``reach.ndim == 2`` with one column per axis for boxes.
+``reach.ndim == 1`` for circles, ``reach.ndim == 2`` with one column per axis for boxes. On the sphere two boxes have
+no common axes: their reach keeps the extents of both, in four columns, and they are compared by the separating-axis
+test of ``_oriented``.
 
 The layouts add the spacing themselves: a pair overlaps when ``dist < reach + spacing``.
 
@@ -36,6 +38,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..symbols import CircleSymbol, RectangleSymbol, SquareSymbol, Symbol
+from ._oriented import separating_axis
 
 #: Shapes that separate as axis-aligned boxes.
 BOX_SHAPES = ("square", "rectangle")
@@ -84,8 +87,13 @@ def symbol_extents(
     return radii[:, None] * np.column_stack([np.sqrt(ratio), 1.0 / np.sqrt(ratio)])
 
 
-def pair_reach(extents: NDArray[np.floating], i: NDArray[np.intp], j: NDArray[np.intp]) -> NDArray[np.floating]:
-    """Reach of the pairs ``(i, j)``: the sums of the half-extents, shape ``(m,)`` or ``(m, 2)``."""
+def pair_reach(
+    extents: NDArray[np.floating], i: NDArray[np.intp], j: NDArray[np.intp], *, sphere: bool = False
+) -> NDArray[np.floating]:
+    """Reach of the pairs ``(i, j)``: the sums of the half-extents, shape ``(m,)`` or ``(m, 2)``. Boxes on the sphere
+    keep the half-extents of both symbols, shape ``(m, 4)``."""
+    if sphere and extents.ndim == 2:
+        return np.hstack([extents[i], extents[j]])
     return extents[i] + extents[j]
 
 
@@ -107,6 +115,8 @@ def measure(
     sphere: bool = False,
     euclidean: NDArray[np.floating] | None = None,
     rule: PushRule = "axis",
+    base: NDArray[np.floating] | None = None,
+    skip_far: bool = False,
 ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
     """Center distance of pairs and the reach to compare it with.
 
@@ -114,17 +124,22 @@ def measure(
     ----------
     diff : (m, 2) or (m, 3) array
         Offsets from the first to the second symbol of each pair; chords between unit vectors on the sphere.
-    reach : (m,) or (m, 2) array
+    reach : (m,), (m, 2) or (m, 4) array
         Reach of the pairs, see `pair_reach`.
     spacing : float
         Minimum gap, in the units of the offsets. Only the choice of the axis or line for boxes reads it; the caller
         adds it to the reach.
     sphere : bool
-        The offsets are chords on the unit sphere and the distance is the arc. Only for circles.
+        The offsets are chords on the unit sphere and the distance is the arc.
     euclidean : (m,) array, optional
         ``np.linalg.norm(diff, axis=1)`` if the caller has it.
     rule : {"axis", "axis_min", "line"}
         Push rule of boxes, see the module description. Circles ignore it.
+    base : (m, 3) array, optional
+        Unit vectors of the first symbol of each pair; needed for boxes on the sphere.
+    skip_far : bool
+        For boxes on the sphere: do not test pairs too far apart to overlap or touch, see `separating_axis`. For
+        callers that use the distances of overlapping and touching pairs only.
 
     Returns
     -------
@@ -143,7 +158,8 @@ def measure(
             return 2.0 * np.arcsin(np.clip(euclidean / 2.0, 0.0, 1.0)), reach
         return euclidean, reach
     if sphere:
-        raise ValueError("boxes are not supported on the sphere")
+        assert base is not None  # noqa: S101
+        return separating_axis(base, diff, reach, spacing, rule, skip_far=skip_far)[:2]
     if rule == "line":
         if euclidean is None:
             euclidean = np.linalg.norm(diff, axis=1)
@@ -166,14 +182,18 @@ def directions(
     *,
     sphere: bool = False,
     rule: PushRule = "axis",
+    base: NDArray[np.floating] | None = None,
 ) -> NDArray[np.floating]:
     """Unit vectors along which pairs touch and separate: the line between the centers for circles and with the
     push rule ``"line"``, the axis of the pair for boxes otherwise. *dist* is the first result of `measure`, *reach*
-    the full reach of the pairs; the offsets must not be zero."""
+    the full reach of the pairs; the offsets must not be zero. Boxes on the sphere need *base*, as in `measure`."""
     if reach.ndim == 1:
         if sphere:  # *dist* holds arcs there
             return diff / np.linalg.norm(diff, axis=1)[:, None]
         return diff / dist[:, None]
+    if sphere:
+        assert base is not None  # noqa: S101
+        return separating_axis(base, diff, reach, spacing, rule)[2]
     if rule == "line":
         return diff / np.linalg.norm(diff, axis=1)[:, None]
     rows = np.arange(len(diff))
@@ -187,9 +207,9 @@ def random_directions(
     reach: NDArray[np.floating], dim: int, spacing: float, rng: np.random.Generator, rule: PushRule = "axis"
 ) -> NDArray[np.floating]:
     """Directions along which pairs with coincident centers separate, one per row of *reach*: a random unit vector,
-    turned into the axis of the pair for boxes with an axis rule."""
+    turned into the axis of the pair for boxes with an axis rule in the plane."""
     dirs = rng.standard_normal((len(reach), dim))
     dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
-    if reach.ndim == 2 and rule != "line":
+    if reach.ndim == 2 and dim == 2 and rule != "line":
         return directions(dirs, np.ones(len(reach)), reach, spacing, rule=rule)
     return dirs

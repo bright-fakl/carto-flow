@@ -364,13 +364,3 @@ class TestValidation:
             layout(push_rule="diagonal")
         with pytest.raises(ValueError, match="shape"):
             layout(shape="ellipse")
-
-    @pytest.mark.parametrize("layout", LAYOUTS)
-    def test_rectangles_raise_on_the_sphere(self, layout):
-        world = gpd.GeoDataFrame(
-            {"v": [1.0, 2.0]}, geometry=[box(0, 0, 10, 10), box(100, 20, 110, 30)], crs="EPSG:4326"
-        )
-        with pytest.raises(ValueError, match="rectangle"):
-            create_layout(
-                world, "v", aspect=2.0, layout=layout(shape="rectangle"), projection="sphere", show_progress=False
-            )

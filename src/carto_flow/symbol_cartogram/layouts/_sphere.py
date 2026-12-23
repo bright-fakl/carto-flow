@@ -24,7 +24,8 @@ from ...geo_utils.plane import RADIUS, plane_crs, to_plane
 from ...geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert, _unit_vectors
 from ..adjacency import compute_adjacency
 from ..options import AdjacencyMode
-from ._pairs import BOX_SHAPES
+from ._aspect import geometry_aspects
+from ._oriented import separating_axis
 from .data_prep import LayoutData, _collapse
 
 _WGS84 = pyproj.CRS.from_epsg(4326)
@@ -37,11 +38,7 @@ _LARGEST = RADIUS * np.sqrt(2.0)
 
 def unsupported_options(layout: Any, pre_scale: bool, save_history: bool) -> list[str]:
     """Names of the arguments and options of a layout that its sphere mode does not support."""
-    options = getattr(layout, "_options", None)
     names = ["pre_scale"] if pre_scale else []
-    shape = getattr(options, "shape", None)
-    if shape in BOX_SHAPES:
-        names.append(f"shape={shape!r}")
     if save_history and type(layout).__name__ == "CentroidLayout":
         names.append("save_history")
     return names
@@ -62,12 +59,24 @@ def angular_radii(sizes: NDArray) -> NDArray:
     return 2.0 * np.arcsin(np.clip(np.asarray(sizes, dtype=float) / (2.0 * RADIUS), 0.0, 1.0))
 
 
-def count_overlaps(positions: NDArray, radii: NDArray) -> int:
-    """Number of pairs of symbols that overlap by more than 1 % of the smaller radius, with a warning if any do."""
-    i, j = np.triu_indices(len(radii), k=1)
-    chord = np.linalg.norm(positions[j] - positions[i], axis=1)
-    overlap = radii[i] + radii[j] - 2.0 * np.arcsin(np.clip(chord / 2.0, 0.0, 1.0))
-    count = int(np.sum(overlap > 0.01 * np.minimum(radii[i], radii[j])))
+def count_overlaps(positions: NDArray, extents: NDArray) -> int:
+    """Number of pairs of symbols that overlap by more than 1 % of the smaller size, with a warning if any do.
+
+    *extents* are the angular radii of circles, shape ``(n,)``, or the angular half-widths and half-heights of boxes,
+    shape ``(n, 2)``. The size of a box is its smaller half-side, and its overlap the penetration along the face
+    normal that comes closest to separating the pair.
+    """
+    i, j = np.triu_indices(len(extents), k=1)
+    diff = positions[j] - positions[i]
+    if extents.ndim == 1:
+        overlap = extents[i] + extents[j] - 2.0 * np.arcsin(np.clip(np.linalg.norm(diff, axis=1) / 2.0, 0.0, 1.0))
+        size = extents
+    else:
+        reach = np.hstack([extents[i], extents[j]])
+        dist, touch, _ = separating_axis(positions[i], diff, reach, 0.0, "axis_min", skip_far=True)
+        overlap = touch - dist
+        size = extents.min(axis=1)
+    count = int(np.sum(overlap > 0.01 * np.minimum(size[i], size[j])))
     if count:
         warnings.warn(
             f"projection='sphere': {count} pairs of symbols overlap; the symbols may cover too much of the sphere "
@@ -148,15 +157,7 @@ def _region_centers(regions: NDArray) -> NDArray:
         lonlat = shapely.transform(region, _from_plane)
         lon0, lat0 = np.radians(_central_point(np.array([lonlat])))
 
-        def forward(xy: NDArray, lon0: float = lon0, lat0: float = lat0) -> NDArray:
-            lon, lat = np.radians(xy).T
-            cos_distance = np.sin(lat0) * np.sin(lat) + np.cos(lat0) * np.cos(lat) * np.cos(lon - lon0)
-            k = np.sqrt(2.0 / np.maximum(1.0 + cos_distance, 1e-12))
-            x = k * np.cos(lat) * np.sin(lon - lon0)
-            y = k * (np.cos(lat0) * np.sin(lat) - np.sin(lat0) * np.cos(lat) * np.cos(lon - lon0))
-            return np.column_stack([x, y])
-
-        point = shapely.transform(lonlat, forward).centroid
+        point = _local(lonlat, lon0, lat0).centroid
         x, y = (0.0, 0.0) if point.is_empty else (point.x, point.y)
         distance = np.hypot(x, y)
         if distance == 0:
@@ -167,6 +168,37 @@ def _region_centers(regions: NDArray) -> NDArray:
         lon = lon0 + np.arctan2(x * np.sin(c), distance * np.cos(lat0) * np.cos(c) - y * np.sin(lat0) * np.sin(c))
         centers.append(((np.degrees(lon) + 180.0) % 360.0 - 180.0, np.degrees(lat)))
     return np.array(centers)
+
+
+def _local(lonlat: Any, lon0: float, lat0: float) -> Any:
+    """Geometry in longitude and latitude in the equal-area projection of the unit sphere centered at (*lon0*, *lat0*),
+    given in radians."""
+
+    def forward(xy: NDArray) -> NDArray:
+        lon, lat = np.radians(xy).T
+        cos_distance = np.sin(lat0) * np.sin(lat) + np.cos(lat0) * np.cos(lat) * np.cos(lon - lon0)
+        k = np.sqrt(2.0 / np.maximum(1.0 + cos_distance, 1e-12))
+        x = k * np.cos(lat) * np.sin(lon - lon0)
+        y = k * (np.cos(lat0) * np.sin(lat) - np.sin(lat0) * np.cos(lat) * np.cos(lon - lon0))
+        return np.column_stack([x, y])
+
+    return shapely.transform(lonlat, forward)
+
+
+def local_aspects(regions: NDArray, source: str) -> NDArray:
+    """`geometry_aspects` of regions given in the plane, each read in the equal-area projection centered on it.
+
+    The plane stretches regions at high latitudes, while every symbol is drawn north-up in its own projection. With
+    ``"geometry"``, which reads the largest polygon of a region, the projection is centered on that polygon.
+    """
+    out = []
+    for region in regions:
+        if source == "geometry" and not region.is_empty:
+            region = max(shapely.get_parts(region), key=shapely.area)
+        lonlat = shapely.transform(region, _from_plane)
+        lon0, lat0 = np.radians(_central_point(np.array([lonlat])))
+        out.append(_local(lonlat, lon0, lat0))
+    return geometry_aspects(out, source)
 
 
 def expand_about_mean(positions: NDArray, mean: NDArray, factor: float) -> NDArray | None:

@@ -285,3 +285,60 @@ def test_compaction_landmarks_go_through_the_disk_maps(make, monkeypatch):
     gdf = make()
     compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks={"marks": points_in(gdf)[0]})
     assert moved and all(m is not None for m in moved)
+
+
+def on_sphere(value=0.0, *points):
+    """Two boxes of values 1 and 2 and, per point of *points*, a region collapsed to it with *value*."""
+    points = points or [(5, 20)]
+    geometry = [box(0, 0, 10, 10), box(10, 0, 20, 10), *(Polygon([p] * 4) for p in points)]
+    return gpd.GeoDataFrame({"v": [1.0, 2.0] + [value] * len(points)}, geometry=geometry, crs="EPSG:4326")
+
+
+SPHERE = {"projection": "sphere"}
+QUIET = MorphOptions(show_progress=False)
+
+
+# a point outside the other regions, inside one, on a shared corner, at a pole and at longitude 180
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("scaling", [None, "prescale", "flow"])
+def test_sphere_flow_moves_a_point(scaling):
+    gdf = on_sphere(0.0, (5, 20), (5, 5), (10, 0), (5, 90), (-180, -5))
+    marks = gpd.GeoDataFrame(geometry=[Point(5, 20)], crs=gdf.crs)
+    options = QUIET.copy_with(component_scaling=scaling)
+    result = create_flow_cartogram(gdf, "v", options=options, landmarks={"marks": marks}, **SPHERE)
+    out = result.to_geodataframe().geometry
+    assert result.status == "converged" and all(is_point(g) and g.geom_type == "Polygon" for g in out[2:])
+    assert all(-180 <= g.bounds[0] <= 180 for g in out[2:])
+    assert shapely.distance(out[2], Point(5, 20)) < 1  # moved by the flow, not far
+
+
+def test_sphere_flow_point_of_several_parts():
+    gdf = on_sphere()
+    gdf.loc[2, "geometry"] = shapely.MultiPolygon([gdf.geometry[2]] * 2)
+    assert is_point(create_flow_cartogram(gdf, "v", options=QUIET, **SPHERE).to_geodataframe().geometry[2])
+
+
+def test_sphere_flow_point_with_a_value_raises():
+    with pytest.raises(ValueError, match="collapsed to a point has a value other than zero"):
+        create_flow_cartogram(on_sphere(1.0), "v", **SPHERE)
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("premorph", [False, True])
+def test_sphere_voronoi_zero_weight_gives_a_point(premorph):
+    gdf = on_sphere(0.0, (5, 20), (5, 5))
+    marks = gpd.GeoDataFrame(geometry=[Point(5, 20), Point(5, 4)], crs=gdf.crs)
+    result = voronoi(gdf, premorph=premorph, landmarks={"marks": marks}, **SPHERE)
+    assert all(is_point(cell) for cell in result.cells[2:]) and result.degenerate_cells == []
+    assert result.metrics["converged"] and np.abs(result.area_errors).max() < 1
+    # the landmark at the collapsed region goes to its cell
+    assert shapely.distance(result.landmarks["marks"].geometry.iloc[0], result.cells[2]) < 1e-6
+    result.plot()
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("premorph", [False, True])
+def test_sphere_voronoi_point_with_a_weight_gets_a_cell(premorph):
+    marks = gpd.GeoDataFrame(geometry=[Point(5, 5), Point(3, 30)], crs="EPSG:4326")
+    result = voronoi(on_sphere(1.0), premorph=premorph, landmarks={"marks": marks}, **SPHERE)
+    assert result.cells[2].area > 0 and np.abs(result.area_errors).max() < 1

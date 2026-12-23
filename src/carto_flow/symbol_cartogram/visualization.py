@@ -1461,6 +1461,8 @@ def _symbol_patch(geom: Any) -> Any:
     from matplotlib.patches import Polygon as MplPolygon
     from matplotlib.path import Path
 
+    if geom.is_empty:  # behind the horizon of an orthographic view; a patch per symbol is kept
+        return MplPolygon(np.empty((0, 2)), closed=False)
     if geom.geom_type == "Polygon":
         return MplPolygon(np.array(geom.exterior.coords), closed=True)
     rings = [ring for part in geom.geoms for ring in (part.exterior, *part.interiors)]
@@ -2097,10 +2099,12 @@ def plot_symbols(
 
         for i, (x, y, text) in enumerate(zip(xs, ys, label_texts, strict=False)):
             fs_i = float(fs_arr[i]) if fs_arr is not None else float(fs_val)
+            shown = bool(np.isfinite(x) and np.isfinite(y))  # not behind the horizon of an orthographic view
             t = ax.text(
-                x,
-                y,
+                x if shown else 0.0,
+                y if shown else 0.0,
                 text,
+                visible=shown,
                 color=label_colors_list[i],
                 fontsize=fs_i,
                 zorder=zorder + 1,

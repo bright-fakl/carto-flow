@@ -8,18 +8,24 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import pyproj
 import pytest
 import shapely
-from shapely.geometry import MultiPolygon, Point, box
+from shapely.geometry import LineString, MultiPolygon, Point, box
 
 from carto_flow import (
     MorphOptions,
     compact_coverage,
     create_flow_cartogram,
     create_symbol_cartogram,
+    orthographic,
     partition_geometries,
     plot_globe,
+    to_globe_html,
 )
+from carto_flow.data import load_world
+from carto_flow.flow_cartogram.animation import animate_morph_history
+from carto_flow.geo_utils.view import view_geometries
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.voronoi_cartogram import create_voronoi_cartogram
 
@@ -176,3 +182,125 @@ def test_invalid_input():
 def test_style_argument():
     result = plot_globe(_blocks(), view=(0, 0), style="dark")
     assert result.ax.patches[0].get_facecolor() != plot_globe(_blocks(), view=(0, 0)).ax.patches[0].get_facecolor()
+
+
+def _kenya():
+    world = load_world()
+    return world[world["name"] == "Kenya"]
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        lambda k: k,
+        lambda k: k.geometry,
+        lambda k: k.geometry.iloc[0],
+        lambda k: k.set_crs(None, allow_override=True),
+        lambda k: k.to_crs("EPSG:3857"),
+    ],
+    ids=["frame", "series", "geometry", "no-crs", "projected"],
+)
+def test_view_centers_on_geometries(view):
+    result = plot_globe(load_world(), view=view(_kenya()))
+    assert result.view == pytest.approx((37.8, 0.3), abs=0.5)
+    plt.close("all")
+
+
+def test_view_of_geometries_across_longitude_180():
+    result = plot_globe(load_world(), view=gpd.GeoSeries([box(170, -5, 180, 5), box(-180, -5, -170, 5)]))
+    assert abs(result.view[0]) == pytest.approx(180.0)
+    plt.close("all")
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        box(-180, -90, 180, 90),
+        gpd.GeoSeries([Point(0, 0), Point(180, 0)], crs="EPSG:4326"),
+    ],
+    ids=["whole-earth", "opposite"],
+)
+def test_view_without_a_center_raises(view):
+    with pytest.raises(ValueError, match="no center"):
+        plot_globe(load_world(), view=view)
+
+
+def test_view_without_geometry_or_longitude_and_latitude_raises():
+    with pytest.raises(ValueError, match="no geometry"):
+        plot_globe(load_world(), view=_kenya().iloc[:0])
+    with pytest.raises(ValueError, match="no coordinate system"):
+        plot_globe(load_world(), view=box(0, 0, 500_000, 500_000))
+
+
+def test_html_view_takes_geometries():
+    assert '"view":[37.' in to_globe_html(load_world(), view=_kenya())
+
+
+def test_categorical_column_takes_a_color_per_category():
+    result = plot_globe(load_world(), "continent", cmap={"Africa": "red"}, view=(20, 0))
+    assert result.ax.get_legend() is not None
+
+
+def test_orthographic_is_centered_as_a_view():
+    kenya = _kenya()
+    view = orthographic(kenya).to_dict()
+    assert view["proj"] == "ortho"
+    assert (view["lon_0"], view["lat_0"]) == pytest.approx(plot_globe(load_world(), view=kenya).view)
+    with pytest.raises(ValueError, match="no center"):
+        orthographic(box(-180, -90, 180, 90))
+
+
+def test_orthographic_cuts_shapes_at_the_horizon():
+    view = orthographic((0, 0))
+    across, behind = box(60, -10, 120, 10), box(150, -10, 170, 10)
+    line = LineString([(60, 0), (120, 0)])
+    out = view_geometries([across, behind, line, Point(150, 0), None], pyproj.CRS(4326), view)
+    radius = 6_371_000
+    for shape in (out[0], out[2]):
+        coordinates = shapely.get_coordinates(shape)
+        assert np.isfinite(coordinates).all()
+        assert coordinates[:, 0].max() == pytest.approx(radius, rel=1e-3)
+    assert out[1].is_empty
+    assert not np.isfinite(shapely.get_coordinates(out[3])).any()
+    assert out[4] is None
+
+
+def test_orthographic_keeps_the_vertices_without_densify():
+    view = orthographic((0, 0))
+    shapes = [box(60, -10, 120, 10), box(150, -10, 170, 10)]
+    out = view_geometries(shapes, pyproj.CRS(4326), view, densify=False)
+    assert [shapely.get_num_coordinates(g) for g in out] == [5, 5]
+    assert np.isfinite(shapely.get_coordinates(out)).all()
+    assert out[0].area > 0
+    assert out[1].area == 0
+
+
+@pytest.mark.parametrize("layout", ["packing", "tiles"])
+def test_symbol_plot_with_an_orthographic_projection_hides_the_far_side(layout):
+    cartogram = create_symbol_cartogram(load_world(), "pop_est", layout=layout, projection="sphere")
+    ax = cartogram.plot(projection=orthographic((20, 30)), labels="name").ax
+    shown = [t for t in ax.texts if t.get_visible()]
+    assert 0 < len(shown) < len(ax.texts) == len(cartogram.symbols)
+
+
+def test_animation_with_an_orthographic_projection():
+    cartogram = create_flow_cartogram(load_world(), "pop_est", options=MorphOptions(n_iter=10, snapshot_every=5))
+    animation = animate_morph_history(cartogram, duration=1, fps=2, projection=orthographic((20, 30)))
+    animation._init_draw()
+
+
+def test_plot_of_shapes_behind_the_horizon_raises():
+    with pytest.raises(ValueError, match="behind the horizon"):
+        view_geometries([box(150, -10, 170, 10)], pyproj.CRS(4326), orthographic((0, 0)))
+
+
+@pytest.mark.parametrize("center", [(37.5, 0.3), (20, 30), (-100, 0), (0, -50)])
+def test_a_shape_in_view_is_not_cut_apart(center):
+    # a shape across the meridian a quarter turn east or west of the center, inside the horizon
+    view = orthographic(center)
+    for side in (-85, 85):
+        lat = center[1] / 2
+        lon = (center[0] + side + 180) % 360 - 180
+        shape = box(lon - 4, lat - 3, lon + 4, lat + 3)
+        (out,) = view_geometries([shape], pyproj.CRS(4326), view)
+        assert out.geom_type == "Polygon"

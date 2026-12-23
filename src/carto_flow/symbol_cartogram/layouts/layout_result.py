@@ -529,8 +529,9 @@ class TiledLayoutResult(LayoutResult):
             tile_alpha = st.reference_alpha if st.reference_alpha is not None else 0.5
 
         polygons: Any
+        globe = None  # the orthographic coordinate system and center of a tiling drawn as a globe
         if self.projection == "sphere":
-            polygons = _sphere_tiles(self, kwargs.get("projection", "auto"))
+            polygons, globe = _sphere_tiles(self, kwargs.get("projection", "auto"))
         elif self.tiling_result is None:
             raise ValueError("Tiling data not available (result was deserialized without tiling).")
         else:
@@ -568,6 +569,15 @@ class TiledLayoutResult(LayoutResult):
             ax.add_collection(pc)
             return pc
 
+        limits = None
+        if globe is not None:
+            # The empty tiles cover the globe and have the reference fill, the default ocean of a globe: they are drawn
+            # over the page color, as on a flat map, to stand out.
+            page = st.rc_params().get("figure.facecolor", "white")
+            ocean = page if show_unassigned else st.pick("reference_facecolor", "#dde8f0")
+            view, center = globe
+            limits = _draw_ocean(ax, view, center, ocean)
+
         pc_unassigned = None
         if show_unassigned:
             pc_unassigned = _pc(buckets["other_unassigned"], unassigned_facecolor, tile_edgecolor, tile_linewidth)
@@ -591,7 +601,7 @@ class TiledLayoutResult(LayoutResult):
         if show_symbols and cartogram is not None:
             symbols_result = cartogram.plot(ax=ax, **kwargs)
 
-        west, south, east, north = shapely.total_bounds([p for _, p in drawn])
+        west, south, east, north = shapely.total_bounds([p for _, p in drawn]) if limits is None else limits
         ax.set_xlim(west, east)
         ax.set_ylim(south, north)
         ax.set_aspect("equal")
@@ -611,7 +621,7 @@ def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
     """The tiles of a lattice in a plane, in the coordinates of ``plot()`` with *projection*."""
     import pyproj
 
-    from ...geo_utils.view import view_crs, view_geometries
+    from ...geo_utils.view import _AllHidden, view_crs, view_geometries
 
     polygons = result.tiling_result.polygons
     crs = result.crs if cartogram is None else cartogram.symbols.crs
@@ -621,21 +631,62 @@ def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
     view = view_crs(projection, crs, crs if result.input_crs is None else pyproj.CRS(result.input_crs))
     if view is None or view == crs:
         return polygons
-    tiles = view_geometries(polygons, crs, view)
+    message = "No tile has a position in the requested projection."
+    try:
+        tiles = view_geometries(polygons, crs, view)
+    except _AllHidden as error:
+        raise ValueError(message) from error
     if not np.isfinite(shapely.bounds(tiles)).all(axis=1).any():
-        raise ValueError("No tile has a position in the requested projection.")
+        raise ValueError(message)
     return tiles
 
 
-def _sphere_tiles(result: Any, projection: Any) -> Any:
-    """Every tile of the grid of a tile result on the sphere, in the coordinates of a plot with *projection*."""
+def _sphere_tiles(result: Any, projection: Any) -> tuple[Any, Any]:
+    """Every tile of the grid of a tile result on the sphere, in the coordinates of a plot with *projection*.
+
+    The second value is those coordinates and their center if they are orthographic, else None.
+    """
     import pyproj
 
-    from ...geo_utils.view import view_crs, view_geometries
-    from .tiles._on_sphere import grid_tiles
+    from ...geo_utils.view import orthographic_center, to_horizon, view_crs, view_geometries
+    from .tiles._on_sphere import grid_outlines, grid_tiles
 
     view = view_crs(projection, "sphere", None if result.input_crs is None else pyproj.CRS(result.input_crs))
-    return view_geometries(grid_tiles(result), pyproj.CRS.from_epsg(4326), view)
+    center = orthographic_center(view)
+    if center is None:
+        return view_geometries(grid_tiles(result), pyproj.CRS.from_epsg(4326), view), None
+    # The outlines of the tiles are not split at longitude 180 or closed along a pole, which would show as edges of a
+    # globe. A tile wholly behind the horizon has all its vertices in one point and is left out.
+    project = pyproj.Transformer.from_crs(4326, view, always_xy=True)
+    tiles = []
+    for outline in grid_outlines(result):
+        ring = shapely.get_coordinates(to_horizon(shapely.linestrings(outline), center))
+        polygon = shapely.Polygon()
+        if np.ptp(ring, axis=0).any():
+            polygon = shapely.Polygon(np.column_stack(project.transform(ring[:, 0], ring[:, 1])))
+        tiles.append(polygon)
+    return tiles, (view, center)
+
+
+def _draw_ocean(ax: Any, view: Any, center: tuple[float, float], color: Any) -> tuple[float, float, float, float]:
+    """The disk and graticule of a globe in the orthographic coordinates *view*; returns the limits of the axes."""
+    import pyproj
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import Polygon as MplPolygon
+
+    from ...geo_utils.view import horizon, view_geometries
+    from ...globe import _graticule
+
+    limb = horizon(center, np.linspace(0.0, 2.0 * np.pi, 361))
+    project = pyproj.Transformer.from_crs(4326, view, always_xy=True)
+    disk = np.column_stack(project.transform(limb[:, 0], limb[:, 1]))
+    ax.add_patch(MplPolygon(disk, closed=True, facecolor=color, edgecolor="#888888", linewidth=0.6, zorder=0))
+    lines = view_geometries(_graticule(30.0), pyproj.CRS.from_epsg(4326), view)
+    segments = [shapely.get_coordinates(line) for line in shapely.get_parts(lines) if not line.is_empty]
+    ax.add_collection(LineCollection(segments, colors="#999999", linewidths=0.3, zorder=0.5), autolim=False)
+    (west, south), (east, north) = disk.min(axis=0), disk.max(axis=0)
+    margin = 0.01 * (east - west)
+    return west - margin, south - margin, east + margin, north + margin
 
 
 def _assigned_color(st: Any) -> str:
@@ -756,6 +807,9 @@ class TileLayoutResult(TiledLayoutResult):
         They are drawn like the symbols of ``plot()``: in Equal Earth by default, else in the coordinates of its
         ``projection`` argument, which applies to the tiles also with ``show_symbols=False``. Tiles without a
         position in that projection, as behind the horizon of an orthographic one, are left out.
+
+        With an orthographic ``projection``, as from :func:`~carto_flow.globe.orthographic`, such a layout is drawn
+        as a globe: an ocean disk and a graticule, and the tiles and symbols cut off at the horizon.
         """
         allowed = self.allowed_tile_indices if show_allowed else None
         return self._draw_tiling(

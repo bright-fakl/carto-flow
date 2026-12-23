@@ -122,7 +122,7 @@ from .geo_utils import (
 # ============================================================================
 # Globe views
 # ============================================================================
-from .globe import plot_globe, to_globe_html
+from .globe import orthographic, plot_globe, to_globe_html
 from .grouped_cartogram import GroupedCartogram, create_grouped_cartogram, subdivide
 
 # ============================================================================
@@ -190,6 +190,7 @@ __all__ = [
     "history",
     # Cartogram functions
     "morph_geometries",
+    "orthographic",
     # Shape splitting
     "partition_geometries",
     "plot_globe",

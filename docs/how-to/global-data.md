@@ -54,6 +54,9 @@ coordinate system of the input; areas in a view that is not equal-area are not p
 result is the coordinate system of its axes, for drawing other data on them. Plots of grids, density and velocity fields,
 displacements and topology draw the coordinates of the computation.
 
+`projection=orthographic(center)` draws a map as a globe, cut off at the horizon (see
+[Draw Cartograms on a Globe](globe-views.md#plot-functions-on-a-globe)).
+
 ## Choose an equal-area projection
 
 [`equal_area_crs`][carto_flow.geo_utils.equal_area_crs] returns two projections on the WGS 84 ellipsoid:

@@ -16,8 +16,46 @@ plot_globe(cartogram, "pop_est", view=(20, 10))
 
 - `facecolor` (the second argument) is a column, a color or one number per region, as in the other plot functions. For
   a flow cartogram, `"errors_pct"` and `"density"` work too.
-- `view` is the longitude and latitude at the center. Without it, the view faces the middle of the data.
+- `view` is the point at the center, as `(longitude, latitude)` or as [geometries to center on](#centering-the-view).
+  Without it, the view faces the middle of the data.
 - The color scale comes from all regions, so it stays the same when the view changes.
+
+## Centering the view
+
+`view` also takes a geometry, a GeoSeries or a GeoDataFrame and puts its center on the sphere in the middle, weighted
+by the size of its parts. `to_globe_html` takes the same values.
+
+```python
+world = load_world()
+
+plot_globe(cartogram, "pop_est", view=world[world.name == "Kenya"])
+plot_globe(cartogram, "pop_est", view=world[world.continent == "South America"])
+```
+
+- A geometry without a coordinate system is taken as longitude and latitude. Projected data is converted.
+- A `ValueError` is raised for data without geometry, and for geometries without a center: those that cover more than
+  half of the earth, such as the whole earth, or that lie on opposite sides of it.
+
+## Plot functions on a globe
+
+The globe functions, `plot_globe` and `to_globe_html`, take `view=`. The other map plot functions take `projection=`,
+and draw a globe with the orthographic coordinate system that [`orthographic`][carto_flow.globe.orthographic] returns
+for a center, given as `view`.
+
+```python
+from carto_flow import orthographic
+
+kenya = orthographic(world[world.name == "Kenya"])
+
+cartogram.plot(projection=kenya)
+cartogram.plot(projection=orthographic((20, 30)))
+```
+
+- Shapes are cut off at the horizon. Points and labels behind it are not drawn.
+- An orthographic projection is not equal-area: areas shrink toward the edge of the globe.
+- The plot has the options of the flat map and no ocean or graticule, except for
+  [tiles on the sphere](#tiles-on-the-sphere).
+- Animations keep the vertices of the shapes: those behind the horizon are moved onto it.
 
 ## A globe that turns
 
@@ -192,11 +230,12 @@ plot_globe(tiles, "pop_est", view=(90, 25))
 - `plot_tiling` draws every tile of the grid, used or not, in Equal Earth, with the symbols on top. It takes the
   `projection` argument of `plot()`.
 
-For a globe view, pass as `projection` an orthographic coordinate system centered on the view, here 30 degrees north
-and 20 degrees east; tiles that reach behind the horizon are left out.
+With an orthographic `projection`, `plot_tiling` draws a globe: ocean, graticule, and tiles and symbols cut off at the
+horizon.
 
 ```python
-tiles.plot_tiling(projection="+proj=ortho +lat_0=30 +lon_0=20")
+tiles.plot_tiling(projection=orthographic((20, 30)))
+tiles.plot_tiling(projection=orthographic(world[world.name == "Kenya"]), facecolor="pop_est")
 ```
 
 ## Layers

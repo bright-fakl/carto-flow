@@ -130,16 +130,27 @@ def _farthest_angle(geometries: NDArray, lon_0: float, lat_0: float) -> float:
 
 def _central_point(geometries: NDArray) -> tuple[float, float]:
     """Longitude and latitude of the mean direction of geometries in longitude and latitude, weighted by their size."""
+    mean = _mean_direction(geometries)
+    if mean is None:
+        return 0.0, 0.0
+    x, y, z = mean
+    return float(np.degrees(np.arctan2(y, x))), float(np.degrees(np.arctan2(z, np.hypot(x, y))))
+
+
+def _mean_direction(geometries: NDArray) -> NDArray | None:
+    """The weighted mean of the unit vectors of the parts of geometries in longitude and latitude; None without parts.
+
+    Its length is 1 for parts in one place and 0 for parts that balance each other around the sphere.
+    """
     parts = shapely.get_parts(geometries[~(shapely.is_missing(geometries) | shapely.is_empty(geometries))])
     parts = parts[~shapely.is_empty(parts)]
     if not len(parts):
-        return 0.0, 0.0
+        return None
     points = shapely.get_coordinates(shapely.point_on_surface(parts))
     weights = shapely.area(parts) * np.cos(np.radians(points[:, 1]))
     if not weights.sum() > 0:
         weights = np.ones(len(parts))
-    x, y, z = (_unit_vectors(points[:, 0], points[:, 1]) * weights[:, None]).sum(axis=0)
-    return float(np.degrees(np.arctan2(y, x))), float(np.degrees(np.arctan2(z, np.hypot(x, y))))
+    return (_unit_vectors(points[:, 0], points[:, 1]) * weights[:, None]).sum(axis=0) / weights.sum()
 
 
 def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DENSIFY, split: bool = True) -> Any:

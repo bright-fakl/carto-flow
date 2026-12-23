@@ -143,6 +143,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Center a globe view on geometries.** `view` of `plot_globe` and `to_globe_html` takes a geometry, GeoSeries or
+  GeoDataFrame as well as `(longitude, latitude)`, and centers on it.
+- **Draw any map plot as a globe.** The new `orthographic(center)` returns the orthographic coordinate system centered
+  on such a point or geometries, to pass as `projection`. Plots and animations with an orthographic `projection` cut the
+  shapes off at the horizon, and `plot_tiling` of a tile layout on the sphere draws an ocean disk and a graticule.
+
 - **`CentroidLayout(shape="rectangle")` and `PackingLayout(shape="rectangle")` place rectangles with one aspect ratio.**
   The ratio (width / height, default 1) is the new argument `aspect` of `create_layout` and `create_symbol_cartogram`; each
   rectangle has the area of the circle it replaces, so its area stays proportional to the value. `shape="square"` is
@@ -797,12 +803,13 @@ The breaking changes below make the next release 3.0.0. The
 - **Plots with a `projection` centered away from longitude 0 draw no shape across the whole map.** A symbol, cell,
   region, tile or outline that crossed the left and right edge of a world or conic projection, such as
   `"+proj=eqearth +lon_0=150"`, was drawn as a bar through the map. It is now cut at the edge. This applies to the plots
-  of all cartograms, partitions, dot density and compaction. Animations keep their vertices and are not cut, and views
-  centered on a point (orthographic and other azimuthal projections) are not changed.
+  of all cartograms, partitions, dot density and compaction. Animations keep their vertices and are not cut. Views centered on a
+  point are not affected; orthographic ones are cut at the horizon (see `orthographic`).
 - **`plot_tiling(projection=...)` of the tile layout draws the tiles in the coordinates of the symbols.** Only the
   symbols were converted, so tiles and symbols were apart for a `projection` other than the one of the layout, also for
   `projection=None` with a reprojected input. Tiles without a position in the projection are left out, and
   `ValueError` is raised when no tile has one.
+- **`plot_globe` of a categorical column takes a `{category: color}` dict as `cmap`**; it raised `ValueError`.
 - **Voronoi cartogram on the sphere: the cells of regions with a tiny weight reach their areas.** The solve for the
   cell areas now maximizes the concave dual function of the optimal transport of the land to the generators with the
   cost `-log(cos)`, whose gradient is the area deficit, and sets the offset of each cell off its target to the maximum

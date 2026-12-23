@@ -11,12 +11,13 @@ import warnings
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
+import pyproj
 import pytest
 import shapely
 from scipy.spatial import cKDTree
 from shapely.geometry import Point, box
 
-from carto_flow import create_symbol_cartogram, plot_globe
+from carto_flow import create_symbol_cartogram, orthographic, plot_globe
 from carto_flow.data import load_world
 from carto_flow.geo_utils import geodesic_area
 from carto_flow.geo_utils.plane import RADIUS, to_plane
@@ -965,3 +966,41 @@ def test_the_call_reads_the_attribute_and_not_the_name_of_a_layout(world):
         world, "pop_est", layout=QuietCentroid(), projection="sphere", show_progress=False
     )
     assert on_request.projection == "sphere"
+
+
+# ---------------------------------------------------------------------------
+# plot_tiling in an orthographic projection
+# ---------------------------------------------------------------------------
+
+
+def test_plot_tiling_draws_a_globe_in_an_orthographic_projection(belt):
+    result = _tiles(belt)
+    n_tiles = result.layout_result.metrics.algorithm.n_tiles
+    plot = result.plot_tiling(projection=orthographic((20, 30)), facecolor="value", label="value")
+    radius = plot.ax.get_xlim()[1]
+    assert radius == pytest.approx(RADIUS, rel=0.03)
+    # the far side is left out and no tile reaches beyond the disk
+    tiles = plot.unassigned_tiles.get_paths() + plot.assigned_tiles.get_paths()
+    assert len(tiles) < n_tiles
+    assert max(np.hypot(*path.vertices.T).max() for path in tiles) <= RADIUS
+    assert len(plot.symbols.labels) == len(result.symbols)
+    plt.close("all")
+
+
+def test_plot_tiling_of_a_globe_draws_no_line_from_the_pole(belt):
+    plot = _tiles(belt).plot_tiling(projection=orthographic((20, 60)), show_symbols=False)
+    tiles = plot.unassigned_tiles.get_paths() + plot.assigned_tiles.get_paths()
+    lines = shapely.multilinestrings([shapely.linestrings(path.vertices) for path in tiles])
+    # the pentagon on the north pole: points inside it on the meridian 180
+    to_view = pyproj.Transformer.from_crs(4326, orthographic((20, 60)), always_xy=True)
+    for lat in (89.0, 88.0):
+        assert lines.distance(Point(*to_view.transform(180.0, lat))) > 50_000
+    plt.close("all")
+
+
+def test_plot_tiling_takes_any_orthographic_projection(belt_result):
+    plot = belt_result.plot_tiling(projection="+proj=ortho +lat_0=30 +lon_0=20", show_symbols=False)
+    assert plot.ax.patches  # the ocean
+    flat = belt_result.plot_tiling(show_symbols=False)
+    assert not flat.ax.patches
+    plt.close("all")

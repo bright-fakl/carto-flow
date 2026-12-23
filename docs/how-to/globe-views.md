@@ -193,7 +193,7 @@ plot_globe(tiles, "pop_est", view=(90, 25))
   `projection` argument of `plot()`.
 
 For a globe view, pass as `projection` an orthographic coordinate system centered on the view, here 30 degrees north
-and 20 degrees east; the tiles behind the horizon are left out.
+and 20 degrees east; tiles that reach behind the horizon are left out.
 
 ```python
 tiles.plot_tiling(projection="+proj=ortho +lat_0=30 +lon_0=20")

@@ -32,7 +32,7 @@ symbol_carto = smb.create_symbol_cartogram(
         max_iterations=750,
         convergence_tolerance=0.05,
     ),
-    size_normalization="total",
+    size_reference="mean",
     show_progress=False,
 )
 

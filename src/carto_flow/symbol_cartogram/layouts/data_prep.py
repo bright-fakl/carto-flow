@@ -7,6 +7,7 @@ extracting geographic information.
 
 from __future__ import annotations
 
+import numbers
 import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -112,6 +113,24 @@ class LayoutData:
     _group_values: list | None = None
 
 
+def _check_size_reference(size_reference: object) -> None:
+    """Raise ValueError unless *size_reference* is "max", "mean" or a positive finite number."""
+    if isinstance(size_reference, str):
+        valid = size_reference in ("max", "mean")
+    else:
+        valid = (
+            isinstance(size_reference, numbers.Real)
+            and not isinstance(size_reference, bool)
+            and 0 < float(size_reference) < np.inf
+        )
+    if not valid:
+        raise ValueError(
+            f'Unknown size_reference {size_reference!r}: pass "max" (the largest value fills a cell), "mean" '
+            "(the symbol areas add up to the cell areas), a positive number (a symbol of that value fills a cell), "
+            "or omit the argument to take the layout's own default."
+        )
+
+
 def compute_symbol_sizes(
     values: ArrayLike,
     scale: Literal["sqrt", "linear", "log"] = "sqrt",
@@ -208,11 +227,10 @@ def prepare_layout_data(
     tile_count: str | None = None,
     group_by: str | None = None,
     size_scale: Literal["sqrt", "linear", "log"] = "sqrt",
-    size_max_value: float | None = None,
+    size_reference: Literal["max", "mean"] | float = "mean",
     size_clip: bool = True,
     adjacency_mode: AdjacencyMode | Literal["binary", "weighted", "area_weighted"] = "binary",
     distance_tolerance: float | None = None,
-    size_normalization: Literal["max", "total"] = "total",
     tile_size_expansion: Literal["shared", "copied"] = "copied",
     collapse_group: float = 0.0,
     pre_scale: bool = False,
@@ -249,18 +267,26 @@ def prepare_layout_data(
         Cannot be combined with tile_count.
     size_scale : str
         Scaling method: "sqrt" (area ∝ value, default), "linear", or "log".
-    size_max_value : float, optional
-        Value whose symbol has the mean geometry area (with ``tile_count``,
-        the total geometry area divided by the number of tiles; for points,
-        the area of the boundary divided by the number of points). The sizes
-        then do not depend on the largest value or the sum of the column, so
-        cartograms of the same geometries share one size scale, and
-        ``size_normalization`` has no effect. The mean geometry area includes
-        rows without a value; the area per tile of ``tile_count`` does not.
-        Ignored when *size* is None.
+    size_reference : {"max", "mean"} or float
+        The value whose symbol fills a cell. A cell has the mean geometry area
+        (with ``tile_count``, the total geometry area divided by the number of
+        tiles; for points, the area of the boundary divided by the number of
+        points). Applied after tile expansion.
+
+        - ``"mean"`` *(default)*: the symbol areas add up to the cell areas,
+          so with the ``"sqrt"`` scale a symbol of the mean value fills a
+          cell. With ``"copied"`` expansion this accounts for tile counts.
+        - ``"max"``: the largest symbol fills a cell. With the ``"sqrt"``
+          scale the symbols then cover a fraction ``mean(value) / max(value)``
+          of the geometry area.
+        - a number: a symbol of that value fills a cell. The sizes then do not
+          depend on the column, so cartograms of the same geometries share one
+          size scale. The mean geometry area includes rows without a value;
+          the area per tile of ``tile_count`` does not. Without *size* a number
+          has no effect.
     size_clip : bool
-        Whether values above size_max_value get the symbol of size_max_value
-        (default) or a larger one.
+        With a number as *size_reference*, whether values above it get the
+        symbol of that number (default) or a larger one.
     adjacency_mode : str
         "binary" (neighbor or not), "weighted" (shared border fraction),
         or "area_weighted" (neighbor area fraction). Neighbors are regions
@@ -269,27 +295,12 @@ def prepare_layout_data(
     distance_tolerance : float, optional
         Width of the buffer around each boundary for neighbor detection, in
         coordinate units. Default: 1 % of the mean region diameter.
-    size_normalization : {"max", "total"}
-        How to normalize symbol sizes after tile expansion, relative to
-        original geometry areas. Not used when ``size_max_value`` sets the
-        scale.
-
-        - ``"total"`` *(default)*: all N-level sizes are scaled by a single
-          global factor so that ``Σ(π x size²) = Σ(geometry_area)``.  With
-          ``"copied"`` expansion, this accounts for tile counts; with
-          ``"shared"`` the result equals what G-level normalization would
-          give.
-        - ``"max"``: the largest N-level symbol has area equal to the mean
-          geometry area (``π x unit_cell_radius²``).  With the default
-          ``sqrt`` scale the symbols then cover a fraction
-          ``mean(value) / max(value)`` of the total geometry area, so the
-          covered fraction follows the skew of the sizing column.
     tile_size_expansion : str
         How to expand symbol sizes when ``tile_count`` is set:
 
         - ``"copied"`` *(default)*: each tile has the same area as the
           original geometry symbol (radius ``r_g``).  Combined with
-          ``size_normalization="total"``, tiles are all equal when
+          ``size_reference="mean"``, tiles are all equal when
           ``size=None``.
         - ``"shared"``: each tile's area is scaled by ``1/K_g`` (its radius by
           ``1/√K_g``) so that the K_g tiles of geometry g together cover the
@@ -311,7 +322,7 @@ def prepare_layout_data(
         before any layout step. No effect for single-component inputs.
         This rescales geometry positions and areas, which affects layouts
         that read component geometry. Symbol sizing under
-        ``size_normalization="max"`` and the ``mean_area``
+        ``size_reference="max"`` and the ``mean_area``
         reported on the returned ``LayoutData`` are recomputed from the
         rescaled geometries, but are unaffected in practice: each
         component's rescaled area matches its share of the data by
@@ -323,7 +334,7 @@ def prepare_layout_data(
         positive values do not cancel out to zero. Default: False.
     points : PointInput, optional
         The prepared point input of *gdf*, which has one row per point (see ``create_layout``). The positions are the
-        points, the neighbors are those of ``points.adjacency`` and the area to cover, for ``size_normalization`` and
+        points, the neighbors are those of ``points.adjacency`` and the area to cover, for ``size_reference`` and
         the unit cell, is ``points.total_area``; no polygon area enters. ``points.shapes`` names the polygons that go
         into ``LayoutData.source_gdf``: for ``"disk"`` a disk around each point that has the area of its symbols, for
         ``"cell"`` the Voronoi cell in the boundary, for None the points. With ``collapse_group`` the position
@@ -355,13 +366,8 @@ def prepare_layout_data(
     if not 0 <= collapse_group <= 1:
         raise ValueError("collapse_group must be between 0 and 1")
 
-    if size_normalization not in ("max", "total"):
-        raise ValueError(
-            f"Unknown size_normalization {size_normalization!r}: symbol sizes have no "
-            f'anchor to normalize against. Valid options: "total" (total symbol area equals '
-            f'the total geometry area) or "max" (largest symbol has the mean geometry area). '
-            f"Pass one of those, or omit the argument to take the layout's own default."
-        )
+    _check_size_reference(size_reference)
+    reference_value = None if isinstance(size_reference, str) else float(size_reference)
 
     if len(gdf) == 0:
         raise ValueError("GeoDataFrame is empty")
@@ -448,7 +454,7 @@ def prepare_layout_data(
             values,
             scale=size_scale,
             target_max_size=1.0,
-            size_max_value=size_max_value,
+            size_max_value=reference_value,
             size_clip=size_clip,
         )
     else:
@@ -544,7 +550,7 @@ def prepare_layout_data(
 
     aspect_N = aspect_G if aspect_G is None or source_indices is None else aspect_G[source_indices]
 
-    # 5b. Apply normalization to N-level sizes
+    # 5b. Apply the size reference to N-level sizes
     # When tile_count is set, anchor to tile-level area rather than G-level mean geometry area,
     # so state-level+tile_count and district-level (no tile_count) give comparable symbol sizes.
     if tile_count is not None:
@@ -554,18 +560,18 @@ def prepare_layout_data(
         effective_ucr = unit_cell_radius
 
     norm_factor = 1.0
-    if size is not None and size_max_value is not None:
-        # The sizes are relative to size_max_value (radius 1): anchor it on the cell, independent of the data.
+    if size is not None and reference_value is not None:
+        # The sizes are relative to the reference value (radius 1): anchor it on the cell, independent of the data.
         norm_factor = float(effective_ucr)
-    elif size_normalization == "total":
+    elif size_reference == "max":
+        max_size = float(sizes.max())
+        if max_size > 0:
+            norm_factor = float(effective_ucr / max_size)
+    else:  # "mean", and any number without a size column (all sizes are equal)
         current_total = float(np.pi * np.sum(sizes**2))
         target_total = float(np.sum(geometry_areas))
         if current_total > 0:
             norm_factor = float(np.sqrt(target_total / current_total))
-    else:  # "max"
-        max_size = float(sizes.max())
-        if max_size > 0:
-            norm_factor = float(effective_ucr / max_size)
     sizes = sizes * norm_factor
 
     # 5c. G-level counts/sizes, for layouts that operate on geometries rather than expanded tiles.

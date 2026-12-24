@@ -20,11 +20,11 @@ cartogram = create_symbol_cartogram(stations, "riders", layout="packing", bounda
 - **Neighbors** are the pairs of points joined by an edge of the Gabriel graph that lies in the boundary. Two points
   are joined when no other point is in the disk on the segment between them. The result has binary neighbors only
   (`adjacency_mode="binary"`).
-- **Size** is set by the size column, the `size_scale` function and `size_normalization`, with the area of the boundary
-  and the number of points as the reference: with `"total"` (the default of the packing, centroid and flow-density
-  layouts) the symbols together cover the boundary, with `"max"` (the default of the tiles layout) the largest symbol has
-  the area of the boundary divided by the number of points. The areas of regions between points play no part, nor do
-  they in `collapse_group`, which weights by the symbol areas.
+- **Size** is set by the size column, the `size_scale` function and `size_reference`. A cell has the area of the boundary
+  divided by the number of points: with `"mean"` (the default of the packing, centroid and flow-density layouts) the
+  symbols together cover the boundary, with `"max"` (the default of the tiles layout) the largest symbol has the area of
+  a cell. The areas of regions between points play no part, nor do they in `collapse_group`, which weights by the symbol
+  areas.
 
 Points outside the boundary and rows without a value of the size column are left out, with a warning.
 
@@ -41,7 +41,7 @@ kind of polygon for such a layout, and raises for a layout that reads none.
 | `"disk"` | a disk centered on the point, with the area of the symbols of the point |
 
 `"cell"` is the default: the cells fill the boundary. A disk has the size of the symbols, so it follows
-`size_normalization`: with `"total"` the disks together have the area of the boundary, with `"max"` the largest has the
+`size_reference`: with `"mean"` the disks together have the area of the boundary, with `"max"` the largest has the
 area of the boundary divided by the number of points. The tile size is the area of the boundary divided by the number
 of tiles in both cases.
 
@@ -65,7 +65,7 @@ straight lines and areas on the earth:
   is a spherical cap with the area of the symbols of the point.
 
 One point with the whole earth as the boundary raises `ValueError`. With the whole earth as the boundary the symbols
-cover it, so symbols of similar sizes overlap and a `UserWarning` reports the pairs; `size_normalization="max"` or a
+cover it, so symbols of similar sizes overlap and a `UserWarning` reports the pairs; `size_reference="max"` or a
 boundary of a smaller area gives smaller symbols. The tiles layout places points on the sphere only when asked with
 `projection="sphere"`; see [Tiles on the sphere](globe-views.md#tiles-on-the-sphere).
 
@@ -74,8 +74,8 @@ boundary of a smaller area gives smaller symbols. The tiles layout places points
 For sparse points over several landmasses, for example cities of the world, pass an outline of the land as
 `boundary`. Without one the boundary is the whole earth, and two points on either side of an ocean are neighbors when
 no third point lies in the disk between them. The packing layout pulls neighbors together, so these edges contract the
-continents toward each other, most visibly with small symbols (`size_normalization="max"`). With the default
-`"total"`, the symbols also have to cover the oceans: they are larger, move further from their points and can overlap.
+continents toward each other, most visibly with small symbols (`size_reference="max"`). With the default
+`"mean"`, the symbols also have to cover the oceans: they are larger, move further from their points and can overlap.
 
 ```python
 from carto_flow.data import load_sample_cities, load_world
@@ -92,15 +92,14 @@ small buffer; a wide buffer joins landmasses and brings back edges over water.
 
 ## Symbol size
 
-Every layout keeps its own default of `size_normalization`: `"total"` for the centroid, packing and flow-density
-layouts, so that the symbols cover the boundary and are moved from their points as far as is needed to remove the
-overlap, and `"max"` for the tiles layout. The controls of the absolute size are:
+Every layout keeps its own default of `size_reference`: `"mean"` for the centroid, packing and flow-density layouts,
+so that the symbols cover the boundary and are moved from their points as far as is needed to remove the overlap, and
+`"max"` for the tiles layout. The controls of the absolute size are:
 
-- `size_normalization="max"` gives the largest symbol the area of the boundary divided by the number of points. The
-  symbols are smaller and stay closer to their points.
-- `size_max_value` sets the value whose symbol has the area of the boundary divided by the number of points, whatever
-  `size_normalization` is; a value above the maximum of the data gives smaller symbols. Maps with the same boundary and
-  number of points then share one size scale.
+- `size_reference="max"` gives the largest symbol the area of the boundary divided by the number of points. The symbols
+  are smaller than with `"mean"` and stay closer to their points.
+- A number as `size_reference` sets the value whose symbol has that area; a value above the maximum of the data gives
+  smaller symbols. Maps with the same boundary and number of points then share one size scale.
 - `size_scale` (`"sqrt"`, `"linear"`, `"log"`) sets how the values map to relative sizes.
 - `tile_scale` of the tiles layout multiplies the area of a tile and of its symbol.
 - `result.style(scale=0.8)` draws every symbol at 0.8 of its size without moving it.

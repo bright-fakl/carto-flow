@@ -79,34 +79,37 @@ equal-area projection centered on each of them and converted to longitude and la
 | `"linear"` | radius ∝ value | Visual size grows linearly |
 | `"log"` | log(1 + value) | Compresses highly skewed distributions |
 
-`size_normalization` then rescales every symbol by one global factor, which fixes the absolute scale of the symbols against the input geometries:
+`size_reference` then rescales every symbol by one global factor, which fixes the absolute scale of the symbols against
+the input geometries. It names the value whose symbol fills a cell. A cell has the mean geometry area (with
+`tile_count`, the total area divided by the number of tiles; for points, the area of the boundary divided by the number
+of points); in the tiles layout it is a tile.
 
-| Mode | Anchor | Fraction of the total geometry area covered |
-|------|--------|---------------------------------------------|
-| `"total"` | Σ π × radius² = Σ geometry area | 1, whatever the data |
-| `"max"` | largest symbol area = mean geometry area | mean(value) / max(value) under the `"sqrt"` scale |
+| `size_reference` | Symbol that fills a cell | Fraction of the total geometry area covered |
+|------------------|--------------------------|---------------------------------------------|
+| `"mean"` | symbol areas add up to the cell areas; under `"sqrt"`, the mean value | 1, whatever the data |
+| `"max"` | the largest value | mean(value) / max(value) under the `"sqrt"` scale |
+| a number | that value | depends on the data |
 
 Under `"max"` the covered fraction follows the skew of the sizing column: a column whose mean is a sixth of its maximum leaves five sixths of the map empty, and a uniform column fills it.
 
-The factor is global, so it never changes the size *ratios* between symbols — only the scale of the whole set. Layouts that place symbols by their radii (circle packing, centroid, flow density) therefore lay out a differently sized set of symbols under each mode. The tiles layout reacts differently: its tile area is the total geometry area divided by the number of tiles, whatever the symbol sizes, so the mode does not change the lattice or the arrangement. It sets only the area of each symbol relative to its tile: under `"max"` the largest symbol fills its tile, and under `"total"` the symbol areas sum to the total geometry area, so when the sizes differ the largest symbols are larger than their tiles.
+The factor is global, so it never changes the size *ratios* between symbols — only the scale of the whole set. Layouts that place symbols by their radii (circle packing, centroid, flow density) therefore lay out a differently sized set of symbols for each reference. The tiles layout reacts differently: its tile area is the total geometry area divided by the number of tiles, whatever the symbol sizes, so the reference does not change the lattice or the arrangement. It sets only the area of each symbol relative to its tile: under `"max"` the largest symbol fills its tile, and under `"mean"` the symbol areas sum to the total geometry area, so when the sizes differ the largest symbols are larger than their tiles.
 
-Because of that, the default is per layout: the tiles layout defaults to `"max"`, which fills the largest tile with the largest symbol, and every other layout defaults to `"total"`. Passing `size_normalization` explicitly overrides the layout's default.
+Because of that, the default is per layout: the tiles layout defaults to `"max"`, which fills the largest tile with the largest symbol, and every other layout defaults to `"mean"`. Passing `size_reference` explicitly overrides the layout's default.
 
 #### One scale for several cartograms
 
-Both modes take their factor from the data, so two datasets get their largest (`"max"`) or summed (`"total"`) symbol
-area whatever their values are. `size_max_value` takes the factor from a value instead: a symbol of that value has the
-mean geometry area (with `tile_count`, the area of a tile), and `size_normalization` has no effect. On the same geometries a value then has the same symbol
-size in every cartogram:
+`"max"` and `"mean"` take the factor from the data, so two datasets get their largest or summed symbol area whatever
+their values are. A number takes it from that value instead: on the same geometries a value then has the same symbol
+size in every cartogram.
 
 ```python
 largest = max(gdf["population_2000"].max(), gdf["population_2020"].max())
-a = create_symbol_cartogram(gdf, "population_2000", size_max_value=largest)
-b = create_symbol_cartogram(gdf, "population_2020", size_max_value=largest)
+a = create_symbol_cartogram(gdf, "population_2000", size_reference=largest)
+b = create_symbol_cartogram(gdf, "population_2020", size_reference=largest)
 ```
 
-A value above `size_max_value` gets the symbol of `size_max_value`, or with `size_clip=False` a larger one. The scale
-differs between maps in these cases, because the area that `size_max_value` is anchored on differs:
+A value above the number gets the symbol of the number, or with `size_clip=False` a larger one. The scale differs
+between maps in these cases, because the area of a cell differs:
 
 - other geometries, or the same regions in another projection with other areas;
 - with `tile_count`, rows without a value, which are left out of the area of a tile;

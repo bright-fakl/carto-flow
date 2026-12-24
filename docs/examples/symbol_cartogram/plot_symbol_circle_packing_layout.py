@@ -22,7 +22,7 @@ symbol_carto = smb.create_symbol_cartogram(
     "Population",
     # use a force-based circle packing layout
     layout=smb.PackingLayout(),
-    size_normalization="total",
+    size_reference="mean",
     show_progress=False,
 )
 

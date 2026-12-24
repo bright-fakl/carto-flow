@@ -169,7 +169,7 @@ class TestNormalization:
     def test_max_symbol_has_the_mean_area_of_the_boundary(self, shapes):
         values = np.arange(1.0, len(XY) + 1)
         data = prepare_layout_data(
-            _points(value=values), "value", size_normalization="max", points=build_point_input(XY, BOUNDARY, shapes)
+            _points(value=values), "value", size_reference="max", points=build_point_input(XY, BOUNDARY, shapes)
         )
         assert np.pi * data.sizes.max() ** 2 == pytest.approx(BOUNDARY.area / len(XY))
 
@@ -308,7 +308,7 @@ class TestEveryLayoutAndStrategyOnTheSphere:
             "value",
             layout=name,
             projection="sphere",
-            size_normalization="max",
+            size_reference="max",
             point_shapes=shapes,
             show_progress=False,
         )
@@ -342,7 +342,7 @@ class TestEveryLayoutAndStrategyOnTheSphere:
         assert points.total_area == pytest.approx(4 * np.pi * RADIUS**2)
         total = prepare_layout_data(gdf, "value", points=points)
         assert np.pi * np.sum(total.sizes**2) == pytest.approx(points.total_area)
-        largest = prepare_layout_data(gdf, "value", size_normalization="max", points=points)
+        largest = prepare_layout_data(gdf, "value", size_reference="max", points=points)
         assert np.pi * largest.sizes.max() ** 2 == pytest.approx(points.total_area / len(WORLD))
 
     def test_collapse_group_weights_by_the_sizes(self):

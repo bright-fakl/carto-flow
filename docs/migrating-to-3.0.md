@@ -79,9 +79,10 @@ counted in tile steps while the input positions stay fixed. There is no conversi
 derived the tile from the largest symbol, and the tile layout derives it from the total area, so start from the default 1.
 `TileMetrics.tile_size` remains a length.
 
-Symbols keep their size relative to the tile. With `size_normalization="max"` (the default of the tile layout, as of the grid
-layout) the largest symbol fills its tile. With `"total"` the areas of the symbols add up to the total area of the
-geometries, so the largest symbols can be larger than their tile. The tile does not depend on `size_normalization`.
+Symbols keep their size relative to the tile. With `size_reference="max"` (the default of the tile layout, see
+[Symbol sizes](#symbol-sizes)) the largest symbol fills its tile. With `"mean"` the areas of the symbols add up to the
+total area of the geometries, so the largest symbols can be larger than their tile. The tile does not depend on
+`size_reference`.
 
 With `tile_size_expansion="shared"` and `tile_count`, a region with k tiles draws each of its symbols with 1/k of the area
 of the symbol of a region with one tile.
@@ -399,6 +400,41 @@ Several sets can be given at once. A set whose name starts with an underscore is
 cartogram does not keep it in its history: it is only part of the input state and of the returned state.
 `morph_geometries`, which takes a list of geometries, takes and returns landmarks as a list, as before.
 
+## Symbol sizes
+
+`size_normalization` and `size_max_value` of `create_symbol_cartogram`, `create_layout`, `prepare_layout_data` and the
+presets are one option, `size_reference`: the value whose symbol fills a cell (a region of mean area, or a tile).
+
+| 2.x | 3.0 | Result |
+|---|---|---|
+| `size_normalization="total"` | `size_reference="mean"` | same sizes |
+| `size_normalization="max"` | `size_reference="max"` | same sizes |
+| `size_max_value=v` | `size_reference=v` | a symbol of `v` fills a cell |
+| neither | neither | same sizes: the default of the layout |
+
+```python
+# 2.x
+carto = smb.create_symbol_cartogram(states, "Population", size_normalization="max")
+```
+
+```python
+# 3.0
+carto = smb.create_symbol_cartogram(states, "Population", size_reference="max", show_progress=False)
+
+largest = states["Population"].max()
+carto = smb.create_symbol_cartogram(states, "Population", size_reference=largest, show_progress=False)
+```
+
+In 2.x the sizes were scaled to the data after `size_max_value` was applied, so it only limited the values to `v` and
+two datasets got the same largest symbol. To keep that effect, limit the column to `v` yourself and pass `"mean"` or
+`"max"`. A number that is not positive and finite raises `ValueError`. `size_clip` applies only with a number.
+
+A layout class of your own declares its default with `default_size_reference` (`"max"` or `"mean"`), which replaces
+`default_size_normalization`.
+
+**If you change nothing:** passing `size_normalization` or `size_max_value` raises `TypeError`. The class attribute
+`default_size_normalization` is ignored.
+
 ## Removed deprecated names
 
 | 2.x | 3.0 |
@@ -483,3 +519,4 @@ with tempfile.TemporaryDirectory() as folder:
 13. Give `landmarks` as a dict of named GeoDataFrames, and take a set by its name from the result's `landmarks`.
 14. Join the result of a symbol cartogram to other data by the index of the input, not by row number.
 15. Remove `tol` from calls of `split`, and pass the arguments after `strategy` by name.
+16. Replace `size_normalization` and `size_max_value` with `size_reference` (`"total"` is `"mean"`).

@@ -1,4 +1,4 @@
-"""``size_max_value`` sets a size scale that does not depend on the data."""
+"""A number as ``size_reference`` sets a size scale that does not depend on the data."""
 
 import geopandas as gpd
 import numpy as np
@@ -21,11 +21,10 @@ def _sizes(gdf, values, **kwargs):
     return create_layout(gdf.assign(v=values), "v", show_progress=False, **kwargs).sizes
 
 
-@pytest.mark.parametrize("norm", [None, "total", "max"])
 @pytest.mark.parametrize("layout", ["packing", "centroid", "tiles"])
-def test_equal_values_get_equal_symbols(squares, layout, norm):
+def test_equal_values_get_equal_symbols(squares, layout):
     values = np.arange(1.0, 10.0)
-    kwargs = {"layout": layout, "size_normalization": norm, "size_max_value": 36.0}
+    kwargs = {"layout": layout, "size_reference": 36.0}
     small = _sizes(squares, values, **kwargs)
     large = _sizes(squares, values * 4, **kwargs)
     assert small == pytest.approx(RADIUS * np.sqrt(values / 36.0))
@@ -33,29 +32,29 @@ def test_equal_values_get_equal_symbols(squares, layout, norm):
 
 
 @pytest.mark.parametrize(("clip", "largest"), [(True, 1.0), (False, 2.0)])
-def test_values_above_size_max_value(squares, clip, largest):
-    sizes = _sizes(squares, np.arange(1.0, 10.0) * 4, size_max_value=9.0, size_clip=clip)
+def test_values_above_the_reference(squares, clip, largest):
+    sizes = _sizes(squares, np.arange(1.0, 10.0) * 4, size_reference=9.0, size_clip=clip)
     assert sizes.max() == pytest.approx(RADIUS * largest)
 
 
 @pytest.mark.parametrize("expansion", ["copied", "shared"])
 def test_tile_count_anchors_on_the_tile_area(squares, expansion):
     gdf = squares.assign(n=2)
-    sizes = _sizes(gdf, np.full(9, 5.0), size_max_value=5.0, tile_count="n", tile_size_expansion=expansion)
+    sizes = _sizes(gdf, np.full(9, 5.0), size_reference=5.0, tile_count="n", tile_size_expansion=expansion)
     share = 1.0 if expansion == "copied" else 1.0 / np.sqrt(2)
     assert sizes == pytest.approx(RADIUS / np.sqrt(2) * share)
 
 
-def test_without_size_the_parameter_is_ignored(squares):
-    result = create_layout(squares, size_max_value=36.0, show_progress=False)
+def test_without_size_a_number_has_no_effect(squares):
+    result = create_layout(squares, size_reference=36.0, show_progress=False)
     assert result.sizes == pytest.approx(RADIUS)
 
 
 def test_missing_value_does_not_change_the_scale(squares):
     squares = squares.set_geometry(squares.geometry.where(squares.index != 0, squares.geometry.iloc[0].buffer(CELL)))
     values = np.arange(1.0, 10.0)
-    full = _sizes(squares, values, size_max_value=9.0)
+    full = _sizes(squares, values, size_reference=9.0)
     values[0] = np.nan
     with pytest.warns(UserWarning, match="null"):
-        missing = _sizes(squares, values, size_max_value=9.0)
+        missing = _sizes(squares, values, size_reference=9.0)
     assert missing == pytest.approx(full[1:])

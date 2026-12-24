@@ -171,7 +171,7 @@ in the boundary, so points on either side of longitude 180 or of a pole are neig
 ```python
 from carto_flow.data import load_sample_cities
 
-cities = create_symbol_cartogram(load_sample_cities(), "pop_max", projection="sphere", size_normalization="max")
+cities = create_symbol_cartogram(load_sample_cities(), "pop_max", projection="sphere", size_reference="max")
 
 plot_globe(cities, "pop_max", view=(90, 25))
 ```

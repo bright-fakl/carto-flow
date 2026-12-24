@@ -9,6 +9,16 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (symbol layouts on the sphere)
+
+- Areas, middles, neighbors, land masses, coasts and tile land cover of symbol and tile layouts with
+  `projection="sphere"` are measured on the sphere, not in a flat equal-area view of it. Regions near a pole are no
+  longer neighbors across gaps that the flat view shrinks, and border lengths are the lengths on the earth.
+- The tile layout sees the outlines of regions of several polygons (MultiPolygons) when it looks for coasts and nearby
+  regions. Before, such a region had no outline, and coastal regions could count as inland.
+- `TileLayout(pre_morph=True)` with `projection="sphere"` runs its flow cartogram on the sphere. Before, it ran in the
+  flat equal-area view.
+
 The breaking changes below make the next release 3.0.0. The
 [migration guide](https://bright-fakl.github.io/carto-flow/migrating-to-3.0/) gives the old and new form of every affected call.
 

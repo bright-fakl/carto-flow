@@ -20,7 +20,7 @@ import numpy as np
 import shapely
 from numpy.typing import NDArray
 
-from ...geo_utils.plane import RADIUS, lonlat_to_plane, plane_to_lonlat, to_plane
+from ...geo_utils.plane import RADIUS, lonlat_to_plane
 from ...geo_utils.sphere import _unit_vectors, to_lonlat, wrap_longitudes
 
 if TYPE_CHECKING:
@@ -48,10 +48,8 @@ class PointInput:
     shapes : str or None
         Name of the kind of polygon in :data:`SHAPE_STRATEGIES` that is made for the points; None makes none.
     sphere : bool
-        Whether the points are on the sphere. The positions, the bounds and the boundary are then in the cylindrical
-        equal-area plane of the sphere, where areas are the areas on the earth, and the adjacency follows great circles.
-    boundary_lonlat : shapely.Geometry or None
-        On the sphere, the boundary in longitude and latitude from -180 to 180.
+        Whether the points are on the sphere. The positions, the bounds and the boundary are then in longitude and
+        latitude from -180 to 180, ``total_area`` is in square meters and the adjacency follows great circles.
     """
 
     positions: NDArray[np.floating]
@@ -61,22 +59,18 @@ class PointInput:
     boundary: shapely.Geometry
     shapes: str | None = None
     sphere: bool = False
-    boundary_lonlat: shapely.Geometry | None = None
 
     def make_shapes(self, radii: NDArray[np.floating]) -> list | None:
         """Polygons of the points for the region *radii* (radius of the disk that has the area of a region), or None.
 
-        On the sphere the polygons are returned in the plane of the sphere, like the regions of polygon input.
+        On the sphere the polygons are returned in longitude and latitude, like the positions.
         """
         if self.shapes is None:
             return None
         strategy = SHAPE_STRATEGIES[self.shapes]
         if not self.sphere:
             return strategy.plane(self.positions, radii, self.boundary)
-        polygons = strategy.sphere(plane_to_lonlat(self.positions), radii, self.boundary_lonlat)
-        import geopandas as gpd
-
-        return list(to_plane(gpd.GeoDataFrame(geometry=polygons, crs=4326)).geometry.values)
+        return strategy.sphere(self.positions, radii, self.boundary)
 
 
 def is_point_input(gdf: gpd.GeoDataFrame) -> bool:
@@ -425,24 +419,22 @@ def build_sphere_point_input(
 ) -> PointInput:
     """The :class:`PointInput` of *positions* on the sphere, which lie in *boundary*; both in longitude and latitude.
 
-    The positions, bounds and boundary of the result are in the equal-area plane of the sphere, and ``total_area`` is
-    the area of the boundary on the earth. Raises ``ValueError`` for one point and the whole earth, which would be all
+    ``total_area`` of the result is the area of the boundary on the earth. Raises ``ValueError`` for one point and the whole earth, which would be all
     of it.
     """
     if shapes is not None and shapes not in SHAPE_STRATEGIES:
         raise ValueError(f"Unknown point_shapes {shapes!r}; use one of: " + ", ".join(map(repr, SHAPE_STRATEGIES)))
     positions = np.asarray(positions, dtype=float)
-    # The boundary is already in longitude and latitude from -180 to 180, split at longitude 180 and closed along a pole
-    plane = shapely.transform(boundary, lonlat_to_plane)
-    if len(positions) == 1 and plane.area >= (1.0 - 1e-9) * 4.0 * np.pi * RADIUS**2:
+    # edges of the boundary are straight in longitude and latitude: its area is exact in the equal-area cylinder
+    total_area = float(shapely.transform(boundary, lonlat_to_plane).area)
+    if len(positions) == 1 and total_area >= (1.0 - 1e-9) * 4.0 * np.pi * RADIUS**2:
         raise ValueError("One point with the whole earth as boundary would get all of it; pass a boundary")
     return PointInput(
-        positions=lonlat_to_plane(positions),
+        positions=positions,
         adjacency=neighbor_graph_on_sphere(positions, boundary),
-        total_area=float(plane.area),
-        bounds=tuple(float(v) for v in plane.bounds),  # type: ignore[arg-type]
-        boundary=plane,
+        total_area=total_area,
+        bounds=tuple(float(v) for v in boundary.bounds),  # type: ignore[arg-type]
+        boundary=boundary,
         shapes=shapes,
         sphere=True,
-        boundary_lonlat=boundary,
     )

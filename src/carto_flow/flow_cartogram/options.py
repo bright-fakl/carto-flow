@@ -72,7 +72,8 @@ class MorphStatus(str, Enum):
     RUNNING : str
         Algorithm is still running (intermediate status)
     FAILED : str
-        Algorithm failed due to an error
+        A run on the sphere ended because a ring of a polygon had degraded so far that it could not be represented.
+        The result is the best iterate before that
     """
 
     ORIGINAL = "original"

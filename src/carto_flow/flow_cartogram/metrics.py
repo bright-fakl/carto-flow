@@ -124,6 +124,9 @@ def validate_result(result: "Cartogram") -> QualityReport:
             "Algorithm stalled before convergence; workflow.morph(stall_patience=None, n_iter=N) continues from the best iterate"
         )
 
+    if hasattr(result, "status") and str(result.status.value) == "failed":
+        warnings.append("Algorithm failed before convergence; the geometries are those of the best iterate before that")
+
     return QualityReport(
         is_valid=is_valid,
         has_self_intersections=has_self_intersections,

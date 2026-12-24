@@ -125,7 +125,15 @@ def _premorph(
     morph = create_flow_cartogram(
         source, column, options=morph_options, validate=False, projection="sphere" if sphere else None
     )
-    if morph.status != MorphStatus.CONVERGED:
+    if morph.status == MorphStatus.FAILED:
+        warnings.warn(
+            f"The premorph flow cartogram failed after {morph.niterations} iterations, so the Voronoi run starts from "
+            "its best iterate, whose areas differ from their weights. result.premorph.get_errors() shows the remaining "
+            "errors.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+    elif morph.status != MorphStatus.CONVERGED:
         warnings.warn(
             f"The premorph flow cartogram did not converge (status {str(morph.status.value)!r} after "
             f"{morph.niterations} of {morph_options.n_iter} iterations), so the Voronoi run starts from regions whose areas "

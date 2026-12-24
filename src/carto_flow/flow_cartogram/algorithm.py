@@ -59,7 +59,7 @@ from .options import VALIDITY_REPAIR_CROSSINGS, VALIDITY_REPAIR_QUADTREE, MorphO
 from .recompute import score_rose, should_recompute
 from .sphere_component_flow import sphere_component_flow, sphere_polygon_components
 from .sphere_landmarks import SphereLandmarks, move_points
-from .sphere_rings import SphereRings
+from .sphere_rings import DegradedRingError, SphereRings
 from .stall import StallMonitor, cycle_length, region_size
 from .stepsize import DEAD_BAND_FRACTION, StepController
 from .validity import ValidatedWindows, ValidityMethod
@@ -520,7 +520,9 @@ def morph_geometries(
     result : Cartogram
         Complete cartogram result containing:
         - snapshots: History of CartogramSnapshot objects with algorithm state
-        - status: MorphStatus enum (CONVERGED, STALLED, COMPLETED, RUNNING, ORIGINAL)
+        - status: MorphStatus enum (CONVERGED, STALLED, COMPLETED or FAILED). FAILED: on the sphere, a ring of a
+          polygon degraded so far that it could not be represented; the run ended with a warning, and the result is
+          the best iterate before that. Without such an iterate the run raises ``ValueError``
         - niterations: Number of iterations run
         - best_iteration: Iteration of the returned state (the best iterate by
           the combined convergence score; equals ``niterations`` when converged)
@@ -835,6 +837,9 @@ def morph_geometries(
     best_score = np.inf
     best_step = 0
     best_state: tuple | None = None
+    # Sphere: the states of the rings and of the landmarks, which cannot be restored from their coordinates alone
+    best_sphere: tuple | None = None
+    failure: DegradedRingError | None = None
     stall_monitor = StallMonitor(
         options.stall_patience, options.stall_min_efficiency, cycle_length(options.recompute_every)
     )
@@ -970,7 +975,18 @@ def morph_geometries(
 
         # 2a. Displace geometry coordinates using the velocity field (quadtree windows: the map of the advected mesh)
         if sphere_rings is not None:
-            sphere_rings.displace(vx, vy, cast(SphereVelocityComputer, velocity_computer).trig, dt_prime)
+            trig = cast(SphereVelocityComputer, velocity_computer).trig
+            try:
+                sphere_rings.displace(vx, vy, trig, dt_prime)
+                if flat_landmarks_geoms is not None:
+                    flat_landmarks_geoms.displace(vx, vy, trig, dt_prime)
+            except DegradedRingError as error:
+                # the only error that ends a run with its best iterate, if it has one
+                if best_state is None:
+                    raise
+                failure, status = error, MorphStatus.FAILED
+                pbar.close()
+                break
         elif windows is not None and windows.displaces_geometry:
             flat_geoms.coords = windows.displace(grid, vx, vy, dt_prime)
         else:
@@ -987,8 +1003,8 @@ def morph_geometries(
             )
         flat_geoms.invalidate_cache()
 
-        # 2b. Displace landmarks if provided (using same velocity field)
-        if landmarks is not None and flat_landmarks_geoms is not None:
+        # 2b. Displace landmarks if provided (using same velocity field; on the sphere with the geometries above)
+        if not sphere and landmarks is not None and flat_landmarks_geoms is not None:
             if landmark_log_scaling is not None:
                 accumulate_log_area_scaling(
                     flat_landmarks_geoms.coords,
@@ -1000,20 +1016,17 @@ def morph_geometries(
                     grid.dy,
                     landmark_log_scaling,
                 )
-            if sphere:
-                flat_landmarks_geoms.displace(vx, vy, cast(SphereVelocityComputer, velocity_computer).trig, dt_prime)
-            else:
-                flat_landmarks_geoms.coords = displace_coords_numba(
-                    flat_landmarks_geoms.coords,
-                    grid.x_coords,
-                    grid.y_coords,
-                    vx,
-                    vy,
-                    dt_prime,
-                    grid.dx,
-                    grid.dy,
-                    use_parallel=False,
-                )
+            flat_landmarks_geoms.coords = displace_coords_numba(
+                flat_landmarks_geoms.coords,
+                grid.x_coords,
+                grid.y_coords,
+                vx,
+                vy,
+                dt_prime,
+                grid.dx,
+                grid.dy,
+                use_parallel=False,
+            )
             # no need to invalidate cache, because we do not compute the areas
 
         # 2b'. Displace the probes
@@ -1127,6 +1140,9 @@ def morph_geometries(
                 probe_xy.copy() if probe_xy is not None else None,
                 probe_log_scaling.copy() if probe_log_scaling is not None else None,
             )
+            if sphere_rings is not None:
+                landmarks_state = flat_landmarks_geoms.state() if flat_landmarks_geoms is not None else None
+                best_sphere = sphere_rings.state(), landmarks_state
         stalled = stall_monitor.update(step, mean_error / log2_mean_tol, max_error / log2_max_tol, step_moved, lag)
         n_done = step + 1
 
@@ -1177,8 +1193,9 @@ def morph_geometries(
 
     # A run that ends without converging returns its best iterate: restore its
     # state and record its snapshot in iteration order (the final iterate keeps
-    # its own snapshot). `best_iteration` points at the returned snapshot.
-    if status != MorphStatus.CONVERGED and best_state is not None and best_step != n_done - 1:
+    # its own snapshot). `best_iteration` points at the returned snapshot. A
+    # failed run restores it in any case: the failing step may have moved points.
+    if status != MorphStatus.CONVERGED and best_state is not None and (best_step != n_done - 1 or failure):
         if _pt is not None:
             _t0 = _time.perf_counter()
         (
@@ -1194,14 +1211,20 @@ def morph_geometries(
         ) = best_state
         if windows is not None:
             windows.restore_best(flat_geoms, b_coords)
-        flat_geoms.coords = b_coords
+        if best_sphere is not None:
+            flat_geoms.restore(best_sphere[0])
+        else:
+            flat_geoms.coords = b_coords
         flat_geoms.invalidate_cache()
         if windows is not None:
             # the vertices inserted after the best iterate changed its areas
             b_areas = flat_geoms.compute_areas(use_parallel=False)
             b_errors = compute_error_metrics(b_areas, target_areas, eps=error_eps)
         if b_landmarks is not None and flat_landmarks_geoms is not None:
-            flat_landmarks_geoms.coords = b_landmarks
+            if best_sphere is not None:
+                flat_landmarks_geoms.restore(best_sphere[1])
+            else:
+                flat_landmarks_geoms.coords = b_landmarks
             landmark_log_scaling = b_log_scaling
         if b_flat_coords is not None and flat_coords is not None:
             flat_coords[:] = b_flat_coords
@@ -1224,6 +1247,24 @@ def morph_geometries(
     invalid_regions = _check_output(snapshots.get_snapshot(best_step + 1))
     returned_snapshot = snapshots.get_snapshot(best_step + 1)
     returned = returned_snapshot.errors if returned_snapshot is not None else None
+    if failure is not None and returned is not None:
+        reason = str(failure).removeprefix("domain='sphere': ")
+        advice = (
+            "A finer grid, or larger values for very small regions (a target of at least one grid cell), usually "
+            "lowers the errors and may avoid the failure."
+        )
+        patience = options.stall_patience
+        if patience is None or patience > MorphOptions().stall_patience:  # type: ignore[operator]
+            advice += (
+                " The default stall_patience, or a lower n_iter, ends the run earlier, possibly with larger errors."
+            )
+        warnings.warn(
+            f"The morph failed in iteration {n_done + 1}: {reason}. The result is the best iterate before that, "
+            f"{best_step + 1} (mean area error {returned.mean_error_pct:.3g} %, max {returned.max_error_pct:.3g} %), "
+            f"with status 'failed': check it before using it. {advice}",
+            UserWarning,
+            stacklevel=2,
+        )
     n_unresolved = (
         count_unresolved(
             returned.log_errors, target_areas * 2.0**returned.log_errors, target_areas, abs_tol, log2_max_tol

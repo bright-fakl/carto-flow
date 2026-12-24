@@ -70,6 +70,36 @@ to_globe_html(cartogram, "globe.html", "pop_est", norm="log", title="Population"
 
 The data is in the file. The d3 library is loaded from `cdn.jsdelivr.net`, so showing the page needs network access.
 
+## Animating a cartogram on a globe
+
+[`animate_globe`][carto_flow.animate_globe] animates a flow cartogram with snapshots, a Voronoi cartogram with a
+recorded history, or a list of keyframes, on a globe seen from a fixed or a turning point of view.
+
+```python
+from carto_flow import animate_globe, create_flow_cartogram
+from carto_flow.flow_cartogram import MorphOptions
+from carto_flow.flow_cartogram.animation import save_animation
+
+cartogram = create_flow_cartogram(world, "pop_est", options=MorphOptions(snapshot_every=10))
+
+fixed = animate_globe(cartogram, view=(70, 20), interpolation="linear")
+turning = animate_globe(cartogram, view=((-60, -10), (110, 30)), interpolation="linear")
+save_animation(turning, "turning.gif")
+```
+
+- `view` is one place, or a start and an end to turn between. A place is `(longitude, latitude)` or geometries to center
+  on. A turn goes the shorter way around the earth, at constant speed, from the first frame to the last.
+- Each frame is interpolated in the coordinates of the computation, then converted to the view and cut at the horizon.
+  Landmarks and displacement coordinates are drawn as in the map animations.
+- The other arguments are those of
+  [`animate_morph_history`][carto_flow.flow_cartogram.animation.animate_morph_history],
+  [`animate_voronoi_history`][carto_flow.voronoi_cartogram.animation.animate_voronoi_history] or
+  [`animate_geometry_keyframes`][carto_flow.flow_cartogram.animation.animate_geometry_keyframes].
+- A Voronoi cartogram records its history only when it is computed in a projected system, not on the sphere. Its
+  animation has one frame per recorded iteration.
+
+The gallery has an example with both views.
+
 ## Which results can be drawn
 
 The data needs a coordinate system. A projected result is converted with

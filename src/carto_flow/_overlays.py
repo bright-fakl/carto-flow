@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -172,7 +172,9 @@ class Overlay:
             xy = _along_sphere(start, end, xy, t)
         return shapely.set_coordinates(a.copy(), xy)
 
-    def _in_view(self, geometries: np.ndarray) -> np.ndarray:
+    def _in_view(self, geometries: np.ndarray, convert: Callable[[np.ndarray], np.ndarray] | None = None) -> np.ndarray:
+        if convert is not None:
+            return convert(geometries)
         if self.view is None or self.source is None:
             return geometries
         from .geo_utils.view import frame_geometries
@@ -183,8 +185,13 @@ class Overlay:
             out[present] = frame_geometries(out[present], self.source, self.view)
         return out
 
-    def draw(self, ax: Axes, i: int, j: int, t: float) -> None:
-        """Draw the sets at the fraction *t* between keyframes *i* and *j*, in place of those of the frame before."""
+    def draw(
+        self, ax: Axes, i: int, j: int, t: float, convert: Callable[[np.ndarray], np.ndarray] | None = None
+    ) -> None:
+        """Draw the sets at the fraction *t* between keyframes *i* and *j*, in place of those of the frame before.
+
+        *convert* gives the coordinates of the axes where they differ from frame to frame.
+        """
         for artist in self._artists:
             if artist in ax.collections:  # not removed with the axes
                 artist.remove()
@@ -192,7 +199,7 @@ class Overlay:
         for (kind, _), keyframes in self.sets.items():
             geometries = self._blend(keyframes[i], keyframes[j], t)
             if geometries is not None and len(geometries):
-                self._artists += draw_geometries(ax, self._in_view(geometries), self.looks[kind])
+                self._artists += draw_geometries(ax, self._in_view(geometries, convert), self.looks[kind])
 
     def limits(self, limits: tuple) -> tuple:
         """``(xmin, ymin, xmax, ymax)`` widened to the overlays of all keyframes."""

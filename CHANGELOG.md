@@ -9,6 +9,13 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Added (animations on a globe)
+
+- `animate_globe` animates a flow cartogram with snapshots, a Voronoi cartogram with a recorded history or a list of
+  keyframes on a globe, seen from a fixed point (`view=(lon, lat)` or geometries) or turning between two
+  (`view=(start, end)`). Landmarks and displacement coordinates are drawn as in the map animations. A gallery example
+  shows both views.
+
 ### Fixed (tile layout on the sphere)
 
 - Regions of several polygons (MultiPolygons) have an outline when the layout looks for coasts, nearby regions and the

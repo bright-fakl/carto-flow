@@ -30,6 +30,7 @@ Examples
 
 import contextlib
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
@@ -40,6 +41,7 @@ from matplotlib.animation import FuncAnimation
 from matplotlib.colors import Normalize
 
 from .._fill import add_outline
+from .._globe_animation import active_globe
 from .._overlays import COORDS, LANDMARKS, Overlay, coords_style_of, landmark_style_of
 from .._plot_params import classify_string, deprecated_params
 from ..style import PlotStyle, rc_wrapped, resolve_style
@@ -1307,7 +1309,12 @@ def animate_morph_history(
     gdfs = [gpd.GeoDataFrame(geometry=list(geom)) for geom in geometries]
     given = gdfs
     gdfs, source, view = keyframe_frames([cartogram] * len(gdfs), gdfs, projection)
-    draw = _frame_drawer(source, view)
+    globe = active_globe()
+    if globe is None:
+        draw = _frame_drawer(source, view)
+    else:
+        globe.start(n_frames, gdfs[0].geometry.values, source)
+        draw = partial(globe.regions, source=source)
 
     # Determine coloring mode and compute global color limits
     use_coloring = color_values is not None
@@ -1368,7 +1375,7 @@ def animate_morph_history(
         fig, ax = plt.subplots(1, 1, figsize=figsize)
 
     # Get consistent bounds from all geometries
-    xmin, ymin, xmax, ymax = overlay.limits(_keyframe_limits(gdfs, draw))
+    xmin, ymin, xmax, ymax = globe.limits if globe else overlay.limits(_keyframe_limits(gdfs, draw))
 
     # Track colorbar (only add once)
     cbar_added = [False]
@@ -1379,8 +1386,10 @@ def animate_morph_history(
         ax.set_aspect("equal")
         if not show_axes:
             ax.axis("off")
+        if globe:
+            globe.show(ax, 0)
         if overlay:
-            overlay.draw(ax, 0, 0, 0.0)
+            overlay.draw(ax, 0, 0, 0.0, partial(globe.draw, source=overlay.source, frame=0) if globe else None)
         return []
 
     def get_color_values_for_snapshot(idx: int) -> np.ndarray | None:
@@ -1567,8 +1576,11 @@ def animate_morph_history(
             ax.set_ylim(ymin, ymax)
             ax.set_aspect("equal")
 
+        if globe:
+            globe.show(ax, frame)
         if overlay:
-            overlay.draw(ax, snapshot_idx, min(snapshot_idx + 1, n_snapshots - 1), _t_val)
+            convert = partial(globe.draw, source=overlay.source, frame=frame) if globe else None
+            overlay.draw(ax, snapshot_idx, min(snapshot_idx + 1, n_snapshots - 1), _t_val, convert)
 
         if title is None:
             error_str = ""
@@ -1916,7 +1928,7 @@ def animate_geometry_keyframes(
         frames = [_with_geometries(frame, geometries) for frame, geometries in zip(frames, drawn, strict=True)]
     given = frames
     gdfs, source, view = keyframe_frames(owners, frames, projection)
-    draw = _frame_drawer(source, view)
+    globe = active_globe()
 
     # Validate all have same length
     lengths = [len(gdf) for gdf in gdfs]
@@ -2003,6 +2015,12 @@ def animate_geometry_keyframes(
         actual_n_frames = transition_frames * n_transitions + total_hold
         mapper = None  # Not used in legacy mode
 
+    if globe is None:
+        draw = _frame_drawer(source, view)
+    else:
+        globe.start(actual_n_frames, gdfs[0].geometry.values, source)
+        draw = partial(globe.regions, source=source)
+
     # Set up figure
     st = resolve_style(style)
     add_outline(kwargs, st)
@@ -2031,7 +2049,7 @@ def animate_geometry_keyframes(
         fig, ax = plt.subplots(1, 1, figsize=figsize)
 
     # Get consistent bounds from all geometries
-    xmin, ymin, xmax, ymax = overlay.limits(_keyframe_limits(gdfs, draw))
+    xmin, ymin, xmax, ymax = globe.limits if globe else overlay.limits(_keyframe_limits(gdfs, draw))
 
     # Track colorbar (only add once)
     cbar_added = [False]
@@ -2042,8 +2060,10 @@ def animate_geometry_keyframes(
         ax.set_aspect("equal")
         if not show_axes:
             ax.axis("off")
+        if globe:
+            globe.show(ax, 0)
         if overlay:
-            overlay.draw(ax, 0, 0, 0.0)
+            overlay.draw(ax, 0, 0, 0.0, partial(globe.draw, source=overlay.source, frame=0) if globe else None)
         return []
 
     def get_color_values_for_keyframe(idx: int) -> np.ndarray | None:
@@ -2265,10 +2285,13 @@ def animate_geometry_keyframes(
             ax.set_ylim(ymin, ymax)
             ax.set_aspect("equal")
 
+        if globe:
+            globe.show(ax, frame)
         if overlay:
             # with "nearest" the index is that of the shown keyframe, whatever t is
             step = 0.0 if interpolation == "nearest" else t
-            overlay.draw(ax, keyframe_idx, min(keyframe_idx + 1, n_keyframes - 1), step)
+            convert = partial(globe.draw, source=overlay.source, frame=frame) if globe else None
+            overlay.draw(ax, keyframe_idx, min(keyframe_idx + 1, n_keyframes - 1), step, convert)
 
         if title is None:
             if t == 0.0:

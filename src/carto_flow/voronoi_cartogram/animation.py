@@ -19,11 +19,13 @@ Examples
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .._globe_animation import active_globe
 from .._overlays import LANDMARKS, Overlay, landmark_style_of
 from .._plot_params import deprecated_params
 from ..style import PlotStyle, rc_wrapped, resolve_style
@@ -130,11 +132,17 @@ def animate_voronoi_history(
 
     source_crs, view = result._view(projection)
 
-    def view_at(frame: int) -> Any:
-        return view  # the coordinates of the axes are a value of each frame
+    globe = active_globe()
+    if globe is not None:
+        globe.start(len(snapshots), result.cells, source_crs)
+
+    def in_view(geometries: Any, frame: int) -> np.ndarray:
+        if globe is not None:
+            return globe.draw(geometries, frame, source_crs)
+        return frame_geometries(geometries, source_crs, view)
 
     def positions_in_view(snap: Any, frame: int) -> np.ndarray:
-        points = frame_geometries(shapely.points(snap.positions), source_crs, view_at(frame))
+        points = in_view(shapely.points(snap.positions), frame)
         xy = shapely.get_coordinates(points)
         # points behind the horizon of an orthographic view are not drawn
         return np.where(np.isfinite(xy), xy, np.nan)
@@ -160,22 +168,24 @@ def animate_voronoi_history(
     # Determine whether cell animation is possible
     has_cells = show_cells and any(s.cells is not None for s in snapshots)
 
-    # Axis limits: the points and cells of all snapshots, and the final cells, which cover the outline of the map
-    # also where cells were not recorded; plus a small margin
-    all_pos = np.vstack([positions_in_view(s, i) for i, s in enumerate(snapshots)])
-    every_cells = [result.cells, *(s.cells for s in snapshots if s.cells is not None)]
-    corners = np.array([
-        shapely.total_bounds(frame_geometries(cells, source_crs, view_at(i))) for i, cells in enumerate(every_cells)
-    ])
-    all_pos = np.vstack([all_pos, corners[:, :2], corners[:, 2:]])
-    x_min, y_min = np.nanmin(all_pos, axis=0)
-    x_max, y_max = np.nanmax(all_pos, axis=0)
     look = landmark_style_of(st, landmark_style)
     overlay = _landmark_overlay(result, snapshots, look, source_crs, view) if show_landmarks else None
-    if overlay:
-        x_min, y_min, x_max, y_max = overlay.limits((x_min, y_min, x_max, y_max))
-    pad_x = (x_max - x_min) * 0.05 or 1.0
-    pad_y = (y_max - y_min) * 0.05 or 1.0
+    if globe is not None:
+        x_min, y_min, x_max, y_max = globe.limits
+        pad_x = pad_y = 0.0
+    else:
+        # Axis limits: the points and cells of all snapshots, and the final cells, which cover the outline of the
+        # map also where cells were not recorded; plus a small margin
+        all_pos = np.vstack([positions_in_view(s, i) for i, s in enumerate(snapshots)])
+        every_cells = [result.cells, *(s.cells for s in snapshots if s.cells is not None)]
+        corners = np.array([shapely.total_bounds(in_view(cells, i)) for i, cells in enumerate(every_cells)])
+        all_pos = np.vstack([all_pos, corners[:, :2], corners[:, 2:]])
+        x_min, y_min = np.nanmin(all_pos, axis=0)
+        x_max, y_max = np.nanmax(all_pos, axis=0)
+        if overlay:
+            x_min, y_min, x_max, y_max = overlay.limits((x_min, y_min, x_max, y_max))
+        pad_x = (x_max - x_min) * 0.05 or 1.0
+        pad_y = (y_max - y_min) * 0.05 or 1.0
 
     with st.rc_context():
         fig, ax = plt.subplots(figsize=figsize)
@@ -185,7 +195,10 @@ def animate_voronoi_history(
     ax.set_ylim(y_min - pad_y, y_max + pad_y)
 
     # Get CRS from source GDF if available
-    crs = view if view is not None else getattr(getattr(result, "_source_gdf", None), "crs", None)
+    if globe is not None:
+        crs = None  # the axes are in the coordinates of the view, which have no system
+    else:
+        crs = view if view is not None else getattr(getattr(result, "_source_gdf", None), "crs", None)
 
     def _draw_frame(frame: int) -> None:
         snap = snapshots[frame]
@@ -195,7 +208,11 @@ def animate_voronoi_history(
 
         # Draw cells
         if has_cells and snap.cells is not None:
-            cells = frame_geometries(snap.cells, source_crs, view_at(frame))
+            if globe is None:
+                cells = in_view(snap.cells, frame)
+            else:
+                cells = globe.regions(snap.cells, frame, source_crs)
+                cells = cells[~shapely.is_empty(cells)]
             gdf_cells = gpd.GeoDataFrame(geometry=list(cells), crs=crs)
             if not gdf_cells.is_empty.all():
                 gdf_cells.plot(ax=ax, **_cell_kw)
@@ -205,8 +222,12 @@ def animate_voronoi_history(
             positions = positions_in_view(snap, frame)
             ax.scatter(positions[:, 0], positions[:, 1], **_pt_kw)
 
+        if globe is not None:
+            globe.show(ax, frame)
+
         if overlay:
-            overlay.draw(ax, frame, frame, 0.0)
+            convert = None if globe is None else partial(globe.draw, source=source_crs, frame=frame)
+            overlay.draw(ax, frame, frame, 0.0, convert)
 
         # Title
         if show_convergence_title:

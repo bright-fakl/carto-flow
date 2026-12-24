@@ -46,7 +46,21 @@ and the hole. A region that encloses both poles, such as a lune between two meri
 corners, is the band of the whole earth (`y` from `-R` to `R`, one turn of `x`) with the rest of the earth as a hole.
 The band starts at longitude 180 if no ring of the region crosses it.
 
-[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input, with points added every 25 km along the shortest paths. `plot` and the geometry animations draw in Equal Earth by default and take `projection=`; the animations of the density and velocity fields use the plane. `plot` and the geometry animations cut the regions at longitude 180. The animations interpolate in the plane and convert each frame as it is drawn.
+[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `plot` and the geometry animations draw in Equal Earth by default and take `projection=`; the animations of the density and velocity fields use the plane. `plot` and the geometry animations cut the regions at longitude 180 and draw every edge along the shortest path.
+
+## Results and exports
+
+A result keeps the points and borders of the computation. The next step of a workflow, animations and saved files use them, and polygons are built when they are asked for. All states of a run, and all runs on one input, have the same points; `validity="repair-crossings"` adds points to them.
+
+`to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input. An edge of the cartogram is the shortest path between its two points, and an edge of an exported polygon is a straight line in longitude and latitude. The export has the points of the computation and those of the cuts at longitude 180 and at the poles. `line_tolerance` (meters) adds points where the straight line is farther than this from the shortest path:
+
+```python
+result.to_geodataframe(line_tolerance=1000)
+```
+
+The added points are chosen once for all states of a result, so these keep equal numbers of them. A `UserWarning` is raised when the area of an exported region differs from the computed one by more than 1 %. Errors and densities always refer to the computed cartogram.
+
+Exported polygons are not meant as keyframes of an animation: their points at the cuts differ between states. Pass the cartograms or the workflow to the animation, which moves each point along the sphere and closes regions along a pole in each frame.
 
 ## The flow
 
@@ -90,9 +104,10 @@ Longitudes that continue beyond ±180 are accepted.
 ## Self-intersections
 
 `validity="repair-crossings"` tests the borders for edges that cross on the sphere and splits them, as in the plane (see
-[Output Validity](flow-cartogram-validity.md)). The added vertices are vertices of the output. `lift_geometries`,
-`lift_coordinates` and `align_vertices` count the vertices of the polygons, so they raise `ValueError` for a state whose
-polygons are closed along a pole with another number of vertices than the returned ones.
+[Output Validity](flow-cartogram-validity.md)). The added vertices are vertices of the output. `lift_geometries` and
+`lift_coordinates` take the computed geometries of the input or of a snapshot of the run. The polygons of `align_vertices`
+close a ring along a pole with vertices of their own, so a region that goes around a pole in one result and not in
+another has different numbers of vertices in them; pass the cartograms to the animation instead.
 
 ## Landmarks
 

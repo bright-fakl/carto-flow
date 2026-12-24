@@ -270,7 +270,7 @@ def test_regions_from_pole_to_pole(values):
     result = _morph(gdf, grid=64)
     assert result.status.value == "converged"
     rings = SphereRegions.from_plane(list(result._computed_geometry()))
-    output = result.to_geodataframe()
+    output = result.to_geodataframe(line_tolerance=10.0)
     assert output.geometry.is_valid.all()
     # areas of the result in longitude and latitude, as the next morph reads them
     area = to_plane(output).area.to_numpy()

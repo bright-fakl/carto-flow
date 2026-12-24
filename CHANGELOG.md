@@ -14,6 +14,16 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **Flow cartograms on the sphere are exported with the points of the computation.** `to_geodataframe`, `to_geojson`
+  and `get_geometry` added a point every 25 km along every edge; they add none now, apart from those of the cuts at
+  longitude 180 and at the poles. `line_tolerance=` (meters) adds points where the straight lines in longitude and
+  latitude are farther than this from the edges of the cartogram, and a `UserWarning` says when the area of a region
+  in the export differs from the computed one by more than 1 %.
+- **Animations raise for keyframes with different vertices.** `animate_geometry_keyframes` paired the vertices of such
+  keyframes by index when no colors were given; every linear interpolation raises `ValueError` now. Cartograms and
+  workflows as keyframes are interpolated from the states of the runs, which have the same vertices.
+- **Workflows pickled with 2.x do not load.** `load_workflow` raises `ValueError` for them. Files written with
+  `Cartogram.save` by 2.x still load.
 - **`PackingAdvancedOptions` has no `topology_gate_distance`.** The topology force of the packing layout acts on every
   pair of neighbors at any distance. Passing the option raises `TypeError`.
 - **`split` has no `tol` argument.** Every cut gives the requested area. Arguments after `strategy` that were passed by
@@ -149,6 +159,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **`line_tolerance`** of `Cartogram.to_geodataframe`, `to_geojson` and `get_geometry` and of the same methods of
+  `CartogramWorkflow`, for flow cartograms on the sphere. The points are the same for all states of a result.
 - `shape="square"` and `shape="rectangle"` of the centroid and packing layouts work on the sphere
   (`projection="sphere"`, and `"auto"` for data that covers much of the earth), where they raised before. Each symbol
   is north-up in the projection centered on it, and overlaps are found by a separating-axis test in a flat
@@ -617,6 +629,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Changed
 
+- **Results of the flow cartogram keep the points and borders of the computation.** Each step of a workflow on the
+  sphere continues from them instead of from the polygons of the step before, so results of later steps differ.
+  `Cartogram.save` stores them as encoded binary numbers, from which a loaded cartogram has exactly the same state.
 - **The flow cartogram on the sphere computes on shared points with shortest paths between them, and its results
   change.** An edge of the input in longitude and latitude is the shortest path between its two points; edges longer
   than 1 degree get points along them. Polygons cut at longitude 180 or along a pole are one polygon during the
@@ -824,6 +839,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **`animate_workflow` of a workflow on the sphere** raised for linear interpolation because its states had different
+  numbers of vertices. Animations of cartograms and workflows on the sphere move the points of the states along the
+  sphere, also between separate runs and between runs with `validity="repair-crossings"`.
 - **A part of a few meters across is no longer read as the whole earth on the sphere.** With
   `projection="sphere"`, and wherever a sphere result is read again, the area of such a part was rounding noise; a
   negative value made the region cover the earth.

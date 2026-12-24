@@ -24,6 +24,7 @@ Mean error: ...%
 >>> gdf_result = cartogram.to_geodataframe()
 """
 
+import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -32,7 +33,7 @@ import shapely
 
 from .._plot_params import deprecated_params
 from ..geo_utils.landmark_sets import is_transient, set_slices
-from ..geo_utils.plane import from_plane, to_plane
+from ..geo_utils.plane import RADIUS, from_plane, lonlat_to_plane, to_plane
 from ..geo_utils.validity import invalid_indices, repair_polygons
 
 if TYPE_CHECKING:
@@ -52,6 +53,11 @@ if TYPE_CHECKING:
 
 __all__ = ["Cartogram"]
 
+# Distance in meters of a drawn edge from the shortest path on the sphere that it stands for, in plots and animations.
+DRAWING_TOLERANCE = 5000.0
+# Share of its area by which an exported region may differ from the computed one without a warning.
+_AREA_WARNING = 0.01
+
 
 def _repaired(geometry: Any) -> Any:
     """The geometries with the invalid ones made valid."""
@@ -59,6 +65,15 @@ def _repaired(geometry: Any) -> Any:
         return None
     invalid = invalid_indices(geometry)
     return repair_polygons(geometry, invalid) if len(invalid) else geometry
+
+
+def _exported_areas(geometries: np.ndarray) -> np.ndarray:
+    """Area in steradians of polygons in longitude and latitude, with straight edges in these coordinates."""
+    dense = shapely.segmentize(geometries, 0.5)
+    plane = shapely.transform(dense, lonlat_to_plane)
+    invalid = ~shapely.is_valid(plane)
+    plane[invalid] = shapely.make_valid(plane[invalid])
+    return shapely.area(plane) / RADIUS**2
 
 
 def _ring_counts(geometries: np.ndarray) -> np.ndarray:
@@ -160,6 +175,9 @@ class Cartogram:
     _probe_region: Any | None = field(default=None, repr=False)
     _owners: dict = field(default_factory=dict, repr=False)
     _distance_distributions: Any | None = field(default=None, repr=False)
+    # the state at the start of the run (see :mod:`._state`), and the drawing points of exports by tolerance
+    _start: Any | None = field(default=None, repr=False)
+    _pieces: dict = field(default_factory=dict, repr=False)
 
     # ========================================================================
     # Convenience Access
@@ -249,7 +267,42 @@ class Cartogram:
         of a ladder level starts from the output of the level before: lift through the levels in turn.
         """
         coords = np.asarray(coords, dtype=float)
-        return coords if self.vertex_lineage is None else self.vertex_lineage.lift(coords, state)
+        if self.vertex_lineage is None:
+            return coords
+        found = self._sphere_state_of(coords)
+        if found is not None:
+            return shapely.get_coordinates(np.asarray(self._lifted(*found, state).geometries(), dtype=object))
+        return self.vertex_lineage.lift(coords, state)
+
+    def _sphere_state_of(self, coords: np.ndarray) -> tuple[Any, int] | None:
+        """The state of a run on the sphere whose polygons in the computed coordinates have the vertices *coords*, with
+        its iteration; None on the plane or without such a state.
+
+        The polygons of a state on the sphere have vertices that close rings along a pole, which the vertex lineage
+        does not count.
+        """
+        best = self.best
+        if coords.ndim != 2 or best is None or best._state is None or not best._state.on_sphere:
+            return None
+        candidates = [(s._state, s.iteration) for s in self.snapshots.snapshots if s._state is not None]
+        if self._start is not None:
+            candidates.insert(0, (self._start, 0))
+        for candidate, iteration in candidates:
+            own = shapely.get_coordinates(np.asarray(candidate.geometries(), dtype=object))
+            # to a millimeter: the input of the run went through its points once
+            if own.shape == coords.shape and np.allclose(own, coords, rtol=0.0, atol=1e-3):
+                return candidate, iteration
+        return None
+
+    def _lifted(self, source: Any, iteration: int, state: int | None = None) -> Any:
+        """A state of the run with the vertex set of the returned state."""
+        lineage = self.vertex_lineage
+        assert lineage is not None  # noqa: S101
+        coords = source.coords
+        if state is None:
+            state = lineage.state_at(len(coords), iteration)
+        layout = self.best._state.layout  # type: ignore[union-attr]
+        return source.on_layout(layout, lineage.lift(coords, state))
 
     def lift_geometries(self, geometries: Any, state: int | None = None) -> np.ndarray:
         """Lift geometries of an earlier state to the vertex set and ring structure of the returned geometries.
@@ -291,6 +344,9 @@ class Cartogram:
         geometries = np.asarray(geometries, dtype=object)
         if self.vertex_lineage is None:
             return geometries.copy()
+        found = self._sphere_state_of(shapely.get_coordinates(geometries))
+        if found is not None and len(geometries) == found[0].n_regions:
+            return np.asarray(self._lifted(*found, state).geometries(), dtype=object)
         final = self._computed_geometry()
         if final is None:
             raise ValueError("The cartogram has no geometry to lift to")
@@ -424,7 +480,9 @@ class Cartogram:
         out[frame.geometry.name] = type(frame.geometry)(geometries, index=frame.index, crs=view)
         return out.set_crs(view, allow_override=True)
 
-    def get_geometry(self, iteration: int | None = None, repair: bool = False) -> Any:
+    def get_geometry(
+        self, iteration: int | None = None, repair: bool = False, line_tolerance: float | None = None
+    ) -> Any:
         """Get geometry sequence for a specific iteration.
 
         Parameters
@@ -436,13 +494,106 @@ class Cartogram:
             parts dropped). The repair adds vertices, so the repaired regions no longer correspond
             vertex by vertex to the input and to other cartograms of the same input, and a region
             can become a MultiPolygon. Do not repair geometries that are animated between cartograms.
+        line_tolerance : float, optional
+            Only for a result computed on the sphere, where an edge is the shortest path between its points and an
+            edge of the returned polygons is a straight line in longitude and latitude. Adds points to the returned
+            polygons where the two are more than this distance in meters apart. The points are chosen once for all
+            states of the result, so that these keep equal numbers of them. None (the default) adds none: the polygons
+            have the points of the computation, and those of the cuts at longitude 180 and at the poles. A
+            ``UserWarning`` is raised if the area of a returned region differs from the computed one by more than 1 %,
+            from its edges or because its outline crosses itself.
 
         Returns
         -------
         array-like
             Sequence of geometries, in the coordinate system of the input.
+
+        Raises
+        ------
+        ValueError
+            If ``line_tolerance`` is given for a result that was not computed on the sphere, or is not positive.
         """
-        return self._to_input(self._computed_geometry(iteration, repair))
+        snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
+        if line_tolerance is not None and not line_tolerance > 0:
+            raise ValueError(f"line_tolerance must be positive, got {line_tolerance!r}")
+        exported = (
+            snapshot is not None and snapshot._state is not None and snapshot._state.on_sphere and self._converted()
+        )
+        if not exported:
+            if line_tolerance is not None:
+                raise ValueError(
+                    "line_tolerance is only for a result with longitudes and latitudes computed on the sphere"
+                )
+            return self._to_input(self._computed_geometry(iteration, repair))
+        return self._exported(snapshot, repair, line_tolerance)
+
+    def _exported(self, snapshot: Any, repair: bool, line_tolerance: float | None) -> np.ndarray:
+        """The polygons of a state on the sphere, in the coordinate system of the input."""
+        import geopandas as gpd
+
+        state = snapshot._state
+        if line_tolerance is not None:
+            state = self._with_drawing_points(snapshot, line_tolerance)
+        geometries = state.lonlat_polygons()
+        self._warn_exported_areas(state, geometries, line_tolerance)
+        resolution = cast("Resolution", self._resolution)
+        series = resolution.backward(gpd.GeoSeries(geometries, crs="EPSG:4326"))
+        out = np.asarray(series.values, dtype=object)
+        return _repaired(out) if repair else out
+
+    def _with_drawing_points(self, snapshot: Any, tolerance: float) -> Any:
+        """The state of *snapshot* with the drawing points of all states of the result.
+
+        With a validity method, the states are first given the vertex set of the returned state.
+        """
+        from ._state import curve, drawing_pieces, same_vertices
+
+        def aligned(source: Any) -> Any:
+            if self.vertex_lineage is None:
+                return source._state
+            try:
+                return self._lifted(source._state, source.iteration)
+            except ValueError:  # a state recorded after the end of the lineage
+                return source._state
+
+        state = aligned(snapshot)
+        key = (tolerance, len(self.snapshots.snapshots), state.layout.ring_offsets.tobytes())
+        if key not in self._pieces:
+            states = [aligned(s) for s in self.snapshots.snapshots if s._state is not None]
+            self._pieces[key] = drawing_pieces([s for s in states if same_vertices(s, state)], tolerance)
+        return curve(state, self._pieces[key])
+
+    def _warn_exported_areas(self, state: Any, geometries: np.ndarray, line_tolerance: float | None) -> None:
+        region = state.layout.polygon_region[state.layout.ring_polygon]
+        computed = np.bincount(region, state.ring_areas, minlength=state.n_regions)
+        computed[np.diff(state.layout.region_offsets) == 0] = 4.0 * np.pi
+        measured = computed > 1e-12  # a region collapsed to a point has no area to compare
+        off = np.abs(_exported_areas(geometries[measured]) - computed[measured]) / computed[measured]
+        if not (off > _AREA_WARNING).any():
+            return
+        advice = "line_tolerance=1000" if line_tolerance is None else "a smaller line_tolerance"
+        warnings.warn(
+            f"{int((off > _AREA_WARNING).sum())} of {state.n_regions} exported regions differ from their computed area "
+            f"by more than 1 % (up to {100 * off.max():.1f} %): an edge of the cartogram is the shortest path on the "
+            f"sphere, an edge of the exported polygons a straight line in longitude and latitude. {advice} (meters) "
+            "adds points where the two differ; it does not change a region whose outline crosses itself "
+            "(invalid_regions). Errors and plots refer to the computed cartogram.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+    def _drawn_geodataframe(self, iteration: int | None = None, **kwargs: Any) -> "gpd.GeoDataFrame":
+        """:meth:`_computed_geodataframe` with the polygons that plots draw: on the sphere, with points along the
+        shortest paths of the edges.
+        """
+        from ._state import curve, drawing_pieces
+
+        output = self._computed_geodataframe(iteration=iteration, **kwargs)
+        snapshot = self.best if iteration is None else self.snapshots.get_snapshot(iteration)
+        state = None if snapshot is None else snapshot._state
+        if state is not None and state.on_sphere:
+            output.geometry = curve(state, drawing_pieces([state], DRAWING_TOLERANCE)).geometries()
+        return output
 
     def _computed_geometry(self, iteration: int | None = None, repair: bool = False) -> Any:
         """:meth:`get_geometry` in the coordinates of the computation."""
@@ -697,6 +848,7 @@ class Cartogram:
         include_errors: bool = True,
         include_density: bool = True,
         repair: bool = False,
+        line_tolerance: float | None = None,
     ) -> "gpd.GeoDataFrame":
         """Export cartogram as GeoDataFrame.
 
@@ -716,6 +868,9 @@ class Cartogram:
             parts dropped). The repair adds vertices, so the repaired regions no longer correspond
             vertex by vertex to the input and to other cartograms of the same input, and a region
             can become a MultiPolygon. Do not repair geometries that are animated between cartograms.
+        line_tolerance : float, optional
+            For a result computed on the sphere, add points where the straight lines of the table are more than this
+            distance in meters from the shortest paths of the cartogram (see :meth:`get_geometry`).
 
         Returns
         -------
@@ -733,12 +888,15 @@ class Cartogram:
         >>> result_gdf = cartogram.to_geodataframe()
         >>> _ = result_gdf.plot(column='_morph_error_pct', cmap='RdYlGn_r')
         """
-        output = self._computed_geodataframe(iteration, include_errors, include_density, repair)
-        if self._resolution is not None and self._converted():
+        output = self._computed_geodataframe(iteration, include_errors, include_density)
+        if self._resolution is not None and (self._converted() or repair or line_tolerance is not None):
             output[output.geometry.name] = type(output.geometry)(
-                self._to_input(output.geometry.values), index=output.index, crs=output.crs
+                self.get_geometry(iteration, repair, line_tolerance), index=output.index, crs=output.crs
             )
-            output = output.set_crs(self._resolution.input_crs, allow_override=True)
+            if self._resolution.input_crs is not None:
+                output = output.set_crs(self._resolution.input_crs, allow_override=True)
+        elif repair or line_tolerance is not None:
+            output.geometry = self.get_geometry(iteration, repair, line_tolerance)
         return output
 
     def _computed_geodataframe(
@@ -777,6 +935,7 @@ class Cartogram:
         include_errors: bool = True,
         include_density: bool = True,
         repair: bool = False,
+        line_tolerance: float | None = None,
     ) -> "str | None":
         """Export the cartogram as GeoJSON.
 
@@ -793,7 +952,7 @@ class Cartogram:
             File to write. If None, the GeoJSON text is returned.
         to_wgs84 : bool, default False
             Convert the coordinates to WGS 84 and write no CRS.
-        iteration, include_errors, include_density, repair
+        iteration, include_errors, include_density, repair, line_tolerance
             As in :meth:`to_geodataframe`.
 
         Returns
@@ -805,7 +964,11 @@ class Cartogram:
 
         return geodataframe_to_geojson(
             self.to_geodataframe(
-                iteration=iteration, include_errors=include_errors, include_density=include_density, repair=repair
+                iteration=iteration,
+                include_errors=include_errors,
+                include_density=include_density,
+                repair=repair,
+                line_tolerance=line_tolerance,
             ),
             path,
             to_wgs84,
@@ -964,11 +1127,9 @@ class Cartogram:
 
         # Geometry count
         geom_count = 0
-        if self.best and self.best.geometry is not None:
-            try:
-                geom_count = len(self.best.geometry)
-            except TypeError:
-                geom_count = 1
+        if self.best:
+            count = self.best._n_geometries()
+            geom_count = 0 if count is None else count
 
         # Status and metrics
         status_str = self.status.value if hasattr(self.status, "value") else str(self.status)

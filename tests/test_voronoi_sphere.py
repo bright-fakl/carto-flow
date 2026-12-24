@@ -217,7 +217,7 @@ def test_premorph_of_separate_landmasses(landmasses, tmp_path):
     # the cells are clipped to the morphed regions, and the generators stay near them
     land = shapely.union_all(morphed.geometry.values)
     cells = shapely.union_all(frame.geometry.values)
-    assert shapely.symmetric_difference(cells, land).area < 1e-6 * land.area
+    assert shapely.symmetric_difference(cells, land).area < 1e-4 * land.area
     for point, region in zip(shapely.points(result.positions), morphed.geometry, strict=True):
         assert region.distance(point) < 2
     # landmarks are placed from the input regions into the cells

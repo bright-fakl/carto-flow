@@ -163,7 +163,7 @@ Delegates to `visualization.plot_cartogram()` and returns a `CartogramPlotResult
 
 **JSON** (`cartogram.save(path)` / `Cartogram.load(path)`)
 
-Saves the geometries of the returned state as GeoJSON plus its landmarks and displacement coordinates, the convergence history, options (numeric fields only), grid parameters, and status. A loaded `Cartogram` contains only one snapshot but supports `to_geodataframe()`, `plot()`, `get_landmarks()` and `get_coords()` immediately. JSON format is suitable for archiving a final result or sharing with non-Python tools.
+Saves the points and borders of the returned state (encoded binary numbers, from which a loaded cartogram builds exactly the same geometries) plus its landmarks and displacement coordinates, the convergence history, options (numeric fields only), grid parameters, and status. A loaded `Cartogram` contains only one snapshot but supports `to_geodataframe()`, `plot()`, `get_landmarks()` and `get_coords()` immediately. JSON format is suitable for archiving a final result; export with `to_geojson` for non-Python tools. Files written by 2.x, which hold GeoJSON geometries, also load.
 
 **Pickle** (`save_workflow(workflow, path)` / `load_workflow(path)`)
 

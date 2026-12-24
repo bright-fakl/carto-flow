@@ -41,6 +41,7 @@ from matplotlib.colors import Normalize
 
 from .._plot_params import classify_string, deprecated_params
 from ..style import PlotStyle, rc_wrapped, resolve_style
+from ._keyframes import ATTRIBUTE, Keyframe, keyframe_of, state_keyframes, with_inputs
 from .options import VALIDITY_REPAIR_QUADTREE
 
 if TYPE_CHECKING:
@@ -142,16 +143,19 @@ def _interpolate_rings_to_path(rings_a: list[np.ndarray], rings_b: list[np.ndarr
     return _rings_to_mpl_path([a * (1.0 - t) + b * t for a, b in zip(rings_a, rings_b, strict=False)])
 
 
+_DIFFERENT_VERTICES = (
+    "Linear interpolation needs keyframes with the same vertices, but the keyframes have different "
+    "numbers of vertices or rings. Use interpolation='nearest', which works with any keyframes. "
+    "Vertices differ for a flow cartogram on the sphere with a region that starts or stops going around a "
+    "pole, and for a flow cartogram with validity='repair-crossings', which inserts vertices; for the latter, "
+    "carto_flow.flow_cartogram.align_vertices or Cartogram.lift_geometries give equal vertex sets."
+)
+
+
 def _check_same_vertices(rings_a: list[np.ndarray], rings_b: list[np.ndarray]) -> None:
     """Raise ``ValueError`` if two geometries differ in the number of rings or vertices."""
     if len(rings_a) != len(rings_b) or any(a.shape != b.shape for a, b in zip(rings_a, rings_b, strict=True)):
-        raise ValueError(
-            "Linear interpolation needs keyframes with the same vertices, but the keyframes have different "
-            "numbers of vertices or rings. Use interpolation='nearest', which works with any keyframes. "
-            "Vertices differ for a flow cartogram on the sphere with a region that starts or stops going around a "
-            "pole, and for a flow cartogram with validity='repair-crossings', which inserts vertices; for the latter, "
-            "carto_flow.flow_cartogram.align_vertices or Cartogram.lift_geometries give equal vertex sets."
-        )
+        raise ValueError(_DIFFERENT_VERTICES)
 
 
 def _fast_precompute_paths(
@@ -162,6 +166,7 @@ def _fast_precompute_paths(
     position_fn: Callable[[int], tuple[int, int, float]],
     interpolation: str,
     draw: Callable[[np.ndarray, int], np.ndarray] | None = None,
+    between: Callable[[int, int, float], np.ndarray] | None = None,
 ) -> tuple[list, list, list]:
     """Fast precompute for polygon-geometry animations.
 
@@ -186,6 +191,8 @@ def _fast_precompute_paths(
     draw : callable, optional
         ``draw(geometries, frame)`` converts the interpolated geometries of a frame to the coordinates of the axes.
         None draws them as they are.
+    between : callable, optional
+        ``between(idx_a, idx_b, t)`` gives the geometries between two keyframes; None interpolates their vertices.
 
     Returns
     -------
@@ -226,7 +233,13 @@ def _fast_precompute_paths(
             colors = keyframe_color_arrays[single]
             precomputed_positions.append((single, 0.0))
         else:
-            if draw is None:
+            if between is not None:
+                geometries = between(idx_a, idx_b, _t)
+                if draw is None:
+                    paths = _paths([_extract_geometry_rings(g) for g in geometries])
+                else:
+                    paths = _drawn_paths(geometries, _f)
+            elif draw is None:
                 paths = [
                     _interpolate_rings_to_path(ra, rb, _t)
                     for ra, rb in zip(_keyframe_rings[idx_a], _keyframe_rings[idx_b], strict=False)
@@ -236,8 +249,8 @@ def _fast_precompute_paths(
                     _check_same_vertices(ra, rb)
                 start = shapely.get_coordinates(_keyframe_geometries[idx_a])
                 end = shapely.get_coordinates(_keyframe_geometries[idx_b])
-                between = shapely.set_coordinates(_keyframe_geometries[idx_a].copy(), start * (1.0 - _t) + end * _t)
-                paths = _drawn_paths(between, _f)
+                middle = shapely.set_coordinates(_keyframe_geometries[idx_a].copy(), start * (1.0 - _t) + end * _t)
+                paths = _drawn_paths(middle, _f)
             ca = keyframe_color_arrays[idx_a]
             cb = keyframe_color_arrays[idx_b]
             colors = (ca * (1.0 - _t) + cb * _t) if (ca is not None and cb is not None) else ca
@@ -574,6 +587,33 @@ def _extract_geometries(source: Any) -> "GeoDataFrame":
     raise TypeError(f"Expected GeoDataFrame or Cartogram, got {type(source).__name__}")
 
 
+def _with_geometries(frame: Any, geometries: Any) -> "GeoDataFrame":
+    """A copy of a keyframe with other geometries."""
+    import geopandas as gpd
+
+    attributes = frame.drop(columns=frame.geometry.name)
+    series = gpd.GeoSeries(list(geometries), index=frame.index, crs=frame.crs)
+    return gpd.GeoDataFrame(attributes, geometry=series)
+
+
+def _history_keyframes(cartogram: Any, snapshots: Any) -> list:
+    """The keyframes of snapshots of one run, with the vertex set of the returned state where that can be had."""
+    resolution = getattr(cartogram, "_resolution", None)
+    computed = None if resolution is None else resolution.used
+    frames = []
+    for snap in snapshots:
+        state = snap._state
+        if state is None or not state.on_sphere:
+            return [None] * len(snapshots)  # in the plane the polygons of the snapshots are interpolated
+        if cartogram.vertex_lineage is not None:
+            try:
+                state = cartogram._lifted(state, snap.iteration)
+            except ValueError:  # recorded after the end of the lineage
+                return [None] * len(snapshots)
+        frames.append(Keyframe(state, (cartogram,), snap.geometry, computed))
+    return frames
+
+
 def _interpolate_geometry(geom_a: Any, geom_b: Any, t: float) -> Any:
     """Linearly interpolate between two geometries.
 
@@ -608,51 +648,18 @@ def _interpolate_geometry(geom_a: Any, geom_b: Any, t: float) -> Any:
         arr_a = np.array(coords_a)
         arr_b = np.array(coords_b)
 
-        # Handle mismatched lengths by resampling
         if len(arr_a) != len(arr_b):
-            # Resample to the larger size
-            n = max(len(arr_a), len(arr_b))
-            if len(arr_a) < n:
-                indices = np.linspace(0, len(arr_a) - 1, n)
-                arr_a = np.array([np.interp(indices, range(len(arr_a)), arr_a[:, i]) for i in range(arr_a.shape[1])]).T
-            if len(arr_b) < n:
-                indices = np.linspace(0, len(arr_b) - 1, n)
-                arr_b = np.array([np.interp(indices, range(len(arr_b)), arr_b[:, i]) for i in range(arr_b.shape[1])]).T
+            raise ValueError(_DIFFERENT_VERTICES)
 
         return arr_a * (1 - t) + arr_b * t
 
     def interpolate_polygon(poly_a, poly_b, t):
         """Interpolate between two polygons."""
-        # Interpolate exterior
-        ext_coords = interpolate_coords(list(poly_a.exterior.coords), list(poly_b.exterior.coords), t)
-        exterior = ext_coords.tolist()
-
-        # Interpolate interiors (holes)
-        interiors = []
-        n_holes = max(len(poly_a.interiors), len(poly_b.interiors))
-        for i in range(n_holes):
-            if i < len(poly_a.interiors) and i < len(poly_b.interiors):
-                hole_coords = interpolate_coords(
-                    list(poly_a.interiors[i].coords),
-                    list(poly_b.interiors[i].coords),
-                    t,
-                )
-                interiors.append(hole_coords.tolist())
-            elif i < len(poly_a.interiors):
-                # Hole only in a - fade out by shrinking to centroid
-                centroid = poly_a.interiors[i].centroid
-                hole_a = np.array(poly_a.interiors[i].coords)
-                hole_b = np.full_like(hole_a, [centroid.x, centroid.y])
-                hole_coords = hole_a * (1 - t) + hole_b * t
-                interiors.append(hole_coords.tolist())
-            else:
-                # Hole only in b - fade in by growing from centroid
-                centroid = poly_b.interiors[i].centroid
-                hole_a = np.full((len(poly_b.interiors[i].coords), 2), [centroid.x, centroid.y])
-                hole_b = np.array(poly_b.interiors[i].coords)
-                hole_coords = hole_a * (1 - t) + hole_b * t
-                interiors.append(hole_coords.tolist())
-
+        _check_same_vertices(_extract_geometry_rings(poly_a), _extract_geometry_rings(poly_b))
+        exterior = interpolate_coords(poly_a.exterior.coords, poly_b.exterior.coords, t)
+        interiors = [
+            interpolate_coords(a.coords, b.coords, t) for a, b in zip(poly_a.interiors, poly_b.interiors, strict=True)
+        ]
         return Polygon(exterior, interiors)
 
     # Handle different geometry types
@@ -676,18 +683,9 @@ def _interpolate_geometry(geom_a: Any, geom_b: Any, t: float) -> Any:
         return interpolate_polygon(geom_a, geom_b, t)
 
     elif geom_type_a == "MultiPolygon":
-        n_polys = max(len(geom_a.geoms), len(geom_b.geoms))
-        polys = []
-        for i in range(n_polys):
-            if i < len(geom_a.geoms) and i < len(geom_b.geoms):
-                polys.append(interpolate_polygon(geom_a.geoms[i], geom_b.geoms[i], t))
-            elif i < len(geom_a.geoms):
-                # Polygon only in a - keep it (could fade out)
-                polys.append(geom_a.geoms[i])
-            else:
-                # Polygon only in b - add it (could fade in)
-                polys.append(geom_b.geoms[i])
-        return MultiPolygon(polys)
+        if len(geom_a.geoms) != len(geom_b.geoms):
+            raise ValueError(_DIFFERENT_VERTICES)
+        return MultiPolygon([interpolate_polygon(a, b, t) for a, b in zip(geom_a.geoms, geom_b.geoms, strict=True)])
 
     else:
         # Fallback for unsupported types
@@ -701,6 +699,7 @@ def _interpolate_geodataframe(
     color_values_a: np.ndarray | None = None,
     color_values_b: np.ndarray | None = None,
     color_column: str = "_color",
+    geometries: np.ndarray | None = None,
 ) -> "GeoDataFrame":
     """Interpolate between two GeoDataFrames.
 
@@ -718,6 +717,8 @@ def _interpolate_geodataframe(
         Color values for gdf_b (one per geometry)
     color_column : str, default="_color"
         Column name to store interpolated color values
+    geometries : np.ndarray, optional
+        The geometries of the frame, where they are not interpolated vertex by vertex.
 
     Returns
     -------
@@ -741,9 +742,14 @@ def _interpolate_geodataframe(
         raise ValueError(f"GeoDataFrames must have same length for interpolation ({len(gdf_a)} vs {len(gdf_b)})")
 
     # Interpolate each geometry
-    interpolated_geoms = [
-        _interpolate_geometry(geom_a, geom_b, t) for geom_a, geom_b in zip(gdf_a.geometry, gdf_b.geometry, strict=False)
-    ]
+    interpolated_geoms = (
+        geometries
+        if geometries is not None
+        else [
+            _interpolate_geometry(geom_a, geom_b, t)
+            for geom_a, geom_b in zip(gdf_a.geometry, gdf_b.geometry, strict=False)
+        ]
+    )
 
     # Create result with interpolated geometries and original attributes
     result = gdf_a.copy()
@@ -1081,7 +1087,10 @@ def animate_morph_history(
         "max_error_pct": [],
     }
 
-    lift = interpolation == "linear" and _snapshots_differ_in_vertices(cartogram, snapshots)
+    # On the sphere the frames are made from the states, not from their polygons
+    frames = _history_keyframes(cartogram, snapshots)
+    states = state_keyframes(frames)
+    lift = states is None and interpolation == "linear" and _snapshots_differ_in_vertices(cartogram, snapshots)
 
     for snap in snapshots:
         if hasattr(snap, "geometry") and snap.geometry is not None:
@@ -1176,6 +1185,9 @@ def animate_morph_history(
 
     from carto_flow.geo_utils.view import keyframe_frames
 
+    between = None
+    if states is not None:
+        geometries, between = states
     gdfs = [gpd.GeoDataFrame(geometry=list(geom)) for geom in geometries]
     gdfs, source, view = keyframe_frames([cartogram] * len(gdfs), gdfs, projection)
     draw = _frame_drawer(source, view)
@@ -1295,6 +1307,7 @@ def animate_morph_history(
                     color_values_a=colors_before,
                     color_values_b=colors_after,
                     color_column="_color",
+                    geometries=None if between is None else between(idx_before, idx_after, t),
                 )
 
                 # Interpolate iteration and error for display
@@ -1334,7 +1347,7 @@ def animate_morph_history(
 
         _snap_colors = [get_color_values_for_snapshot(i) for i in range(n_snapshots)]
         _precomputed_paths, _precomputed_colors, _precomputed_meta = _fast_precompute_paths(
-            gdfs, _snap_colors, n_frames, n_snapshots, _pos_fn, interpolation, draw
+            gdfs, _snap_colors, n_frames, n_snapshots, _pos_fn, interpolation, draw, between
         )
         _norm = _norm_obj
         _coll_kwargs = {k: v for k, v in kwargs.items() if k not in ("markersize", "marker")}
@@ -1501,7 +1514,12 @@ def morph_timeline(
     ... )
     """
     if hasattr(snapshots, "snapshots") and hasattr(snapshots, "_computed_geodataframe"):
-        frames = [snapshots._computed_geodataframe(iteration=snap.iteration) for snap in snapshots.snapshots]
+        frames = []
+        for snap, frame in zip(snapshots.snapshots, _history_keyframes(snapshots, snapshots.snapshots), strict=True):
+            gdf = snapshots._computed_geodataframe(iteration=snap.iteration)
+            if frame is not None:
+                gdf.attrs[ATTRIBUTE] = frame
+            frames.append(gdf)
     else:
         frames = list(snapshots)
     n = len(frames)
@@ -1729,7 +1747,16 @@ def animate_geometry_keyframes(
     # Extract GeoDataFrames from all keyframes
     from carto_flow.geo_utils.view import keyframe_frames
 
-    gdfs, source, view = keyframe_frames(keyframes, [_extract_geometries(kf) for kf in keyframes], projection)
+    frames = [_extract_geometries(kf) for kf in keyframes]
+    found, owners = with_inputs([keyframe_of(kf) for kf in keyframes], keyframes)
+    states = state_keyframes(found, [frame.geometry.values for frame in frames])
+    between = None
+    if states is None:
+        owners = keyframes
+    else:
+        drawn, between = states
+        frames = [_with_geometries(frame, geometries) for frame, geometries in zip(frames, drawn, strict=True)]
+    gdfs, source, view = keyframe_frames(owners, frames, projection)
     draw = _frame_drawer(source, view)
 
     # Validate all have same length
@@ -1891,6 +1918,7 @@ def animate_geometry_keyframes(
                     color_values_a=colors_before,
                     color_values_b=colors_after,
                     color_column="_color",
+                    geometries=None if between is None else between(idx_before, idx_after, t),
                 )
 
                 # Get interpolated colors from the GeoDataFrame
@@ -1935,6 +1963,7 @@ def animate_geometry_keyframes(
             color_values_a=colors_before,
             color_values_b=colors_after,
             color_column="_color",
+            geometries=None if between is None else between(segment_idx, segment_idx + 1, t),
         )
 
         # Get interpolated colors from the GeoDataFrame
@@ -1973,7 +2002,7 @@ def animate_geometry_keyframes(
 
         _kf_colors = [get_color_values_for_keyframe(i) for i in range(n_keyframes)]
         _precomputed_paths, _precomputed_colors, _precomputed_meta = _fast_precompute_paths(
-            gdfs, _kf_colors, actual_n_frames, n_keyframes, _pos_fn, interpolation, draw
+            gdfs, _kf_colors, actual_n_frames, n_keyframes, _pos_fn, interpolation, draw, between
         )
         _norm = _norm_obj
         _coll_kwargs = {k: v for k, v in kwargs.items() if k not in ("markersize", "marker")}
@@ -2797,7 +2826,13 @@ def animate_workflow(
 
     from carto_flow.geo_utils.view import keyframe_frames
 
-    keyframes, source, view = keyframe_frames(list(workflow), keyframes, projection)
+    results = list(workflow)
+    states = state_keyframes([keyframe_of(c, results[1 : k + 1]) for k, c in enumerate(results)])
+    between = None
+    if states is not None:
+        drawn, between = states
+        keyframes = [_with_geometries(frame, geometries) for frame, geometries in zip(keyframes, drawn, strict=True)]
+    keyframes, source, view = keyframe_frames(results, keyframes, projection)
     draw = _frame_drawer(source, view)
 
     n_keyframes = len(keyframes)
@@ -2953,6 +2988,7 @@ def animate_workflow(
                     color_values_a=colors_before,
                     color_values_b=colors_after,
                     color_column="_color",
+                    geometries=None if between is None else between(keyframe_idx, next_idx, actual_t),
                 )
 
                 # Get interpolated colors
@@ -3002,7 +3038,7 @@ def animate_workflow(
             return kf_idx, min(kf_idx + 1, n_keyframes - 1), actual_t
 
         _precomputed_paths, _precomputed_colors, _precomputed_meta = _fast_precompute_paths(
-            keyframes, color_values, n_frames, n_keyframes, _pos_fn, interpolation, draw
+            keyframes, color_values, n_frames, n_keyframes, _pos_fn, interpolation, draw, between
         )
         _norm = _norm_obj
         _coll_kwargs = {k: v for k, v in kwargs.items() if k not in ("markersize", "marker")}

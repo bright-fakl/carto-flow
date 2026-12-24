@@ -563,11 +563,17 @@ class SphereRegions(_Regions):
         points: NDArray = np.empty((len(self.vertex_set.added_from), 3))
         points[self.layout.vertex] = coords
         if not np.array_equal(points[self.layout.vertex], coords):
-            unique: Any = np.unique(coords, axis=0, return_inverse=True)
-            points = unique[0]
-            n = len(points)
-            layout = replace(self.layout, vertex=unique[1].ravel().astype(np.int64))
-            self.vertex_set = VertexSet(layout, np.full(n, -1), np.full(n, -1), np.zeros(n))
+            unique: Any = np.unique(coords, axis=0, return_index=True, return_inverse=True)
+            points, first, vertex = unique[0], unique[1], unique[2].ravel().astype(np.int64)
+            old, marks = self.layout.vertex[first], self.vertex_set
+            number = np.full(len(marks.added_from), -1)
+            number[self.layout.vertex] = vertex
+            self.vertex_set = VertexSet(
+                replace(self.layout, vertex=vertex),
+                np.where(marks.added_from[old] >= 0, number[marks.added_from[old]], -1),
+                np.where(marks.added_to[old] >= 0, number[marks.added_to[old]], -1),
+                marks.added_at[old],
+            )
         self.ring_areas = self.ring_areas * factors
         self._points = points
         self._coords = coords

@@ -28,7 +28,7 @@ To create a custom snapshot class, inherit from BaseSnapshot and add your
 algorithm-specific attributes:
 
 >>> from carto_flow.flow_cartogram.history import BaseSnapshot
->>> from dataclasses import dataclass
+>>> from dataclasses import dataclass, field
 >>> import numpy as np
 >>>
 >>> @dataclass
@@ -51,7 +51,7 @@ Examples
 """
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -129,6 +129,23 @@ class CartogramInternalsSnapshot(BaseSnapshot):
         return f"CartogramInternalsSnapshot(iter={self.iteration}, {fields_str})"
 
 
+class _Geometry:
+    """``CartogramSnapshot.geometry``: the polygons that were given, else those of the state."""
+
+    def __get__(self, snapshot: Any, owner: type | None = None) -> Any:
+        if snapshot is None:
+            return None  # the default of the field
+        given = snapshot.__dict__.get("_given")
+        state = snapshot.__dict__.get("_state")
+        if given is None and state is not None:
+            return state.geometries()
+        return given
+
+    def __set__(self, snapshot: Any, value: Any) -> None:
+        snapshot.__dict__["_given"] = value
+        snapshot.__dict__["_state"] = None  # polygons that are set replace the state
+
+
 @dataclass
 class CartogramSnapshot(BaseSnapshot):
     """Snapshot of cartogram statistics at one iteration.
@@ -141,7 +158,8 @@ class CartogramSnapshot(BaseSnapshot):
     iteration : int
         The iteration number this snapshot represents.
     geometry : Optional[Any]
-        List of shapely geometries or GeoDataFrame containing the current polygon geometries.
+        List of shapely geometries or GeoDataFrame containing the current polygon geometries. A snapshot of a morph
+        stores the positions of the points and builds the polygons on every access.
     landmarks : Optional[Any]
         List of morphed landmark geometries if landmarks were provided.
     coords : Optional[Any]
@@ -162,7 +180,7 @@ class CartogramSnapshot(BaseSnapshot):
     """
 
     iteration: int
-    geometry: Any | None = None
+    geometry: Any | None = _Geometry()
     landmarks: Any | None = None
     coords: Any | None = None
     errors: MorphErrors | None = None
@@ -171,19 +189,29 @@ class CartogramSnapshot(BaseSnapshot):
     probe_positions: np.ndarray | None = None
     probe_area_scaling: np.ndarray | None = None
     coords_area_scaling: np.ndarray | None = None
+    # the points of the internal map at this iteration (see :mod:`._state`)
+    _state: Any = field(default=None, repr=False)
+
+    def __setstate__(self, state: dict) -> None:
+        if "geometry" in state:
+            raise ValueError(
+                "this snapshot was pickled by carto-flow 2.x, which this version cannot load; save results of 2.x as "
+                "JSON (Cartogram.save), or run the morph again"
+            )
+        self.__dict__.update(state)
+
+    def _n_geometries(self) -> int | None:
+        """Number of geometries, without building them."""
+        if self.__dict__.get("_given") is None and self._state is not None:
+            return int(self._state.n_regions)
+        geometry = self.geometry
+        return None if geometry is None or not hasattr(geometry, "__len__") else len(geometry)
 
     def __repr__(self) -> str:
         """Concise string representation for terminal display."""
         # Geometry info
-        geom_info = "geom"
-        if self.geometry is not None:
-            try:
-                if hasattr(self.geometry, "__len__"):
-                    geom_info = f"geom={len(self.geometry)}"
-                elif hasattr(self.geometry, "shape"):
-                    geom_info = f"geom={self.geometry.shape[0]}"
-            except Exception:
-                geom_info = "geom"
+        count = self._n_geometries()
+        geom_info = "geom" if count is None else f"geom={count}"
 
         # Error info from MorphErrors
         error_info = ""

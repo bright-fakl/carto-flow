@@ -39,6 +39,8 @@ import shapely
 from matplotlib.animation import FuncAnimation
 from matplotlib.colors import Normalize
 
+from .._fill import add_outline
+from .._overlays import COORDS, LANDMARKS, Overlay, coords_style_of, landmark_style_of
 from .._plot_params import classify_string, deprecated_params
 from ..style import PlotStyle, rc_wrapped, resolve_style
 from ._keyframes import ATTRIBUTE, Keyframe, keyframe_of, state_keyframes, with_inputs
@@ -587,6 +589,103 @@ def _extract_geometries(source: Any) -> "GeoDataFrame":
     raise TypeError(f"Expected GeoDataFrame or Cartogram, got {type(source).__name__}")
 
 
+#: Key of the ``attrs`` of a GeoDataFrame frame that holds its landmarks and displacement coordinates.
+_OVERLAY_ATTRIBUTE = "carto_flow_overlay"
+
+
+class _OverlaySets(dict):
+    """``(kind, name)`` to the geometries of a set, in the coordinates of the computation."""
+
+    def __deepcopy__(self, memo: dict) -> "_OverlaySets":
+        return self  # not changed; pandas copies ``attrs`` with every frame
+
+
+def _sets_of(cartogram: Any, landmarks: Any, coords: Any) -> _OverlaySets:
+    """The overlay sets of recorded landmarks and displacement coordinates of *cartogram*."""
+    from carto_flow.geo_utils.landmark_sets import is_transient, set_slices
+
+    from .algorithm import _detect_coordinate_format, _normalize_coordinates
+
+    sets = _OverlaySets()
+    source = getattr(cartogram, "_source_landmarks", None)
+    if landmarks is not None:
+        values = np.empty(len(landmarks), dtype=object)
+        values[:] = list(landmarks)
+        if source is None:  # morph_geometries: one list of geometries
+            sets[LANDMARKS, "landmarks"] = values
+        else:
+            for name, rows in set_slices(source).items():
+                if not is_transient(name):  # not in the history of a run
+                    sets[LANDMARKS, name] = values[rows]
+    if coords is not None:
+        fmt, _ = _detect_coordinate_format(coords)
+        sets[COORDS, "coords"] = shapely.points(np.asarray(_normalize_coordinates(coords, fmt), dtype=float))
+    return sets
+
+
+def _snapshot_sets(cartogram: Any, snapshot: Any) -> _OverlaySets:
+    """The overlay sets of one state of *cartogram*."""
+    if snapshot is None:
+        return _OverlaySets()
+    return _sets_of(cartogram, getattr(snapshot, "landmarks", None), getattr(snapshot, "coords", None))
+
+
+def _keyframe_sets(keyframe: Any, owner: Any) -> _OverlaySets:
+    """The overlay sets of a keyframe; *owner* is the cartogram that the keyframe is the input of, if any."""
+    if hasattr(keyframe, "best"):
+        return _snapshot_sets(keyframe, keyframe.best)
+    if owner is not keyframe and hasattr(owner, "_source_landmarks"):  # the input of a cartogram
+        from carto_flow.geo_utils.landmark_sets import join_geometries
+
+        source = owner._source_landmarks
+        landmarks = None if source is None else join_geometries(source)
+        return _sets_of(owner, landmarks, owner._source_coords)
+    return getattr(keyframe, "attrs", {}).get(_OVERLAY_ATTRIBUTE, _OverlaySets())
+
+
+def _overlay(
+    keyframe_sets: list,
+    owners: list,
+    frames: list,
+    projection: Any,
+    style: PlotStyle,
+    show_landmarks: bool,
+    show_coords: bool,
+    landmark_style: dict | None,
+    coords_style: dict | None,
+    sphere: bool,
+) -> Overlay:
+    """The landmarks and displacement coordinates of an animation.
+
+    *owners* say in which coordinates the sets of each keyframe are, *frames* are the regions of the keyframes as
+    given to :func:`~carto_flow.geo_utils.view.keyframe_frames`.
+    """
+    import geopandas as gpd
+
+    from carto_flow.geo_utils.view import keyframe_frames
+
+    looks = {LANDMARKS: landmark_style_of(style, landmark_style), COORDS: coords_style_of(style, coords_style)}
+    shown = {kind for kind, show in ((LANDMARKS, show_landmarks), (COORDS, show_coords)) if show}
+    keys = list(dict.fromkeys(key for sets in keyframe_sets for key in sets if key[0] in shown))
+    if show_coords and not any(key[0] == COORDS for key in keys):
+        raise ValueError("show_coords=True needs displacement coordinates; pass coords= to the cartogram")
+    out: dict = {}
+    source = view = None
+    for key in keys:
+        given = [
+            gpd.GeoDataFrame(
+                geometry=gpd.GeoSeries(sets.get(key, np.array([], dtype=object)), crs=getattr(frame, "crs", None))
+            )
+            for sets, frame in zip(keyframe_sets, frames, strict=True)
+        ]
+        converted, source, view = keyframe_frames(owners, given, projection)
+        out[key] = [
+            np.asarray(frame.geometry.values, dtype=object) if key in sets else None
+            for frame, sets in zip(converted, keyframe_sets, strict=True)
+        ]
+    return Overlay(out, looks, source, view, sphere)
+
+
 def _with_geometries(frame: Any, geometries: Any) -> "GeoDataFrame":
     """A copy of a keyframe with other geometries."""
     import geopandas as gpd
@@ -923,6 +1022,10 @@ def animate_morph_history(
     center: float | None = None,
     style: Any = None,
     projection: Any = "auto",
+    show_landmarks: bool = True,
+    show_coords: bool = False,
+    landmark_style: dict | None = None,
+    coords_style: dict | None = None,
     **kwargs: Any,
 ) -> FuncAnimation:
     """Animate through algorithm snapshots from a Cartogram's history.
@@ -1000,6 +1103,19 @@ def animate_morph_history(
         Earth for a result computed on the sphere. None is the coordinate system of the input. Areas are proportional on
         screen only in an equal-area system. The animation interpolates in the coordinates of the computation and converts
         each frame as it is drawn, cut at the edge of the map and at the horizon as :meth:`Cartogram.plot` does.
+    show_landmarks : bool, default=True
+        Draw the landmarks (points, lines and polygons), where there are any. They move with the regions. Sets whose
+        name starts with an underscore are not drawn.
+    show_coords : bool, default=False
+        Draw the displacement coordinates as points. They move with the regions. Raises a ``ValueError`` if there are
+        none.
+    landmark_style : dict, optional
+        Drawing of the landmarks: ``color``, ``linewidth``, ``markersize`` and ``marker`` of points, ``facecolor``
+        (polygons are outlines by default), ``edgecolor``, ``alpha`` and ``zorder``. The default color is the
+        ``highlight_color`` of the style.
+    coords_style : dict, optional
+        Drawing of the displacement coordinates, with the same keys. The default color is the ``series_color`` of the
+        style.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot()
 
@@ -1189,6 +1305,7 @@ def animate_morph_history(
     if states is not None:
         geometries, between = states
     gdfs = [gpd.GeoDataFrame(geometry=list(geom)) for geom in geometries]
+    given = gdfs
     gdfs, source, view = keyframe_frames([cartogram] * len(gdfs), gdfs, projection)
     draw = _frame_drawer(source, view)
 
@@ -1222,6 +1339,19 @@ def animate_morph_history(
 
     # Set up figure
     st = resolve_style(style)
+    add_outline(kwargs, st)
+    overlay = _overlay(
+        [_snapshot_sets(cartogram, snap) for snap in snapshots if getattr(snap, "geometry", None) is not None],
+        [cartogram] * n_snapshots,
+        given,
+        projection,
+        st,
+        show_landmarks,
+        show_coords,
+        landmark_style,
+        coords_style,
+        cartogram._on_sphere(),
+    )
     _role = (
         "diverging"
         if ((isinstance(facecolor, str) and facecolor == "errors_pct") or center is not None)
@@ -1238,7 +1368,7 @@ def animate_morph_history(
         fig, ax = plt.subplots(1, 1, figsize=figsize)
 
     # Get consistent bounds from all geometries
-    xmin, ymin, xmax, ymax = _keyframe_limits(gdfs, draw)
+    xmin, ymin, xmax, ymax = overlay.limits(_keyframe_limits(gdfs, draw))
 
     # Track colorbar (only add once)
     cbar_added = [False]
@@ -1249,6 +1379,8 @@ def animate_morph_history(
         ax.set_aspect("equal")
         if not show_axes:
             ax.axis("off")
+        if overlay:
+            overlay.draw(ax, 0, 0, 0.0)
         return []
 
     def get_color_values_for_snapshot(idx: int) -> np.ndarray | None:
@@ -1435,6 +1567,9 @@ def animate_morph_history(
             ax.set_ylim(ymin, ymax)
             ax.set_aspect("equal")
 
+        if overlay:
+            overlay.draw(ax, snapshot_idx, min(snapshot_idx + 1, n_snapshots - 1), _t_val)
+
         if title is None:
             error_str = ""
             if mean_error is not None:
@@ -1519,6 +1654,8 @@ def morph_timeline(
             gdf = snapshots._computed_geodataframe(iteration=snap.iteration)
             if frame is not None:
                 gdf.attrs[ATTRIBUTE] = frame
+            if sets := _snapshot_sets(snapshots, snap):
+                gdf.attrs[_OVERLAY_ATTRIBUTE] = sets
             frames.append(gdf)
     else:
         frames = list(snapshots)
@@ -1584,6 +1721,10 @@ def animate_geometry_keyframes(
     center: float | None = None,
     style: Any = None,
     projection: Any = "auto",
+    show_landmarks: bool = True,
+    show_coords: bool = False,
+    landmark_style: dict | None = None,
+    coords_style: dict | None = None,
     **kwargs: Any,
 ) -> FuncAnimation:
     """Animate between arbitrary geometry states (keyframes).
@@ -1674,6 +1815,22 @@ def animate_geometry_keyframes(
         Earth for a result computed on the sphere. None is the coordinate system of the input. Areas are proportional on
         screen only in an equal-area system. The animation interpolates in the coordinates of the computation and converts
         each frame as it is drawn, cut at the edge of the map and at the horizon as :meth:`Cartogram.plot` does.
+    show_landmarks : bool, default=True
+        Draw the landmarks (points, lines and polygons), where there are any. They move with the regions. Sets whose
+        name starts with an underscore are not drawn.
+        Landmarks and coordinates come from the cartograms among the keyframes, and from a GeoDataFrame that is the
+        input of one or comes from :func:`morph_timeline`. Between two keyframes a set is interpolated if both have it
+        with the same number of geometries and vertices; otherwise the set of the nearest keyframe is shown.
+    show_coords : bool, default=False
+        Draw the displacement coordinates as points. They move with the regions. Raises a ``ValueError`` if there are
+        none.
+    landmark_style : dict, optional
+        Drawing of the landmarks: ``color``, ``linewidth``, ``markersize`` and ``marker`` of points, ``facecolor``
+        (polygons are outlines by default), ``edgecolor``, ``alpha`` and ``zorder``. The default color is the
+        ``highlight_color`` of the style.
+    coords_style : dict, optional
+        Drawing of the displacement coordinates, with the same keys. The default color is the ``series_color`` of the
+        style.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot()
 
@@ -1749,6 +1906,7 @@ def animate_geometry_keyframes(
 
     frames = [_extract_geometries(kf) for kf in keyframes]
     found, owners = with_inputs([keyframe_of(kf) for kf in keyframes], keyframes)
+    inputs = owners  # for a GeoDataFrame that is the input of a cartogram, that cartogram
     states = state_keyframes(found, [frame.geometry.values for frame in frames])
     between = None
     if states is None:
@@ -1756,6 +1914,7 @@ def animate_geometry_keyframes(
     else:
         drawn, between = states
         frames = [_with_geometries(frame, geometries) for frame, geometries in zip(frames, drawn, strict=True)]
+    given = frames
     gdfs, source, view = keyframe_frames(owners, frames, projection)
     draw = _frame_drawer(source, view)
 
@@ -1846,6 +2005,20 @@ def animate_geometry_keyframes(
 
     # Set up figure
     st = resolve_style(style)
+    add_outline(kwargs, st)
+    overlay = _overlay(
+        [_keyframe_sets(kf, owner) for kf, owner in zip(keyframes, inputs, strict=True)],
+        # the sets of the input of a cartogram are in the coordinates of the cartogram
+        [owner if hasattr(owner, "_view_coordinates") else kf for owner, kf in zip(inputs, keyframes, strict=True)],
+        given,
+        projection,
+        st,
+        show_landmarks,
+        show_coords,
+        landmark_style,
+        coords_style,
+        any(frame is not None and frame.state is not None and frame.state.on_sphere for frame in found),
+    )
     _role = "diverging" if center is not None else "sequential"
     cmap = cmap if cmap is not None else (st.colormap(_role) or "viridis")
     _norm_obj = (
@@ -1858,7 +2031,7 @@ def animate_geometry_keyframes(
         fig, ax = plt.subplots(1, 1, figsize=figsize)
 
     # Get consistent bounds from all geometries
-    xmin, ymin, xmax, ymax = _keyframe_limits(gdfs, draw)
+    xmin, ymin, xmax, ymax = overlay.limits(_keyframe_limits(gdfs, draw))
 
     # Track colorbar (only add once)
     cbar_added = [False]
@@ -1869,6 +2042,8 @@ def animate_geometry_keyframes(
         ax.set_aspect("equal")
         if not show_axes:
             ax.axis("off")
+        if overlay:
+            overlay.draw(ax, 0, 0, 0.0)
         return []
 
     def get_color_values_for_keyframe(idx: int) -> np.ndarray | None:
@@ -2089,6 +2264,11 @@ def animate_geometry_keyframes(
             ax.set_xlim(xmin, xmax)
             ax.set_ylim(ymin, ymax)
             ax.set_aspect("equal")
+
+        if overlay:
+            # with "nearest" the index is that of the shown keyframe, whatever t is
+            step = 0.0 if interpolation == "nearest" else t
+            overlay.draw(ax, keyframe_idx, min(keyframe_idx + 1, n_keyframes - 1), step)
 
         if title is None:
             if t == 0.0:
@@ -2649,6 +2829,10 @@ def animate_workflow(
     center: float | None = None,
     style: Any = None,
     projection: Any = "auto",
+    show_landmarks: bool = True,
+    show_coords: bool = False,
+    landmark_style: dict | None = None,
+    coords_style: dict | None = None,
     **kwargs: Any,
 ) -> FuncAnimation:
     """Animate through all cartograms in a workflow.
@@ -2729,6 +2913,21 @@ def animate_workflow(
         Earth for a result computed on the sphere. None is the coordinate system of the input. Areas are proportional on
         screen only in an equal-area system. The animation interpolates in the coordinates of the computation and converts
         each frame as it is drawn, cut at the edge of the map and at the horizon as :meth:`Cartogram.plot` does.
+    show_landmarks : bool, default=True
+        Draw the landmarks (points, lines and polygons), where there are any. They move with the regions. Sets whose
+        name starts with an underscore are not drawn.
+        Between two runs a set is interpolated if both have it with the same number of geometries and vertices;
+        otherwise the set of the nearest run is shown.
+    show_coords : bool, default=False
+        Draw the displacement coordinates as points. They move with the regions. Raises a ``ValueError`` if there are
+        none.
+    landmark_style : dict, optional
+        Drawing of the landmarks: ``color``, ``linewidth``, ``markersize`` and ``marker`` of points, ``facecolor``
+        (polygons are outlines by default), ``edgecolor``, ``alpha`` and ``zorder``. The default color is the
+        ``highlight_color`` of the style.
+    coords_style : dict, optional
+        Drawing of the displacement coordinates, with the same keys. The default color is the ``series_color`` of the
+        style.
     **kwargs
         Additional arguments passed to GeoDataFrame.plot().
 
@@ -2832,6 +3031,7 @@ def animate_workflow(
     if states is not None:
         drawn, between = states
         keyframes = [_with_geometries(frame, geometries) for frame, geometries in zip(keyframes, drawn, strict=True)]
+    given = keyframes
     keyframes, source, view = keyframe_frames(results, keyframes, projection)
     draw = _frame_drawer(source, view)
 
@@ -2912,6 +3112,19 @@ def animate_workflow(
 
     # Set up figure
     st = resolve_style(style)
+    add_outline(kwargs, st)
+    overlay = _overlay(
+        [_snapshot_sets(c, c.best) for c in results],
+        results,
+        given,
+        projection,
+        st,
+        show_landmarks,
+        show_coords,
+        landmark_style,
+        coords_style,
+        results[0]._on_sphere(),
+    )
     _role = (
         "diverging"
         if ((isinstance(facecolor, str) and facecolor == "errors_pct") or center is not None)
@@ -2928,7 +3141,7 @@ def animate_workflow(
         fig, ax = plt.subplots(1, 1, figsize=figsize)
 
     # Get consistent bounds from all geometries
-    xmin, ymin, xmax, ymax = _keyframe_limits(keyframes, draw)
+    xmin, ymin, xmax, ymax = overlay.limits(_keyframe_limits(keyframes, draw))
 
     # Track colorbar (only add once)
     cbar_added = [False]
@@ -2939,6 +3152,8 @@ def animate_workflow(
         ax.set_aspect("equal")
         if not show_axes:
             ax.axis("off")
+        if overlay:
+            overlay.draw(ax, 0, 0, 0.0)
         return []
 
     def get_frame_data(frame: int) -> tuple["GeoDataFrame", int, float, np.ndarray | None]:
@@ -3122,6 +3337,9 @@ def animate_workflow(
             ax.set_xlim(xmin, xmax)
             ax.set_ylim(ymin, ymax)
             ax.set_aspect("equal")
+
+        if overlay:
+            overlay.draw(ax, keyframe_idx, min(keyframe_idx + 1, n_keyframes - 1), t)
 
         # Build title
         if title is None:

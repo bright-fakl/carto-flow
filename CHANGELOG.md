@@ -172,6 +172,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Animations draw landmarks and displacement coordinates.** The flow cartogram animations and
+  `animate_voronoi_history` draw the landmarks of a result, moving with the map (`show_landmarks`, on by default;
+  `landmark_style`). The flow animations draw displacement coordinates as points with `show_coords=True`
+  (`coords_style`). Between two cartograms a set is interpolated if both have it with the same number of geometries and
+  vertices. The Voronoi animation needs recorded cells (`record_cells=True`) and places the landmarks in every
+  iteration, which takes time.
 - `create_symbol_cartogram` and `create_layout` take the result of another cartogram, for example of
   `create_flow_cartogram` or `create_voronoi_cartogram`. It stands for the table that its `to_geodataframe()` returns.
   `projection="auto"` continues in the coordinates that the result was computed in, and `create_symbol_cartogram` uses
@@ -868,6 +874,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **`animate_voronoi_history` shows the whole map.** The axis limits came from the generator points and cut off the
+  outline; they cover the cells of all iterations now.
+- **Animations use the outline of the style.** The flow cartogram animations drew no region outlines unless
+  `edgecolor` and `linewidth` were passed; they use the `edge` and `linewidth` channels of the style, as the plots do.
+  `animate_voronoi_history` uses these channels where they differ from the built-in styles, and keeps the series color
+  and width 0.4 otherwise.
 - **`animate_workflow` of a workflow on the sphere** raised for linear interpolation because its states had different
   numbers of vertices. Animations of cartograms and workflows on the sphere move the points of the states along the
   sphere, also between separate runs and between runs with `validity="repair-crossings"`.
@@ -1098,6 +1110,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Performance
 
+- **Placing landmarks into cells is about four times faster** (Voronoi, symbol and grouped cartograms, and the Voronoi
+  animation). Where a cell is much larger than its region, the positions change slightly, by less than the size of a
+  triangle of the mesh that maps them.
 - **The flow cartogram in the plane moves a point that neighbors share once.** A run takes 5 to 20 % less time, and runs
   with `component_scaling="flow"` or `validity="repair-crossings"` profit too. Results differ by rounding. With
   `component_scaling="flow"`, the coast of a landmass is the edges that one polygon of the input has, also where the

@@ -19,7 +19,7 @@ from numpy.typing import NDArray
 
 from ..geo_utils.plane import _WGS84, from_plane, lonlat_to_plane, plane_crs, plane_to_lonlat
 from ..geo_utils.sphere import _SEAM_SNAP, DEFAULT_DENSIFY, to_lonlat
-from .sphere_rings import SphereRings, _move
+from .sphere_rings import DegradedRingError, SphereRings, _move
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -154,6 +154,16 @@ class SphereLandmarks:
         if self._rings is not None:
             self._rings.coords = np.array(value[len(self._xy) :])
 
+    def state(self) -> tuple[NDArray, tuple | None]:
+        """The current positions, to return to them with :meth:`restore`."""
+        return self._xy.copy(), self._rings.state() if self._rings is not None else None
+
+    def restore(self, state: tuple[NDArray, tuple | None]) -> None:
+        """Return to a state of :meth:`state`."""
+        self._xy = state[0].copy()
+        if self._rings is not None:
+            self._rings.restore(state[1])  # type: ignore[arg-type]
+
     def prescale(self, move: Callable[[NDArray], NDArray]) -> None:
         """Move every vertex with *move*, the pre-scaling of the regions (:func:`.sphere_prescale.prescale_points`)."""
         if len(self._xy):
@@ -183,7 +193,10 @@ class SphereLandmarks:
             x, y = np.ascontiguousarray(self._xy[:, 0]), np.ascontiguousarray(self._xy[:, 1])
             self._xy = _move(x, y, self._single, ve, vn, trig, dt)
         if self._rings is not None:
-            self._rings.displace(ve, vn, trig, dt)
+            try:
+                self._rings.displace(ve, vn, trig, dt)
+            except DegradedRingError as error:
+                raise DegradedRingError(str(error).replace("region", "landmark polygon")) from error
 
     def reconstruct(self) -> list[Any]:
         """The landmarks in the plane at the current positions."""

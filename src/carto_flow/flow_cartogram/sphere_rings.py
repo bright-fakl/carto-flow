@@ -376,6 +376,10 @@ def _polygons(geometry: Any) -> list[shapely.Polygon]:
     raise ValueError(f"domain='sphere' needs polygons, got {getattr(geometry, 'geom_type', type(geometry).__name__)}")
 
 
+class DegradedRingError(ValueError):
+    """A ring of a morph has degraded so far that the rings in the plane cannot represent it."""
+
+
 class SphereRings:
     """The regions of a sphere morph as rings in the plane, with their areas, density and moves on the sphere.
 
@@ -459,11 +463,22 @@ class SphereRings:
         bad = (whole != 0) & ~(self.exterior & (whole == 1)) & ~self._closed_other_way(whole, turns)
         if bad.any():
             ring = int(np.argmax(bad))
-            raise ValueError(
+            raise DegradedRingError(
                 f"domain='sphere': {'the outline' if self.exterior[ring] else 'a hole'} of region "
                 f"{int(self.ring_geom[ring])} has come to enclose both poles, which is not supported"
             )
         self._coords, self._ring_area, self.whole = value, area, whole
+
+    def state(self) -> tuple[NDArray, NDArray, NDArray]:
+        """The coordinates and the areas followed with them, to return to this state with :meth:`restore`."""
+        return self._coords.copy(), self._ring_area.copy(), self.whole.copy()
+
+    def restore(self, state: tuple[NDArray, NDArray, NDArray]) -> None:
+        """Return to a state of :meth:`state`.
+
+        Setting ``coords`` compares them with the current ones, which may be far from those of the state.
+        """
+        self._coords, self._ring_area, self.whole = (part.copy() for part in state)
 
     def _closed_other_way(self, whole: NDArray, turns: NDArray) -> NDArray:
         """Rings around a pole that have to be closed along the other pole than their direction says.

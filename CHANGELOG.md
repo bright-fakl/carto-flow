@@ -816,6 +816,11 @@ The breaking changes below make the next release 3.0.0. The
 - The flow cartogram on the sphere no longer raises "a hole has come to enclose both poles" for a ring that has folded
   over, as around a region much smaller than the grid cells, and carried its fold over a pole. Such a ring keeps its
   small area. The error names the outline or a hole according to the ring.
+- **A flow cartogram on the sphere that degrades a ring beyond what can be represented returns its best iterate**
+  instead of raising `ValueError`, which lost the run. It ends with a warning that names the failing iteration, the
+  returned iteration and its area errors, and with `status` `MorphStatus.FAILED`. Without an earlier iterate, and for
+  every other error, it raises as before. The tile and Voronoi pre-morphs continue from that iterate with a warning.
+  ([#406](https://github.com/bright-fakl/carto-flow/issues/406))
 - **The grid resolution warning of the flow cartogram suggests a grid for the globe on the sphere.** It sized the
   suggested `grid` from the extent of the input, which gave a grid coarser than the one in use. It now suggests none
   when no grid up to 2048 is enough, and names a flat projection for a local input. It also says that regions below

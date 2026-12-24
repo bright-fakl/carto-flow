@@ -66,9 +66,14 @@ def morph_pieces(
         detail = (
             "" if errors is None else f" (mean error {errors.mean_error_pct:.2g} %, max {errors.max_error_pct:.3g} %)"
         )
+        advice = (
+            "the morph failed and these are its best shapes"
+            if cartogram.status == MorphStatus.FAILED
+            else "more iterations may help: morph_options=MorphOptions(n_iter=...)"
+        )
         warnings.warn(
             f"pre_morph stopped before the areas reached their targets{detail}, so the tile layout takes its targets "
-            "from shapes that are off; more iterations may help: morph_options=MorphOptions(n_iter=...)",
+            f"from shapes that are off; {advice}",
             UserWarning,
             stacklevel=stacklevel,
         )

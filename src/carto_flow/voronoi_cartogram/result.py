@@ -1064,6 +1064,11 @@ class VoronoiCartogram:
             If the source GeoDataFrame was not stored (should not happen in
             normal usage).
         """
+        result = self._computed_geodataframe()
+        return result if self._source_gdf is None else self._in_input_crs(result)
+
+    def _computed_geodataframe(self) -> gpd.GeoDataFrame:
+        """:meth:`to_geodataframe` in the coordinates of the computation."""
         import geopandas as gpd
 
         if self._source_gdf is None:
@@ -1073,7 +1078,7 @@ class VoronoiCartogram:
         result = result.set_geometry(list(self.cells))
         if self.area_errors is not None:
             result["area_error_pct"] = self.area_errors
-        return self._in_input_crs(result)
+        return result
 
     def to_geojson(self, path: str | Path | None = None, to_wgs84: bool = False) -> str | None:
         """Export the cartogram as GeoJSON.

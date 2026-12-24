@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 import shapely
 
+from ._state import State, resample
 from .cartogram import Cartogram
 from .workflow import CartogramWorkflow
 
@@ -59,6 +60,45 @@ def _input_positions(chain: list[Cartogram], n_input: int, n_output: int, index:
     return position
 
 
+def _state_positions(state: State, chain: list[Cartogram], index: int) -> np.ndarray:
+    """:func:`_input_positions` for a state, the output of the morphs *chain* (none for the input)."""
+    lineages = [c.vertex_lineage for c in chain if c.vertex_lineage is not None]
+    n_output = len(state.layout.vertex)
+    position = np.arange(lineages[0].n_input if lineages else n_output, dtype=float)
+    for lineage in lineages:
+        position = lineage.lift(position, state=0)
+    if len(position) != n_output or (n_output > 1 and not np.all(np.diff(position) > 0)):
+        raise ValueError(f"Source {index} is not a morph of the input shared by the other sources")
+    return position
+
+
+def _on_sphere(source: Any) -> bool:
+    cartogram = source[-1] if isinstance(source, CartogramWorkflow) else source
+    best = getattr(cartogram, "best", None)
+    return best is not None and best._state is not None and best._state.on_sphere
+
+
+def _align_on_sphere(sources: list) -> list[np.ndarray]:
+    """:func:`align_vertices` for results of the sphere, whose states say what their polygons do not: the polygons
+    have vertices that close rings along a pole.
+    """
+    if not all(_on_sphere(source) for source in sources):
+        raise ValueError("The sources do not come from the same input: only some of them were computed on the sphere")
+    states, positions = [], []
+    for index, source in enumerate(sources):
+        chain = list(source)[1:] if isinstance(source, CartogramWorkflow) else [source]
+        state = chain[-1].best._state  # type: ignore[union-attr]  # _on_sphere checked it
+        positions.append(_state_positions(state, chain, index))
+        states.append(state)
+    for index, state in enumerate(states[1:], start=1):
+        if not (
+            np.array_equal(state.layout.polygon_offsets, states[0].layout.polygon_offsets)
+            and np.array_equal(state.layout.region_offsets, states[0].layout.region_offsets)
+        ):
+            raise ValueError(f"Source {index} does not come from the same input as source 0")
+    return [np.asarray(state.geometries(), dtype=object) for state in resample(states, positions)]
+
+
 def align_vertices(sources: Any) -> list[np.ndarray]:
     """Give the outputs of several morphs of the same input one vertex set.
 
@@ -85,6 +125,8 @@ def align_vertices(sources: Any) -> list[np.ndarray]:
         One object array of geometries per source, in the order of the sources. They have equal numbers of
         geometries, parts, rings and vertices; vertex ``k`` of all of them lies at the same position along the input.
         Use them as keyframes of :func:`~carto_flow.flow_cartogram.animation.animate_geometry_keyframes`.
+        On the sphere the polygons close a ring along a pole with vertices of their own, so those of a region that goes
+        around a pole in one source and not in another differ; pass the cartograms themselves to the animation.
 
     Raises
     ------
@@ -106,6 +148,8 @@ def align_vertices(sources: Any) -> list[np.ndarray]:
     sources = list(sources)
     if len(sources) < 2:
         raise ValueError("align_vertices needs at least two sources")
+    if any(isinstance(source, (Cartogram, CartogramWorkflow)) and _on_sphere(source) for source in sources):
+        return _align_on_sphere(sources)
 
     positions, outputs, ragged, signatures = [], [], [], []
     for index, source in enumerate(sources):

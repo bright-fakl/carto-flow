@@ -665,7 +665,7 @@ def plot_cartogram(
         else:
             st.apply_axes(ax)
 
-        gdf = cartogram._computed_geodataframe(iteration=iteration, include_errors=True, include_density=True)
+        gdf = cartogram._drawn_geodataframe(iteration=iteration, include_errors=True, include_density=True)
         gdf = cartogram._view_frame(gdf, projection)
 
         # Default to the error column if no fill is given and errors are available
@@ -789,7 +789,7 @@ def plot_comparison(
 
         # Plot left panel
         if left_is_cartogram:
-            left_gdf = left._view_frame(left._computed_geodataframe(iteration=left_iteration), projection)
+            left_gdf = left._view_frame(left._drawn_geodataframe(iteration=left_iteration), projection)
             left_title = "Cartogram (left)"
             if left.status is not None:
                 status_str = left.status.value if hasattr(left.status, "value") else str(left.status)
@@ -798,7 +798,7 @@ def plot_comparison(
             left_gdf = view_frame(left, right._view(projection)) if hasattr(left, "plot") else left
             left_title = "Original"
 
-        right_gdf = right._computed_geodataframe(iteration=iteration, include_errors=True, include_density=True)
+        right_gdf = right._drawn_geodataframe(iteration=iteration, include_errors=True, include_density=True)
         right_gdf = right._view_frame(right_gdf, projection)
         right_gdf, right_fill = _fill_plan(right_gdf, facecolor, categorical, center)
         left_fill = _Fill({})

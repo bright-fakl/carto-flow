@@ -35,6 +35,7 @@ from ..geo_utils.projection import Resolution
 from ..geo_utils.validity import collapsed_indices, invalid_indices
 from ._regions import PlaneRegions, SphereRegions
 from ._sphere import SphereVelocityComputer
+from ._state import State
 from .cartogram import Cartogram
 from .component_flow import ComponentFlow, component_flow
 from .density import DensityModulator
@@ -451,6 +452,7 @@ def morph_geometries(
     probes=None,
     *,
     _labels: np.ndarray | None = None,
+    _start: State | None = None,
 ) -> Cartogram:
     """
     Core morphing algorithm working with shapely geometries.
@@ -577,7 +579,8 @@ def morph_geometries(
 
     # 2. Compute areas and targets
     # Sphere: the regions as points on the sphere, with the shortest paths between them
-    sphere_regions = SphereRegions.from_plane(geometries) if sphere else None
+    # A run that continues another takes its state, the points and rings of the map, instead of reading polygons
+    sphere_regions = (SphereRegions.from_plane(geometries) if _start is None else _start.regions()) if sphere else None
     current_areas = (
         sphere_regions.compute_areas() if sphere_regions is not None else np.array([g.area for g in geometries])
     )
@@ -619,7 +622,16 @@ def morph_geometries(
 
     # 4. Initialize algorithm state
     # The state of the morph: the points of the internal map
-    regions: Any = sphere_regions if sphere_regions is not None else PlaneRegions(geometries)
+    regions: Any = sphere_regions
+    if regions is None and _start is None:
+        regions = PlaneRegions(geometries)
+    elif regions is None:
+        regions = _start.regions()  # type: ignore[union-attr]
+        if prescaling is not None:  # the pre-scaling moves the vertices that the state has
+            regions.coords = shapely.get_coordinates(np.asarray(geometries, dtype=object))
+    start_state = State.of(regions)
+    if _start is not None and np.array_equal(start_state.points, _start.points):
+        start_state = _start  # the same points: held and saved once
     # Resolve grid using options
     grid = options.get_grid(options._calculate_bounds_from_geometries(geometries))
 
@@ -839,7 +851,7 @@ def morph_geometries(
         """Snapshot of the current state of geometries, landmarks and coords."""
         return CartogramSnapshot(
             iteration=iteration,
-            geometry=regions.geometries(),
+            _state=State.of(regions),
             landmarks=_recorded_landmarks(keep_transient),
             coords=_convert_coords_to_input_format(flat_coords.copy(), coords_format, coords_sz)
             if flat_coords is not None
@@ -1232,6 +1244,7 @@ def morph_geometries(
         n_unresolved=n_unresolved,
         vertex_lineage=windows.lineage() if windows is not None else None,
         components=components,
+        _start=start_state,
         _resolution=Resolution(True, None, None) if sphere else None,
     )
     if _pt is not None:

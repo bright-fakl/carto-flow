@@ -26,6 +26,7 @@ Examples
 >>> cartogram.save('cartogram.gpkg')  # Or use the Cartogram.save() method
 """
 
+import base64
 import json
 import pickle
 from pathlib import Path
@@ -56,7 +57,8 @@ def save_cartogram(
 ) -> None:
     """Save a Cartogram to JSON format.
 
-    Saves the returned state: geometries, source data, landmarks, displacement
+    Saves the returned state: the points and borders of the cartogram (encoded binary numbers, from which the
+    geometries are built exactly), source data, landmarks, displacement
     coordinates, what ``get_landmarks(uniform=True)`` and ``get_coords(uniform=True)``
     need, error metrics, the convergence history and, for
     ``validity="repair-crossings"`` or ``"repair-quadtree"``, the vertex lineage.
@@ -109,12 +111,17 @@ def _cartogram_data(cartogram: "Cartogram") -> dict:
 
     # Latest morphed geometries
     latest = cartogram.best
-    if latest is not None and latest.geometry is not None:
-        data["latest_geometries"] = [geom.__geo_interface__ for geom in latest.geometry]
+    if latest is not None:
+        if latest._state is not None:
+            data["state"] = _state_data(latest._state)
+            # to lift geometries of earlier states on the sphere, the state that the run started from is needed
+            if cartogram.vertex_lineage is not None and cartogram._start is not None and latest._state.on_sphere:
+                data["start_state"] = _state_data(cartogram._start)
+        given = latest.__dict__.get("_given")
+        if given is not None:
+            data["latest_geometries"] = [geom.__geo_interface__ for geom in given]
         if latest.density is not None:
             data["density"] = latest.density.tolist()
-
-    if latest is not None:
         data.update(_points_data(cartogram, latest))
 
     # Error metrics — scalars + per-geometry arrays
@@ -207,14 +214,15 @@ def _cartogram_from(data: dict) -> "Cartogram":
     from .history import CartogramSnapshot, ConvergenceHistory, History
     from .options import MorphStatus
 
-    if "latest_geometries" not in data:
+    if "latest_geometries" not in data and "state" not in data:
         raise ValueError(
             "This JSON contains metadata only and cannot be restored. "
             "Re-save the cartogram using Cartogram.save() with the current version."
         )
 
-    # Morphed geometries
-    morphed_geoms = [shape(g) for g in data["latest_geometries"]]
+    # Morphed geometries: files of 2.x hold polygons, later ones the points and borders
+    morphed_geoms = [shape(g) for g in data["latest_geometries"]] if "latest_geometries" in data else None
+    state = _state_from(data.get("state"))
 
     # Error metrics
     errors = None
@@ -235,6 +243,7 @@ def _cartogram_from(data: dict) -> "Cartogram":
     snapshot = CartogramSnapshot(
         iteration=data.get("best_iteration") or niterations,
         geometry=morphed_geoms,
+        _state=state,
         errors=errors,
         density=density,
         landmarks=_geometries_from(data.get("landmarks")),
@@ -305,9 +314,55 @@ def _cartogram_from(data: dict) -> "Cartogram":
         _probe_region=_array_from(data.get("probe_region")),
         _value_column=data.get("value_column"),
         vertex_lineage=vertex_lineage,
+        _start=_state_from(data.get("start_state")),
         components=np.array(data["components"], dtype=np.int32) if "components" in data else None,
         _resolution=_resolution_from(data.get("projection")),
     )
+
+
+_LAYOUT_ARRAYS = ("vertex", "ring_offsets", "polygon_offsets", "region_offsets", "single", "reversed_rings")
+_STATE_ARRAYS = ("points", "added_from", "added_to", "added_at", "ring_areas", "x0", "outline")
+
+
+def _encoded(array: Any) -> dict:
+    """An array as its little-endian bytes in base64, which keeps every number exactly."""
+    import numpy as np
+
+    array = np.asarray(array)
+    if array.dtype.kind == "i" and (not array.size or np.abs(array).max() < 2**31):
+        array = array.astype("<i4")
+    array = np.ascontiguousarray(array.astype(array.dtype.newbyteorder("<")))
+    return {
+        "dtype": array.dtype.str,
+        "shape": list(array.shape),
+        "data": base64.b64encode(array.tobytes()).decode("ascii"),
+    }
+
+
+def _decoded(data: dict) -> Any:
+    import numpy as np
+
+    array = np.frombuffer(base64.b64decode(data["data"]), dtype=np.dtype(data["dtype"])).reshape(data["shape"])
+    return array.astype(np.int64 if array.dtype.kind == "i" else array.dtype.newbyteorder("="))
+
+
+def _state_data(state: Any) -> dict:
+    """The JSON values of a state: the rings, once, and the positions of the points."""
+    data = {name: _encoded(getattr(state.layout, name)) for name in _LAYOUT_ARRAYS}
+    for name in _STATE_ARRAYS:
+        if (value := getattr(state, name)) is not None:
+            data[name] = _encoded(value)
+    return data
+
+
+def _state_from(data: dict | None) -> Any:
+    if data is None:
+        return None
+    from .._map.layout import Layout
+    from ._state import State
+
+    layout = Layout(**{name: _decoded(data[name]) for name in _LAYOUT_ARRAYS})
+    return State(layout, **{name: _decoded(data[name]) for name in _STATE_ARRAYS if name in data})
 
 
 def _points_data(cartogram: "Cartogram", snapshot: Any) -> dict:

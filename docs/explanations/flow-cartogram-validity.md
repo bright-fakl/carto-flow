@@ -167,7 +167,7 @@ The output of both repair methods has more vertices than the input. `Cartogram.v
 
 The lineage of a `"repair-quadtree"` run ends at the returned best iterate: the vertex set and the lineage are reset to those of the best iterate when the run returns it. A snapshot recorded after the best iterate is not a state of the lineage and cannot be lifted.
 
-`Cartogram.save` stores the lineage and `Cartogram.load` restores it, so a loaded cartogram lifts the input (the source geometries it also stores) to its vertex set and can be aligned with other cartograms. A file saved without a lineage loads with `vertex_lineage = None`. A file stores only the best iterate, so a loaded cartogram has no other snapshots to lift.
+`Cartogram.save` stores the lineage and `Cartogram.load` restores it, so a loaded cartogram lifts the input (the source geometries it also stores; on the sphere their computed geometries) to its vertex set and can be aligned with other cartograms. A file saved without a lineage loads with `vertex_lineage = None`. A file stores only the best iterate, so a loaded cartogram has no other snapshots to lift.
 
 ![A polyline with six vertices, the same polyline lifted to nine vertices, and the final state with nine vertices and the paths that a linear interpolation takes](../generated/diagrams/validity-lift.svg)
 
@@ -178,7 +178,8 @@ The lineage of a `"repair-quadtree"` run ends at the returned best iterate: the 
 Linear interpolation between two states moves vertex $k$ of the first state to vertex $k$ of the second one, so it needs equal vertex sets. Snapshots keep the vertices they had when they were recorded, so snapshots of one run can have different numbers of vertices. Each level of a ladder is a separate morph that starts from the output of the level before, with its own lineage. Landmarks, probes and displacement coordinates are separate point sets and are not affected.
 
 - `animate_morph_history(cartogram, interpolation="linear")` lifts every snapshot to the vertices of the returned geometries when the snapshots have different numbers of vertices, so it works as it does without `validity`. A snapshot that cannot be lifted raises a `ValueError` that names it; `interpolation="nearest"` shows the snapshots as recorded and needs no lifting. With `"repair-quadtree"` the animation ends at the best iterate (`through="best"`, the default); with `through="last"` it raises a `ValueError` that names the first snapshot after it. A lifted snapshot drops the vertices that were removed later, so it differs from the recorded snapshot by the removal tolerance.
-- `animate_geometry_keyframes(..., interpolation="linear")` takes arbitrary keyframes and does not lift. The precomputed animation of colored polygons raises a `ValueError` for keyframes with different numbers of vertices; the other animations resample the rings by index, which misaligns the vertices. Give the keyframes equal vertex sets first.
+- `animate_workflow` and `animate_geometry_keyframes` give cartograms and workflows of the same input one vertex set themselves.
+- `animate_geometry_keyframes(..., interpolation="linear")` with GeoDataFrames raises a `ValueError` for keyframes with different numbers of vertices. Give the keyframes equal vertex sets first.
 
 `Cartogram.lift_geometries(geometries)` lifts the geometries of the input, or of a snapshot, to the vertices and ring structure of the returned geometries, for example to animate between the input and the result with the lifted input as a keyframe:
 

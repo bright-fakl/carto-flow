@@ -36,13 +36,16 @@ from typing import Any, Literal, cast
 
 import numpy as np
 import pyproj
+import shapely
 
+from .._map import SPHERE, read
 from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.landmark_sets import check_sets, is_transient, join_geometries
 from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import fits_flat_projection, resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, collections_to_polygons, reject_points_with_value
 from ._regions import SphereRegions
+from ._state import State, mark_added
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
 from .errors import compute_error_metrics, floor_areas
@@ -205,6 +208,7 @@ class CartogramWorkflow:
         self._resolution = resolve_projection(
             gdf, projection, unsupported=unsupported, method="the flow cartogram", stacklevel=4
         )
+        given = gdf
         # On the sphere the whole workflow runs in the equal-area plane of the sphere
         self._domain = "sphere" if self._resolution.sphere else "plane"
         # whether a flat projection would hold the input, which the warning about the grid of the sphere then names
@@ -249,6 +253,8 @@ class CartogramWorkflow:
 
         self._sphere_areas: np.ndarray | None = None
         self._original_gdf = gdf.copy()
+        # on the sphere, the state of the input with its added points marked
+        self._input_state = self._sphere_state(given) if self._resolution.sphere else None
         self._column = column
         self._original_landmarks = landmarks
         self._coords0 = coords
@@ -262,6 +268,12 @@ class CartogramWorkflow:
                 self._original_gdf.geometry.values, options.landmark_probes
             )
         self._results: list[Cartogram] = [self._create_initial_cartogram(coords, options or MorphOptions())]
+
+    def _sphere_state(self, given: Any) -> State:
+        """The state of the input on the sphere, with the points that reading it added marked."""
+        state = State.of(SphereRegions.from_plane(self._original_gdf.geometry.values))
+        with_edges = given[shapely.area(np.asarray(given.geometry.values, dtype=object)) > 0]
+        return mark_added(state, read(with_edges, SPHERE)) if len(with_edges) else state
 
     def _areas(self) -> np.ndarray:
         """Areas of the input regions: on the sphere, those with the shortest paths as edges."""
@@ -298,6 +310,7 @@ class CartogramWorkflow:
             coords=coords,
             probe_positions=self._probe_xy0,
             probe_area_scaling=np.ones(len(self._probe_xy0)) if self._probe_xy0 is not None else None,
+            _state=self._input_state,
         )
 
         return Cartogram(
@@ -462,12 +475,12 @@ class CartogramWorkflow:
         # the landmasses are those of the input: a morphed map can have other ones
         labels = None
         if effective_options.component_scaling == "flow":
-            first = self._results[0].best.geometry  # type: ignore[union-attr]
             if self._domain == "sphere":
-                input_rings = SphereRegions.from_plane(first)
-                latest_rings = SphereRegions.from_plane(latest.geometry)  # type: ignore[union-attr]
+                input_rings = self._input_state.regions()  # type: ignore[union-attr]
+                latest_rings = latest._state.regions()  # type: ignore[union-attr]
                 labels = carry_components(sphere_polygon_components(input_rings), input_rings, latest_rings)
             else:
+                first = self._results[0].best.geometry  # type: ignore[union-attr]
                 labels = compute_polygon_components(first)[0]  # type: ignore[arg-type]
 
         transient = None
@@ -486,6 +499,7 @@ class CartogramWorkflow:
             probes=latest.probe_positions,  # type: ignore[union-attr]
             coords=latest.coords,  # type: ignore[union-attr]
             options=effective_options,
+            _start=latest._state,  # type: ignore[union-attr]
         )
 
         # The area scaling of the landmarks, the probes and the coordinates accumulates over the passes
@@ -682,6 +696,7 @@ class CartogramWorkflow:
         include_errors: bool = True,
         include_density: bool = True,
         repair: bool = False,
+        line_tolerance: float | None = None,
     ) -> Any:
         """
         Export a cartogram result as GeoDataFrame.
@@ -699,6 +714,9 @@ class CartogramWorkflow:
         repair : bool, default=False
             Make invalid (self-intersecting) regions valid; this adds vertices (see
             :meth:`Cartogram.to_geodataframe`).
+        line_tolerance : float, optional
+            On the sphere, add points where the straight lines of the table are more than this distance in meters from
+            the shortest paths of the cartogram (see :meth:`Cartogram.get_geometry`).
 
         Returns
         -------
@@ -711,6 +729,7 @@ class CartogramWorkflow:
             include_errors=include_errors,
             include_density=include_density,
             repair=repair,
+            line_tolerance=line_tolerance,
         )
 
     def to_geojson(
@@ -722,6 +741,7 @@ class CartogramWorkflow:
         include_errors: bool = True,
         include_density: bool = True,
         repair: bool = False,
+        line_tolerance: float | None = None,
     ) -> "str | None":
         """Export a cartogram result as GeoJSON.
 
@@ -737,7 +757,7 @@ class CartogramWorkflow:
             File to write. If None, the GeoJSON text is returned.
         to_wgs84 : bool, default False
             Convert the coordinates to WGS 84 and write no CRS.
-        run_id, iteration, include_errors, include_density, repair
+        run_id, iteration, include_errors, include_density, repair, line_tolerance
             As in :meth:`to_geodataframe`.
 
         Returns
@@ -754,6 +774,7 @@ class CartogramWorkflow:
                 include_errors=include_errors,
                 include_density=include_density,
                 repair=repair,
+                line_tolerance=line_tolerance,
             ),
             path,
             to_wgs84,

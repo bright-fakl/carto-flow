@@ -336,6 +336,7 @@ The breaking changes below make the next release 3.0.0. The
 - **Cartograms on the sphere.** With `projection="sphere"`, or with `"auto"` for data of the whole earth, the flow
   cartogram, the Voronoi cartogram and the compaction are computed on the sphere, across longitude 180 and the poles;
   the noncontiguous cartogram, partitions and dot density maps treat each region in its own equal-area projection.
+  The compaction keeps landmasses from moving onto each other.
 - **Rotatable globes.** `to_globe_html` writes an HTML page with a globe of any result that turns, zooms and shows values
   on pointing; the page loads d3 from a public CDN.
 - **Globe views.** `plot_globe` draws any cartogram result or GeoDataFrame, polygons or points, as an orthographic globe:

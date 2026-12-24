@@ -8,7 +8,7 @@ from shapely.geometry import MultiPolygon, box
 
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, MorphStatus, create_flow_cartogram
 from carto_flow.flow_cartogram import sphere_component_flow as sphere_component_flow_module
-from carto_flow.flow_cartogram._regions import PlaneRegions
+from carto_flow.flow_cartogram._regions import PlaneRegions, SphereRegions
 from carto_flow.flow_cartogram._sphere import sphere_grid
 from carto_flow.flow_cartogram.component_flow import ComponentFlow
 from carto_flow.flow_cartogram.grid import Grid
@@ -18,7 +18,6 @@ from carto_flow.flow_cartogram.sphere_component_flow import (
     sphere_component_flow,
     sphere_polygon_components,
 )
-from carto_flow.flow_cartogram.sphere_rings import SphereRings
 from carto_flow.geo_utils.plane import RADIUS
 
 DEGREE = RADIUS * np.pi / 180
@@ -32,7 +31,7 @@ def _cap(lon0, lat0, lon1, lat1, step=0.25):
 
 
 def _flat(geometries, values, grid, **options):
-    rings = SphereRings(geometries)
+    rings = SphereRegions.from_plane(geometries)
     areas = rings.compute_areas()
     target = np.asarray(values, float) * areas.sum() / np.sum(values)
     return rings, target, sphere_component_flow(rings, target, grid, **options)
@@ -76,17 +75,13 @@ def test_a_components_area_changes_at_the_rate_of_its_size_change(radius):
     centers, rates = flow._growth(rings, state)
     # move every vertex a small step with its component's own scaling
     dt = 1e-4
-    vectors = np.column_stack([
-        np.cos(np.arcsin(rings.coords[:, 1] / RADIUS)) * np.cos(rings.coords[:, 0] / RADIUS),
-        np.cos(np.arcsin(rings.coords[:, 1] / RADIUS)) * np.sin(rings.coords[:, 0] / RADIUS),
-        rings.coords[:, 1] / RADIUS,
-    ])
-    first = slice(rings.ring_off[0], rings.ring_off[1])
+    vectors = rings.coords
+    first = slice(rings.ring_offsets[0], rings.ring_offsets[1])
     q, c = vectors[first], centers[flow.labels[0]]
     moved = q + dt * rates[flow.labels[0]] * ((q @ c)[:, None] * q - c)
     moved /= np.linalg.norm(moved, axis=1)[:, None]
     xy = np.column_stack([RADIUS * np.arctan2(moved[:, 1], moved[:, 0]), RADIUS * moved[:, 2]])
-    after = SphereRings([type(geometries[0])(xy), geometries[1]]).compute_areas()[0]
+    after = SphereRegions.from_plane([type(geometries[0])(xy), geometries[1]]).compute_areas()[0]
     growth = np.log(after / state.areas[0]) / dt
     assert growth == pytest.approx(state.size_change[flow.labels[0]], rel=0.01)
 
@@ -135,9 +130,11 @@ def test_a_coast_moves_with_its_own_component_across_narrow_water(monkeypatch):
 
 def test_components_of_the_polygons_and_one_component():
     islands = MultiPolygon([_cap(0, 0, 10, 10), _cap(60, 0, 61, 1)])
-    rings = SphereRings([islands, _cap(10, 0, 20, 10)])
+    rings = SphereRegions.from_plane([islands, _cap(10, 0, 20, 10)])
     assert sphere_polygon_components(rings).tolist() == [0, 1, 0]
-    assert sphere_component_flow(SphereRings([_cap(0, 0, 10, 10)]), np.array([1.0]), sphere_grid(64)) is None
+    assert (
+        sphere_component_flow(SphereRegions.from_plane([_cap(0, 0, 10, 10)]), np.array([1.0]), sphere_grid(64)) is None
+    )
 
 
 def _world():
@@ -181,15 +178,15 @@ def test_a_later_run_of_a_workflow_uses_the_landmasses_of_the_input():
 def test_components_are_carried_to_split_and_dropped_polygons():
     labels = np.array([0, 1, 2, 3])
     two = MultiPolygon([_cap(0, 0, 4, 4), _cap(20, 0, 24, 4)])
-    before = SphereRings([two, two])
+    before = SphereRegions.from_plane([two, two])
     split = MultiPolygon([_cap(0, 0, 2, 4), _cap(2.5, 0, 4, 4), _cap(20, 0, 24, 4)])
-    after = SphereRings([split, _cap(19, 0, 23, 4)])
+    after = SphereRegions.from_plane([split, _cap(19, 0, 23, 4)])
     assert carry_components(labels, before, after).tolist() == [0, 0, 1, 3]
 
 
 def test_a_cell_shared_by_several_regions_is_land():
     grid = sphere_grid(360)  # cells of one degree; four regions meet in the middle of one
     boxes = [_cap(x0, y0, x0 + 3, y0 + 3) for x0 in (7.5, 10.5) for y0 in (7.5, 10.5)]
-    rings = SphereRings(boxes)
+    rings = SphereRegions.from_plane(boxes)
     cells = rings.polygon_cells(grid)
     assert cells[90 + 10, 180 + 10] >= 0

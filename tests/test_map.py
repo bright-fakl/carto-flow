@@ -152,8 +152,8 @@ def test_triangle_around_a_pole_has_shortest_path_edges():
     drawn = view(m, pieces=pieces)[0]
     assert drawn.bounds[3] == 90.0
     np.testing.assert_allclose(to_plane(_frame(drawn)).area, area * RADIUS**2, rtol=1e-3)
-    # without drawing points the straight lines in longitude and latitude cover another area
-    assert abs(to_plane(_frame(view(m)[0])).area.iloc[0] / (area[0] * RADIUS**2) - 1.0) > 0.05
+    # without drawing points the edges are still read as shortest paths, so the area is the same
+    np.testing.assert_allclose(to_plane(_frame(view(m)[0])).area, area * RADIUS**2, rtol=1e-3)
 
 
 def test_drawing_pieces_are_the_same_for_all_states():

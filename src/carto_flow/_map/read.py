@@ -92,8 +92,16 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     file_xy = xy[first]
 
     ring_vertices, ring_offsets = _without_repeats(vertex, ring_offsets)
+    # the cuts: edges along longitude 180 or a pole that a region walks in both directions
+    ends = ring_vertices[plane.following(ring_offsets)]
+    cut = on_meridian | on_pole
     ring_vertices, ring_offsets, ring_polygon, polygon_region, everywhere = _join_cuts(
-        ring_vertices, ring_offsets, ring_polygon, polygon_region, on_meridian, on_pole, len(geometries)
+        ring_vertices,
+        ring_offsets,
+        ring_polygon,
+        polygon_region,
+        np.flatnonzero((ring_vertices != ends) & cut[ring_vertices] & cut[ends]),
+        len(geometries),
     )
 
     n = len(first)
@@ -331,16 +339,13 @@ def _join_cuts(
     offsets: NDArray,
     ring_polygon: NDArray,
     polygon_region: NDArray,
-    on_meridian: NDArray,
-    on_pole: NDArray,
+    candidates: NDArray,
     n_regions: int,
 ) -> tuple[NDArray, NDArray, NDArray, NDArray, NDArray]:
-    """Remove the edges along longitude 180 or a pole that a region walks in both directions, and relink its rings."""
+    """Remove those of the edges *candidates* that a region walks in both directions, and relink its rings."""
     everywhere = np.zeros(n_regions, dtype=bool)
     following = plane.following(offsets)
     a, b = vertices, vertices[following]
-    cut = on_meridian | on_pole
-    candidates = np.flatnonzero((a != b) & cut[a] & cut[b])
     ring = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
     region = polygon_region[ring_polygon[ring]]
     waiting: dict[tuple[int, int, int], list[int]] = {}

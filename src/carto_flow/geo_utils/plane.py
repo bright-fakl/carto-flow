@@ -46,14 +46,14 @@ def plane_crs() -> pyproj.CRS:
 
 
 def to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> gpd.GeoDataFrame:
-    """The regions in the plane of the sphere domain.
+    """The regions in the plane of the sphere domain, read as the internal map of the sphere.
 
-    Longitudes are not wrapped: a polygon whose longitudes continue beyond ±180 stays in one piece. Projected input is
-    converted to longitude and latitude first. Repeated points and runs along a pole line or back and forth along the
-    antimeridian are removed, and a ring around a pole is closed along it from its vertex nearest to the pole, as the
-    morph does. *option* is how the error messages name the request.
+    Longitude and latitude edges are shortest paths, and those longer than 1 degree get points along them. Projected
+    input is converted first, with a point every 25 km along its straight edges. Polygons that are cut at longitude 180 or along a pole line
+    are joined, and a ring around a pole is closed along it. A ring keeps a continuous ``x``, so a polygon can reach
+    beyond the edges of the plane. *option* is how the error messages name the request.
     """
-    from ..flow_cartogram.sphere_rings import SphereRings
+    from .._map import SPHERE, cylinder, read
 
     if gdf.crs is None:
         raise ValueError(f"{option} needs input with a coordinate system")
@@ -61,20 +61,22 @@ def to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> gpd.
     geometries = np.asarray(lonlat.geometry.values, dtype=object)
     _check_rings(geometries, gdf.index, option)
 
-    crs = plane_crs()
-    plane = np.array(
-        [g if g is None or g.is_empty else shapely.transform(g, lonlat_to_plane) for g in geometries], dtype=object
-    )
-    # a region collapsed to a point has no rings to clean and stays as it is; a stand-in keeps the row numbers
-    collapsed = shapely.area(plane) == 0
-    collapsed &= ~shapely.is_empty(plane)
-    cleaned = np.array(
-        SphereRings(np.where(collapsed, shapely.box(0.0, 0.0, 1e5, 1e5), plane)).geometries(), dtype=object
-    )
-    out = lonlat.copy()
+    present = ~(shapely.is_missing(geometries) | shapely.is_empty(geometries))
+    # a region collapsed to a point has no rings to join and stays as it is
+    collapsed = present & (shapely.area(geometries) == 0)
+    out = geometries.copy()
+    out[collapsed] = [shapely.transform(g, lonlat_to_plane) for g in geometries[collapsed]]
+    whole = present & ~collapsed
+    if whole.any():
+        rings = cylinder.from_map(read(lonlat[whole], SPHERE))
+        xy = cylinder.from_unit(rings.points)[rings.layout.vertex]
+        first = xy[rings.layout.ring_offsets[:-1], 0]
+        out[whole] = cylinder.polygons(rings, cylinder.unroll(xy, rings.layout.ring_offsets, first), first)
+
+    result = lonlat.copy()
     name = lonlat.geometry.name
-    out[name] = type(lonlat.geometry)(np.where(collapsed, plane, cleaned), index=lonlat.index, crs=lonlat.crs)
-    return out.set_crs(crs, allow_override=True)
+    result[name] = type(lonlat.geometry)(out, index=lonlat.index, crs=lonlat.crs)
+    return result.set_crs(plane_crs(), allow_override=True)
 
 
 @functools.lru_cache(maxsize=1)
@@ -118,15 +120,23 @@ def _check_rings(geometries: NDArray, index: Any, option: str) -> None:
         )
 
 
-def from_plane(geometries: Any) -> NDArray[np.object_]:
-    """Longitude and latitude of geometries in the plane, split at the antimeridian."""
+def from_plane(geometries: Any, shortest: bool = False) -> NDArray[np.object_]:
+    """Longitude and latitude of geometries in the plane, split at the antimeridian.
+
+    Points are added along the edges every 25 km first: along the straight line in the plane, or with *shortest* along
+    the shortest path on the sphere.
+    """
     out = np.empty(len(geometries), dtype=object)
     for i, geometry in enumerate(geometries):
         if geometry is None or geometry.is_empty:
             out[i] = geometry
             continue
         if geometry.area > 0 or geometry.length > 0:
-            geometry = segmentize_exact_array([geometry], DEFAULT_DENSIFY)[0]
+            geometry = (
+                _along_shortest_paths(geometry)
+                if shortest and geometry.area > 0
+                else segmentize_exact_array([geometry], DEFAULT_DENSIFY)[0]
+            )
         converted = _convert(geometry, plane_to_lonlat, split=True)
         if (
             geometry.area == 0
@@ -145,3 +155,38 @@ def from_plane(geometries: Any) -> NDArray[np.object_]:
             converted = merged if merged.is_valid else converted
         out[i] = converted
     return out
+
+
+def _along_shortest_paths(geometry: Any) -> Any:
+    """Polygons with points every 25 km (measured in the plane) on the shortest paths of their edges. Edges along a pole
+    line, and those across half the plane or more, stay straight.
+    """
+
+    def ring(line: Any) -> NDArray:
+        xy = shapely.get_coordinates(line)
+        a, b = xy[:-1], xy[1:]
+        pieces = np.maximum(np.ceil(np.linalg.norm(b - a, axis=1) / DEFAULT_DENSIFY), 1).astype(np.int64)
+        edge = np.repeat(np.arange(len(a)), pieces)
+        k = np.arange(len(edge)) - (np.cumsum(pieces) - pieces)[edge]
+        # every edge from its lower end, so that the two polygons of a border get the same points to the last bit
+        swap = (a[:, 0] > b[:, 0]) | ((a[:, 0] == b[:, 0]) & (a[:, 1] > b[:, 1]))
+        low, high = np.where(swap[:, None], b, a), np.where(swap[:, None], a, b)
+        t = np.where(swap[edge], pieces[edge] - k, k) / pieces[edge]
+        out = low[edge] + t[:, None] * (high[edge] - low[edge])
+        pole = np.abs(xy[:, 1]) >= RADIUS * (1.0 - 1e-12)
+        curved = (np.abs(b[:, 0] - a[:, 0]) < np.pi * RADIUS) & ~(pole[:-1] & pole[1:])
+        added = curved[edge] & (k > 0)
+        if added.any():
+            e = edge[added]
+            moved = from_unit(sphere.interpolate(to_unit(low[e]), to_unit(high[e]), t[added]))
+            turn = 2.0 * np.pi * RADIUS
+            moved[:, 0] += turn * np.round((out[added, 0] - moved[:, 0]) / turn)
+            out[added] = moved
+        out[k == 0] = a
+        return np.vstack([out, xy[-1:]])
+
+    from .._map import sphere
+    from .._map.cylinder import from_unit, to_unit
+
+    parts = [shapely.Polygon(ring(p.exterior), [ring(h) for h in p.interiors]) for p in shapely.get_parts(geometry)]
+    return parts[0] if isinstance(geometry, shapely.Polygon) else shapely.MultiPolygon(parts)

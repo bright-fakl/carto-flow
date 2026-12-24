@@ -8,11 +8,10 @@ from typing import Any
 
 import geopandas as gpd
 import numpy as np
-import pyproj
 import shapely
 from numpy.typing import NDArray
 
-_WGS84 = pyproj.CRS.from_epsg(4326)
+from ....geo_utils.plane import along_shortest_paths, plane_crs
 
 
 def morph_pieces(
@@ -31,7 +30,7 @@ def morph_pieces(
     returns an empty shape, the pieces are returned as they are, with a warning. A piece of zero area has no area to
     grow: it enters with a count of zero and stays a point.
     """
-    from ....flow_cartogram import create_flow_cartogram
+    from ....flow_cartogram import CartogramWorkflow, create_flow_cartogram
     from ....flow_cartogram.options import MorphOptions, MorphStatus
 
     options = morph_options or MorphOptions(n_iter=100, show_progress=show_progress)
@@ -41,16 +40,15 @@ def morph_pieces(
     # the flow cartogram takes polygons only: a collapsed piece (a point) goes in as a polygon of one point
     shapes = [shapely.Polygon([g.bounds[:2]] * 4) if is_flat else g for g, is_flat in zip(pieces, flat, strict=True)]
     counts = {"count": np.where(flat, 0.0, np.asarray(capacity).astype(np.float64))}
-    if sphere:
-        from ....geo_utils.plane import from_plane
-
-        source = gpd.GeoDataFrame(counts, geometry=from_plane(shapes, shortest=True), crs=_WGS84)
-        extra: dict[str, Any] = {"projection": "sphere"}
-    else:
-        source = gpd.GeoDataFrame(counts, geometry=shapes)
-        extra = {}
     try:
-        cartogram = create_flow_cartogram(source, "count", options=options, validate=False, **extra)
+        if sphere:
+            # the flow cartogram computes in the plane the pieces are in: they are handed over as they are
+            source = gpd.GeoDataFrame(counts, geometry=_with_shortest_edges(shapes), crs=plane_crs())
+            workflow = CartogramWorkflow(source, "count", options=options, projection="sphere", _computed=True)
+            cartogram = workflow.morph()
+        else:
+            source = gpd.GeoDataFrame(counts, geometry=shapes)
+            cartogram = create_flow_cartogram(source, "count", options=options, validate=False)
         best = cartogram.best
         morphed = None if best is None else list(shapely.make_valid(np.asarray(best.geometry, dtype=object)))
     except Exception as error:  # the layout falls back to the input geometries
@@ -74,3 +72,8 @@ def morph_pieces(
             stacklevel=stacklevel,
         )
     return morphed, True
+
+
+def _with_shortest_edges(shapes: list) -> list:
+    """The shapes with points every 25 km on the shortest paths of their edges; collapsed shapes as they are."""
+    return [g if g.area == 0 else along_shortest_paths(g) for g in shapes]

@@ -337,6 +337,21 @@ On the sphere (`projection="sphere"`) the flow cartogram runs on the sphere, and
 `SphereBackend.generator_anchor` is the anchor described below; `boundary="bbox"`
 (the whole earth) and a polygon are not changed by the morph.
 
+**A result as input.** A cartogram result can be passed in place of the GeoDataFrame, for example
+`create_voronoi_cartogram(flow, weights="pop_est")` for the result `flow` of
+`create_flow_cartogram`. It stands for `flow.to_geodataframe()`. With
+`projection="auto"` the run continues in the coordinates the result was computed
+in, and on the sphere it follows the shortest paths between the points of the
+flow cartogram, which the straight lines of the exported polygons only
+approximate; with another `projection` the exported polygons are used. Without
+`landmarks=`, the landmarks of the result are placed in the cells, from the
+positions the result gave them; `landmarks={}` leaves them out. No anchor
+is applied unless the backend sets `generator_anchor`: with
+`generator_anchor=0.25`, passing a flow result in the plane gives the same cells
+as `premorph` with the options of that flow. Self-intersecting regions of a
+result raise the same error as in a GeoDataFrame; pass
+`flow.to_geodataframe(repair=True)` to repair them first.
+
 **Why an anchor.** Plain Lloyd relaxation moves every generator to the centroid
 of its cell, which makes cells compact but does not keep them where they
 started. A power cell is convex, so a large cell cannot cover a concave region

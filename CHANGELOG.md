@@ -9,6 +9,13 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (tile layout on the sphere)
+
+- Regions of several polygons (MultiPolygons) have an outline when the layout looks for coasts, nearby regions and the
+  order of the tiles. Before, they had none: coastal regions could count as inland and inland ones as coast.
+- `TileLayout(pre_morph=True)` with `projection="sphere"` runs its flow cartogram on the sphere, as described below.
+  Before, it ran in the flat equal-area view.
+
 The breaking changes below make the next release 3.0.0. The
 [migration guide](https://bright-fakl.github.io/carto-flow/migrating-to-3.0/) gives the old and new form of every affected call.
 
@@ -159,6 +166,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- `create_symbol_cartogram` and `create_layout` take the result of another cartogram, for example of
+  `create_flow_cartogram` or `create_voronoi_cartogram`. It stands for the table that its `to_geodataframe()` returns.
+  `projection="auto"` continues in the coordinates that the result was computed in, and `create_symbol_cartogram` uses
+  the landmarks of the result unless `landmarks` is given.
 - **A cartogram result can be passed to `create_voronoi_cartogram`** in place of a GeoDataFrame; it stands for its
   `to_geodataframe()`. With `projection="auto"` the run continues in the coordinates of the result, and on the sphere
   it follows the shortest paths between the points of a flow cartogram. Without `landmarks=`, the landmarks of the

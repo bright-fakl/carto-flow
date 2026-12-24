@@ -166,7 +166,7 @@ def _subset(rings: SphereRegions, members: list[int], by_polygon: bool) -> Spher
     if by_polygon:
         polygons = np.asarray(members)
         counts: NDArray = np.ones(len(members), dtype=np.int64)
-        single = np.ones(len(members), dtype=bool)
+        single: NDArray = np.ones(len(members), dtype=bool)
     else:
         polygons = np.concatenate([np.arange(offsets[g], offsets[g + 1]) for g in members])
         counts = np.diff(offsets)[members]

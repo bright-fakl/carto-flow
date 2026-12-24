@@ -1015,10 +1015,10 @@ def preview_modulator(
         ``values=gdf[column].to_numpy()``.  Takes precedence over *values* if
         both are given.
     Dx : float, default 1.0
-        Anisotropic diffusion factor in x passed to :class:`VelocityComputerFFTW`
+        Anisotropic diffusion factor in x passed to :class:`VelocityComputer`
         when computing the density-based velocity field.
     Dy : float, default 1.0
-        Anisotropic diffusion factor in y passed to :class:`VelocityComputerFFTW`.
+        Anisotropic diffusion factor in y passed to :class:`VelocityComputer`.
     show_vectors : bool or str or tuple, default 'output'
         Controls which velocity quiver layers are drawn:
 
@@ -1136,12 +1136,12 @@ def preview_modulator(
 
     if values is not None:
         from .density import compute_density_field_from_geometries
-        from .velocity import VelocityComputerFFTW
+        from .velocity import VelocityComputer
 
         rho = compute_density_field_from_geometries(gdf.geometry, values, grid)
 
         # Input: isotropic baseline (Dx=Dy=1)
-        vx_in, vy_in = VelocityComputerFFTW(grid, Dx=1, Dy=1).compute(rho)
+        vx_in, vy_in = VelocityComputer(grid, Dx=1, Dy=1).compute(rho)
         vmax_in = np.nanmax(np.sqrt(vx_in**2 + vy_in**2))
         if vmax_in > 1e-12:
             vx_in /= vmax_in
@@ -1149,7 +1149,7 @@ def preview_modulator(
 
         # Output: anisotropic velocity (Dx, Dy); skip second FFT when identity
         if Dx != 1.0 or Dy != 1.0:
-            vx_out, vy_out = VelocityComputerFFTW(grid, Dx=Dx, Dy=Dy).compute(rho)
+            vx_out, vy_out = VelocityComputer(grid, Dx=Dx, Dy=Dy).compute(rho)
             if vmax_in > 1e-12:
                 vx_out /= vmax_in  # same scale as input for comparability
                 vy_out /= vmax_in

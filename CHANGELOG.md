@@ -761,6 +761,11 @@ The breaking changes below make the next release 3.0.0. The
   velocity field early when the score rises; `recompute_every` stays the
   maximum interval.
   ([#110](https://github.com/bright-fakl/carto-flow/pull/110))
+- **The FFT is `scipy.fft`; `pyfftw` is no longer a dependency.** The default install no longer includes FFTW, which is
+  GPL-licensed. Flow results are equal to rounding. A first run in a new process is usually faster. Repeated large runs
+  in one process with one FFT thread (the default) are up to about 15 % slower; `MorphOptions(parallel_fft=2)` helps on
+  large grids. `VelocityComputerFFTW` is renamed to `VelocityComputer`; the old name still works. The symbol flow
+  layout now uses one FFT thread.
 
 ### Deprecated
 

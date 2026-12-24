@@ -25,7 +25,6 @@ dependencies = [
     "numpy>=2.0.2",
     "pandas>=2.0.0",
     "pyarrow>=15",
-    "pyfftw>=0.14.0",
     "pyproj>=3.3.0",
     "scipy>=1.13.1",
     "shapely>=2.1.0",
@@ -93,7 +92,6 @@ show_error_codes = true
 [[tool.mypy.overrides]]
 module = [
     "numba.*",
-    "pyfftw.*",
     "censusdis.*",
     "joblib.*",
     "scipy.*",

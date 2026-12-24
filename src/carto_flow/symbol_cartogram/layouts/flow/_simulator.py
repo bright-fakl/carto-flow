@@ -434,7 +434,7 @@ def run_flow_density(
     """
     from carto_flow.flow_cartogram.displacement import displace_coords_numba
     from carto_flow.flow_cartogram.grid import Grid
-    from carto_flow.flow_cartogram.velocity import VelocityComputerFFTW
+    from carto_flow.flow_cartogram.velocity import VelocityComputer
 
     bounds = (
         centroids[:, 0].min(),
@@ -443,7 +443,7 @@ def run_flow_density(
         centroids[:, 1].max(),
     )
     grid = Grid.from_bounds(bounds, size=grid_size, margin=0.5, square=True)
-    velocity_computer = VelocityComputerFFTW(grid)
+    velocity_computer = VelocityComputer(grid)
 
     pts = centroids.copy().astype(np.float64)
 

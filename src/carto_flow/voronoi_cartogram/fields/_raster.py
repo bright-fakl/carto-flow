@@ -248,25 +248,20 @@ class RasterField(BaseField):
             self._vel_computer = self._make_vel_computer()
 
     def _make_vel_computer(self):
-        try:
-            from carto_flow.flow_cartogram.velocity import VelocityComputerFFTW
+        from carto_flow.flow_cartogram.velocity import VelocityComputer
 
-            nx, ny = self._grid_nx, self._grid_ny
-            dx, dy = self._grid_dx, self._grid_dy
+        nx, ny = self._grid_nx, self._grid_ny
+        dx, dy = self._grid_dx, self._grid_dy
 
-            class _G:
-                sx = nx
-                sy = ny
-                pass
+        class _G:
+            sx = nx
+            sy = ny
+            pass
 
-            g = _G()
-            g.dx = dx  # type: ignore[attr-defined]
-            g.dy = dy  # type: ignore[attr-defined]
-            # Single-threaded: on these small grids multithreaded FFTW plans
-            # are far slower (about 100 ms versus 2 ms per call).
-            return VelocityComputerFFTW(g, threads=1)  # type: ignore[arg-type]
-        except (ImportError, Exception):
-            return None
+        g = _G()
+        g.dx = dx  # type: ignore[attr-defined]
+        g.dy = dy  # type: ignore[attr-defined]
+        return VelocityComputer(g)  # type: ignore[arg-type]
 
     def _init_elastic_state(self, boundary) -> None:
         # Simplify boundary to grid resolution before storing vertices.

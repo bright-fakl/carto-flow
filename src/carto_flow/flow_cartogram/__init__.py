@@ -63,7 +63,7 @@ Access the result via ``cartogram.best`` (the returned snapshot; ``cartogram.las
 
 **Sub-modules**
 
-- ``velocity`` - Velocity field computation using FFTW
+- ``velocity`` - Velocity field computation using FFT
 - ``density`` - Density field computation from geometries
 - ``displacement`` - Coordinate displacement with numba acceleration
 - ``grid`` - Grid utilities for spatial discretization
@@ -120,7 +120,7 @@ Using CartogramWorkflow for iterative refinement:
 Accessing sub-modules:
 
 >>> from carto_flow.flow_cartogram import velocity, density, grid
->>> from carto_flow.flow_cartogram.velocity import VelocityComputerFFTW
+>>> from carto_flow.flow_cartogram.velocity import VelocityComputer
 
 See Also
 --------

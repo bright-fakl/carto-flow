@@ -346,11 +346,12 @@ class MorphOptions:
 
     # Parallel computation options
     parallel_fft: bool | int = False
-    """Control FFTW thread count for the velocity (Poisson solve) phase.
+    """Control FFT thread count for the velocity (Poisson solve) phase.
 
-    FFT parallelism benefits emerge at grid ≥ 1024 (~1.2x) and become
-    substantial at ≥ 2048 (~1.8-2x). At smaller grids, thread-launch overhead
-    exceeds the benefit. Displacement and area phases always run serially.
+    The count is passed to ``scipy.fft`` as ``workers``. More than one thread
+    pays off on large grids (longer side about 1024 and above), and the gain
+    applies to the velocity solves only. On small grids it can be slower than
+    one thread. Displacement and area phases always run serially.
 
     - False: 1 FFT thread (serial)
     - True: max(cpu_count()-1, 1) threads

@@ -27,7 +27,7 @@ from carto_flow.flow_cartogram.component_flow import (
 )
 from carto_flow.flow_cartogram.density import compute_density_field_from_geometries
 from carto_flow.flow_cartogram.grid import Grid
-from carto_flow.flow_cartogram.velocity import VelocityComputerFFTW
+from carto_flow.flow_cartogram.velocity import VelocityComputer
 from carto_flow.geo_utils.components import compute_polygon_components
 from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
@@ -210,7 +210,7 @@ def test_internals_of_flow_hold_the_density_and_both_parts_of_the_field():
     # what remains of the field is the solver's field for rho_flow, up to the normalization
     options = MorphOptions(grid=128)
     grid = options.get_grid(options._calculate_bounds_from_geometries(MAP))
-    ux, uy = VelocityComputerFFTW(grid).compute(flow.rho_flow)
+    ux, uy = VelocityComputer(grid).compute(flow.rho_flow)
     rest = np.concatenate([flow.vx - flow.vx_scaling, flow.vy - flow.vy_scaling])
     solver = np.concatenate([ux, uy])
     factor = np.sum(rest * solver) / np.sum(solver**2)

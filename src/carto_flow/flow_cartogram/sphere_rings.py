@@ -8,6 +8,8 @@ from where it started. Vertices move on the sphere and may pass a pole.
 
 Every ring has its region on its left. A ring that goes around a pole is closed along that pole whenever a plane
 polygon is needed (density, geometries): an exterior along the pole on its left, a hole along the pole on its right.
+A ring that has folded over, as a region much smaller than the grid cells can, may carry its fold over a pole and go
+around it the wrong way; it is closed along the other pole, which keeps its area close to zero.
 """
 
 from __future__ import annotations
@@ -452,15 +454,32 @@ class SphereRings:
     def coords(self, value: NDArray) -> None:
         # The area of a region changes between two sets of coordinates of the morph by far less than half the sphere:
         # a larger jump of the area of a ring is a ring that has come to enclose both poles, or no longer encloses them.
-        area = _ring_areas(value[:, 0], value[:, 1], self.ring_off, self.exterior)[0]
+        area, turns = _ring_areas(value[:, 0], value[:, 1], self.ring_off, self.exterior)
         whole = self.whole - np.round((area - self._ring_area) / _SPHERE).astype(np.int64)
-        bad = (whole != 0) & ~(self.exterior & (whole == 1))
+        bad = (whole != 0) & ~(self.exterior & (whole == 1)) & ~self._closed_other_way(whole, turns)
         if bad.any():
+            ring = int(np.argmax(bad))
             raise ValueError(
-                f"domain='sphere': a hole of region {int(self.ring_geom[np.argmax(bad)])} has come to enclose both "
-                "poles, which is not supported"
+                f"domain='sphere': {'the outline' if self.exterior[ring] else 'a hole'} of region "
+                f"{int(self.ring_geom[ring])} has come to enclose both poles, which is not supported"
             )
         self._coords, self._ring_area, self.whole = value, area, whole
+
+    def _closed_other_way(self, whole: NDArray, turns: NDArray) -> NDArray:
+        """Rings around a pole that have to be closed along the other pole than their direction says.
+
+        The two closures differ by a whole sphere. Such a ring has folded over: an exterior with a small negative area,
+        or a hole with a small positive one.
+        """
+        return (turns != 0) & (whole == np.where(self.exterior, -1, 1) * np.abs(turns))
+
+    def _closures(self) -> tuple[NDArray, NDArray]:
+        """For every ring, the flag that selects the pole of its closure, as *exterior* of :func:`_emit`, and the whole
+        spheres that are left to add to the closed ring.
+        """
+        _, turns = _ring_areas(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
+        other = self._closed_other_way(self.whole, turns)
+        return self.exterior ^ other, np.where(other, 0, self.whole)
 
     @staticmethod
     def _is_band(polygon: shapely.Polygon) -> bool:
@@ -530,10 +549,11 @@ class SphereRings:
         p = _unit(self.coords)
         _, turns = _ring_areas(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
         total = np.zeros((n_units, 3))
+        closure, _ = self._closures()
         for r in range(len(self.ring_off) - 1):
             ring = p[self.ring_off[r] : self.ring_off[r + 1]]
             if turns[r] != 0:  # the ring closes along the pole
-                pole = np.sign(turns[r]) * (1.0 if self.exterior[r] else -1.0)
+                pole = np.sign(turns[r]) * (1.0 if closure[r] else -1.0)
                 ring = np.vstack([ring, [0.0, 0.0, pole]])
             a, b = ring, np.roll(ring, -1, axis=0)
             cross = np.cross(a, b)
@@ -562,18 +582,19 @@ class SphereRings:
         A region that encloses both poles is the band of the whole earth with its ring as a hole; the band starts on a
         meridian that the ring does not cross.
         """
-        ox, oy, out_off = _emit(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
+        closure, whole = self._closures()
+        ox, oy, out_off = _emit(self.coords[:, 0], self.coords[:, 1], self.ring_off, closure)
         _, turns = _ring_areas(self.coords[:, 0], self.coords[:, 1], self.ring_off, self.exterior)
         hole_turns = np.where(self.exterior, 0, turns) != 0
-        split = np.add.reduceat(hole_turns | (self.whole != 0), self.poly_off[:-1]) > 0 if len(turns) else hole_turns
-        if not self.whole.any():
+        split = np.add.reduceat(hole_turns | (whole != 0), self.poly_off[:-1]) > 0 if len(turns) else hole_turns
+        if not whole.any():
             return ox, oy, out_off, self.exterior, self.poly_off, self.geom_off, split
         xs, ys, exterior, poly_off = [], [], [], [0]
         for p in range(len(self.poly_off) - 1):
             x0 = None
             for r in range(self.poly_off[p], self.poly_off[p + 1]):
                 x, y = ox[out_off[r] : out_off[r + 1]], oy[out_off[r] : out_off[r + 1]]
-                if self.whole[r]:
+                if whole[r]:
                     x0 = _free_meridian([ox[out_off[q] : out_off[q + 1]] for q in range(r, self.poly_off[p + 1])])
                     xs.append(np.array([x0, x0 + _TURN, x0 + _TURN, x0, x0]))
                     ys.append(np.array([-RADIUS, -RADIUS, RADIUS, RADIUS, -RADIUS]))
@@ -582,7 +603,7 @@ class SphereRings:
                     x = x - _TURN * np.floor((x.min() - x0) / _TURN)
                 xs.append(x)
                 ys.append(y)
-                exterior.append(bool(self.exterior[r]) and not self.whole[r])
+                exterior.append(bool(self.exterior[r]) and not whole[r])
             poly_off.append(len(xs))
         poly = np.asarray(poly_off, np.int64)
         return (

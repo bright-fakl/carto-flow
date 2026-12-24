@@ -71,7 +71,9 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     geographic = source is not None and source.is_geographic
 
     xy, ring_offsets, ring_polygon, polygon_region = _rings(shapely.orient_polygons(geometries))
-    halves = before = after = np.zeros(0, dtype=np.int64)
+    halves: NDArray[np.int64] = np.zeros(0, dtype=np.int64)
+    before: NDArray[np.int64] = halves
+    after: NDArray[np.int64] = halves
     lonlat = None
     if source is not None and on_earth:
         if geographic:

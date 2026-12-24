@@ -159,6 +159,8 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- `create_symbol_cartogram` and `create_layout` take the result of another cartogram, for example of
+  `create_flow_cartogram` or `create_voronoi_cartogram`. It stands for the table that its `to_geodataframe()` returns.
 - **`line_tolerance`** of `Cartogram.to_geodataframe`, `to_geojson` and `get_geometry` and of the same methods of
   `CartogramWorkflow`, for flow cartograms on the sphere. The points are the same for all states of a result.
 - `shape="square"` and `shape="rectangle"` of the centroid and packing layouts work on the sphere

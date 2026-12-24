@@ -24,8 +24,16 @@ if TYPE_CHECKING:
     from .styling import Styling
 
 
+def _input_frame(data: Any) -> Any:
+    """The table of *data*: itself, or the ``to_geodataframe()`` of a cartogram result."""
+    if isinstance(data, gpd.GeoDataFrame):
+        return data
+    export = getattr(data, "to_geodataframe", None)
+    return data if export is None else export()
+
+
 def create_symbol_cartogram(
-    gdf: gpd.GeoDataFrame,
+    gdf: Any,
     size: str | None = None,
     *,
     tile_count: str | None = None,
@@ -54,7 +62,7 @@ def create_symbol_cartogram(
     # Styling
     styling: Styling | None = None,
 ) -> SymbolCartogram:
-    """Create a symbol cartogram from a GeoDataFrame.
+    """Create a symbol cartogram from a GeoDataFrame or the result of another cartogram.
 
     Each region is represented by a single symbol (circle, square, or hexagon).
     Symbol size is proportional to a data value when ``size`` is
@@ -66,9 +74,13 @@ def create_symbol_cartogram(
 
     Parameters
     ----------
-    gdf : gpd.GeoDataFrame
+    gdf : gpd.GeoDataFrame or cartogram result
         Input GeoDataFrame with polygon geometries, or with points (see
-        ``boundary``).
+        ``boundary``). A cartogram result with a ``to_geodataframe`` method, such
+        as that of ``create_flow_cartogram`` or ``create_voronoi_cartogram``,
+        stands for the table that the method returns: its regions, with the
+        columns of its input, in the coordinate system of its input.
+        ``projection`` applies to that table as to any other.
     size : str, optional
         Column for proportional sizing. When provided, symbols are sized
         proportionally to values. When absent, all symbols have uniform size.
@@ -262,6 +274,7 @@ def create_symbol_cartogram(
     from ..geo_utils.validity import check_landmarks
     from .styling import Styling as StylingClass
 
+    gdf = _input_frame(gdf)
     landmarks = check_sets(landmarks)
     if landmarks is not None:
         for frame in landmarks.values():
@@ -332,7 +345,7 @@ def _per_tile(matrix: np.ndarray, data: LayoutData) -> np.ndarray:
 
 
 def create_layout(
-    gdf: gpd.GeoDataFrame,
+    gdf: Any,
     size: str | None = None,
     *,
     tile_count: str | None = None,
@@ -365,9 +378,10 @@ def create_layout(
 
     Parameters
     ----------
-    gdf : gpd.GeoDataFrame
+    gdf : gpd.GeoDataFrame or cartogram result
         Input GeoDataFrame with polygon geometries, or with points (see
-        ``boundary``).
+        ``boundary``), or a cartogram result, which stands for its
+        ``to_geodataframe()`` (see :func:`create_symbol_cartogram`).
     size : str, optional
         Column for proportional sizing.
     tile_count : str, optional
@@ -517,6 +531,7 @@ def create_layout(
     check_group_by_support(layout, group_by is not None)
     check_aspect_value(aspect)
     check_aspect_support(layout, aspect)
+    gdf = _input_frame(gdf)
     if size_normalization is None:
         size_normalization = layout.default_size_normalization
 

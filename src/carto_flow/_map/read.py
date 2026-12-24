@@ -95,7 +95,8 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     ring_vertices, ring_offsets, corner = _without_repeats(vertex, ring_offsets)
     # projected input on the earth: a point can have several positions in it, as on the two sides of longitude 180,
     # so the straight lines of its edges are those the rings give, not those between the positions kept for the points
-    keys, lines = np.zeros(0, dtype=np.int64), np.zeros((2, 0, 2))
+    keys: NDArray = np.zeros(0, dtype=np.int64)
+    lines: NDArray = np.zeros((2, 0, 2))
     if on_earth and not geographic:
         keys, lines = _lines(ring_vertices, ring_offsets, xy[corner], xy[given_next[corner]], len(first))
     # the cuts: edges along longitude 180 or a pole that a region walks in both directions

@@ -630,6 +630,8 @@ def morph_geometries(
         if prescaling is not None:  # the pre-scaling moves the vertices that the state has
             regions.coords = shapely.get_coordinates(np.asarray(geometries, dtype=object))
     start_state = State.of(regions)
+    if _start is not None and np.array_equal(start_state.points, _start.points):
+        start_state = _start  # the same points: held and saved once
     # Resolve grid using options
     grid = options.get_grid(options._calculate_bounds_from_geometries(geometries))
 

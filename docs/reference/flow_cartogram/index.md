@@ -36,7 +36,7 @@ graph TD
 | **[Algorithm](algorithm.md)** | Core morphing algorithm |
 | **[Grid](grid.md)** | Grid utilities for spatial discretization |
 | **[Density](density.md)** | Density field computation and density modulators |
-| **[Velocity](velocity.md)** | Velocity field computation using FFTW |
+| **[Velocity](velocity.md)** | Velocity field computation using FFT |
 | **[Displacement](displacement.md)** | Coordinate displacement with numba |
 | **[Validity](validity.md)** | Validated windows: crossing repair and the vertex lineage |
 | **[Validity quadtree](validity_quadtree.md)** | Quadtree windows: piecewise-affine map inside each window |

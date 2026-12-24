@@ -14,27 +14,29 @@ compute_velocity_anisotropic_rfft
 
 Classes
 -------
-VelocityComputerFFTW
-    High-performance FFTW-based velocity computer for repeated use.
+VelocityComputer
+    Velocity computer for repeated use on one grid.
 
 Examples
 --------
->>> from carto_flow.flow_cartogram.velocity import VelocityComputerFFTW
+>>> from carto_flow.flow_cartogram.velocity import VelocityComputer
 >>> from carto_flow.flow_cartogram.grid import Grid
 >>> grid = Grid.from_bounds((0, 0, 100, 80), size=100)
->>> computer = VelocityComputerFFTW(grid, Dx=1.0, Dy=1.0)
+>>> computer = VelocityComputer(grid, Dx=1.0, Dy=1.0)
 >>> vx, vy = computer.compute(density)
 """
 
 from functools import lru_cache
 
 import numpy as np
+import scipy.fft
 
 # Import grid utilities
 from .grid import Grid
 
 # Module-level exports - Public API
 __all__ = [
+    "VelocityComputer",
     "VelocityComputerFFTW",
     "compute_velocity_anisotropic",
     "compute_velocity_anisotropic_rfft",
@@ -199,23 +201,13 @@ def compute_velocity_anisotropic_rfft(
     return vx, vy
 
 
-# Option 2: Pre-allocated FFTW with wisdom (best for repeated calls)
-try:
-    import pyfftw
-
-    HAS_PYFFTW = True
-except ImportError:
-    HAS_PYFFTW = False
-    pyfftw = None
-
-
-class VelocityComputerFFTW:
+class VelocityComputer:
     """
-    Pre-allocate all arrays and FFTW plans for maximum performance.
+    Precompute the k-space arrays of one grid.
     Use this when calling the function many times with same grid size.
 
     Example:
-        computer = VelocityComputerFFTW(grid, Dx=1.0, Dy=1.0)
+        computer = VelocityComputer(grid, Dx=1.0, Dy=1.0)
         for i in range(n_steps):
             vx, vy = computer.compute(rho)
     """
@@ -232,15 +224,9 @@ class VelocityComputerFFTW:
             Flow amplification factors along x and y axes. Higher values
             produce stronger flow in the corresponding direction.
         threads : int, None
-            Number of threads for FFT computation
+            Number of threads for the FFT. None uses one thread.
         """
-        if not HAS_PYFFTW:
-            raise ImportError("pyfftw is required for VelocityComputerFFTW. Install with: pip install pyfftw")
-
-        if threads is None:
-            import multiprocessing
-
-            threads = max(multiprocessing.cpu_count() - 1, 1)
+        self.threads = threads
 
         self.ny, self.nx = grid.sy, grid.sx
         self.grid = grid
@@ -250,21 +236,6 @@ class VelocityComputerFFTW:
         # What the transformed density is multiplied by to give the transformed velocities
         self._to_vx_hat = -1j * self.Kx / self.denom
         self._to_vy_hat = -1j * self.Ky / self.denom
-
-        # Pre-allocate arrays (aligned for SIMD)
-        self.rho_dev = pyfftw.empty_aligned((self.ny, self.nx), dtype="float64")
-        self.rho_hat = pyfftw.empty_aligned((self.ny, self.nx // 2 + 1), dtype="complex128")
-        self.vx_hat = pyfftw.empty_aligned((self.ny, self.nx // 2 + 1), dtype="complex128")
-        self.vy_hat = pyfftw.empty_aligned((self.ny, self.nx // 2 + 1), dtype="complex128")
-        self.vx = pyfftw.empty_aligned((self.ny, self.nx), dtype="float64")
-        self.vy = pyfftw.empty_aligned((self.ny, self.nx), dtype="float64")
-
-        # Create FFTW plans (these are reused for maximum performance)
-        self.fft_forward = pyfftw.FFTW(
-            self.rho_dev, self.rho_hat, axes=(0, 1), direction="FFTW_FORWARD", threads=threads
-        )
-        self.fft_backward_x = pyfftw.FFTW(self.vx_hat, self.vx, axes=(0, 1), direction="FFTW_BACKWARD", threads=threads)
-        self.fft_backward_y = pyfftw.FFTW(self.vy_hat, self.vy, axes=(0, 1), direction="FFTW_BACKWARD", threads=threads)
 
     def compute(self, rho: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -278,20 +249,16 @@ class VelocityComputerFFTW:
         Returns
         -------
         vx, vy : 2D arrays
-            Velocity components (views of internal buffers)
+            Velocity components
         """
-        # Compute deviation
-        np.subtract(rho, np.mean(rho), out=self.rho_dev)
+        shape = (self.ny, self.nx)
+        # scipy.fft keeps the precision of its input
+        rho = np.asarray(rho, dtype=np.float64)
+        rho_hat = scipy.fft.rfft2(rho - np.mean(rho), workers=self.threads)
+        vx = scipy.fft.irfft2(rho_hat * self._to_vx_hat, s=shape, workers=self.threads, overwrite_x=True)
+        vy = scipy.fft.irfft2(rho_hat * self._to_vy_hat, s=shape, workers=self.threads, overwrite_x=True)
+        return vx, vy
 
-        # Forward FFT
-        self.fft_forward()
 
-        # Velocities in k-space
-        np.multiply(self.rho_hat, self._to_vx_hat, out=self.vx_hat)
-        np.multiply(self.rho_hat, self._to_vy_hat, out=self.vy_hat)
-
-        # Inverse FFTs
-        self.fft_backward_x()
-        self.fft_backward_y()
-
-        return self.vx, self.vy
+# Former name of VelocityComputer
+VelocityComputerFFTW = VelocityComputer

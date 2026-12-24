@@ -61,7 +61,7 @@ from .stall import StallMonitor, cycle_length, region_size
 from .stepsize import DEAD_BAND_FRACTION, StepController
 from .validity import ValidatedWindows, ValidityMethod
 from .validity_quadtree import QuadtreeWindows
-from .velocity import VelocityComputerFFTW
+from .velocity import VelocityComputer
 
 if TYPE_CHECKING:
     from .grid import Grid
@@ -314,7 +314,7 @@ def _solver_input(
 
 
 def _velocity_field(
-    velocity_computer: VelocityComputerFFTW | SphereVelocityComputer,
+    velocity_computer: VelocityComputer | SphereVelocityComputer,
     rho: np.ndarray,
     geom_mask: np.ndarray,
     grid: "Grid",
@@ -698,7 +698,7 @@ def morph_geometries(
     elif options.parallel_fft is False or options.parallel_fft == 1:
         _nfft = 1
     else:  # positive int > 1
-        _nfft = min(options.parallel_fft, _mp.cpu_count() - 1)
+        _nfft = max(min(options.parallel_fft, _mp.cpu_count() - 1), 1)
 
     if options.parallel_density is True:
         _parallel_density = True
@@ -719,7 +719,7 @@ def morph_geometries(
     velocity_computer = (
         SphereVelocityComputer(grid, threads=_nfft)
         if sphere
-        else VelocityComputerFFTW(grid, Dx=options.Dx, Dy=options.Dy, threads=_nfft)
+        else VelocityComputer(grid, Dx=options.Dx, Dy=options.Dy, threads=_nfft)
     )
     if _pt is not None:
         import os as _os

@@ -136,7 +136,7 @@ The solve has an electrostatic reading. Take $\tilde{\rho}$ as a charge density:
 
 A `VelocityModulator` can modify the field after computation (see [Modulators](#density-and-velocity-modulators)).
 
-Three implementations are available: `compute_velocity_anisotropic()` (NumPy FFT, reference), `compute_velocity_anisotropic_rfft()` (real FFT with cached wavenumbers), and `VelocityComputerFFTW` (pre-allocated arrays, FFTW plans, SIMD-aligned memory).
+Three implementations are available: `compute_velocity_anisotropic()` (NumPy FFT, reference), `compute_velocity_anisotropic_rfft()` (real FFT with cached wavenumbers), and `VelocityComputer` (k-space arrays precomputed for one grid, `scipy.fft`).
 
 #### 3. Adaptive Time Step
 

@@ -45,6 +45,8 @@ class _Safety:
     vertex and the two ends of the edge all move by almost the same displacement, the pair is safe even when the
     displacement is large; if they move apart or toward each other by 0.9 of their distance or more, the step is unsafe.
     The pairs are found once and reused until some vertex has moved by more than half of ``radius - h``.
+
+    The obstacles of the problem take part with vertices that do not move, numbered after those of the mesh.
     """
 
     def __init__(self, problem: Problem):
@@ -53,6 +55,7 @@ class _Safety:
         self.reference: np.ndarray | None = None
         self.pairs: tuple = ()
         self.distance: np.ndarray = np.empty(0)
+        self.fixed: np.ndarray = np.empty((0, 2))  # obstacle vertices that occur in a pair
 
     def clearance(self, X: np.ndarray) -> np.ndarray:
         """Distance of each vertex to the nearest other feature, capped at the spacing. The solver pins vertices whose
@@ -60,9 +63,17 @@ class _Safety:
         h = self.problem.h
         if self.reference is None or K.max_norm(X - self.reference) > 0.5 * (self.radius - h):
             self.pairs = self.problem.near_pairs(X, self.radius)
+            obstacles = self.problem.obstacles
+            if obstacles is not None:
+                p, a, b, self.fixed = obstacles.near_pairs(X, self.problem.ua, self.problem.ub, self.radius)
+                self.pairs = tuple(np.concatenate(both) for both in zip(self.pairs, (p, a, b), strict=True))
             self.reference = X.copy()
-        clearance, self.distance = K.clearance(X, *self.pairs, h)
-        return clearance
+        clearance, self.distance = K.clearance(self._with_fixed(X, self.fixed), *self.pairs, h)
+        return clearance[: len(X)]
+
+    def _with_fixed(self, values: np.ndarray, fixed: np.ndarray) -> np.ndarray:
+        """Values of the mesh vertices, followed by those of the obstacle vertices."""
+        return np.vstack([values, fixed]) if len(fixed) else values
 
     def check(self, step: np.ndarray) -> tuple | None:
         """Test a step (displacement of every vertex).
@@ -73,12 +84,13 @@ class _Safety:
         """
         if not K.max_norm(step) < 0.45 * self.problem.h:
             return None
-        return K.unsafe(step, *self.pairs, self.distance)
+        return K.unsafe(self._with_fixed(step, np.zeros_like(self.fixed)), *self.pairs, self.distance)
 
     def damp(self, step: np.ndarray, result: tuple) -> np.ndarray:
         """The step with the displacement of the vertices of unsafe pairs shortened, so that their relative
         displacement becomes 0.6 of their distance; other vertices keep their step."""
-        factor = K.damping(self.problem.n, *self.pairs, self.distance, result[1], result[2])
+        n = self.problem.n + len(self.fixed)
+        factor = K.damping(n, *self.pairs, self.distance, result[1], result[2])[: len(step)]
         return step * factor[:, None]
 
 

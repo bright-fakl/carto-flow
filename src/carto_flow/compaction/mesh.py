@@ -46,6 +46,7 @@ import numpy as np
 import shapely
 
 from .._map import Map, view
+from .obstacles import Obstacles
 
 WATER = -1
 """Phase of the space outside all regions."""
@@ -191,7 +192,9 @@ def mesh_from_rings(
     return _assemble(X[used], rings, n_regions, len(parts), arcs, spacing, islands), used
 
 
-def resample_arcs(mesh: Mesh, anchor: np.ndarray, coast: np.ndarray) -> tuple[Mesh, np.ndarray, np.ndarray]:
+def resample_arcs(
+    mesh: Mesh, anchor: np.ndarray, coast: np.ndarray, obstacles: Obstacles | None = None
+) -> tuple[Mesh, np.ndarray, np.ndarray]:
     """The mesh with every arc divided into equal pieces of about the mesh spacing; junctions stay.
 
     The engine calls it after a topology change, which leaves short and long edges near the changed arcs. Each arc of
@@ -199,6 +202,8 @@ def resample_arcs(mesh: Mesh, anchor: np.ndarray, coast: np.ndarray) -> tuple[Me
     at equal distances along the old polyline. Their anchors are interpolated along the anchors of the old vertices
     at the same parameters, and a new vertex is on the coast if an inner vertex of the old arc was (for an arc
     without inner vertices, if both ends were).
+
+    An arc whose new pieces would cross an obstacle gets twice as many; if they still do, it keeps its vertices.
 
     Returns the new mesh with its anchors and coast marks.
     """
@@ -214,7 +219,19 @@ def resample_arcs(mesh: Mesh, anchor: np.ndarray, coast: np.ndarray) -> tuple[Me
         P = X[ids]
         s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
         pieces = max(int(np.ceil(s[-1] / h)), 3 if ids[0] == ids[-1] else 2)
-        t = np.linspace(0, s[-1], pieces + 1)[1:-1]
+        keep = False
+        if obstacles is not None:
+            for _ in range(2):
+                u = np.linspace(0, s[-1], pieces + 1)
+                Q = np.column_stack([np.interp(u, s, P[:, 0]), np.interp(u, s, P[:, 1])])
+                keep = len(obstacles.hits(Q[:-1], Q[1:])) > 0
+                if not keep:
+                    break
+                pieces *= 2
+            # the old vertices, unless there are too few of them for a ring and they cross as well
+            if keep:
+                keep = not len(obstacles.hits(P[:-1], P[1:])) or len(P) >= (4 if ids[0] == ids[-1] else 3)
+        t = s[1:-1] if keep else np.linspace(0, s[-1], pieces + 1)[1:-1]
         A = anchor[ids]
         on_coast = bool(coast[ids[1:-1]].any()) if len(ids) > 2 else bool(coast[ids[0]] and coast[ids[-1]])
         new = list(range(len(positions), len(positions) + len(t)))
@@ -368,6 +385,7 @@ def build_mesh(
     min_ring_vertices: int = 24,
     snap_rel: float = 1e-7,
     island_rel: float = 0.01,
+    obstacles: Obstacles | None = None,
 ) -> Mesh:
     """Mesh of the borders of a map in the plane with the arcs resampled to a uniform spacing.
 
@@ -384,6 +402,8 @@ def build_mesh(
     island_rel : float
         A part that shares no border and is smaller than this fraction of its region's area is an island: it is
         not meshed. The largest part of a region is always meshed.
+    obstacles : Obstacles, optional
+        Fixed land; arcs whose resampled chords would cross it are resampled more finely.
     """
     geometries = shapely.orient_polygons(view(map_))  # exterior counterclockwise, holes clockwise
     polygons = [(r, poly) for r, g in enumerate(geometries) for poly in shapely.get_parts(g)]  # per polygon of the map
@@ -447,6 +467,10 @@ def build_mesh(
     # arcs are resampled again, at most 12 times.
     node_ids = sorted(nodes)
     node_new = {v: k for k, v in enumerate(node_ids)}
+    # arcs that already cross an obstacle: a finer resampling cannot help them
+    stuck: set = set()
+    if obstacles is not None:
+        stuck = {ai for ai, a in enumerate(arcs) if len(obstacles.hits(pos[a][:-1], pos[a][1:]))}
     for _ in range(12):
         points = [pos[v] for v in node_ids]
         resampled, segment_arc = [], []
@@ -469,9 +493,13 @@ def build_mesh(
         B = np.concatenate([ids[1:] for ids in resampled])
         segs = shapely.linestrings(np.stack([X[A], X[B]], axis=1))
         crossing = shapely.STRtree(segs).query(segs, predicate="crosses")
-        if crossing.shape[1] == 0:
+        bad = crossing.ravel()
+        if obstacles is not None:
+            hit = [k for k in obstacles.hits(X[A], X[B]) if segment_arc[k] not in stuck]
+            bad = np.concatenate([bad, np.array(hit, dtype=bad.dtype)])
+        if len(bad) == 0:
             break
-        arc_spacing[np.unique(np.asarray(segment_arc)[crossing.ravel()])] *= 0.5
+        arc_spacing[np.unique(np.asarray(segment_arc)[bad])] *= 0.5
     # Rebuild each ring from the resampled arcs, reading an arc backward where the ring runs against it.
     new_rings = []
     for r, p, steps in ring_arcs:

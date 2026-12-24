@@ -152,7 +152,7 @@ class PlaneRegions:
     def coords(self) -> NDArray[np.float64]:
         """Positions of the vertices of the rings, one per vertex of the layout, shape ``(n_vertices, 2)``."""
         if self._coords is None:
-            self._coords = self.points[self.layout.vertex]
+            self._coords = np.take(self.points, self.layout.vertex, axis=0)
         return self._coords
 
     @coords.setter

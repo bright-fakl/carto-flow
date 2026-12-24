@@ -63,9 +63,9 @@ def test_missing_value_does_not_change_the_scale(squares):
 @pytest.mark.parametrize("scale", ["sqrt", "linear", "log"])
 def test_compute_symbol_sizes_gives_the_reference_the_unit_size(scale):
     values = np.array([1.0, 4.0, 9.0])
-    assert compute_symbol_sizes(values, scale, unit_size=2.0).max() == pytest.approx(2.0)
-    assert compute_symbol_sizes(values, scale, size_reference=4.0, unit_size=2.0)[1] == pytest.approx(2.0)
-    mean = compute_symbol_sizes(values, scale, size_reference="mean", unit_size=2.0)
+    assert compute_symbol_sizes(values, scale=scale, unit_size=2.0).max() == pytest.approx(2.0)
+    assert compute_symbol_sizes(values, scale=scale, size_reference=4.0, unit_size=2.0)[1] == pytest.approx(2.0)
+    mean = compute_symbol_sizes(values, scale=scale, size_reference="mean", unit_size=2.0)
     assert np.mean(mean**2) == pytest.approx(4.0)
 
 
@@ -92,3 +92,8 @@ def test_mean_with_tile_count_is_averaged_per_tile(squares):
     gdf = squares.assign(n=np.arange(1, 10))
     sizes = _sizes(gdf, np.arange(1.0, 10.0), size_reference="mean", tile_count="n")
     assert np.pi * np.sum(sizes**2) == pytest.approx(gdf.geometry.area.sum())
+
+
+def test_compute_symbol_sizes_takes_only_values_by_position():
+    with pytest.raises(TypeError, match="positional"):
+        compute_symbol_sizes([1.0], "sqrt")

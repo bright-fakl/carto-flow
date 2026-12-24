@@ -71,7 +71,7 @@ equal-area projection centered on each of them and converted to longitude and la
 
 ### Symbol Sizes
 
-`compute_symbol_sizes(values, scale, size_reference, unit_size, size_clip)` converts data values to area-equivalent radii (the radius such that circle area = π × radius² is proportional to the value). Three scaling modes:
+`compute_symbol_sizes(values, *, scale, size_reference, unit_size, size_clip)` converts data values to area-equivalent radii (the radius such that circle area = π × radius² is proportional to the value). Three scaling modes:
 
 | Mode | Relationship | Use case |
 |------|-------------|----------|

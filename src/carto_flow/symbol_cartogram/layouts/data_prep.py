@@ -182,6 +182,7 @@ def _reference_factor(
 
 def compute_symbol_sizes(
     values: ArrayLike,
+    *,
     scale: Literal["sqrt", "linear", "log"] = "sqrt",
     size_reference: Literal["max", "mean"] | float = "max",
     unit_size: float = 1.0,

@@ -433,12 +433,11 @@ two datasets got the same largest symbol. To keep that effect, limit the column 
 
 | 2.x | 3.0 |
 |---|---|
-| `compute_symbol_sizes(values, scale, target_max_size=r)` | `compute_symbol_sizes(values, scale, unit_size=r)` |
-| `compute_symbol_sizes(values, scale, r, size_max_value=v)` | `compute_symbol_sizes(values, scale, size_reference=v, unit_size=r)` |
+| `compute_symbol_sizes(values, scale, target_max_size=r)` | `compute_symbol_sizes(values, scale=scale, unit_size=r)` |
+| `compute_symbol_sizes(values, scale, r, size_max_value=v)` | `compute_symbol_sizes(values, scale=scale, size_reference=v, unit_size=r)` |
 
-The sizes are the same. Passing `target_max_size` or `size_max_value` raises `TypeError`. The third positional argument
-is now `size_reference`, so a 2.x call that passed `target_max_size` by position reads it as the reference value and
-returns other sizes: pass `unit_size` by name. `size_clip` is now the fifth argument.
+The sizes are the same. All arguments after `values` are keyword-only, so passing one by position raises `TypeError`, as
+do `target_max_size` and `size_max_value`.
 
 A layout class of your own declares its default with `default_size_reference` (`"max"` or `"mean"`), which replaces
 `default_size_normalization`.

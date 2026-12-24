@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import shapely
 
-from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
-from carto_flow.symbol_cartogram import create_layout, create_symbol_cartogram
+from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, create_flow_cartogram
+from carto_flow.symbol_cartogram import TileLayout, create_layout, create_symbol_cartogram
 from carto_flow.voronoi_cartogram import create_voronoi_cartogram
 
 
@@ -44,31 +44,84 @@ def _assert_same(a, b):
     assert list(a.to_geodataframe().index) == list(b.to_geodataframe().index)
 
 
+def _symbols(data, **kwargs):
+    return create_symbol_cartogram(data, "v", show_progress=False, **kwargs)
+
+
 @pytest.mark.filterwarnings("ignore::UserWarning")
-@pytest.mark.parametrize("name", list(_CASES))
-def test_flow_result_equals_its_polygons(name):
+@pytest.mark.parametrize("name", ["no-crs", "plane", "longitude-latitude", "plane-into-sphere", "sphere-into-plane"])
+def test_an_explicit_projection_applies_to_the_polygons_of_the_result(name):
     gdf, flow_projection, projection = _CASES[name]
     result = _flow(gdf, flow_projection)
-    kwargs = {"projection": projection, "show_progress": False}
-    _assert_same(
-        create_symbol_cartogram(result, "v", **kwargs),
-        create_symbol_cartogram(result.to_geodataframe(), "v", **kwargs),
-    )
+    if name in ("no-crs", "plane", "longitude-latitude"):
+        projection = None
+    elif name == "sphere-into-plane":
+        projection = "EPSG:6933"
+    _assert_same(_symbols(result, projection=projection), _symbols(result.to_geodataframe(), projection=projection))
+
+
+@pytest.mark.parametrize("name", ["no-crs", "plane"])
+def test_auto_with_a_result_computed_as_given(name):
+    result = _flow(_CASES[name][0], "auto")
+    _assert_same(_symbols(result), _symbols(result.to_geodataframe()))
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize("projection", [None, "EPSG:6933"])
+def test_auto_continues_in_the_coordinates_of_the_result(projection):
+    gdf = _grid("EPSG:4326", (10.0, 40.0), 3.0)
+    flow = _flow(gdf, "auto" if projection is None else projection)
+    result = _symbols(flow)
+    assert result.projection == flow.projection
+    assert result.symbols.geometry.crs == flow.projection
+    assert result.to_geodataframe().crs.to_epsg() == 4326
+    expected = _symbols(flow.to_geodataframe(), projection=flow.projection)
+    xy = ["_symbol_x", "_symbol_y"]
+    np.testing.assert_allclose(result.symbols[xy], expected.symbols[xy], atol=10.0)  # meters
+
+
+def _across_180():
+    gdf = _grid("EPSG:4326", (171.0, 30.0), 3.0)
+    return gdf.set_geometry([
+        shapely.affinity.translate(g, xoff=-360) if g.bounds[0] >= 180 else g for g in gdf.geometry
+    ])
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning")
 @pytest.mark.parametrize("layout", ["packing", "centroid"])
-def test_sphere_flow_result_across_longitude_180(layout):
-    gdf = _grid("EPSG:4326", (171.0, 30.0), 3.0)
-    gdf = gdf.set_geometry([
-        shapely.affinity.translate(g, xoff=-360) if g.bounds[0] >= 180 else g for g in gdf.geometry
-    ])
-    result = _flow(gdf, "sphere")
-    kwargs = {"layout": layout, "projection": "sphere", "show_progress": False}
-    _assert_same(
-        create_symbol_cartogram(result, "v", **kwargs),
-        create_symbol_cartogram(result.to_geodataframe(), "v", **kwargs),
-    )
+def test_a_sphere_result_is_continued_on_the_sphere(layout):
+    flow = _flow(_across_180(), "sphere")
+    result = _symbols(flow, layout=layout)
+    assert result.projection == "sphere"
+    expected = _symbols(flow.to_geodataframe(line_tolerance=100.0), layout=layout, projection="sphere")
+    difference = shapely.area(shapely.symmetric_difference(result.symbols.geometry, expected.symbols.geometry))
+    assert (difference <= 1e-2 * expected.symbols.area).all()
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_a_sphere_result_with_what_the_sphere_does_not_support():
+    flow = _flow(_grid("EPSG:4326", (10.0, 40.0), 3.0), "sphere")
+    assert _symbols(flow, pre_scale=True).projection != "sphere"
+    assert _symbols(flow, layout=TileLayout(offset=(0.5, 0.0))).projection != "sphere"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_landmarks_of_the_result():
+    gdf = _grid("EPSG:4326", (10.0, 40.0), 3.0)
+    cities = gpd.GeoDataFrame({"name": ["a"]}, geometry=[shapely.Point(11.0, 41.0)], crs="EPSG:4326")
+    other = gpd.GeoDataFrame(geometry=[shapely.Point(17.0, 47.0)], crs="EPSG:4326")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        flow = create_flow_cartogram(gdf, "v", landmarks={"cities": cities}, options=MorphOptions(n_iter=30, grid=64))
+
+    result = _symbols(flow)
+    assert list(result.landmarks) == ["cities"]
+    assert list(result.landmarks["cities"]["name"]) == ["a"]
+    assert result.landmarks["cities"].crs == gdf.crs
+    assert list(_symbols(flow, landmarks={"other": other}).landmarks) == ["other"]
+    assert _symbols(flow, landmarks={}).landmarks in (None, {})
+    # a table has no landmarks
+    assert _symbols(flow.to_geodataframe()).landmarks is None
 
 
 def test_layout_and_tiles_take_a_result():
@@ -76,6 +129,12 @@ def test_layout_and_tiles_take_a_result():
     a = create_layout(result, "v", layout="tiles", show_progress=False).style()
     b = create_layout(result.to_geodataframe(), "v", layout="tiles", show_progress=False).style()
     _assert_same(a, b)
+
+
+def test_workflow():
+    workflow = CartogramWorkflow(_grid("EPSG:6933", side=1e5), "v")
+    workflow.morph(options=MorphOptions(n_iter=30, grid=64))
+    _assert_same(_symbols(workflow), _symbols(workflow.to_geodataframe()))
 
 
 def test_voronoi_result():

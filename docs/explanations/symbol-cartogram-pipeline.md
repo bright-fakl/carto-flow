@@ -22,8 +22,12 @@ flowchart LR
 **Two API levels** are available. The all-in-one function `create_symbol_cartogram(gdf, size=..., ...)` runs the full pipeline in one call. The two-step API `create_layout(gdf, size=..., ...)` followed by `layout_result.style(...)` separates layout computation (expensive) from styling (fast), enabling multiple styling variations from a single computed layout.
 
 The input is a GeoDataFrame or the result of another cartogram, for example of `create_flow_cartogram` or
-`create_voronoi_cartogram`. A result stands for the table that its `to_geodataframe()` returns, in the coordinate system
-of its input, and `projection` applies to it as to any other table:
+`create_voronoi_cartogram`, or a `CartogramWorkflow`. A result stands for the table that its `to_geodataframe()`
+returns, in the coordinate system of its input. With `projection="auto"`, a result that records the coordinates it was
+computed in (`result.projection`) is continued in them, from the computed regions: on the sphere, the edges of a flow
+cartogram are the shortest paths between its points. A result computed on the sphere is not continued there with a layout
+or arguments that the sphere does not support, and `"auto"` then chooses from its polygons. `create_symbol_cartogram`
+uses the landmarks of the result unless `landmarks` is given.
 
 ```python
 flow = create_flow_cartogram(gdf, "population")

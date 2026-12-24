@@ -342,6 +342,10 @@ class Layout(ABC):
     default_size_normalization: ClassVar[Literal["max", "total"]] = "total"
     needs_point_polygons: ClassVar[bool] = False
 
+    def options_unsupported_on_sphere(self) -> list[str]:
+        """Names of the options of this layout that its sphere mode does not support."""
+        return []
+
     def compute(self, data: LayoutData, show_progress: bool = True, save_history: bool = False) -> LayoutResult:
         """Validate the request, then run the layout algorithm.
 

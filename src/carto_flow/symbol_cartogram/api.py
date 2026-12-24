@@ -13,6 +13,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 
+from ._input import SymbolInput, read_input
 from .options import AdjacencyMode
 from .result import SymbolCartogram
 
@@ -22,14 +23,6 @@ if TYPE_CHECKING:
     from .layouts import Layout, LayoutResult
     from .layouts.data_prep import LayoutData
     from .styling import Styling
-
-
-def _input_frame(data: Any) -> Any:
-    """The table of *data*: itself, or the ``to_geodataframe()`` of a cartogram result."""
-    if isinstance(data, gpd.GeoDataFrame):
-        return data
-    export = getattr(data, "to_geodataframe", None)
-    return data if export is None else export()
 
 
 def create_symbol_cartogram(
@@ -76,11 +69,19 @@ def create_symbol_cartogram(
     ----------
     gdf : gpd.GeoDataFrame or cartogram result
         Input GeoDataFrame with polygon geometries, or with points (see
-        ``boundary``). A cartogram result with a ``to_geodataframe`` method, such
-        as that of ``create_flow_cartogram`` or ``create_voronoi_cartogram``,
-        stands for the table that the method returns: its regions, with the
-        columns of its input, in the coordinate system of its input.
-        ``projection`` applies to that table as to any other.
+        ``boundary``).
+
+        A cartogram result (an object with ``to_geodataframe``, such as the result
+        of ``create_flow_cartogram`` or ``create_voronoi_cartogram``, or a
+        ``CartogramWorkflow``) stands for its ``to_geodataframe()``. With
+        ``projection="auto"``, a result that records the coordinates it was
+        computed in (``result.projection``) is continued in those coordinates,
+        from the computed regions rather than from the converted polygons: on the
+        sphere, the edges of a flow cartogram are the shortest paths between its
+        points. A result computed on the sphere is not continued there with a
+        layout or arguments that the sphere does not support; ``"auto"`` then
+        chooses from its polygons. The landmarks of a result are used unless
+        ``landmarks`` is given.
     size : str, optional
         Column for proportional sizing. When provided, symbols are sized
         proportionally to values. When absent, all symbols have uniform size.
@@ -274,7 +275,10 @@ def create_symbol_cartogram(
     from ..geo_utils.validity import check_landmarks
     from .styling import Styling as StylingClass
 
-    gdf = _input_frame(gdf)
+    source = read_input(gdf, projection)
+    gdf = source.frame
+    if landmarks is None:
+        landmarks = source.landmarks
     landmarks = check_sets(landmarks)
     if landmarks is not None:
         for frame in landmarks.values():
@@ -284,7 +288,7 @@ def create_symbol_cartogram(
 
     # Create layout
     layout_result = create_layout(
-        gdf,
+        source,
         size,
         tile_count=tile_count,
         group_by=group_by,
@@ -380,8 +384,8 @@ def create_layout(
     ----------
     gdf : gpd.GeoDataFrame or cartogram result
         Input GeoDataFrame with polygon geometries, or with points (see
-        ``boundary``), or a cartogram result, which stands for its
-        ``to_geodataframe()`` (see :func:`create_symbol_cartogram`).
+        ``boundary``), or a cartogram result (see
+        :func:`create_symbol_cartogram`; its landmarks are not used here).
     size : str, optional
         Column for proportional sizing.
     tile_count : str, optional
@@ -531,11 +535,14 @@ def create_layout(
     check_group_by_support(layout, group_by is not None)
     check_aspect_value(aspect)
     check_aspect_support(layout, aspect)
-    gdf = _input_frame(gdf)
+    source = gdf if isinstance(gdf, SymbolInput) else read_input(gdf, projection)
+    gdf, computed, continued = source.frame, source.computed, source.resolution
     if size_normalization is None:
         size_normalization = layout.default_size_normalization
 
     gdf = collections_to_polygons(gdf)
+    if computed is not None:
+        computed = collections_to_polygons(computed)
     reject_empty(gdf)
     unsupported = unsupported_options(layout, pre_scale, save_history)
     point_input = is_point_input(gdf)
@@ -551,15 +558,21 @@ def create_layout(
         raise ValueError("point_shapes is used with point input")
 
     # For point input the extent of the computation is that of the boundary, or of the points without one
-    resolution = resolve_projection(
-        gdf if frame is None else frame,
-        projection,
-        unsupported=unsupported,
-        method=type(layout).__name__,
-        has_sphere=layout.supports_sphere,
-        auto_sphere=layout.sphere_on_auto,
-        stacklevel=3,
-    )
+    if continued is not None and not (
+        continued.sphere and (not layout.supports_sphere or unsupported or layout.options_unsupported_on_sphere())
+    ):
+        resolution = continued
+    else:
+        computed = None
+        resolution = resolve_projection(
+            gdf if frame is None else frame,
+            projection,
+            unsupported=unsupported,
+            method=type(layout).__name__,
+            has_sphere=layout.supports_sphere,
+            auto_sphere=layout.sphere_on_auto,
+            stacklevel=3,
+        )
     if point_input and frame is None and not resolution.sphere:
         raise ValueError(
             "Point input needs a boundary: pass boundary=<polygon of the area to work in>, "
@@ -569,7 +582,10 @@ def create_layout(
 
     points = inside = None
     if not point_input:
-        gdf = to_sphere_input(gdf) if resolution.sphere else resolution.forward(gdf)
+        if resolution.sphere:
+            gdf = to_sphere_input(gdf if computed is None else computed)
+        else:
+            gdf = resolution.forward(gdf) if computed is None else computed
     else:
         # The extent of the computation, the neighbors and the area to cover come from the points and the boundary
         shapes = resolve_point_shapes(layout, point_shapes)

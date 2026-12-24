@@ -65,7 +65,7 @@ _COAST_ALONGSIDE = 0.05  # arc in tile steps within which another region runs al
 _BOUNDARY_ARC = 0.1  # spacing of the points of a region outline, as a share of the distance between tiles
 
 
-def unsupported_options(options: Any, data: LayoutData) -> list[str]:
+def unsupported_options(options: Any) -> list[str]:
     """Names of the options and arguments of the tile layout that it does not support on the sphere."""
     from ...tiling import resolve_tiling
 
@@ -93,7 +93,8 @@ def choose_grid(data: LayoutData, tile_scale: float, n: int) -> tuple[int, int]:
             f"{_MAX_TILES} are supported. For regions in one part of the earth, use projection='auto' (it picks "
             "a local equal-area projection, with shapes within a few percent of the sphere for data within about "
             "30 degrees of its center). Or pass a larger tile_scale: fewer, larger tiles, with more space between "
-            "regions."
+            "regions. A cartogram result computed on the sphere is continued there with 'auto': pass its "
+            "to_geodataframe() instead."
         )
     return grid_indices(wanted)
 
@@ -564,7 +565,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
     from ..layout_result import TileLayoutResult
     from . import TileMetrics, _canonical_order, _split_into_pieces, _warn_dense
 
-    unsupported = unsupported_options(options, data)
+    unsupported = unsupported_options(options)
     if unsupported:
         raise ValueError(
             f"projection='sphere': the tile layout on the sphere does not support {', '.join(unsupported)}"

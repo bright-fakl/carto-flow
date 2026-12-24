@@ -10,6 +10,7 @@ import shapely
 from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, morph_geometries
+from carto_flow.flow_cartogram._regions import PlaneRegions
 from carto_flow.flow_cartogram.displacement import displace_coords_numba
 from carto_flow.flow_cartogram.errors import compute_error_metrics
 from carto_flow.flow_cartogram.grid import Grid
@@ -213,23 +214,23 @@ class TestLineage:
 class TestWindows:
     def test_the_ribbon_is_invalid_without_and_valid_with_the_check(self, squeeze):
         grid, vx, vy = squeeze
-        plain_geoms = unpack_geometries([ribbon()])
+        plain_geoms = PlaneRegions([ribbon()])
         plain_geoms.coords = plain(plain_geoms.coords, grid, (vx, vy))
         plain_geoms.invalidate_cache()
-        assert not shapely.is_valid(reconstruct_geometries(plain_geoms)[0])
+        assert not shapely.is_valid(plain_geoms.geometries()[0])
 
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         windows = ValidatedWindows(10, 128.0, len(geoms.coords))
         drive(windows, geoms, grid, [(vx, vy)])
-        (repaired,) = reconstruct_geometries(geoms)
+        (repaired,) = geoms.geometries()
         assert shapely.is_valid(repaired)
         assert windows.n_unresolved == 0
         assert len(geoms.coords) > len(plain_geoms.coords)
-        assert not find_crossing_segments(geoms.coords, geoms.ragged_offsets[0]).any()
+        assert not find_crossing_segments(geoms.coords, geoms.ring_offsets).any()
 
     def test_input_vertices_move_as_in_the_plain_loop_and_new_ones_lie_on_the_path(self, squeeze):
         grid, vx, vy = squeeze
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         windows = ValidatedWindows(10, 128.0, len(geoms.coords), field_dtype=np.float64)
         start = geoms.coords.copy()
         drive(windows, geoms, grid, [(vx, vy)])
@@ -244,20 +245,20 @@ class TestWindows:
 
     def test_float32_fields_replay_close_to_the_true_path(self, squeeze):
         grid, vx, vy = squeeze
-        exact = unpack_geometries([ribbon()])
+        exact = PlaneRegions([ribbon()])
         drive(ValidatedWindows(10, 128.0, 8, field_dtype=np.float64), exact, grid, [(vx, vy)])
-        single = unpack_geometries([ribbon()])
+        single = PlaneRegions([ribbon()])
         windows = ValidatedWindows(10, 128.0, 8)
         drive(windows, single, grid, [(vx, vy)])
         assert windows._windows == []  # the fields of a span are released after the check
         assert single.coords.shape == exact.coords.shape
         np.testing.assert_allclose(single.coords, exact.coords, rtol=0, atol=1e-4)
-        assert shapely.is_valid(reconstruct_geometries(single)[0])
+        assert shapely.is_valid(single.geometries()[0])
 
     def test_a_span_of_two_windows_replays_through_both_fields(self, squeeze):
         grid, _, _ = squeeze
         fields = [curve_field(grid, 0.5), curve_field(grid, 0.6)]
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         windows = ValidatedWindows(2, 128.0, 8, field_dtype=np.float64)
         start = geoms.coords.copy()
         drive(windows, geoms, grid, fields, dt=1.0, steps=2)
@@ -270,7 +271,7 @@ class TestWindows:
 
     def test_the_check_waits_for_the_end_of_the_span(self, squeeze):
         grid, vx, vy = squeeze
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         windows = ValidatedWindows(3, 128.0, 8)
         best = None
         for window in range(5):
@@ -283,7 +284,7 @@ class TestWindows:
 
     def test_the_memory_budget_ends_the_span(self, squeeze):
         grid, vx, vy = squeeze
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         one_window = 2 * vx.size * 4
         windows = ValidatedWindows(1000, 2.5 * one_window / 2**20, 8)
         best = None
@@ -297,26 +298,26 @@ class TestWindows:
 
     def test_the_cap_on_inserted_vertices_stops_the_repair(self, squeeze):
         grid, vx, vy = squeeze
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         windows = ValidatedWindows(10, 128.0, 8, max_inserted=1)
         with pytest.warns(UserWarning, match="stopped after inserting 0 vertices, the cap of 1"):
             drive(windows, geoms, grid, [(vx, vy)])
-        assert not shapely.is_valid(reconstruct_geometries(geoms)[0])
+        assert not shapely.is_valid(geoms.geometries()[0])
         assert len(geoms.coords) == 8
         assert windows.n_unresolved > 0
         # the cap ends the checks of the run: nothing is stored any more
         windows.add_field(vx, vy)
         assert windows._windows == []
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         windows = ValidatedWindows(10, 128.0, 8, max_inserted=1000)
         with warnings.catch_warnings():
             warnings.simplefilter("error")  # no warning below the cap
             drive(windows, geoms, grid, [(vx, vy)])
-        assert shapely.is_valid(reconstruct_geometries(geoms)[0])
+        assert shapely.is_valid(geoms.geometries()[0])
 
     def test_the_best_iterate_is_lifted_and_valid(self, squeeze):
         grid, vx, vy = squeeze
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         windows = ValidatedWindows(10, 128.0, 8, field_dtype=np.float64)
         start = geoms.coords.copy()
         slow = curve_field(grid, 0.5)
@@ -325,7 +326,7 @@ class TestWindows:
         lineage = windows.lineage()
         assert lineage.rounds
         assert len(best_state[0]) == len(geoms.coords)
-        assert not find_crossing_segments(best_state[0], geoms.ragged_offsets[0]).any()
+        assert not find_crossing_segments(best_state[0], geoms.ring_offsets).any()
         # the inserted vertices of the best state are on the path of the first window only
         inserted = _inserted_positions(lineage)
         expected = plain(lineage.lift(start), grid, slow)
@@ -339,19 +340,19 @@ class TestWindows:
         )
         parts = MultiPolygon([ribbon(), box(0, 1.2, 1, 1.4)])
         geometries = [holed, parts, box(5, 1.5, 6, 1.8)]
-        geoms = unpack_geometries(geometries)
+        geoms = PlaneRegions(geometries)
         windows = ValidatedWindows(10, 128.0, len(geoms.coords))
         drive(windows, geoms, grid, [(vx, vy)])
-        rebuilt = reconstruct_geometries(geoms)
+        rebuilt = geoms.geometries()
         assert len(windows.lineage().rounds) > 0
         assert [g.geom_type for g in rebuilt] == ["Polygon", "MultiPolygon", "Polygon"]
         assert len(rebuilt[0].interiors) == 1
         assert [len(g.geoms) for g in rebuilt if g.geom_type == "MultiPolygon"] == [2]
         assert sum(len(shapely.get_coordinates(g)) for g in rebuilt) == len(geoms.coords)
         # the metadata is the one a round trip through shapely gives
-        again = unpack_geometries(rebuilt)
-        assert again.metadata == geoms.metadata
-        assert (again.ragged_offsets[0] == geoms.ragged_offsets[0]).all()
+        again = PlaneRegions(rebuilt)
+        assert [g.geom_type for g in again.geometries()] == [g.geom_type for g in geoms.geometries()]
+        assert (again.ring_offsets == geoms.ring_offsets).all()
         # parts of the multipolygon and the holed polygon are valid
         assert all(shapely.is_valid(g) for g in rebuilt)
 

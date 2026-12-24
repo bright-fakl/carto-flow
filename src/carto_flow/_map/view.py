@@ -95,9 +95,12 @@ def view(
     -------
     numpy.ndarray
         Polygons and MultiPolygons, in the coordinates of the plane or in longitude and latitude, cut at longitude 180
-        and closed along the poles. A region collapsed to a point is a polygon on that point.
+        and closed along the poles. A region collapsed to a point is a polygon on that point. A map with a layout gives
+        polygons with the vertices of its input, one for one.
     """
     points = map_.points if points is None else points
+    if map_.layout is not None:
+        return map_.layout.polygons(points[map_.layout.vertex])
     region = map_.ring_region
     rings: list[list[NDArray]] = [[] for _ in range(map_.n_regions)]
     for r in range(len(map_.ring_offsets) - 1):

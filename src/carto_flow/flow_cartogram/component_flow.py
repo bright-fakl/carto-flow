@@ -21,7 +21,7 @@ component_reach
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import shapely
@@ -32,6 +32,9 @@ from ..geo_utils.components import compute_polygon_components
 from .component_kernels import plane_distances, plane_pair
 from .density import compute_density_field_from_geometries
 from .grid import Grid
+
+if TYPE_CHECKING:
+    from ._regions import PlaneRegions
 
 __all__ = ["ComponentFlow", "blend_width", "component_flow", "component_reach"]
 
@@ -114,8 +117,8 @@ class _State:
 class ComponentFlow:
     """Solver input and velocity field of the component scaling.
 
-    The geometries passed to the methods are the regions in their current state, with the same polygons in the same
-    order as ``shapely.get_parts`` of the input. A component's target area is the sum over its polygons of the target
+    The methods take the regions as :class:`~carto_flow.flow_cartogram._regions.PlaneRegions` in their current state,
+    with the same polygons in the same order as ``shapely.get_parts`` of the input. A component's target area is the sum over its polygons of the target
     area of the region, divided among the region's polygons in proportion to their current areas.
 
     The velocity fields are in the units of the solver's field for the same input: their divergence is the logarithmic
@@ -146,12 +149,12 @@ class ComponentFlow:
     strength: float = 1.0
     sized: NDArray | None = None
 
-    def solver_input(self, geometries: Any) -> NDArray:
+    def solver_input(self, regions: Any) -> NDArray:
         """Input of the velocity solver per region, ``target / area / exp(share) - 1``, dimensionless, for a background
         of 0. The share is the size change that the component scaling carries out, ``strength`` times the mean of the
         size changes of the components of the region's polygons, weighted by their areas.
         """
-        state = self._state(geometries)
+        state = self._state(regions)
         share = self.strength * np.bincount(
             state.region,
             weights=state.share_of_region * state.size_change[self.labels],
@@ -159,7 +162,7 @@ class ComponentFlow:
         )
         return self.target_areas / np.maximum(state.areas, self.tiny_area) * np.exp(-share) - 1.0
 
-    def velocity(self, geometries: Any, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
+    def velocity(self, regions: Any, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
         """Velocity field ``(vx, vy)`` on the grid: the scaling and the motion of every component, blended.
 
         A component with center ``c``, size change ``d = log(target area / area)`` and shift ``t`` has the velocity
@@ -169,7 +172,7 @@ class ComponentFlow:
         its own component. The field is the weighted sum, divided by the sum of the weights or by 0.5, whichever is
         larger.
         """
-        state = self._state(geometries)
+        state = self._state(regions)
         parts, labels = state.parts, self.labels
         n = len(state.component_areas)
         centroids = shapely.get_coordinates(shapely.centroid(parts))
@@ -180,7 +183,7 @@ class ComponentFlow:
             / state.component_areas[:, None]
         )
         rates = 0.5 * self.strength * state.size_change
-        edges = _coast_edges(parts, labels, n, self.width * 1e-8)
+        edges = _coast_edges(regions, labels, n)
         coasts = [_along_edges(a, b, self.width * _FIT_SPACING) for a, b in edges]
         shifts = _fit_shifts(coasts, centers, state.component_areas, rates, self.reach, self.width)
         return _blend(parts, state.part_areas, labels, edges, rates, centers, shifts, grid, self.width)
@@ -190,10 +193,10 @@ class ComponentFlow:
         """Smallest area in a ratio, so that collapsed polygons give finite results."""
         return 1e-12 * self.width**2
 
-    def _state(self, geometries: Any) -> _State:
-        regions = np.asarray(geometries, dtype=object)
-        parts, region = shapely.get_parts(regions, return_index=True)
-        areas = shapely.area(regions)
+    def _state(self, regions: Any) -> _State:
+        geometries = np.asarray(regions.geometries(), dtype=object)
+        parts, region = shapely.get_parts(geometries, return_index=True)
+        areas = shapely.area(geometries)
         part_areas = shapely.area(parts)
         return self._sized_state(parts, region, part_areas, areas, part_areas / np.maximum(areas, 1e-300)[region])
 
@@ -210,38 +213,19 @@ class ComponentFlow:
         return _State(parts, region, part_areas, areas, share_of_region, current, size_change)
 
 
-def _coast_edges(parts: NDArray, labels: NDArray, n: int, tolerance: float) -> list[tuple[NDArray, NDArray]]:
-    """The two ends of every edge of the coast of each component: the ring edges that only one polygon has.
-
-    Vertices closer than about *tolerance* are the same vertex. A component without coast gets all its edges.
+def _coast_edges(regions: PlaneRegions, labels: NDArray, n: int) -> list[tuple[NDArray, NDArray]]:
+    """The two ends of every edge of the coast of each component: the ring edges that only one polygon has, by the
+    points of the map. A component without coast gets all its edges.
     """
-    rings, part_of = shapely.get_rings(parts, return_index=True)
-    xy, ring_of = shapely.get_coordinates(rings, return_index=True)
-    start = np.flatnonzero(ring_of[:-1] == ring_of[1:])  # the first vertex of every edge
-    coast = _unshared(xy, start, start + 1, tolerance)
-    component = labels[part_of[ring_of[start]]]
+    start, polygon, coast = regions.coast_edges()
+    xy = regions.coords
+    component = labels[polygon]
     edges = []
     for k in range(n):
         mine = component == k
         first = start[mine & coast] if (mine & coast).any() else start[mine]
         edges.append((xy[first], xy[first + 1]))
     return edges
-
-
-def _unshared(points: NDArray, start: NDArray, end: NDArray, tolerance: float) -> NDArray:
-    """Which of the edges between ``points[start]`` and ``points[end]`` occur only once. Points closer than about
-    *tolerance* are the same point.
-    """
-    rounded = np.round(points / tolerance)
-    order = np.lexsort(rounded.T)
-    new = np.concatenate([[False], (rounded[order[1:]] != rounded[order[:-1]]).any(axis=1)])
-    vertex = np.empty(len(points), np.int64)
-    vertex[order] = np.cumsum(new)
-    a, b = vertex[start], vertex[end]
-    _, edge, times = np.unique(
-        np.minimum(a, b) * len(points) + np.maximum(a, b), return_inverse=True, return_counts=True
-    )
-    return times[edge] == 1
 
 
 def _along_edges(a: NDArray, b: NDArray, spacing: float, at_least: int = 8) -> NDArray:

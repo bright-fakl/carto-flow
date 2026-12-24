@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 import shapely
 from numba import njit
+from numpy.typing import NDArray
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 # Import grid utilities
@@ -444,8 +445,19 @@ def _exact_coverage_fields(geometries, density, grid, rho, cover, best, geom_mas
     ring_exterior = np.ones(len(rings), dtype=bool)
     ring_exterior[1:] = ring_p[1:] != ring_p[:-1]
     geom_rings = np.searchsorted(part_g[ring_p], np.arange(len(arr) + 1))
-    u = (pts[:, 0] - (grid.x_coords[0] - 0.5 * grid.dx)) / grid.dx
-    v = (pts[:, 1] - (grid.y_coords[0] - 0.5 * grid.dy)) / grid.dy
+    _ring_coverage_fields(
+        pts, ring_starts, ring_exterior, geom_rings, density, grid, rho, cover, best, geom_mask, periodic
+    )
+
+
+def _ring_coverage_fields(
+    xy, ring_starts, ring_exterior, geom_rings, density, grid, rho, cover, best, geom_mask, periodic=False
+):
+    """Exact coverage of geometries given as closed rings: geometry ``g`` has the rings
+    ``geom_rings[g]:geom_rings[g + 1]``, ring ``r`` the coordinates ``xy[ring_starts[r]:ring_starts[r + 1]]``.
+    """
+    u = (xy[:, 0] - (grid.x_coords[0] - 0.5 * grid.dx)) / grid.dx
+    v = (xy[:, 1] - (grid.y_coords[0] - 0.5 * grid.dy)) / grid.dy
     ny, nx = rho.shape
     _exact_fields(u, v, ring_starts, ring_exterior, geom_rings, density, nx, ny, rho, cover, best, geom_mask, periodic)
 
@@ -478,9 +490,7 @@ def _exact_density(
     if mean_density is None:
         total_value = np.sum(column_values)
         mean_density = float(total_value / total_area) if total_area > 0 else 0.0
-    rho += np.clip(1.0 - cover, 0.0, 1.0) * mean_density
-    outside = best < 0.5
-    geom_mask[outside] = -1
+    outside = _fill_uncovered(rho, cover, best, geom_mask, mean_density)
 
     if smooth is not None:
         mu_rho = np.mean(rho)
@@ -492,6 +502,51 @@ def _exact_density(
     if return_outside_mask:
         return rho, outside
     return rho
+
+
+def _fill_uncovered(rho, cover, best, geom_mask, mean_density):
+    """Fill the uncovered part of every cell at the mean density and unmask the cells that are mostly uncovered;
+    returns those cells."""
+    rho += np.clip(1.0 - cover, 0.0, 1.0) * mean_density
+    outside = best < 0.5
+    geom_mask[outside] = -1
+    return outside
+
+
+def exact_density_of_rings(
+    xy: NDArray,
+    ring_starts: NDArray,
+    ring_exterior: NDArray,
+    geom_rings: NDArray,
+    values: NDArray,
+    areas: NDArray,
+    grid,
+    mean_density: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``compute_density_field_from_geometries(..., return_geometry_mask=True)`` with ``rasterization="exact"``, for
+    geometries given as closed rings and their areas.
+
+    Geometry ``g`` has the rings ``geom_rings[g]:geom_rings[g + 1]``, ring ``r`` the coordinates
+    ``xy[ring_starts[r]:ring_starts[r + 1]]``, and ``ring_exterior[r]`` says that it is an outline, not a hole.
+    """
+    rho = np.zeros_like(grid.X)
+    cover = np.zeros_like(grid.X)
+    best = np.zeros_like(grid.X)
+    geom_mask = np.full(grid.X.shape, -1, dtype=int)
+
+    valid = areas > 0
+    density = np.where(valid, np.asarray(values, dtype=float) / np.where(valid, areas, 1.0), 0.0)
+    if not valid.all():  # a region without area covers nothing: leave out its rings
+        count = np.diff(geom_rings)
+        keep = np.repeat(valid, count)
+        size = np.diff(ring_starts)
+        xy = xy[np.repeat(keep, size)]
+        ring_starts = np.concatenate([[0], np.cumsum(size[keep])])
+        ring_exterior = ring_exterior[keep]
+        geom_rings = np.concatenate([[0], np.cumsum(np.where(valid, count, 0))])
+    _ring_coverage_fields(xy, ring_starts, ring_exterior, geom_rings, density, grid, rho, cover, best, geom_mask)
+    _fill_uncovered(rho, cover, best, geom_mask, mean_density)
+    return rho, geom_mask
 
 
 class DensityModulator:

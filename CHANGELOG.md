@@ -1045,6 +1045,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Performance
 
+- **The flow cartogram in the plane moves a point that neighbors share once.** A run takes 5 to 20 % less time, and runs
+  with `component_scaling="flow"` or `validity="repair-crossings"` profit too. Results differ by rounding. With
+  `component_scaling="flow"`, the coast of a landmass is the edges that one polygon of the input has, also where the
+  flow squeezes other borders to nothing: results can differ there, most with a ladder of grids.
 - **The flow cartogram computes region areas with compiled code.** It did so in a Python loop over the geometries. With
   3,108 US counties a run takes about 14 % less time; results are unchanged.
 - **`IsohedralTiling.generate` is up to hundreds of times faster.** The former implementation compared every pair of tiles to remove

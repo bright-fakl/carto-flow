@@ -271,7 +271,7 @@ class VertexLineage:
 
 
 @njit(cache=True)
-def _split_segments(start, end, best, offsets, split, near, on_sphere):
+def _split_segments(start, end, best, offsets, split, near, on_sphere=False):
     """Insert the midpoint of the start chord into the segments with split True.
 
     The end points of a chord are ordered lexicographically before the midpoint is taken, so identical segments of

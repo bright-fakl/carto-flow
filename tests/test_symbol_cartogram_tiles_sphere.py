@@ -425,7 +425,7 @@ def test_a_failing_pre_morph_falls_back_to_the_input(belt, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("no morph")
 
-    monkeypatch.setattr(flow, "create_flow_cartogram", fail)
+    monkeypatch.setattr(flow.CartogramWorkflow, "morph", fail)  # the flow cartogram of the sphere
     with pytest.warns(UserWarning, match="pre_morph failed"):
         result = _tiles(belt, layout=_morph_layout()).layout_result
     assert not result.metrics.algorithm.pre_morphed

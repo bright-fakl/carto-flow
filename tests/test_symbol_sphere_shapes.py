@@ -43,6 +43,9 @@ def test_a_region_of_several_polygons_has_an_outline():
     problem._vectors = _on_sphere._centers_of(shapes)
     share, _ = problem._coasts(shapes, 0.1)
     assert np.all((share > 0.4) & (share < 0.95))
+    problem._near = np.zeros((2, 2), dtype=bool)
+    problem.step = 0.1
+    assert problem._nearby(shapes, 0.05)[0].tolist() == [0, 1]
 
 
 def test_the_pre_morph_of_the_sphere_layout_runs_on_the_sphere(monkeypatch):

@@ -326,7 +326,7 @@ def _on_edges(points: NDArray, start: NDArray, end: NDArray, distance: float) ->
     tree = cKDTree(points)
     middle = 0.5 * (start + end)
     reach = 0.5 * np.linalg.norm(end - start, axis=1) + _chord(distance)
-    found = [(np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64))]
+    found: list[tuple[NDArray, NDArray]] = [(np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64))]
     for first in range(0, len(start), _BLOCK):  # in blocks: all candidate pairs at once take much memory
         near = tree.query_ball_point(middle[first : first + _BLOCK], reach[first : first + _BLOCK])
         edge = first + np.repeat(np.arange(len(near)), [len(x) for x in near])

@@ -17,6 +17,7 @@ from carto_flow.flow_cartogram import (
     morph_geometries,
 )
 from carto_flow.flow_cartogram import component_flow as component_flow_module
+from carto_flow.flow_cartogram._regions import PlaneRegions
 from carto_flow.flow_cartogram.anisotropy import BoundaryDecay, VelocityModulator
 from carto_flow.flow_cartogram.component_flow import (
     ComponentFlow,
@@ -84,8 +85,8 @@ def test_reproduces_the_prototype(strength, monkeypatch):
     monkeypatch.setattr(component_flow_module, "_NEAREST_POWER", 0)  # the prototype did not favor the nearest
     geometries, grid, flow = _setup(GEOMETRIES, VALUES, strength=strength)
     assert flow.labels.tolist() == [0, 0, 0, 1, 2]
-    np.testing.assert_allclose(flow.solver_input(geometries), INPUT[strength], atol=1e-9)
-    vx, vy = flow.velocity(geometries, grid)
+    np.testing.assert_allclose(flow.solver_input(PlaneRegions(geometries)), INPUT[strength], atol=1e-9)
+    vx, vy = flow.velocity(PlaneRegions(geometries), grid)
     expected = FIELD if strength == 1.0 else FIELD_HALF
     # the prototype measured distances from samples along the outlines, so it agrees only closely
     np.testing.assert_allclose(np.column_stack([vx[NODES], vy[NODES]]), expected, atol=2e-3 * np.abs(expected).max())
@@ -94,17 +95,17 @@ def test_reproduces_the_prototype(strength, monkeypatch):
 def test_one_component_scales_about_its_center():
     geometries, grid, flow = _setup([box(0, 0, 4, 4)], [1.0])
     target = ComponentFlow(flow.labels, flow.target_areas * 2, flow.width, flow.reach)
-    vx, vy = target.velocity(geometries, grid)
+    vx, vy = target.velocity(PlaneRegions(geometries), grid)
     inside = (np.abs(grid.X - 2) < 1.5) & (np.abs(grid.Y - 2) < 1.5)
     np.testing.assert_allclose(vx[inside], 0.5 * np.log(2) * (grid.X[inside] - 2), atol=1e-12)
     np.testing.assert_allclose(vy[inside], 0.5 * np.log(2) * (grid.Y[inside] - 2), atol=1e-12)
-    np.testing.assert_allclose(target.solver_input(geometries), 0, atol=1e-12)
+    np.testing.assert_allclose(target.solver_input(PlaneRegions(geometries)), 0, atol=1e-12)
 
 
 def test_growing_components_move_apart():
     geometries, grid, flow = _setup([box(0, 0, 4, 4), box(5, 0, 9, 4)], [1.0, 1.0])
     target = ComponentFlow(flow.labels, flow.target_areas * 2, flow.width, reach=10.0)
-    vx, _ = target.velocity(geometries, grid)
+    vx, _ = target.velocity(PlaneRegions(geometries), grid)
     scaling = 0.5 * np.log(2)
     left = (np.abs(grid.X - 2) < 1.5) & (np.abs(grid.Y - 2) < 1.5)
     shift = vx[left] - scaling * (grid.X[left] - 2)
@@ -115,12 +116,12 @@ def test_growing_components_move_apart():
 def test_zero_targets_and_collapsed_polygons_give_finite_results():
     geometries, grid, flow = _setup([box(0, 0, 4, 4), box(6, 0, 10, 4), box(12, 0, 16, 4)], [1.0, 0.0, 1.0])
     geometries[2] = shapely.transform(geometries[2], lambda c: np.column_stack([c[:, 0], np.zeros(len(c))]))
-    source = flow.solver_input(geometries)
+    source = flow.solver_input(PlaneRegions(geometries))
     assert np.isfinite(source).all()
     assert source[1] == -1.0
     areas = shapely.area(np.array(geometries, dtype=object))
     assert np.isfinite(compute_density_field_from_geometries(geometries, source * areas, grid, 0.0)).all()
-    assert all(np.isfinite(v).all() for v in flow.velocity(geometries, grid))
+    assert all(np.isfinite(v).all() for v in flow.velocity(PlaneRegions(geometries), grid))
 
 
 def test_velocity_is_independent_of_the_units():
@@ -128,7 +129,9 @@ def test_velocity_is_independent_of_the_units():
     _, large_grid, large_flow = _setup([shapely.transform(g, lambda c: c * 1000) for g in GEOMETRIES], VALUES)
     # the same vertices in both, not those that segmentize places in each unit
     large = [shapely.transform(g, lambda c: c * 1000) for g in geometries]
-    for small_v, large_v in zip(flow.velocity(geometries, grid), large_flow.velocity(large, large_grid), strict=True):
+    for small_v, large_v in zip(
+        flow.velocity(PlaneRegions(geometries), grid), large_flow.velocity(PlaneRegions(large), large_grid), strict=True
+    ):
         np.testing.assert_allclose(large_v, 1000 * small_v, rtol=1e-8, atol=1e-8)
 
 
@@ -136,9 +139,9 @@ def test_a_coast_moves_with_its_own_component_across_narrow_water():
     geometries = [box(0, 0, 4, 4), box(4.2, 0, 8.2, 4)]  # closer than the blend width
     grid = Grid(bounds=(-2, -2, 10, 6), size=(240, 160))
     flow = ComponentFlow(np.array([0, 1]), np.array([16.0, 64.0]), width=1.0, reach=2.0)
-    vx, vy = flow.velocity(geometries, grid)
+    vx, vy = flow.velocity(PlaneRegions(geometries), grid)
     apart = ComponentFlow(np.array([0, 1]), np.array([16.0, 64.0]), width=0.01, reach=2.0)
-    own_x, own_y = apart.velocity(geometries, grid)  # a blend too narrow to reach across
+    own_x, own_y = apart.velocity(PlaneRegions(geometries), grid)  # a blend too narrow to reach across
     coast = (np.abs(grid.X - 3.975) < 0.03) & (grid.Y > 0) & (grid.Y < 4)
     assert coast.any()
     other = np.hypot(vx - own_x, vy - own_y)[coast].max()

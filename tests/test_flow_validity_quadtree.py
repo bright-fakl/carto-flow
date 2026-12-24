@@ -10,6 +10,7 @@ import shapely
 from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, morph_geometries
+from carto_flow.flow_cartogram._regions import PlaneRegions
 from carto_flow.flow_cartogram.displacement import displace_coords_numba
 from carto_flow.flow_cartogram.errors import compute_error_metrics
 from carto_flow.flow_cartogram.grid import Grid
@@ -532,17 +533,17 @@ def drive(method, geoms, grid, rho, fields, dt=1.0, steps=1):
 class TestWindow:
     def test_the_ribbon_is_valid_after_a_squeeze_that_crosses_its_segments(self, squeeze):
         grid, rho, vx, vy = squeeze
-        plain = unpack_geometries([ribbon()])
+        plain = PlaneRegions([ribbon()])
         plain.coords = displace_coords_numba(
             plain.coords, grid.x_coords, grid.y_coords, vx, vy, 1.0, grid.dx, grid.dy, use_parallel=False
         )
-        assert not shapely.is_valid(reconstruct_geometries(plain)[0])
-        geoms = unpack_geometries([ribbon()])
+        assert not shapely.is_valid(plain.geometries()[0])
+        geoms = PlaneRegions([ribbon()])
         method = QuadtreeWindows(len(geoms.coords))
         start = geoms.coords.copy()
         drive(method, geoms, grid, rho, [(vx, vy)])
-        assert shapely.is_valid(reconstruct_geometries(geoms)[0])
-        assert not find_crossing_segments(geoms.coords, geoms.ragged_offsets[0]).any()
+        assert shapely.is_valid(geoms.geometries()[0])
+        assert not find_crossing_segments(geoms.coords, geoms.ring_offsets).any()
         assert method.n_unresolved == 0
         lineage = method.lineage()
         assert lineage.rounds and lineage.n_vertices == len(geoms.coords)
@@ -553,7 +554,7 @@ class TestWindow:
         x, y = np.meshgrid(grid.x_coords, grid.y_coords)
         center = 0.5 + 0.5 * np.sin(2 * np.pi * x / 10)
         vx, vy = np.zeros_like(y), -(y - center) * 0.2
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         method = QuadtreeWindows(len(geoms.coords))
         method.begin_window(geoms, grid, None, 0)
         method.set_density(rho)
@@ -561,7 +562,7 @@ class TestWindow:
         for _ in range(12):
             method.record_step(1.0)
             geoms.coords = method.displace(grid, vx, vy, 1.0)
-            assert not find_crossing_segments(geoms.coords, geoms.ragged_offsets[0]).any()
+            assert not find_crossing_segments(geoms.coords, geoms.ring_offsets).any()
         assert method.n_rebuilds == 1
 
     def test_polygons_with_holes_and_parts_keep_their_structure(self, squeeze):
@@ -572,23 +573,23 @@ class TestWindow:
         )
         parts = MultiPolygon([ribbon(), box(0, 1.2, 1, 1.4)])
         geometries = [holed, parts, box(5, 1.5, 6, 1.8)]
-        geoms = unpack_geometries(geometries)
+        geoms = PlaneRegions(geometries)
         method = QuadtreeWindows(len(geoms.coords))
         drive(method, geoms, grid, rho, [(vx, vy)])
-        rebuilt = reconstruct_geometries(geoms)
+        rebuilt = geoms.geometries()
         assert [g.geom_type for g in rebuilt] == ["Polygon", "MultiPolygon", "Polygon"]
         assert len(rebuilt[0].interiors) == 1
         assert [len(g.geoms) for g in rebuilt if g.geom_type == "MultiPolygon"] == [2]
         assert sum(len(shapely.get_coordinates(g)) for g in rebuilt) == len(geoms.coords)
-        again = unpack_geometries(rebuilt)
-        assert again.metadata == geoms.metadata
-        assert (again.ragged_offsets[0] == geoms.ragged_offsets[0]).all()
+        again = PlaneRegions(rebuilt)
+        assert [g.geom_type for g in again.geometries()] == [g.geom_type for g in geoms.geometries()]
+        assert (again.ring_offsets == geoms.ring_offsets).all()
         assert all(shapely.is_valid(g) for g in rebuilt)
 
     def test_the_mesh_is_kept_until_a_fix_or_the_area_rule_asks_for_a_new_one(self, squeeze):
         grid, rho, _, _ = squeeze
         zero = np.zeros_like(rho)
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         method = QuadtreeWindows(len(geoms.coords))
         drive(method, geoms, grid, rho, [(zero, zero)] * 4)
         assert method.n_rebuilds == 1  # nothing moved
@@ -613,7 +614,7 @@ class TestWindow:
             scale = amplitude * grid.dx * 60
             vx = scale * np.sin(k[0] * x + phase[0]) * np.cos(k[1] * y + phase[1])
             vy = scale * np.sin(k[2] * x + phase[2]) * np.cos(k[3] * y + phase[3])
-            geoms = unpack_geometries([shapely.segmentize(box(1, 1, 9, 9), 0.3)])
+            geoms = PlaneRegions([shapely.segmentize(box(1, 1, 9, 9), 0.3)])
             method = QuadtreeWindows(len(geoms.coords))
             method.begin_window(geoms, grid, None, 0)
             method.set_density(rho)
@@ -628,7 +629,7 @@ class TestWindow:
         assert method.n_unresolved == 0
         assert len(method._mesh.inverted_leaves(method._nodes)) == 0
         assert method._dirty
-        assert shapely.is_valid(reconstruct_geometries(geoms)[0])
+        assert shapely.is_valid(geoms.geometries()[0])
         # a stronger field leaves inversions behind: they are counted, logged and reported at the end
         method, geoms = run(3, 0.1)
         assert method.n_unresolved > 0
@@ -640,7 +641,7 @@ class TestWindow:
         grid, rho, _, _ = squeeze
         x, y = np.meshgrid(grid.x_coords, grid.y_coords)
         vx, vy = np.zeros_like(y), -(y - (0.5 + 0.5 * np.sin(2 * np.pi * x / 10))) * 0.3
-        geoms = unpack_geometries([ribbon()])
+        geoms = PlaneRegions([ribbon()])
         method = QuadtreeWindows(len(geoms.coords))
         method.begin_window(geoms, grid, None, 0)
         method.set_density(rho)
@@ -649,7 +650,7 @@ class TestWindow:
         geoms.coords = method.displace(grid, vx, vy, 1.0)
         method.mark_best()
         best_coords = geoms.coords.copy()
-        best_offsets = geoms.ragged_offsets[0].copy()
+        best_offsets = geoms.ring_offsets.copy()
         n_rounds = len(method.lineage().rounds)
         # a second window prunes and inserts again
         method._dirty = True
@@ -661,7 +662,7 @@ class TestWindow:
         assert len(method.lineage().rounds) > n_rounds or len(geoms.coords) != len(best_coords)
         method.restore_best(geoms, best_coords)
         np.testing.assert_array_equal(geoms.coords, best_coords)
-        np.testing.assert_array_equal(geoms.ragged_offsets[0], best_offsets)
+        np.testing.assert_array_equal(geoms.ring_offsets, best_offsets)
         assert len(method.lineage().rounds) == n_rounds
         assert method.lineage().n_vertices == len(best_coords)
 

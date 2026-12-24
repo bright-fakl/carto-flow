@@ -30,17 +30,14 @@ import shapely
 import tqdm
 
 from ..geo_utils.components import compute_polygon_components
-from ..geo_utils.geometry import (
-    GeometryCoordinates,
-    reconstruct_geometries,
-    unpack_geometries,
-)
+from ..geo_utils.geometry import GeometryCoordinates
 from ..geo_utils.projection import Resolution
 from ..geo_utils.validity import collapsed_indices, invalid_indices
+from ._regions import PlaneRegions
 from ._sphere import SphereVelocityComputer
 from .cartogram import Cartogram
 from .component_flow import ComponentFlow, component_flow
-from .density import DensityModulator, compute_density_field_from_geometries
+from .density import DensityModulator
 from .displacement import (
     accumulate_log_area_scaling,
     displace_coords_numba,
@@ -263,8 +260,23 @@ def _normalize_coordinates(coords, format_type=None):
 # ============================================================================
 
 
+def _region_density(
+    regions: PlaneRegions | SphereRings,
+    values,
+    mean_density: float,
+    grid: "Grid",
+    options: MorphOptions,
+    parallel_density: bool,
+    n_density: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Density of *values* over the current regions, in values per area unit of the grid, and the region of every cell."""
+    if isinstance(regions, SphereRings):
+        return regions.density(values, mean_density, grid)
+    return regions.density(values, mean_density, grid, options.density_rasterization, parallel_density, n_density)
+
+
 def _solver_input(
-    flat_geoms,
+    regions: PlaneRegions | SphereRings,
     values,
     grid: "Grid",
     unscaled_target_density: float,
@@ -274,49 +286,22 @@ def _solver_input(
     n_density: int,
     timings: "Benchmark | None",
     scaling: ComponentFlow | None,
-) -> tuple[np.ndarray, np.ndarray, list | None]:
-    """Input of the velocity solver for the current geometries.
+) -> tuple[np.ndarray, np.ndarray]:
+    """Input of the velocity solver for the current regions.
 
-    Returns the density on the grid, in values per display area and after the density modulation of the options, the
-    mask of the grid cells inside the geometries, and the current geometries (None on the sphere). With component
+    Returns the density on the grid, in values per display area and after the density modulation of the options, and
+    the mask of the grid cells inside the regions. With component
     scaling, the density is that of its solver input, ``target_density * (1 + input)`` in every region.
     """
     if timings is not None:
         t0 = time.perf_counter()
-    current_geoms = None
-    if isinstance(flat_geoms, SphereRings):
-        if scaling is not None:
-            areas = np.maximum(flat_geoms.compute_areas(), scaling.tiny_area)
-            values = (1.0 + scaling.solver_input(flat_geoms)) * areas * unscaled_target_density
-        rho, geom_mask = flat_geoms.density(values, unscaled_target_density, grid)
-    else:
-        # Reconstruct Shapely geometries from the current displaced coordinates.
-        # from_ragged_array rebuilds all geometries in a single C-level call
-        # (~1 ms) vs the Python-loop reconstruct_geometries (~13 ms). Offsets
-        # (topology) were computed once in unpack_geometries and remain valid
-        # because morphing changes coordinate values only (validated windows
-        # insert vertices and update them).
-        current_geoms = list(
-            shapely.from_ragged_array(
-                flat_geoms.ragged_geometry_type,
-                flat_geoms.coords,
-                flat_geoms.ragged_offsets,
-            )
-        )
-        if scaling is not None:
-            areas = np.maximum(shapely.area(np.array(current_geoms, dtype=object)), scaling.tiny_area)
-            values = (1.0 + scaling.solver_input(current_geoms)) * areas * unscaled_target_density
-
-        rho, geom_mask = compute_density_field_from_geometries(
-            current_geoms,
-            values,
-            grid,
-            unscaled_target_density,
-            return_geometry_mask=True,
-            use_parallel=parallel_density,
-            n_jobs=n_density,
-            rasterization=options.density_rasterization,
-        )
+    if scaling is not None:
+        current = regions.compute_areas() if isinstance(regions, SphereRings) else regions.density_areas()
+        areas = np.maximum(current, scaling.tiny_area)
+        values = (1.0 + scaling.solver_input(regions)) * areas * unscaled_target_density
+    rho, geom_mask = _region_density(
+        regions, values, unscaled_target_density, grid, options, parallel_density, n_density
+    )
     if timings is not None:
         timings.density_s += time.perf_counter() - t0
         timings.density_calls += 1
@@ -325,7 +310,7 @@ def _solver_input(
     # Optional density modulation (e.g., border extension)
     if isinstance(options.density_mod, DensityModulator):
         rho = options.density_mod(rho, grid, geom_mask, target_density)
-    return rho, geom_mask, current_geoms
+    return rho, geom_mask
 
 
 def _velocity_field(
@@ -337,7 +322,7 @@ def _velocity_field(
     options: MorphOptions,
     timings: "Benchmark | None",
     scaling: ComponentFlow | None,
-    current_geoms: list | SphereRings | None,
+    regions: PlaneRegions | SphereRings,
     target_density: float,
 ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray, tuple[np.ndarray, np.ndarray] | None]:
     """Velocity field that moves the geometries, from the solver input.
@@ -358,7 +343,7 @@ def _velocity_field(
     total = rho
     scaling_field = None
     anisotropy = options.anisotropy
-    if scaling is not None and current_geoms is not None:
+    if scaling is not None:
         if anisotropy is not None:  # of the solver's field alone, keeping its largest velocity
             largest = max_velocity_magnitude(vx, vy)
             if largest > 1e-12:
@@ -367,13 +352,13 @@ def _velocity_field(
                 vx, vy = vx * largest, vy * largest
             anisotropy = None
         # the solver's divergence is that of the density, target_density times the logarithmic rate of area change
-        sx, sy = scaling.velocity(current_geoms, grid)
+        sx, sy = scaling.velocity(regions, grid)
         sx *= target_density
         sy *= target_density
         vx += sx
         vy += sy
         scaling_field = (sx, sy)
-        if not isinstance(current_geoms, SphereRings):  # no mesh follows the field on the sphere
+        if not isinstance(regions, SphereRings):  # no mesh follows the field on the sphere
             total = rho + np.gradient(sx, grid.dx, axis=1) + np.gradient(sy, grid.dy, axis=0)
     if timings is not None:
         timings.velocity_s += time.perf_counter() - t0
@@ -650,7 +635,8 @@ def morph_geometries(
         geometries = list(scaled)
 
     # 4. Initialize algorithm state
-    flat_geoms: Any = sphere_rings if sphere_rings is not None else unpack_geometries(geometries)
+    # The state of the morph: the points of the internal map in the plane, the rings on the sphere
+    regions: Any = sphere_rings if sphere_rings is not None else PlaneRegions(geometries)
     # Resolve grid using options
     grid = options.get_grid(options._calculate_bounds_from_geometries(geometries))
 
@@ -678,9 +664,9 @@ def morph_geometries(
     # Validity method (validity="repair-crossings" or "repair-quadtree"; remove this and the calls of `windows` below to disable)
     windows: ValidityMethod | None = None
     if options.validity == VALIDITY_REPAIR_CROSSINGS:
-        windows = ValidatedWindows(options.validity_repair_every, options.validity_memory_mb, len(flat_geoms.coords))
+        windows = ValidatedWindows(options.validity_repair_every, options.validity_memory_mb, len(regions.coords))
     elif options.validity == VALIDITY_REPAIR_QUADTREE:
-        windows = QuadtreeWindows(len(flat_geoms.coords))
+        windows = QuadtreeWindows(len(regions.coords))
 
     # Warn if input geometries have segments too long for the grid to bend.
     # This algorithm moves vertices, not edges, so a straight segment with no
@@ -797,8 +783,8 @@ def morph_geometries(
             flat_coords[:] = move(flat_coords)
 
     if _pt is not None:
-        _pt.n_geometries = len(flat_geoms.metadata)
-        _pt.n_vertices = len(flat_geoms.coords)
+        _pt.n_geometries = len(values_array)
+        _pt.n_vertices = len(regions.coords)
         _pt.n_landmark_vertices = len(flat_landmarks_geoms.coords) if flat_landmarks_geoms is not None else 0
         _pt.n_coord_points = len(flat_coords) if flat_coords is not None else 0
 
@@ -854,8 +840,8 @@ def morph_geometries(
     )
     if options.adaptive_dt:
         # Score of the starting geometries, for the first steps of a run that starts near the target.
-        _e0 = compute_error_metrics(flat_geoms.compute_areas(use_parallel=False), target_areas, eps=error_eps)
-        _mean0, _max0 = _convergence_errors(_e0, flat_geoms.compute_areas(use_parallel=False))
+        _e0 = compute_error_metrics(regions.compute_areas(use_parallel=False), target_areas, eps=error_eps)
+        _mean0, _max0 = _convergence_errors(_e0, regions.compute_areas(use_parallel=False))
         step_controller.score = max(_mean0 / log2_mean_tol, _max0 / log2_max_tol)
 
     def _recorded_landmarks(keep_transient):
@@ -871,7 +857,7 @@ def morph_geometries(
         """Snapshot of the current state of geometries, landmarks and coords."""
         return CartogramSnapshot(
             iteration=iteration,
-            geometry=sphere_rings.geometries() if sphere_rings is not None else reconstruct_geometries(flat_geoms),
+            geometry=regions.geometries(),
             landmarks=_recorded_landmarks(keep_transient),
             coords=_convert_coords_to_input_format(flat_coords.copy(), coords_format, coords_sz)
             if flat_coords is not None
@@ -894,11 +880,11 @@ def morph_geometries(
         if should_recompute(step, since_recompute, rose, options.recompute_every, options.recompute_on_rise):
             since_recompute = 0
             if windows is not None:
-                best_state = windows.begin_window(flat_geoms, grid, best_state, step)
+                best_state = windows.begin_window(regions, grid, best_state, step)
 
             # 1a. Solver input from the current geometries
-            rho, geom_mask, current_geoms = _solver_input(
-                flat_geoms,
+            rho, geom_mask = _solver_input(
+                regions,
                 values,
                 grid,
                 unscaled_target_density,
@@ -919,7 +905,7 @@ def morph_geometries(
                 options,
                 _pt,
                 scaling,
-                sphere_rings if sphere_rings is not None else current_geoms,
+                regions,
                 target_density,
             )
 
@@ -943,20 +929,10 @@ def morph_geometries(
                 if scaling_field is not None:
                     # the solver's density is not the density of the regions: rasterize that one too
                     snapshot.rho_flow = snapshot.rho
-                    regions = (
-                        sphere_rings.density(values, unscaled_target_density, grid)[0]
-                        if sphere_rings is not None
-                        else compute_density_field_from_geometries(
-                            current_geoms,
-                            values,
-                            grid,
-                            unscaled_target_density,
-                            use_parallel=_parallel_density,
-                            n_jobs=_ndensity,
-                            rasterization=options.density_rasterization,
-                        )
-                    )
-                    snapshot.rho = regions / options.area_scale
+                    unscaled = _region_density(
+                        regions, values, unscaled_target_density, grid, options, _parallel_density, _ndensity
+                    )[0]
+                    snapshot.rho = unscaled / options.area_scale
                     snapshot.vx_scaling, snapshot.vy_scaling = scaling_field
                 internals.add_snapshot(snapshot)
 
@@ -988,20 +964,10 @@ def morph_geometries(
                 pbar.close()
                 break
         elif windows is not None and windows.displaces_geometry:
-            flat_geoms.coords = windows.displace(grid, vx, vy, dt_prime)
+            regions.coords = windows.displace(grid, vx, vy, dt_prime)
         else:
-            flat_geoms.coords = displace_coords_numba(
-                flat_geoms.coords,
-                grid.x_coords,
-                grid.y_coords,
-                vx,
-                vy,
-                dt_prime,
-                grid.dx,
-                grid.dy,
-                use_parallel=False,
-            )
-        flat_geoms.invalidate_cache()
+            regions.displace(grid, vx, vy, dt_prime)
+        regions.invalidate_cache()
 
         # 2b. Displace landmarks if provided (using same velocity field; on the sphere with the geometries above)
         if not sphere and landmarks is not None and flat_landmarks_geoms is not None:
@@ -1095,7 +1061,7 @@ def morph_geometries(
         # 3. Convergence stats
         if _pt is not None:
             _t0 = _time.perf_counter()
-        current_areas = flat_geoms.compute_areas(use_parallel=False)
+        current_areas = regions.compute_areas(use_parallel=False)
         if _pt is not None:
             _pt.areas_s += _time.perf_counter() - _t0
 
@@ -1130,7 +1096,7 @@ def morph_geometries(
             if windows is not None:
                 windows.mark_best()
             best_state = (
-                flat_geoms.coords.copy(),
+                regions.coords.copy(),
                 flat_landmarks_geoms.coords.copy() if flat_landmarks_geoms is not None else None,
                 flat_coords.copy() if flat_coords is not None else None,
                 current_areas.copy(),
@@ -1159,8 +1125,8 @@ def morph_geometries(
         # Validity method: a run that ends here is checked (validated windows: repaired, the best iterate too,
         # whatever the position in the span; the repair changes the areas slightly).
         if windows is not None and (converged or stalled or (step + 1) == options.n_iter):
-            best_state = windows.finish(flat_geoms, grid, best_state, step + 1)
-            current_areas = flat_geoms.compute_areas(use_parallel=False)
+            best_state = windows.finish(regions, grid, best_state, step + 1)
+            current_areas = regions.compute_areas(use_parallel=False)
             error_metrics = compute_error_metrics(current_areas, target_areas, eps=error_eps)
             if best_step == step and best_state is not None:
                 best_state = (*best_state[:3], current_areas.copy(), error_metrics, *best_state[5:])
@@ -1210,15 +1176,15 @@ def morph_geometries(
             b_probe_log,
         ) = best_state
         if windows is not None:
-            windows.restore_best(flat_geoms, b_coords)
+            windows.restore_best(regions, b_coords)
         if best_sphere is not None:
-            flat_geoms.restore(best_sphere[0])
+            regions.restore(best_sphere[0])
         else:
-            flat_geoms.coords = b_coords
-        flat_geoms.invalidate_cache()
+            regions.coords = b_coords
+        regions.invalidate_cache()
         if windows is not None:
             # the vertices inserted after the best iterate changed its areas
-            b_areas = flat_geoms.compute_areas(use_parallel=False)
+            b_areas = regions.compute_areas(use_parallel=False)
             b_errors = compute_error_metrics(b_areas, target_areas, eps=error_eps)
         if b_landmarks is not None and flat_landmarks_geoms is not None:
             if best_sphere is not None:

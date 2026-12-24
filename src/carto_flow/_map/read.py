@@ -13,12 +13,13 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from . import plane, sphere
+from .layout import Layout
 from .map import Map
 
 if TYPE_CHECKING:
     import geopandas as gpd
 
-__all__ = ["SPHERE", "read"]
+__all__ = ["SPHERE", "read", "read_polygons"]
 
 #: Compute on the sphere.
 SPHERE = "sphere"
@@ -159,6 +160,71 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
         added_to=added_to,
         added_at=added_at,
         everywhere=everywhere,
+    )
+
+
+def read_polygons(geometries: Any) -> Map:
+    """A map of polygons in the plane of their own coordinates, one region per geometry, with their layout.
+
+    Parameters
+    ----------
+    geometries : sequence of Polygon or MultiPolygon
+
+    Returns
+    -------
+    Map
+        Points with identical positions are one point; no other points are merged or moved, and none are added.
+        :attr:`Map.layout` keeps the order of the vertices, so that the polygons of a state have the vertices of
+        the input.
+
+    Raises
+    ------
+    ValueError
+        For a geometry that is not a Polygon or MultiPolygon.
+    """
+    geometries = np.asarray(list(geometries), dtype=object)
+    kind = shapely.get_type_id(geometries)
+    if not np.isin(kind, [3, 6]).all():
+        if (kind == 0).any():
+            raise ValueError(
+                "Point geometries are not supported as cartogram input; this operation requires polygon "
+                "geometries. Convert point features to small polygons (e.g. by buffering) before passing them in."
+            )
+        raise ValueError("invalid input: this operation requires Polygon and MultiPolygon geometries")
+    geometry_type, xy, offsets = shapely.to_ragged_array(geometries, include_z=False)
+    if geometry_type == shapely.GeometryType.POLYGON:
+        offsets = (*offsets, np.arange(len(geometries) + 1))
+    ring_offsets, polygon_offsets, region_offsets = (np.asarray(o, dtype=np.int64) for o in offsets)
+
+    points, vertex = np.unique(xy, axis=0, return_inverse=True)
+    n_rings = len(ring_offsets) - 1
+    # the outline of a polygon is counter-clockwise in a map, a hole clockwise
+    area = plane.ring_areas(xy, np.arange(len(xy)), ring_offsets)[0]
+    outline = np.zeros(n_rings, dtype=bool)
+    outline[polygon_offsets[:-1][np.diff(polygon_offsets) > 0]] = True
+    layout = Layout(
+        vertex=vertex.ravel().astype(np.int64),
+        ring_offsets=ring_offsets,
+        polygon_offsets=polygon_offsets,
+        region_offsets=region_offsets,
+        single=kind == 3,
+        reversed_rings=np.where(outline, area < 0, area > 0),
+    )
+    ring_vertices, map_offsets = layout.rings()
+    n = len(points)
+    return Map(
+        surface=plane,
+        points=points,
+        ring_vertices=ring_vertices,
+        ring_offsets=map_offsets,
+        ring_polygon=layout.ring_polygon,
+        polygon_region=layout.polygon_region,
+        n_regions=len(geometries),
+        added_from=np.full(n, -1),
+        added_to=np.full(n, -1),
+        added_at=np.zeros(n),
+        everywhere=np.zeros(len(geometries), dtype=bool),
+        layout=layout,
     )
 
 

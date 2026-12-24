@@ -40,7 +40,6 @@ from .component_flow import (
     ComponentFlow,
     _along_edges,
     _State,
-    _unshared,
     blend_width,
     component_reach,
 )
@@ -187,6 +186,22 @@ def _coast_edges(rings: SphereRings, labels: NDArray, n: int, tolerance: float) 
         first = mine & coast if (mine & coast).any() else mine
         edges.append((points[start[first]], points[end[first]]))
     return edges
+
+
+def _unshared(points: NDArray, start: NDArray, end: NDArray, tolerance: float) -> NDArray:
+    """Which of the edges between ``points[start]`` and ``points[end]`` occur only once. Points closer than about
+    *tolerance* are the same point.
+    """
+    rounded = np.round(points / tolerance)
+    order = np.lexsort(rounded.T)
+    new = np.concatenate([[False], (rounded[order[1:]] != rounded[order[:-1]]).any(axis=1)])
+    vertex = np.empty(len(points), np.int64)
+    vertex[order] = np.cumsum(new)
+    a, b = vertex[start], vertex[end]
+    _, edge, times = np.unique(
+        np.minimum(a, b) * len(points) + np.maximum(a, b), return_inverse=True, return_counts=True
+    )
+    return times[edge] == 1
 
 
 def _unit_rows(points: NDArray) -> NDArray:

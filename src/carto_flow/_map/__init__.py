@@ -6,7 +6,7 @@ sphere, is in :mod:`~carto_flow._map.plane` and :mod:`~carto_flow._map.sphere`, 
 """
 
 from .map import Map
-from .read import SPHERE, read
+from .read import SPHERE, read, read_polygons
 from .view import drawing_pieces, view
 
-__all__ = ["SPHERE", "Map", "drawing_pieces", "read", "view"]
+__all__ = ["SPHERE", "Map", "drawing_pieces", "read", "read_polygons", "view"]

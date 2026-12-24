@@ -8,6 +8,7 @@ from shapely.geometry import MultiPolygon, box
 
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, MorphStatus, create_flow_cartogram
 from carto_flow.flow_cartogram import sphere_component_flow as sphere_component_flow_module
+from carto_flow.flow_cartogram._regions import PlaneRegions
 from carto_flow.flow_cartogram._sphere import sphere_grid
 from carto_flow.flow_cartogram.component_flow import ComponentFlow
 from carto_flow.flow_cartogram.grid import Grid
@@ -57,7 +58,7 @@ def test_small_components_at_the_equator_move_as_in_the_plane():
     bounds = (x0 + i[0] * grid.dx, y0 + j[0] * grid.dy, x0 + (i[-1] + 1) * grid.dx, y0 + (j[-1] + 1) * grid.dy)
     plane = Grid(bounds=bounds, size=(len(i), len(j)))
     flat = ComponentFlow(flow.labels, target, width=width, reach=reach)
-    vx, vy = flat.velocity(rings.geometries(), plane)
+    vx, vy = flat.velocity(PlaneRegions(rings.geometries()), plane)
 
     window = (slice(j[0], j[-1] + 1), slice(i[0], i[-1] + 1))
     speed = np.hypot(vx, vy).max()

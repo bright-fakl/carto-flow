@@ -57,7 +57,7 @@ from .quadtree_mesh import QuadtreeMesh, apply_map, build_quadtree
 from .validity import InsertionRound, RemovalRound, ValidityMethod, VertexLineage
 
 if TYPE_CHECKING:
-    from ..geo_utils.geometry import GeometryCoordinateInfo
+    from ._regions import PlaneRegions, VertexSet
     from .grid import Grid
 
 __all__ = ["QuadtreeSettings", "QuadtreeWindows"]
@@ -290,7 +290,7 @@ class QuadtreeWindows(ValidityMethod):
         self._n_input = n_vertices
         self._events: list[InsertionRound | RemovalRound] = []
         self._is_input: np.ndarray | None = None
-        self._geoms: GeometryCoordinateInfo | None = None
+        self._geoms: PlaneRegions | None = None
         self._grid: Grid | None = None
         self._iteration = 0
         self._mesh: QuadtreeMesh | None = None
@@ -302,7 +302,7 @@ class QuadtreeWindows(ValidityMethod):
         self._point_bary = np.empty((0, 3))
         self._point_inside: np.ndarray = np.empty(0, np.bool_)
         self._dirty = False
-        self._best: tuple[np.ndarray, int] | None = None
+        self._best: tuple[VertexSet, int] | None = None
         self.n_rebuilds = 0
         self.n_fixed = 0
         self.n_limited = 0
@@ -315,9 +315,7 @@ class QuadtreeWindows(ValidityMethod):
     # Hooks of the morph loop
     # ------------------------------------------------------------------
 
-    def begin_window(
-        self, geoms: GeometryCoordinateInfo, grid: Grid, best_state: tuple | None, iteration: int
-    ) -> tuple | None:
+    def begin_window(self, geoms: PlaneRegions, grid: Grid, best_state: tuple | None, iteration: int) -> tuple | None:
         """Start of a window: remember the geometry; the mesh is built when the density is known."""
         self._geoms = geoms
         self._grid = grid
@@ -371,20 +369,17 @@ class QuadtreeWindows(ValidityMethod):
 
     def mark_best(self) -> None:
         """The state after the last step is the best iterate: remember its vertex set."""
-        self._best = (np.array(_required(self._geoms).ragged_offsets[0], dtype=np.int64), len(self._events))
+        self._best = (_required(self._geoms).vertex_set, len(self._events))
 
-    def restore_best(self, geoms: GeometryCoordinateInfo, coords: np.ndarray) -> None:
+    def restore_best(self, geoms: PlaneRegions, coords: np.ndarray) -> None:
         """Reset the vertex set and the lineage to the state of the best iterate, whose coordinates are ``coords``."""
         if self._best is None:
             return
-        offsets, n_events = self._best
+        vertex_set, n_events = self._best
         del self._events[n_events:]
-        if not np.array_equal(offsets, np.asarray(geoms.ragged_offsets[0])) or len(coords) != len(geoms.coords):  # type: ignore[index]
-            geoms.set_vertices(coords, offsets)
+        geoms.restore_vertex_set(vertex_set, coords)
 
-    def finish(
-        self, geoms: GeometryCoordinateInfo, grid: Grid, best_state: tuple | None, iteration: int
-    ) -> tuple | None:
+    def finish(self, geoms: PlaneRegions, grid: Grid, best_state: tuple | None, iteration: int) -> tuple | None:
         """End of the run: report inversions that the repair could not remove."""
         if self.n_unresolved:
             warnings.warn(
@@ -413,7 +408,8 @@ class QuadtreeWindows(ValidityMethod):
         frame = (float(grid.x_coords[0] - grid.dx / 2), float(grid.y_coords[0] - grid.dy / 2), grid.dx, grid.dy)
         mesh = build_quadtree(rho, frame, s.leaf_fraction)
         coords = geoms.coords
-        offsets = np.asarray(geoms.ragged_offsets[0], dtype=np.int64)
+        offsets = geoms.ring_offsets
+        n_events = len(self._events)
         if self._is_input is None:
             self._is_input = np.ones(len(coords), np.bool_)
         is_input = self._is_input
@@ -444,7 +440,7 @@ class QuadtreeWindows(ValidityMethod):
             changed = True
 
         if changed:
-            geoms.set_vertices(coords, offsets)
+            geoms.set_vertices(coords, offsets, self._events[n_events:])
             self._is_input = is_input
         self._tri, self._bary = mesh.locate(geoms.coords)
         self._nodes = mesh.node_xy()

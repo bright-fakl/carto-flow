@@ -11,6 +11,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
 from . import plane
+from .layout import Layout
 
 __all__ = ["Map"]
 
@@ -45,6 +46,8 @@ class Map:
         edge at which it lies; -1, -1 and 0 for the points of the input.
     everywhere : numpy.ndarray
         Regions that cover the whole sphere and have no border.
+    layout : Layout or None
+        The order of the vertices of the input, for a map read from polygons in the plane.
     """
 
     surface: ModuleType
@@ -58,6 +61,7 @@ class Map:
     added_to: NDArray[np.int64]
     added_at: NDArray[np.float64]
     everywhere: NDArray[np.bool_]
+    layout: Layout | None = None
 
     @property
     def added(self) -> NDArray[np.bool_]:

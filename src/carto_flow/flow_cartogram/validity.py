@@ -50,7 +50,7 @@ from ..geo_utils.crossings import SegmentGrid, segment_starts
 from .displacement import displace_coords_numba
 
 if TYPE_CHECKING:
-    from ..geo_utils.geometry import GeometryCoordinateInfo
+    from ._regions import PlaneRegions
     from .grid import Grid
 
 __all__ = ["InsertionRound", "RemovalRound", "ValidatedWindows", "ValidityMethod", "VertexLineage"]
@@ -368,9 +368,7 @@ class ValidityMethod:
     displaces_geometry = False
     """True if :meth:`displace` moves the geometry coordinates instead of the loop."""
 
-    def begin_window(
-        self, geoms: GeometryCoordinateInfo, grid: Grid, best_state: tuple | None, iteration: int
-    ) -> tuple | None:
+    def begin_window(self, geoms: PlaneRegions, grid: Grid, best_state: tuple | None, iteration: int) -> tuple | None:
         """Start of a window, before the density is computed; returns the best state."""
         return best_state
 
@@ -395,12 +393,10 @@ class ValidityMethod:
     def mark_best(self) -> None:
         """The state after the last step is the best iterate."""
 
-    def restore_best(self, geoms: GeometryCoordinateInfo, coords: np.ndarray) -> None:
+    def restore_best(self, geoms: PlaneRegions, coords: np.ndarray) -> None:
         """The run returns the best iterate, whose coordinates are ``coords``: put its vertex set on ``geoms``."""
 
-    def finish(
-        self, geoms: GeometryCoordinateInfo, grid: Grid, best_state: tuple | None, iteration: int
-    ) -> tuple | None:
+    def finish(self, geoms: PlaneRegions, grid: Grid, best_state: tuple | None, iteration: int) -> tuple | None:
         """End of the run; returns the best state."""
         return best_state
 
@@ -479,9 +475,7 @@ class ValidatedWindows(ValidityMethod):
     # Hooks of the morph loop
     # ------------------------------------------------------------------
 
-    def begin_window(
-        self, geoms: GeometryCoordinateInfo, grid: Grid, best_state: tuple | None, iteration: int
-    ) -> tuple | None:
+    def begin_window(self, geoms: PlaneRegions, grid: Grid, best_state: tuple | None, iteration: int) -> tuple | None:
         """
         Start of a window, before the density is computed: end the span if it is due, then open a window.
 
@@ -516,9 +510,7 @@ class ValidatedWindows(ValidityMethod):
         self._best_span = self._span
         self._best_steps = self._n_steps()
 
-    def finish(
-        self, geoms: GeometryCoordinateInfo, grid: Grid, best_state: tuple | None, iteration: int
-    ) -> tuple | None:
+    def finish(self, geoms: PlaneRegions, grid: Grid, best_state: tuple | None, iteration: int) -> tuple | None:
         """End of the run: check the current state and the best iterate, whatever the position in the span."""
         if self._exhausted or self._start is None or self._n_steps() == 0:
             return best_state
@@ -552,13 +544,11 @@ class ValidatedWindows(ValidityMethod):
                     out[k] = points
         return out
 
-    def _check(
-        self, geoms: GeometryCoordinateInfo, grid: Grid, best_state: tuple | None, iteration: int
-    ) -> tuple | None:
+    def _check(self, geoms: PlaneRegions, grid: Grid, best_state: tuple | None, iteration: int) -> tuple | None:
         """Test the state (and the best iterate if it lies in the span) and repair the crossings; ends the span."""
         self.n_checks += 1
         end = geoms.coords
-        offsets = np.asarray(geoms.ragged_offsets[0], dtype=np.int64)  # type: ignore[index]
+        offsets = geoms.ring_offsets
         best_open = best_state is not None and self._best_span == self._span
         best = best_state[0] if best_state is not None else end
 
@@ -567,8 +557,9 @@ class ValidatedWindows(ValidityMethod):
         if best_open:
             flag |= SegmentGrid(best, offsets).crossing_mask()
         if flag.any() and self._n_steps() > 0:
+            n_rounds = len(self._rounds)
             end, best, offsets = self._repair(end_grid, best, offsets, flag, grid, best_open, iteration)
-            geoms.set_vertices(end, offsets)
+            geoms.set_vertices(end, offsets, self._rounds[n_rounds:])
             if best_state is not None:
                 best_state = (best, *best_state[1:])
         self._start = None

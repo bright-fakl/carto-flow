@@ -425,7 +425,8 @@ class TileLayout(Layout):
     on the symbol sizes or on ``size_normalization``. Every symbol is drawn in
     its tile at the area the pipeline computed for it (``LayoutData.sizes``
     holds the radii of the circles with those areas), so the area of a symbol
-    relative to the area of its tile is what ``size_normalization`` sets. With
+    relative to the area of its tile is what ``size_normalization`` sets (with
+    ``size_max_value``, a symbol of that value fills its tile instead). With
     ``"max"``, the default of this layout, the largest symbol has the area of
     a tile and fills it. With ``"total"`` the symbol areas sum to the area of
     the geometries; when the sizes differ, the largest symbols are larger than

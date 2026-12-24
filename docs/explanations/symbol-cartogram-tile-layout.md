@@ -61,7 +61,7 @@ sizes or on `size_normalization`.
 
 The symbol in a tile is drawn with the area that the pipeline computed, compared with the area of
 that default tile. This area comes from the `size` column, `size_normalization` and, with
-`tile_count`, `tile_size_expansion`. With the default `size_normalization="max"` the largest symbol
+`tile_count`, `tile_size_expansion`; `size_max_value` replaces `size_normalization` when given. With the default `size_normalization="max"` the largest symbol
 has the area of a tile and fills it, and the other symbols have smaller areas in proportion. With
 `"total"` the symbol areas add up to the total input area, so when the sizes differ the largest
 symbols are larger than their tiles. With `tile_count`, `tile_size_expansion="shared"` gives each

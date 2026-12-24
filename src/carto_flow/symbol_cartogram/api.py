@@ -107,11 +107,18 @@ def create_symbol_cartogram(
     size_scale : str
         Scaling method for proportional sizing: "sqrt", "linear", or "log".
     size_max_value : float, optional
-        Reference max value for consistent scaling across cartograms.
+        Value whose symbol has the mean geometry area (with ``tile_count``,
+        the total geometry area divided by the number of tiles; for points,
+        the area of the boundary divided by the number of points). Cartograms
+        of the same geometries then share one size scale, whatever their data,
+        and ``size_normalization`` has no effect. Rows without a value are
+        left out of the geometry area. Ignored when *size* is None.
     size_clip : bool
-        Whether to clip values exceeding size_max_value.
+        Whether values above size_max_value get the symbol of size_max_value
+        (default) or a larger one.
     size_normalization : {"max", "total"}, optional
-        How to normalize symbol sizes relative to original geometry areas:
+        How to normalize symbol sizes relative to original geometry areas,
+        when ``size_max_value`` does not set the scale:
 
         - ``"total"``: all sizes are scaled so that the total symbol area
           equals the total original geometry area (standard for Dorling
@@ -385,11 +392,18 @@ def create_layout(
     size_scale : str
         Scaling method for proportional sizing: "sqrt", "linear", or "log".
     size_max_value : float, optional
-        Reference max value for consistent scaling across cartograms.
+        Value whose symbol has the mean geometry area (with ``tile_count``,
+        the total geometry area divided by the number of tiles; for points,
+        the area of the boundary divided by the number of points). Cartograms
+        of the same geometries then share one size scale, whatever their data,
+        and ``size_normalization`` has no effect. Rows without a value are
+        left out of the geometry area. Ignored when *size* is None.
     size_clip : bool
-        Whether to clip values exceeding size_max_value.
+        Whether values above size_max_value get the symbol of size_max_value
+        (default) or a larger one.
     size_normalization : {"max", "total"}, optional
-        How to normalize symbol sizes relative to original geometry areas:
+        How to normalize symbol sizes relative to original geometry areas,
+        when ``size_max_value`` does not set the scale:
 
         - ``"total"``: all sizes are scaled so that the total symbol area
           equals the total original geometry area (standard for Dorling

@@ -98,8 +98,9 @@ overlap, and `"max"` for the tiles layout. The controls of the absolute size are
 
 - `size_normalization="max"` gives the largest symbol the area of the boundary divided by the number of points. The
   symbols are smaller and stay closer to their points.
-- With `"max"`, `size_max_value` sets the value that has the largest symbol; a value above the maximum of the data
-  gives smaller symbols. With `"total"` the sizes are rescaled to the boundary, so it changes no size.
+- `size_max_value` sets the value whose symbol has the area of the boundary divided by the number of points, whatever
+  `size_normalization` is; a value above the maximum of the data gives smaller symbols. Maps with the same boundary and
+  number of points then share one size scale.
 - `size_scale` (`"sqrt"`, `"linear"`, `"log"`) sets how the values map to relative sizes.
 - `tile_scale` of the tiles layout multiplies the area of a tile and of its symbol.
 - `result.style(scale=0.8)` draws every symbol at 0.8 of its size without moving it.

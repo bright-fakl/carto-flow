@@ -844,6 +844,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **`size_max_value` gives a common size scale.** The sizes were rescaled to the data after `size_max_value` was
+  applied, so two datasets got the same largest symbol and the parameter only clipped. A symbol of that value now has the
+  mean geometry area (with `tile_count`, the area per tile) with both `size_normalization` modes, so results differ for
+  calls that pass `size_max_value`, and `size_clip=False` now draws larger values larger.
 - **`animate_workflow` of a workflow on the sphere** raised for linear interpolation because its states had different
   numbers of vertices. Animations of cartograms and workflows on the sphere move the points of the states along the
   sphere, also between separate runs and between runs with `validity="repair-crossings"`.

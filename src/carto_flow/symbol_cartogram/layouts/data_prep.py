@@ -250,9 +250,16 @@ def prepare_layout_data(
     size_scale : str
         Scaling method: "sqrt" (area ∝ value, default), "linear", or "log".
     size_max_value : float, optional
-        Reference max value for consistent scaling across cartograms.
+        Value whose symbol has the mean geometry area (with ``tile_count``,
+        the total geometry area divided by the number of tiles; for points,
+        the area of the boundary divided by the number of points). The sizes
+        then do not depend on the largest value or the sum of the column, so
+        cartograms of the same geometries share one size scale, and
+        ``size_normalization`` has no effect. Rows without a value are left
+        out of the geometry area. Ignored when *size* is None.
     size_clip : bool
-        Whether to clip values exceeding size_max_value.
+        Whether values above size_max_value get the symbol of size_max_value
+        (default) or a larger one.
     adjacency_mode : str
         "binary" (neighbor or not), "weighted" (shared border fraction),
         or "area_weighted" (neighbor area fraction). Neighbors are regions
@@ -263,7 +270,8 @@ def prepare_layout_data(
         coordinate units. Default: 1 % of the mean region diameter.
     size_normalization : {"max", "total"}
         How to normalize symbol sizes after tile expansion, relative to
-        original geometry areas:
+        original geometry areas. Not used when ``size_max_value`` sets the
+        scale.
 
         - ``"total"`` *(default)*: all N-level sizes are scaled by a single
           global factor so that ``Σ(π x size²) = Σ(geometry_area)``.  With
@@ -545,7 +553,10 @@ def prepare_layout_data(
         effective_ucr = unit_cell_radius
 
     norm_factor = 1.0
-    if size_normalization == "total":
+    if size is not None and size_max_value is not None:
+        # The sizes are relative to size_max_value (radius 1): anchor it on the cell, independent of the data.
+        norm_factor = float(effective_ucr)
+    elif size_normalization == "total":
         current_total = float(np.pi * np.sum(sizes**2))
         target_total = float(np.sum(geometry_areas))
         if current_total > 0:

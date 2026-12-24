@@ -91,7 +91,13 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
         on_meridian = on_pole = np.zeros(len(first), dtype=bool)
     file_xy = xy[first]
 
-    ring_vertices, ring_offsets = _without_repeats(vertex, ring_offsets)
+    given_next = plane.following(ring_offsets)
+    ring_vertices, ring_offsets, corner = _without_repeats(vertex, ring_offsets)
+    # projected input on the earth: a point can have several positions in it, as on the two sides of longitude 180,
+    # so the straight lines of its edges are those the rings give, not those between the positions kept for the points
+    keys, lines = np.zeros(0, dtype=np.int64), np.zeros((2, 0, 2))
+    if on_earth and not geographic:
+        keys, lines = _lines(ring_vertices, ring_offsets, xy[corner], xy[given_next[corner]], len(first))
     # the cuts: edges along longitude 180 or a pole that a region walks in both directions
     ends = ring_vertices[plane.following(ring_offsets)]
     cut = on_meridian | on_pole
@@ -134,7 +140,9 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
             length = sphere.length(ends[a], ends[b])
         else:
             spacing = _SPACING
-            length = plane.length(file_xy[a], file_xy[b]) * source.axis_info[0].unit_conversion_factor
+            point = np.flatnonzero(used)
+            line_a, line_b = lines[:, np.searchsorted(keys, point[a] * len(used) + point[b])]
+            length = plane.length(line_a, line_b) * source.axis_info[0].unit_conversion_factor
         pieces = np.maximum(np.ceil(length / spacing - 1e-9), 1).astype(np.int64)
         start = np.concatenate([[0], np.cumsum(pieces - 1)])
         edge = np.repeat(np.arange(len(a)), pieces - 1)
@@ -144,7 +152,7 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
             if not on_sphere:
                 position = _project(sphere.to_lonlat(position), source.geodetic_crs, target)
         else:
-            position = plane.interpolate(file_xy[a[edge]], file_xy[b[edge]], t)
+            position = plane.interpolate(line_a[edge], line_b[edge], t)
             position = (
                 sphere.from_lonlat(_lonlat(position, source)) if on_sphere else _project(position, source, target)
             )
@@ -324,14 +332,32 @@ def _identical(unit: NDArray) -> tuple[NDArray, NDArray]:
     return number[label], first[order]
 
 
-def _without_repeats(vertex: NDArray, offsets: NDArray) -> tuple[NDArray, NDArray]:
-    """The rings without points that repeat the one before; a ring keeps at least one point."""
+def _without_repeats(vertex: NDArray, offsets: NDArray) -> tuple[NDArray, NDArray, NDArray]:
+    """The rings without points that repeat the one before; a ring keeps at least one point.
+
+    Also returns the position in *vertex* of every point kept: that of the last vertex of its run of repeats.
+    """
     keep = vertex[plane.following(offsets)] != vertex
     ring = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
     empty = np.bincount(ring[keep], minlength=len(offsets) - 1) == 0
     keep[offsets[:-1][empty]] = True
     count = np.bincount(ring[keep], minlength=len(offsets) - 1)
-    return vertex[keep].astype(np.int64), np.concatenate([[0], np.cumsum(count)]).astype(np.int64)
+    offsets = np.concatenate([[0], np.cumsum(count)]).astype(np.int64)
+    return vertex[keep].astype(np.int64), offsets, np.flatnonzero(keep)
+
+
+def _lines(vertices: NDArray, offsets: NDArray, start: NDArray, end: NDArray, n_points: int) -> tuple[NDArray, NDArray]:
+    """The straight line of every distinct edge, as the first ring that walks it gives it.
+
+    *start* and *end* are the positions at the two ends of the edge that starts at every vertex of the rings. Returns
+    the sorted keys ``a * n_points + b`` of the edges with ``a < b``, and the positions of ``a`` and of ``b``.
+    """
+    other = vertices[plane.following(offsets)]
+    keys, first = np.unique(np.minimum(vertices, other) * n_points + np.maximum(vertices, other), return_index=True)
+    line = np.stack([start[first], end[first]])
+    backwards = vertices[first] > other[first]
+    line[:, backwards] = line[::-1, backwards]
+    return keys, line
 
 
 def _join_cuts(

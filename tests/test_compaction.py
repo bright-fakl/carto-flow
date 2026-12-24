@@ -12,6 +12,7 @@ import shapely.affinity
 from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from carto_flow import compact_coverage
+from carto_flow._map import read_polygons
 from carto_flow.compaction import _kernels, api, islands
 from carto_flow.compaction.engine import _outline_segments, coast_share
 from carto_flow.compaction.mesh import build_mesh
@@ -204,7 +205,7 @@ def test_border_cost(monkeypatch):
     np.testing.assert_allclose(costs, [1.8, 1.4, 1.0, 0.6, 0.2])
     assert costs[2] == 1.0  # the default is exactly the cost of a coast
     # the problem of a step weighs each of the two ring edges of a shared border by half the cost
-    mesh = build_mesh(list(gdf.geometry))
+    mesh = build_mesh(read_polygons(gdf.geometry))
     targets = gdf.area.values
     for cost in (1.8, 1.0, 0.2):
         problem = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh), 0.3, 30.0, cost)
@@ -253,7 +254,7 @@ def test_coast_floor_gradient():
     # central differences of the floor penalty and of the whole energy, with half of the regions below their floor
     gdf = frame(sawtooth_coast())
     geometries = list(gdf.geometry)
-    mesh = build_mesh(geometries)
+    mesh = build_mesh(read_polygons(geometries))
     targets = gdf.area.values
     rng = np.random.default_rng(0)
     floor = np.ones(len(targets))
@@ -420,3 +421,10 @@ def test_island_placement_matches_one_offset_at_a_time(monkeypatch):
     monkeypatch.setattr(islands, "_BATCH_ENDS", tuple(range(1, len(islands._search_offsets(1.0)))))
     single = compact_coverage(gdf).geometries
     assert shapely.equals_exact(batched.geometry.values, single.geometry.values, tolerance=0).all()
+
+
+def test_a_result_is_compacted_as_its_table():
+    first = compact_coverage(frame(irregular_coverage()), 0.3)
+    passed = compact_coverage(first, 0.3)
+    table = compact_coverage(first.to_geodataframe(), 0.3)
+    assert all(a.equals_exact(b, 0) for a, b in zip(passed.geometries.geometry, table.geometries.geometry, strict=True))

@@ -6,7 +6,7 @@ topology change is decided on a shape close to equilibrium.
 
 Steps of :func:`compact`:
 
-1. Build the mesh from the input (``mesh.build_mesh``).
+1. Build the mesh from the map of the input (``mesh.build_mesh``).
 2. Continuation: for t = 0.2, 0.4, ..., 1 (``STEPS`` steps) run rounds at strength ``t * strength`` and border cost
    ``1 + t * (cost - 1)``, starting from the result of the step before.
 3. Round: build a :class:`~carto_flow.compaction.problem.Problem` for the current mesh and solve it to convergence.
@@ -39,6 +39,7 @@ from typing import Any
 import numpy as np
 import shapely
 
+from .._map import Map, view
 from .islands import assemble
 from .mesh import WATER, Mesh, build_mesh, mesh_from_rings, resample_arcs
 from .problem import Problem
@@ -167,7 +168,7 @@ def _apply(
 
 
 def compact(
-    geometries: Sequence[Any],
+    map_: Map,
     targets: np.ndarray,
     strength: float,
     coast_weight: float,
@@ -179,11 +180,12 @@ def compact(
     """Compact a coverage so that region i has area targets[i].
 
     Parameters are those of :func:`carto_flow.compaction.compact_coverage`, with ``border_cost`` the cost of a shared
-    border in stretches of coast (from ``adhesion``); ``geometries`` are one shapely geometry per region and ``targets``
-    the target areas, zero or positive. Returns the output polygons with the statistics of the run.
+    border in stretches of coast (from ``adhesion``); ``map_`` is the map of the input in the plane, read from
+    polygons, and ``targets`` the target areas of its regions, zero or positive. Returns the output polygons with the
+    statistics of the run.
     """
-    original = list(geometries)
-    first = build_mesh(original)  # the mesh of the input; the original outline and the islands come from it
+    original = list(view(map_))
+    first = build_mesh(map_)  # the mesh of the input; the original outline and the islands come from it
     # A region with target zero shrinks as far as its borders allow: its area target is tiny but positive, which the
     # solver needs, and its islands, which keep their size, are dropped.
     targets = np.asarray(targets, float)

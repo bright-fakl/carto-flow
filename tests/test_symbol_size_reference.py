@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import shapely
 
-from carto_flow.symbol_cartogram import create_layout
+from carto_flow.symbol_cartogram import compute_symbol_sizes, create_layout
 
 CELL = 1e5  # side of a square region, meters
 RADIUS = CELL / np.sqrt(np.pi)  # radius of the circle with the area of a region
@@ -58,3 +58,37 @@ def test_missing_value_does_not_change_the_scale(squares):
     with pytest.warns(UserWarning, match="null"):
         missing = _sizes(squares, values, size_reference=9.0)
     assert missing == pytest.approx(full[1:])
+
+
+@pytest.mark.parametrize("scale", ["sqrt", "linear", "log"])
+def test_compute_symbol_sizes_gives_the_reference_the_unit_size(scale):
+    values = np.array([1.0, 4.0, 9.0])
+    assert compute_symbol_sizes(values, scale, unit_size=2.0).max() == pytest.approx(2.0)
+    assert compute_symbol_sizes(values, scale, size_reference=4.0, unit_size=2.0)[1] == pytest.approx(2.0)
+    mean = compute_symbol_sizes(values, scale, size_reference="mean", unit_size=2.0)
+    assert np.mean(mean**2) == pytest.approx(4.0)
+
+
+def test_compute_symbol_sizes_clips_only_above_a_number():
+    values = [1.0, 4.0, 16.0]
+    assert compute_symbol_sizes(values, size_reference=4.0).tolist() == pytest.approx([0.5, 1.0, 1.0])
+    assert compute_symbol_sizes(values, size_reference=4.0, size_clip=False).tolist() == pytest.approx([0.5, 1.0, 2.0])
+    assert compute_symbol_sizes(values, size_reference="mean").max() > 1.0
+
+
+@pytest.mark.parametrize("reference", ["total", 0, -1.0, None])
+def test_compute_symbol_sizes_rejects_other_references(reference):
+    with pytest.raises(ValueError, match="Unknown size_reference"):
+        compute_symbol_sizes([1.0], size_reference=reference)
+
+
+@pytest.mark.parametrize("name", ["target_max_size", "size_max_value"])
+def test_compute_symbol_sizes_removed_arguments_raise(name):
+    with pytest.raises(TypeError, match=name):
+        compute_symbol_sizes([1.0], **{name: 1.0})
+
+
+def test_mean_with_tile_count_is_averaged_per_tile(squares):
+    gdf = squares.assign(n=np.arange(1, 10))
+    sizes = _sizes(gdf, np.arange(1.0, 10.0), size_reference="mean", tile_count="n")
+    assert np.pi * np.sum(sizes**2) == pytest.approx(gdf.geometry.area.sum())

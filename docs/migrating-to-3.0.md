@@ -429,6 +429,17 @@ In 2.x the sizes were scaled to the data after `size_max_value` was applied, so 
 two datasets got the same largest symbol. To keep that effect, limit the column to `v` yourself and pass `"mean"` or
 `"max"`. A number that is not positive and finite raises `ValueError`. `size_clip` applies only with a number.
 
+`compute_symbol_sizes` takes the same `size_reference`, and `unit_size` in place of `target_max_size`:
+
+| 2.x | 3.0 |
+|---|---|
+| `compute_symbol_sizes(values, scale, target_max_size=r)` | `compute_symbol_sizes(values, scale, unit_size=r)` |
+| `compute_symbol_sizes(values, scale, r, size_max_value=v)` | `compute_symbol_sizes(values, scale, size_reference=v, unit_size=r)` |
+
+The sizes are the same. Passing `target_max_size` or `size_max_value` raises `TypeError`. The third positional argument
+is now `size_reference`, so a 2.x call that passed `target_max_size` by position reads it as the reference value and
+returns other sizes: pass `unit_size` by name. `size_clip` is now the fifth argument.
+
 A layout class of your own declares its default with `default_size_reference` (`"max"` or `"mean"`), which replaces
 `default_size_normalization`.
 

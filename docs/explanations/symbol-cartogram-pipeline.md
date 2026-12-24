@@ -71,7 +71,7 @@ equal-area projection centered on each of them and converted to longitude and la
 
 ### Symbol Sizes
 
-`compute_symbol_sizes(values, scale, ...)` converts data values to area-equivalent radii (the radius such that circle area = π × radius² is proportional to the value). Three scaling modes:
+`compute_symbol_sizes(values, scale, size_reference, unit_size, size_clip)` converts data values to area-equivalent radii (the radius such that circle area = π × radius² is proportional to the value). Three scaling modes:
 
 | Mode | Relationship | Use case |
 |------|-------------|----------|
@@ -79,8 +79,9 @@ equal-area projection centered on each of them and converted to longitude and la
 | `"linear"` | radius ∝ value | Visual size grows linearly |
 | `"log"` | log(1 + value) | Compresses highly skewed distributions |
 
-`size_reference` then rescales every symbol by one global factor, which fixes the absolute scale of the symbols against
-the input geometries. It names the value whose symbol fills a cell. A cell has the mean geometry area (with
+The value named by `size_reference` gets the radius `unit_size` (default 1; with `"mean"` the mean symbol area is that of
+this radius). In the pipeline `unit_size` is the radius of a cell, so `size_reference` names the value whose symbol fills
+a cell and fixes the absolute scale of the symbols against the input geometries. A cell has the mean geometry area (with
 `tile_count`, the total area divided by the number of tiles; for points, the area of the boundary divided by the number
 of points); in the tiles layout it is a tile.
 

@@ -27,6 +27,9 @@ The breaking changes below make the next release 3.0.0. The
   same geometries; `size_max_value` was canceled by the scaling to the data, so two datasets got the same largest symbol
   and it only limited the values. Passing a removed argument raises `TypeError`. `size_clip` applies only with a number.
   `Layout.default_size_normalization` is now `default_size_reference`.
+- **`compute_symbol_sizes(values, scale, size_reference, unit_size, size_clip)`** replaces the arguments
+  `target_max_size` and `size_max_value`: `size_reference` (`"max"`, `"mean"` or a number) names the value whose symbol
+  has the radius `unit_size`. A `target_max_size` passed by position is now read as `size_reference`.
 - **Flow cartograms on the sphere are exported with the points of the computation.** `to_geodataframe`, `to_geojson`
   and `get_geometry` added a point every 25 km along every edge; they add none now, apart from those of the cuts at
   longitude 180 and at the poles. `line_tolerance=` (meters) adds points where the straight lines in longitude and

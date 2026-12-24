@@ -170,6 +170,10 @@ The breaking changes below make the next release 3.0.0. The
   `create_flow_cartogram` or `create_voronoi_cartogram`. It stands for the table that its `to_geodataframe()` returns.
   `projection="auto"` continues in the coordinates that the result was computed in, and `create_symbol_cartogram` uses
   the landmarks of the result unless `landmarks` is given.
+- **A cartogram result can be passed to `create_voronoi_cartogram`** in place of a GeoDataFrame; it stands for its
+  `to_geodataframe()`. With `projection="auto"` the run continues in the coordinates of the result, and on the sphere
+  it follows the shortest paths between the points of a flow cartogram. Without `landmarks=`, the landmarks of the
+  result are placed in the cells, from where the result left them.
 - **`line_tolerance`** of `Cartogram.to_geodataframe`, `to_geojson` and `get_geometry` and of the same methods of
   `CartogramWorkflow`, for flow cartograms on the sphere. The points are the same for all states of a result.
 - `shape="square"` and `shape="rectangle"` of the centroid and packing layouts work on the sphere

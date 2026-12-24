@@ -205,6 +205,24 @@ def test_projected_input_on_the_sphere_keeps_straight_edges_of_its_projection():
     np.testing.assert_allclose(m.areas() * RADIUS**2, 9e12, rtol=1e-4)
 
 
+@pytest.mark.parametrize("crs", ["ESRI:54034", "EPSG:8857"])
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("south, north", [(-10, 10), (40, 80)])
+def test_projected_neighbors_across_180_keep_their_own_edges(crs, order, south, north):
+    boxes = [box(170, south, 180, north), box(-180, south, -170, north)][::order]
+    lonlat = _frame(*(shapely.segmentize(b, 1.0) for b in boxes))
+    projected = lonlat.to_crs(crs)
+    expected, m = read(lonlat, SPHERE), read(projected, SPHERE)
+    # the two regions share the points at longitude 180, which have two positions in the projection
+    assert int((~m.added).sum()) == int((~expected.added).sum())
+    np.testing.assert_allclose(m.areas(), expected.areas(), rtol=1e-3)
+    # every added point is on the straight line of its edge as one of the regions has it in the projection
+    ll = surface.to_lonlat(m.points[m.added])
+    assert (ll[:, 1] > south - 0.5).all()
+    assert (ll[:, 1] < north + 0.5).all()
+    assert (np.abs(ll[:, 0]) > 169.5).all()
+
+
 def test_landmasses_and_coast():
     m = read(_frame(box(0, 0, 1, 1), box(1, 0, 2, 1), box(5, 0, 6, 1)), "EPSG:3857")
     assert m.landmasses().tolist() == [0, 0, 1]

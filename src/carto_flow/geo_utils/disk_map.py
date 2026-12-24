@@ -26,6 +26,9 @@ def _signed_area(P: np.ndarray) -> float:
 
 
 TURN = 2 * np.pi
+# Triangles of an output polygon larger than the input are at least this fraction of the square root of its area, so
+# that it has a mesh of a few thousand points instead of one with the triangle size of the small input.
+_FINEST_OUTPUT_MESH = 1 / 60
 _MAX_MESH_GROWTH = 20  # a mesh that needs more times its boundary points than this to keep every edge is given up
 
 
@@ -56,9 +59,18 @@ def _interior_points(polygon: Any, h: float) -> np.ndarray:
     gx, gy = np.meshgrid(np.arange(x0, x1, h), np.arange(y0, y1, 0.866 * h))
     gx = gx + (np.arange(len(gx))[:, None] % 2) * h / 2
     inner = np.column_stack([gx.ravel(), gy.ravel()])
-    keep = shapely.contains_xy(polygon, inner[:, 0], inner[:, 1])
-    keep &= ~shapely.dwithin(shapely.points(inner), polygon.boundary, 0.5 * h)
-    return inner[keep]
+    inner = inner[shapely.contains_xy(polygon, inner[:, 0], inner[:, 1])]
+    boundary = polygon.boundary
+    shapely.prepare(boundary)  # an index of the edges for the many distance tests
+    return inner[~shapely.dwithin(boundary, shapely.points(inner), 0.5 * h)]
+
+
+def _isin(values: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """``np.isin`` for large integer arrays, by sorting (faster than the hashing of ``np.unique``)."""
+    ordered = np.sort(others, axis=None)
+    if not len(ordered):
+        return np.zeros(values.shape, dtype=bool)
+    return ordered[np.minimum(np.searchsorted(ordered, values), len(ordered) - 1)] == values
 
 
 def _triangulate(
@@ -83,7 +95,7 @@ def _triangulate(
             members = np.flatnonzero(ring == k)
             successor[members[-1]] = members[0]
         wanted = np.sort(np.column_stack([np.arange(n), successor]), axis=1)
-        present = np.isin(wanted @ [len(P), 1], edges @ [len(P), 1])
+        present = _isin(wanted @ [len(P), 1], edges @ [len(P), 1])
         if present.all() or attempt == 29:
             break
         gone = np.flatnonzero(~present)
@@ -95,7 +107,7 @@ def _triangulate(
     # largest of each such group tells which. (The centre of a flat triangle on a straight edge does not.)
     neighbors = delaunay.neighbors  # neighbors[t, i] shares the edge of triangle t opposite its vertex i
     edge = np.sort(np.stack([tri[:, [1, 2]], tri[:, [2, 0]], tri[:, [0, 1]]], axis=1), axis=2)
-    crossable = (neighbors >= 0) & ~np.isin(edge @ [len(P), 1], wanted @ [len(P), 1])
+    crossable = (neighbors >= 0) & ~_isin(edge @ [len(P), 1], wanted @ [len(P), 1])
     t, i = np.nonzero(crossable)
     graph = coo_matrix((np.ones(len(t)), (t, neighbors[t, i])), shape=(len(tri),) * 2)
     _, group = connected_components(graph, directed=False)
@@ -204,7 +216,7 @@ class _Domain:
         directed = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
         n = len(self.P)
         keys = directed @ [n, 1]
-        outer = directed[~np.isin(directed[:, ::-1] @ [n, 1], keys)]
+        outer = directed[~_isin(directed[:, ::-1] @ [n, 1], keys)]
         after = {int(a): int(b) for a, b in outer}
         if not after or len(after) != len(outer):
             return None
@@ -277,7 +289,9 @@ class _Domain:
             diagonal = coo_matrix((total[free], (np.arange(len(free)),) * 2)).tocsr()
             held = np.flatnonzero(fixed)
             system = (diagonal - W[free][:, free]).tocsc()
-            U[free] = spsolve(system, W[free][:, held] @ U[held]).reshape(len(free), 2)
+            # the weights differ in the two directions of an edge, but the pattern is symmetric
+            solution = spsolve(system, W[free][:, held] @ U[held], permc_spec="MMD_AT_PLUS_A")
+            U[free] = solution.reshape(len(free), 2)
         return U
 
 
@@ -326,8 +340,10 @@ def through_disk(points: np.ndarray, part: Any, rings: list, h: float) -> np.nda
         length = ring.length
         s = np.unwrap(shapely.line_locate_point(ring, shapely.points(anchor)), period=length)
         s = np.minimum(np.maximum.accumulate(s), s[0] + length * (1 - 1e-9)) + np.arange(len(s)) * 1e-9 * length
-        C = shapely.get_coordinates(ring)[:-1]
-        at = np.mod(shapely.line_locate_point(ring, shapely.points(C)) - s[0], length) + s[0]
+        closed = shapely.get_coordinates(ring)
+        C = closed[:-1]
+        along = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(C, axis=0), axis=1))])
+        at = np.mod(along - s[0], length) + s[0]
         C, at = C[np.argsort(at)], np.sort(at)
         phase = np.interp(at, np.append(s, s[0] + length), np.append(theta, TURN))
         input_rings.append(C)
@@ -336,7 +352,11 @@ def through_disk(points: np.ndarray, part: Any, rings: list, h: float) -> np.nda
         output_phases.append(theta)
     # small parts get small triangles
     h_before = min(h, np.sqrt(part.area) / 20)
-    h_after = min(h, np.sqrt(abs(_signed_area(output_rings[0]))) / 20)
+    size_after = np.sqrt(abs(_signed_area(output_rings[0])))
+    # the second bound keeps the triangle size asked for where the output is not larger than the input
+    size_before = np.sqrt(shapely.Polygon(exterior).area)
+    finest = min(size_after * _FINEST_OUTPUT_MESH, h * size_after / size_before) if size_before > 0 else 0.0
+    h_after = max(min(h, size_after / 20), finest)
     if not (h_before > 0 and h_after > 0):
         return None
     try:

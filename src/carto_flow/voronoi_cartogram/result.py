@@ -576,21 +576,29 @@ class VoronoiCartogram:
 
     def _place_landmarks(self) -> None:
         """Set :attr:`landmarks` from the source landmarks and the present cells."""
-        from ..geo_utils.landmark_sets import join_geometries, landmark_sets_to_lonlat, split_geometries
+        from ..geo_utils.landmark_sets import split_geometries
+
+        if self._source_landmarks is None or self._source_gdf is None:
+            return
+        here, placed = self._placed_in(list(self.cells))
+        self.landmarks = {name: self._in_input_crs(frame) for name, frame in split_geometries(here, placed).items()}
+
+    def _placed_in(self, cells: list) -> tuple[Any, Any]:
+        """The source landmarks in the coordinates of the computation (longitude and latitude on the sphere), and the
+        geometries of all sets, as one array, placed in *cells*.
+        """
+        from ..geo_utils.landmark_sets import join_geometries, landmark_sets_to_lonlat
         from ..geo_utils.landmarks import place_landmarks
 
         source, regions = self._source_landmarks, self._source_gdf
         if source is None or regions is None:
-            return
+            raise ValueError("the cartogram has no landmarks or no source data")
         if self.projection == "sphere":
             from ..geo_utils.sphere_landmarks import place_landmarks_on_sphere
 
             here = landmark_sets_to_lonlat(source, regions.crs)
-            placed = place_landmarks_on_sphere(join_geometries(here), regions.geometry, list(self.cells), regions.crs)
-            self.landmarks = {name: self._in_input_crs(frame) for name, frame in split_geometries(here, placed).items()}
-            return
-        placed = place_landmarks(join_geometries(source), list(regions.geometry.values), list(self.cells))
-        self.landmarks = {name: self._in_input_crs(frame) for name, frame in split_geometries(source, placed).items()}
+            return here, place_landmarks_on_sphere(join_geometries(here), regions.geometry, cells, regions.crs)
+        return source, place_landmarks(join_geometries(source), list(regions.geometry.values), cells)
 
     @property
     def degenerate_cells(self) -> list[Any]:

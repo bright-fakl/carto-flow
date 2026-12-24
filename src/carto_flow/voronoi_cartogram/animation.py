@@ -24,8 +24,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .._overlays import LANDMARKS, Overlay, landmark_style_of
 from .._plot_params import deprecated_params
-from ..style import rc_wrapped, resolve_style
+from ..style import PlotStyle, rc_wrapped, resolve_style
 
 if TYPE_CHECKING:
     from matplotlib.animation import FuncAnimation
@@ -52,6 +53,8 @@ def animate_voronoi_history(
     repeat: bool = True,
     style: Any = None,
     projection: Any = "auto",
+    show_landmarks: bool = True,
+    landmark_style: dict | None = None,
 ) -> FuncAnimation:
     """Animate Lloyd relaxation through per-iteration snapshots.
 
@@ -75,9 +78,18 @@ def animate_voronoi_history(
         Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
         in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
         are proportional on screen only in an equal-area system.
+    show_landmarks : bool
+        Draw the landmarks of the result, placed in the cells of each iteration. Needs recorded cells
+        (``record_cells=True``). Sets whose name starts with an underscore are not drawn. Default ``True``.
+    landmark_style : dict or None
+        Drawing of the landmarks: ``color``, ``linewidth``, ``markersize`` and ``marker`` of points, ``facecolor``
+        (polygons are outlines by default), ``edgecolor``, ``alpha`` and ``zorder``. The default color is the
+        ``highlight_color`` of the style.
     cell_kwargs : dict or None
         Styling for cell polygons, merged over defaults (the colors of ``style="classic"``)
         ``{"facecolor": "#d0e4f7", "edgecolor": "#1a5276", "linewidth": 0.4, "alpha": 0.7}``.
+        The ``edge`` and ``linewidth`` channels of ``style`` replace the edge color and width where they differ from
+        those of the built-in styles.
         All keys forwarded to ``GeoDataFrame.plot()``.
     point_kwargs : dict or None
         Styling for generator points, merged over defaults (the colors of ``style="classic"``)
@@ -132,8 +144,8 @@ def animate_voronoi_history(
     # Merge style defaults
     _cell_kw: dict = {
         "facecolor": st.pick("reference_facecolor", "#d0e4f7"),
-        "edgecolor": st.pick("series_color", "#1a5276"),
-        "linewidth": 0.4,
+        "edgecolor": _own_channel(st, "edge", st.pick("series_color", "#1a5276")),
+        "linewidth": _own_channel(st, "linewidth", 0.4),
         "alpha": 0.7,
         **(cell_kwargs or {}),
     }
@@ -148,10 +160,20 @@ def animate_voronoi_history(
     # Determine whether cell animation is possible
     has_cells = show_cells and any(s.cells is not None for s in snapshots)
 
-    # Compute axis bounds from final positions + small margin
+    # Axis limits: the points and cells of all snapshots, and the final cells, which cover the outline of the map
+    # also where cells were not recorded; plus a small margin
     all_pos = np.vstack([positions_in_view(s, i) for i, s in enumerate(snapshots)])
+    every_cells = [result.cells, *(s.cells for s in snapshots if s.cells is not None)]
+    corners = np.array([
+        shapely.total_bounds(frame_geometries(cells, source_crs, view_at(i))) for i, cells in enumerate(every_cells)
+    ])
+    all_pos = np.vstack([all_pos, corners[:, :2], corners[:, 2:]])
     x_min, y_min = np.nanmin(all_pos, axis=0)
     x_max, y_max = np.nanmax(all_pos, axis=0)
+    look = landmark_style_of(st, landmark_style)
+    overlay = _landmark_overlay(result, snapshots, look, source_crs, view) if show_landmarks else None
+    if overlay:
+        x_min, y_min, x_max, y_max = overlay.limits((x_min, y_min, x_max, y_max))
     pad_x = (x_max - x_min) * 0.05 or 1.0
     pad_y = (y_max - y_min) * 0.05 or 1.0
 
@@ -183,6 +205,9 @@ def animate_voronoi_history(
             positions = positions_in_view(snap, frame)
             ax.scatter(positions[:, 0], positions[:, 1], **_pt_kw)
 
+        if overlay:
+            overlay.draw(ax, frame, frame, 0.0)
+
         # Title
         if show_convergence_title:
             ax.set_title(
@@ -207,6 +232,32 @@ def animate_voronoi_history(
         blit=False,
     )
     return anim
+
+
+def _own_channel(style: PlotStyle, channel: str, default: Any) -> Any:
+    """The value of a channel of *style* if it is not that of a built-in style, else *default*.
+
+    The edges of the cells are in the series color unless a style asks for others.
+    """
+    value = style.channel_value(channel)
+    builtin = {PlotStyle.default().channel_value(channel), PlotStyle.dark().channel_value(channel)}
+    return default if value is None or value in builtin else value
+
+
+def _landmark_overlay(result: VoronoiCartogram, snapshots: list, look: dict, source: Any, view: Any) -> Overlay | None:
+    """The landmarks of *result* placed in the cells of each snapshot; None without landmarks or recorded cells."""
+    from ..geo_utils.landmark_sets import is_transient, set_slices
+
+    sets = result._source_landmarks
+    if sets is None or result._source_gdf is None or all(s.cells is None for s in snapshots):
+        return None
+    slices = {name: rows for name, rows in set_slices(sets).items() if not is_transient(name)}
+    frames: dict = {(LANDMARKS, name): [] for name in slices}
+    for snap in snapshots:
+        placed = None if snap.cells is None else np.asarray(result._placed_in(list(snap.cells))[1], dtype=object)
+        for name, rows in slices.items():
+            frames[LANDMARKS, name].append(None if placed is None else placed[rows])
+    return Overlay(frames, {LANDMARKS: look}, source, view)
 
 
 def save_animation(

@@ -213,8 +213,9 @@ class PlotStyle:
         map).
     series_color, accent_color, positive_color, highlight_color : optional
         Colors of the diagnostic overlays: the line of a series (the convergence curve, the cells and centroids of an
-        animation), the mark of a deviation (displacement arrows, targets, violated adjacency), of a good outcome (the
-        convergence mark, reassigned cells) and of a case to look at (satellite cells).
+        animation, displacement coordinates), the mark of a deviation (displacement arrows, targets, violated
+        adjacency), of a good outcome (the convergence mark, reassigned cells) and of a case to look at (satellite
+        cells, landmarks in animations).
     annotation_size : float, optional
         Font size of the labels placed on a map.
     hatch_cycle : tuple of str, optional

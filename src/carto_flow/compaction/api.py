@@ -45,6 +45,7 @@ import shapely
 
 from .._map import SPHERE, Map, read, read_polygons, sphere, view
 from ..flow_cartogram.cartogram import Cartogram
+from ..flow_cartogram.workflow import CartogramWorkflow
 from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometries
 from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
@@ -87,8 +88,12 @@ def _warn_missed_areas(errors: np.ndarray, index: Any) -> None:
         )
 
 
-def _input(data: Any) -> tuple[Any, Map | None]:
-    """The regions of the argument of :func:`compact_coverage`, and the map of the sphere of a result that has one."""
+def _input(data: Any) -> tuple[Any, Map | None, Any]:
+    """The regions of the argument of :func:`compact_coverage`; for a result, also the map of the sphere that it has
+    and the coordinates that it was computed in.
+    """
+    if isinstance(data, CartogramWorkflow):
+        data = data.last
     if isinstance(data, Cartogram):
         snapshot = data.best
         state = None if snapshot is None else snapshot._state
@@ -96,14 +101,14 @@ def _input(data: Any) -> tuple[Any, Map | None]:
             # the polygons of the table stand for the columns and the checks; the borders come from the map
             warnings.simplefilter("ignore", UserWarning)
             frame = data.to_geodataframe()
-        return frame, state.map() if state is not None and state.on_sphere else None
+        return frame, state.map() if state is not None and state.on_sphere else None, data.projection
     if isinstance(data, (CompactedCoverage, VoronoiCartogram)):
-        return data.to_geodataframe(), getattr(data, "_map", None)
-    return data, None
+        return data.to_geodataframe(), getattr(data, "_map", None), getattr(data, "projection", None)
+    return data, None, None
 
 
 def compact_coverage(
-    gdf: gpd.GeoDataFrame | Cartogram | VoronoiCartogram | CompactedCoverage,
+    gdf: gpd.GeoDataFrame | Cartogram | CartogramWorkflow | VoronoiCartogram | CompactedCoverage,
     strength: float = 0.3,
     coast_weight: float = 30.0,
     adhesion: float = 0.0,
@@ -142,9 +147,10 @@ def compact_coverage(
     ----------
     gdf : GeoDataFrame, Cartogram, VoronoiCartogram or CompactedCoverage
         Polygons or multipolygons that form a coverage: no overlaps, and neighbors share their borders exactly. Use a
-        projected coordinate system. A result of a flow or Voronoi cartogram or of a compaction is compacted as the
-        table that its ``to_geodataframe()`` gives. A result computed on the sphere is compacted on the sphere with
-        ``projection="auto"``, from its points and borders.
+        projected coordinate system. A result of a flow or Voronoi cartogram or of a compaction, or a
+        ``CartogramWorkflow`` (its last result), is compacted as the table that its ``to_geodataframe()`` gives. With
+        ``projection="auto"`` it stays in the coordinates that it was computed in; a flow cartogram or a compaction
+        on the sphere passes its points and borders on.
     strength : float, default=0.3
         Greater than 0 and at most 1. Weight of boundary tension against the pull of every point toward its original
         position, which has the weight ``1 - strength``. Small values change the map little. With 1 only tension and
@@ -261,7 +267,7 @@ def compact_coverage(
         raise ValueError(f"release must be between 0.01 and 0.2, got {release}")
     if not 0 <= coast_floor <= 1:
         raise ValueError(f"coast_floor must be between 0 and 1, got {coast_floor}")
-    gdf, map_ = _input(gdf)
+    gdf, map_, computed = _input(gdf)
     if len(gdf) == 0:
         raise ValueError("gdf has no rows")
     values: Any = target_areas
@@ -284,9 +290,12 @@ def compact_coverage(
         and (np.asarray(gdf[values] if isinstance(values, str) else values) == 0).any()
     ):
         unsupported.append("a target value of zero")
-    # a result computed on the sphere stays there, whatever the extent of its regions
-    if map_ is not None and isinstance(projection, str) and projection == "auto" and not unsupported:
-        projection = "sphere"
+    # a result stays in the coordinates that it was computed in
+    if computed is not None and isinstance(projection, str) and projection == "auto":
+        if isinstance(computed, str):
+            projection = "auto" if unsupported else computed
+        elif computed != gdf.crs:
+            projection = computed
     resolution = resolve_projection(gdf, projection, unsupported=unsupported, method="compaction")
     if resolution.sphere:
         check_input(to_plane(gdf), values, coverage=True)

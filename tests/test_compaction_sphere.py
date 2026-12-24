@@ -101,3 +101,11 @@ def test_points_of_the_export():
     counts = [shapely.get_num_coordinates(r.to_geodataframe().geometry.values).sum() for r in (geographic, projected)]
     assert counts[1] > 2 * counts[0]
     assert np.nanmax(np.abs(projected.area_error_pct)) < 0.5
+
+
+def test_a_flat_result_stays_in_its_projection():
+    regions = gpd.GeoDataFrame({"v": [1.0, 1.5]}, geometry=[box(0, 40, 10, 50), box(10, 40, 20, 50)], crs="EPSG:4326")
+    flow = create_flow_cartogram(regions, "v", projection=equal_area_crs("laea", data=regions))
+    result = compact_coverage(flow)
+    assert result.projection == flow.projection
+    assert result.to_geodataframe().crs.is_geographic

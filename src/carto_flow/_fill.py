@@ -17,7 +17,7 @@ from ._plot_params import resolve_fill
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
 
-__all__ = ["Fill", "fill_plan", "plot_fill"]
+__all__ = ["Fill", "add_outline", "fill_plan", "plot_fill"]
 
 
 @dataclass
@@ -94,6 +94,21 @@ def fill_plan(
     return gdf, Fill({"column": column}, role, column, label)
 
 
+def add_outline(kwargs: dict[str, Any], style: Any, edge_default: Any = None, linewidth_default: Any = None) -> None:
+    """Add the edge color and width of the regions to drawing arguments that do not set them.
+
+    The arguments of the call come first, under either of their matplotlib names, then the ``edge`` and ``linewidth``
+    channels of the style, then the defaults.
+    """
+    for channel, names, default in (
+        ("edge", ("edgecolor", "ec", "edgecolors"), edge_default),
+        ("linewidth", ("linewidth", "lw", "linewidths"), linewidth_default),
+    ):
+        value = style.channel_value(channel, default)
+        if value is not None and not any(name in kwargs for name in names):
+            kwargs[names[0]] = value
+
+
 def plot_fill(
     ax: Axes,
     gdf: Any,
@@ -122,13 +137,7 @@ def plot_fill(
     from matplotlib.colors import ListedColormap, Normalize
 
     kw = dict(kwargs)
-    for channel, key, default in (
-        ("edge", "edgecolor", edge_default),
-        ("linewidth", "linewidth", linewidth_default),
-    ):
-        value = style.channel_value(channel, default)
-        if value is not None:
-            kw.setdefault(key, value)
+    add_outline(kw, style, edge_default, linewidth_default)
     if fill.role is None:
         gdf.plot(ax=ax, **fill.kwargs, **kw)
         return

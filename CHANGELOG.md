@@ -172,6 +172,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Animations draw landmarks and displacement coordinates.** The flow cartogram animations and
+  `animate_voronoi_history` draw the landmarks of a result, moving with the map (`show_landmarks`, on by default;
+  `landmark_style`). The flow animations draw displacement coordinates as points with `show_coords=True`
+  (`coords_style`). Between two cartograms a set is interpolated if both have it with the same number of geometries and
+  vertices. The Voronoi animation needs recorded cells (`record_cells=True`) and places the landmarks in every
+  iteration, which takes time.
 - `create_symbol_cartogram` and `create_layout` take the result of another cartogram, for example of
   `create_flow_cartogram` or `create_voronoi_cartogram`. It stands for the table that its `to_geodataframe()` returns.
   `projection="auto"` continues in the coordinates that the result was computed in, and `create_symbol_cartogram` uses
@@ -296,6 +302,9 @@ The breaking changes below make the next release 3.0.0. The
   lie within a hemisphere.
 - **Landmarks in symbol and Voronoi cartograms on the sphere.** `landmarks=` works with `projection="sphere"`, and with
   `"auto"` for data that is computed on the sphere, across longitude 180 and the poles.
+- **`compact_coverage` takes a result.** A flow or Voronoi cartogram or a compaction can be passed in place of its
+  table. With `projection="auto"` it stays in the coordinates it was computed in; on the sphere, a flow cartogram or a
+  compaction passes its points and borders on.
 - **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
   shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
   collapsed to a point stays a point and moves with the region around it.
@@ -333,6 +342,7 @@ The breaking changes below make the next release 3.0.0. The
 - **Cartograms on the sphere.** With `projection="sphere"`, or with `"auto"` for data of the whole earth, the flow
   cartogram, the Voronoi cartogram and the compaction are computed on the sphere, across longitude 180 and the poles;
   the noncontiguous cartogram, partitions and dot density maps treat each region in its own equal-area projection.
+  The compaction keeps landmasses from moving onto each other.
 - **Rotatable globes.** `to_globe_html` writes an HTML page with a globe of any result that turns, zooms and shows values
   on pointing; the page loads d3 from a public CDN.
 - **Globe views.** `plot_globe` draws any cartogram result or GeoDataFrame, polygons or points, as an orthographic globe:
@@ -865,6 +875,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **`animate_voronoi_history` shows the whole map.** The axis limits came from the generator points and cut off the
+  outline; they cover the cells of all iterations now.
+- **Animations use the outline of the style.** The flow cartogram animations drew no region outlines unless
+  `edgecolor` and `linewidth` were passed; they use the `edge` and `linewidth` channels of the style, as the plots do.
+  `animate_voronoi_history` uses these channels where they differ from the built-in styles, and keeps the series color
+  and width 0.4 otherwise.
 - **`animate_workflow` of a workflow on the sphere** raised for linear interpolation because its states had different
   numbers of vertices. Animations of cartograms and workflows on the sphere move the points of the states along the
   sphere, also between separate runs and between runs with `validity="repair-crossings"`.
@@ -1095,6 +1111,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Performance
 
+- **Placing landmarks into cells is about four times faster** (Voronoi, symbol and grouped cartograms, and the Voronoi
+  animation). Where a cell is much larger than its region, the positions change slightly, by less than the size of a
+  triangle of the mesh that maps them.
 - **The flow cartogram in the plane moves a point that neighbors share once.** A run takes 5 to 20 % less time, and runs
   with `component_scaling="flow"` or `validity="repair-crossings"` profit too. Results differ by rounding. With
   `component_scaling="flow"`, the coast of a landmass is the edges that one polygon of the input has, also where the

@@ -6,7 +6,7 @@ topology change is decided on a shape close to equilibrium.
 
 Steps of :func:`compact`:
 
-1. Build the mesh from the input (``mesh.build_mesh``).
+1. Build the mesh from the map of the input (``mesh.build_mesh``).
 2. Continuation: for t = 0.2, 0.4, ..., 1 (``STEPS`` steps) run rounds at strength ``t * strength`` and border cost
    ``1 + t * (cost - 1)``, starting from the result of the step before.
 3. Round: build a :class:`~carto_flow.compaction.problem.Problem` for the current mesh and solve it to convergence.
@@ -32,15 +32,17 @@ new border is protected too. Both hold for the rest of the run, over all steps.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import shapely
 
+from .._map import Map, view
 from .islands import assemble
 from .mesh import WATER, Mesh, build_mesh, mesh_from_rings, resample_arcs
+from .obstacles import Obstacles
 from .problem import Problem
 from .solver import solve
 from .surgery import exchange, find_thin_arms, retract, retraction_parts, rings_valid
@@ -93,6 +95,16 @@ def coast_share(geometries: Sequence[Any]) -> np.ndarray:
     return shapely.length(shapely.intersection(shapely.boundary(g), outline)) / shapely.length(g)
 
 
+def _keeps_clear(trial: tuple, parts: Collection, obstacles: Obstacles | None) -> bool:
+    """Whether the rings of ``parts`` in ``trial`` (rings, positions, anchors) cross no obstacle."""
+    if obstacles is None:
+        return True
+    X = np.asarray(trial[1])
+    return not any(
+        len(obstacles.hits(X[np.asarray(ids)], X[np.roll(ids, -1)])) for _, part, ids in trial[0] if part in parts
+    )
+
+
 def _apply(
     problem: Problem, X: np.ndarray, anchor: np.ndarray, releases: list, arms: list, history: set, protected: set
 ) -> tuple[list, list, list, bool]:
@@ -101,7 +113,7 @@ def _apply(
 
     The changes are tried in order on a trial copy. One is skipped if it touches vertices that an earlier one in this
     round has changed (the plan was made for the old mesh), and it is kept only if the changed polygons are valid and
-    do not overlap (``rings_valid``). A release is retried with shorter new borders (times 0.6, up to four tries); if
+    do not overlap (``rings_valid``) and cross no obstacle. A release is retried with shorter new borders (times 0.6, up to four tries); if
     all fail, the border is protected. A zip that gives invalid polygons is retried on half of each walk, down to two
     vertices.
     """
@@ -132,7 +144,11 @@ def _apply(
         for _ in range(4):  # try on a copy; if the result is invalid, retry with a shorter new border
             trial = list(rings), list(positions), list(anchors)
             changed = exchange(*trial, problem, X, arc, offset)
-            if changed is not None and rings_valid(trial[0], np.asarray(trial[1]), parts):
+            if (
+                changed is not None
+                and rings_valid(trial[0], np.asarray(trial[1]), parts)
+                and _keeps_clear(trial, parts, problem.obstacles)
+            ):
                 break
             changed = None
             offset *= 0.6
@@ -154,7 +170,9 @@ def _apply(
         while changed is None and min(n_forward, n_backward) >= 2:
             trial = list(rings), list(positions), list(anchors)
             changed = retract(*trial, problem, X, ri, tip, forward[:n_forward], backward[:n_backward])
-            if changed is not None and not rings_valid(trial[0], np.asarray(trial[1]), parts):
+            if changed is not None and not (
+                rings_valid(trial[0], np.asarray(trial[1]), parts) and _keeps_clear(trial, parts, problem.obstacles)
+            ):
                 changed = None
             n_forward = (n_forward + 1) // 2 if n_forward > 2 else 1
             n_backward = (n_backward + 1) // 2 if n_backward > 2 else 1
@@ -167,7 +185,7 @@ def _apply(
 
 
 def compact(
-    geometries: Sequence[Any],
+    map_: Map,
     targets: np.ndarray,
     strength: float,
     coast_weight: float,
@@ -175,15 +193,20 @@ def compact(
     release: float,
     allow_split: bool,
     coast_floor: float,
+    obstacles: Obstacles | None = None,
 ) -> EngineResult:
     """Compact a coverage so that region i has area targets[i].
 
     Parameters are those of :func:`carto_flow.compaction.compact_coverage`, with ``border_cost`` the cost of a shared
-    border in stretches of coast (from ``adhesion``); ``geometries`` are one shapely geometry per region and ``targets``
-    the target areas, zero or positive. Returns the output polygons with the statistics of the run.
+    border in stretches of coast (from ``adhesion``); ``map_`` is the map of the input in the plane, read from
+    polygons, ``targets`` the target areas of its regions, zero or positive, and ``obstacles`` fixed land in the same
+    plane that the regions must not cross. Returns the output polygons with the
+    statistics of the run.
     """
-    original = list(geometries)
-    first = build_mesh(original)  # the mesh of the input; the original outline and the islands come from it
+    original = list(view(map_))
+    first = build_mesh(
+        map_, obstacles=obstacles
+    )  # the mesh of the input; the original outline and the islands come from it
     # A region with target zero shrinks as far as its borders allow: its area target is tiny but positive, which the
     # solver needs, and its islands, which keep their size, are dropped.
     targets = np.asarray(targets, float)
@@ -222,6 +245,7 @@ def compact(
                 protected,
                 release,
                 floor,
+                obstacles,
             )
             lengths = problem.arc_lengths(mesh.X)
             short = np.where(problem.releasable & (lengths < problem.release_length))[0]
@@ -258,7 +282,7 @@ def compact(
             anchor = np.asarray(anchors)[used]
             coast = np.concatenate([coast, np.zeros(len(positions) - len(coast), bool)])[used]
             # the new borders have uneven spacing: divide every arc into equal pieces again
-            mesh, anchor, coast = resample_arcs(mesh, anchor, coast)
+            mesh, anchor, coast = resample_arcs(mesh, anchor, coast, obstacles)
         if not finished:  # the round limit ended the step right after a topology change: relax once more
             problem = Problem(
                 mesh,
@@ -273,11 +297,12 @@ def compact(
                 protected,
                 release,
                 floor,
+                obstacles,
             )
             solution = solve(problem, MAX_ITERATIONS)
             iterations += solution.iterations
             mesh.X = solution.X
         rounds += step_rounds
     islands: list = []
-    output = assemble(mesh, mesh.X, anchor, original, moved=islands)
+    output = assemble(mesh, mesh.X, anchor, original, moved=islands, obstacles=obstacles)
     return EngineResult(output, anchor, mesh.X, mesh.rings, islands, rounds, iterations, finished)

@@ -20,14 +20,16 @@ Terms:
 - *Phase*: what lies around a vertex: the parts that use it, and ``WATER`` (-1) if it is on the coast.
 - *Island*: a small detached part that is not meshed (see :func:`build_mesh`).
 
+The input is the internal map (:mod:`carto_flow._map`): rings of point numbers, where neighbors with identical
+coordinates already share their points.
+
 Steps of :func:`build_mesh`:
 
-1. Snap coordinates that are closer than ``snap_rel`` of the map extent, so that the copies of a shared border become
-   the same vertices.
-2. Insert a vertex where a vertex of one region lies on a segment of another (T-junctions), so that both regions
-   have it.
-3. Separate islands.
-4. Find the arcs and resample each at an even spacing, finer where the chords of an arc would cross another arc.
+1. Join the neighbors of the map that touch without sharing points (:func:`join_borders`): points closer than
+   ``snap_rel`` of the map extent become one, and a point of one region on an edge of another (a T-junction) is
+   inserted into that edge.
+2. Separate islands.
+3. Find the arcs and resample each at an even spacing, finer where the chords of an arc would cross another arc.
 
 Example: two squares of area 100 side by side (a 20 x 10 map) give three arcs (the shared border and two coast
 loops around the two squares: a coast arc runs from one end of the shared border around a square to its other end).
@@ -37,12 +39,14 @@ The spacing is 0.05 * sqrt(100) = 0.5, so the shared border of length 10 has 21 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 import shapely
+
+from .._map import Map, view
+from .obstacles import Obstacles
 
 WATER = -1
 """Phase of the space outside all regions."""
@@ -188,7 +192,9 @@ def mesh_from_rings(
     return _assemble(X[used], rings, n_regions, len(parts), arcs, spacing, islands), used
 
 
-def resample_arcs(mesh: Mesh, anchor: np.ndarray, coast: np.ndarray) -> tuple[Mesh, np.ndarray, np.ndarray]:
+def resample_arcs(
+    mesh: Mesh, anchor: np.ndarray, coast: np.ndarray, obstacles: Obstacles | None = None
+) -> tuple[Mesh, np.ndarray, np.ndarray]:
     """The mesh with every arc divided into equal pieces of about the mesh spacing; junctions stay.
 
     The engine calls it after a topology change, which leaves short and long edges near the changed arcs. Each arc of
@@ -196,6 +202,8 @@ def resample_arcs(mesh: Mesh, anchor: np.ndarray, coast: np.ndarray) -> tuple[Me
     at equal distances along the old polyline. Their anchors are interpolated along the anchors of the old vertices
     at the same parameters, and a new vertex is on the coast if an inner vertex of the old arc was (for an arc
     without inner vertices, if both ends were).
+
+    An arc whose new pieces would cross an obstacle gets twice as many; if they still do, it keeps its vertices.
 
     Returns the new mesh with its anchors and coast marks.
     """
@@ -211,7 +219,19 @@ def resample_arcs(mesh: Mesh, anchor: np.ndarray, coast: np.ndarray) -> tuple[Me
         P = X[ids]
         s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
         pieces = max(int(np.ceil(s[-1] / h)), 3 if ids[0] == ids[-1] else 2)
-        t = np.linspace(0, s[-1], pieces + 1)[1:-1]
+        keep = False
+        if obstacles is not None:
+            for _ in range(2):
+                u = np.linspace(0, s[-1], pieces + 1)
+                Q = np.column_stack([np.interp(u, s, P[:, 0]), np.interp(u, s, P[:, 1])])
+                keep = len(obstacles.hits(Q[:-1], Q[1:])) > 0
+                if not keep:
+                    break
+                pieces *= 2
+            # the old vertices, unless there are too few of them for a ring and they cross as well
+            if keep:
+                keep = not len(obstacles.hits(P[:-1], P[1:])) or len(P) >= (4 if ids[0] == ids[-1] else 3)
+        t = s[1:-1] if keep else np.linspace(0, s[-1], pieces + 1)[1:-1]
         A = anchor[ids]
         on_coast = bool(coast[ids[1:-1]].any()) if len(ids) > 2 else bool(coast[ids[0]] and coast[ids[-1]])
         new = list(range(len(positions), len(positions) + len(t)))
@@ -326,19 +346,53 @@ def _divide(P: np.ndarray, spacing: float) -> np.ndarray:
     return np.concatenate(out)
 
 
+def join_borders(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
+    """The rings of a map in the plane, with neighbors that touch without sharing points joined.
+
+    Points closer than ``snap_rel`` of the map extent become one point at their mean, and a point of one region on an
+    edge of another is inserted into that edge. Rings that collapse are dropped. Returns the points and the rings
+    ``(region, polygon, point ids)``, exterior rings counterclockwise, holes clockwise.
+    """
+    assert map_.layout is not None  # noqa: S101
+    layout, region = map_.layout, map_.ring_region
+    # the vertices of every ring in the order of the input, with repeats and without the closing one, turned so that
+    # the region is on the left
+    vertices = []
+    for r in range(len(layout.ring_offsets) - 1):
+        ring = layout.vertex[layout.ring_offsets[r] : layout.ring_offsets[r + 1] - 1]
+        vertices.append(np.concatenate([ring[:1], ring[:0:-1]]) if layout.reversed_rings[r] else ring)
+    offsets = np.concatenate([[0], np.cumsum([len(ring) for ring in vertices])])
+    used = map_.points[np.concatenate(vertices)]
+    snap = snap_rel * max(np.ptp(used[:, 0]), np.ptp(used[:, 1]))
+    # coordinates that fall in the same cell of size ``snap`` become one vertex, at the mean position
+    keys = np.round(used / snap).astype(np.int64)
+    unique, inverse = np.unique(keys, axis=0, return_inverse=True)
+    inverse = inverse.ravel()
+    pos = np.zeros((len(unique), 2))
+    np.add.at(pos, inverse, used)
+    pos /= np.bincount(inverse, minlength=len(unique))[:, None]
+    rings = []
+    for r in range(len(offsets) - 1):
+        ids = _clean_ring(inverse[offsets[r] : offsets[r + 1]])
+        if len(ids) >= 3 and abs(signed_area(pos[ids])) > 0:
+            rings.append((int(region[r]), int(map_.ring_polygon[r]), ids))
+    return pos, _split_t_junctions(rings, pos, 2 * snap)
+
+
 def build_mesh(
-    geometries: Sequence[Any],
+    map_: Map,
     spacing_rel: float = 1 / 20,
     min_ring_vertices: int = 24,
     snap_rel: float = 1e-7,
     island_rel: float = 0.01,
+    obstacles: Obstacles | None = None,
 ) -> Mesh:
-    """Mesh of a polygon coverage with the arcs resampled to a uniform spacing.
+    """Mesh of the borders of a map in the plane with the arcs resampled to a uniform spacing.
 
     Parameters
     ----------
-    geometries : sequence of Polygon or MultiPolygon
-        One geometry per region.
+    map_ : carto_flow._map.Map
+        A map in the plane with a layout, read from polygons with :func:`carto_flow._map.read_polygons`.
     spacing_rel : float
         Vertex spacing as a fraction of the square root of the mean region area.
     min_ring_vertices : int
@@ -348,44 +402,25 @@ def build_mesh(
     island_rel : float
         A part that shares no border and is smaller than this fraction of its region's area is an island: it is
         not meshed. The largest part of a region is always meshed.
+    obstacles : Obstacles, optional
+        Fixed land; arcs whose resampled chords would cross it are resampled more finely.
     """
-    geometries = [shapely.orient_polygons(g) for g in geometries]  # exterior counterclockwise, holes clockwise
-    xmin, ymin, xmax, ymax = shapely.total_bounds(geometries)
-    snap = snap_rel * max(xmax - xmin, ymax - ymin)
-    # 1. Collect the rings. The last coordinate of a ring repeats the first and is dropped.
-    raw = []  # (region, part, coordinates)
-    polygons: list = []  # (region, polygon) per part
-    for r, g in enumerate(geometries):
-        for poly in polygon_parts(g):
-            part = len(polygons)
-            polygons.append((r, poly))
-            raw.append((r, part, np.asarray(poly.exterior.coords)[:-1]))
-            raw.extend((r, part, np.asarray(h.coords)[:-1]) for h in poly.interiors)
-    # 2. Snap: coordinates that fall in the same cell of size ``snap`` become one vertex, at the mean position.
-    coords = np.concatenate([c for *_, c in raw])
-    keys = np.round(coords / snap).astype(np.int64)
-    unique, inverse = np.unique(keys, axis=0, return_inverse=True)
-    inverse = inverse.ravel()
-    pos = np.zeros((len(unique), 2))
-    np.add.at(pos, inverse, coords)
-    pos /= np.bincount(inverse, minlength=len(unique))[:, None]
-    rings, k = [], 0
-    for r, p, c in raw:
-        ids = _clean_ring(inverse[k : k + len(c)])
-        k += len(c)
-        if len(ids) >= 3 and abs(signed_area(pos[ids])) > 0:  # rings that collapse under snapping are dropped
-            rings.append((r, p, ids))
-    rings = _split_t_junctions(rings, pos, 2 * snap)
+    geometries = shapely.orient_polygons(view(map_))  # exterior counterclockwise, holes clockwise
+    polygons = [(r, poly) for r, g in enumerate(geometries) for poly in shapely.get_parts(g)]  # per polygon of the map
+    # 1. The rings of the map, with neighbors that touch without sharing points joined.
+    pos, rings = join_borders(map_, snap_rel)
 
-    # 3. Islands: a part is an island if none of its edges is shared with another ring, it is not the largest part of
+    # 2. Islands: a part is an island if none of its edges is shared with another ring, it is not the largest part of
     # its region and its area is below island_rel of the region's area.
     use = _edge_counts(rings)
     shares: dict = defaultdict(bool)
     for _, p, ids in rings:
         shares[p] |= any(use[(min(a, b), max(a, b))] > 1 for a, b in zip(ids, np.roll(ids, -1), strict=False))
-    region_area = shapely.area(np.asarray(geometries, dtype=object))
+    region_area = shapely.area(geometries)
     largest: dict = {}
     for p, (r, poly) in enumerate(polygons):
+        if poly.is_empty:
+            continue
         if r not in largest or poly.area > polygons[largest[r]][1].area:
             largest[r] = p
     islands, drop = [], set()
@@ -397,7 +432,7 @@ def build_mesh(
     pmap = {p: i for i, p in enumerate(keep)}
     rings = [(r, pmap[p], ids) for r, p, ids in rings if p in pmap]
 
-    # 4. Arcs. ``nodes`` are the vertices that stay fixed in the resampling: junctions and the starts of closed loops.
+    # 3. Arcs. ``nodes`` are the vertices that stay fixed in the resampling: junctions and the starts of closed loops.
     arcs, junctions, loop_starts = _find_arcs(rings)
     nodes = junctions | loop_starts
     lookup = {}  # (first, second vertex of an arc, or last and second to last) -> (arc, whether read forward)
@@ -432,6 +467,10 @@ def build_mesh(
     # arcs are resampled again, at most 12 times.
     node_ids = sorted(nodes)
     node_new = {v: k for k, v in enumerate(node_ids)}
+    # arcs that already cross an obstacle: a finer resampling cannot help them
+    stuck: set = set()
+    if obstacles is not None:
+        stuck = {ai for ai, a in enumerate(arcs) if len(obstacles.hits(pos[a][:-1], pos[a][1:]))}
     for _ in range(12):
         points = [pos[v] for v in node_ids]
         resampled, segment_arc = [], []
@@ -454,9 +493,13 @@ def build_mesh(
         B = np.concatenate([ids[1:] for ids in resampled])
         segs = shapely.linestrings(np.stack([X[A], X[B]], axis=1))
         crossing = shapely.STRtree(segs).query(segs, predicate="crosses")
-        if crossing.shape[1] == 0:
+        bad = crossing.ravel()
+        if obstacles is not None:
+            hit = [k for k in obstacles.hits(X[A], X[B]) if segment_arc[k] not in stuck]
+            bad = np.concatenate([bad, np.array(hit, dtype=bad.dtype)])
+        if len(bad) == 0:
             break
-        arc_spacing[np.unique(np.asarray(segment_arc)[crossing.ravel()])] *= 0.5
+        arc_spacing[np.unique(np.asarray(segment_arc)[bad])] *= 0.5
     # Rebuild each ring from the resampled arcs, reading an arc backward where the ring runs against it.
     new_rings = []
     for r, p, steps in ring_arcs:

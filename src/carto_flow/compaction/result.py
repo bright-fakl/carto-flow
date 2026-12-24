@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import geopandas as gpd
+
+    from .._map import Map
 
 
 @dataclass
@@ -41,6 +43,8 @@ class CompactedCoverage:
     target_areas: np.ndarray
     landmarks: dict[str, gpd.GeoDataFrame] | None = None
     projection: Any = None
+    # the compacted map of the sphere, which a following step takes its borders from
+    _map: Map | None = field(default=None, repr=False)
 
     @property
     def area_error_pct(self) -> np.ndarray:

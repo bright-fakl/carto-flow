@@ -8,9 +8,11 @@ import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+import shapely
+import shapely.affinity
 from shapely.geometry import MultiPolygon, Point, Polygon, box
 
-from carto_flow import compact_coverage, plot_globe
+from carto_flow import compact_coverage, create_flow_cartogram, plot_globe
 from carto_flow.geo_utils import equal_area_crs, geodesic_area, to_lonlat
 
 
@@ -68,3 +70,62 @@ def test_unsupported_inputs():
     collapsed.loc[2, "geometry"] = Polygon([(10, 65)] * 4)
     with pytest.raises(ValueError, match="collapsed to a point"):
         compact_coverage(collapsed, projection="sphere")
+
+
+def test_neighbors_without_a_shared_point_are_joined():
+    regions = gpd.GeoDataFrame(geometry=[box(0, 0, 10, 10), box(10, 2.5, 20, 8.5)], crs="EPSG:4326")
+    result = compact_coverage(regions, 0.8, projection="sphere")
+    west, east = result.to_geodataframe().geometry
+    assert west.intersection(east).area == 0
+    assert west.intersection(east).length > 1  # they still share a border
+    assert result._map.landmasses().tolist() == [0, 0]
+    assert len(result._map.crossings()) == 0
+
+
+def test_a_result_is_passed_on():
+    regions = _regions().assign(v=[1.0, 1.2, 1.0, 1.0])
+    flow = create_flow_cartogram(regions, "v", projection="sphere")
+    first = compact_coverage(flow)
+    assert first.projection == "sphere"
+    assert np.nanmax(np.abs(first.area_error_pct)) < 1
+    second = compact_coverage(first)
+    assert second.projection == "sphere"
+    np.testing.assert_allclose(second.target_areas, first.target_areas, rtol=5e-3)
+    assert second.to_geodataframe().geometry.is_valid.all()
+
+
+def test_points_of_the_export():
+    """A table in longitude and latitude has the points of the map; a projected one also has points along the edges."""
+    regions = _regions()
+    geographic = compact_coverage(regions, 0.3, projection="sphere")
+    projected = compact_coverage(regions.to_crs(equal_area_crs()), 0.3, projection="sphere")
+    counts = [shapely.get_num_coordinates(r.to_geodataframe().geometry.values).sum() for r in (geographic, projected)]
+    assert counts[1] > 2 * counts[0]
+    assert np.nanmax(np.abs(projected.area_error_pct)) < 0.5
+
+
+def test_a_flat_result_stays_in_its_projection():
+    regions = gpd.GeoDataFrame({"v": [1.0, 1.5]}, geometry=[box(0, 40, 10, 50), box(10, 40, 20, 50)], crs="EPSG:4326")
+    flow = create_flow_cartogram(regions, "v", projection=equal_area_crs("laea", data=regions))
+    result = compact_coverage(flow)
+    assert result.projection == flow.projection
+    assert result.to_geodataframe().crs.is_geographic
+
+
+@pytest.mark.parametrize("edge", [10.0, 180.0])
+def test_landmasses_do_not_move_onto_each_other(edge):
+    """Two landmasses on both sides of a strait of 1 km, also at longitude 180."""
+    gap = 1 / 111.32
+
+    def wrapped(west, east):
+        return box(west, 0, east, 4) if east <= 180 else box(west - 360, 0, east - 360, 4)
+
+    south, north = wrapped(edge - 10, edge), shapely.affinity.translate(wrapped(edge - 10, edge), 0, 4)
+    other = box(edge + gap, 0, edge + 3, 8) if edge < 180 else box(gap - 180, 0, -177, 8)
+    regions = gpd.GeoDataFrame(geometry=[south, north, other], crs="EPSG:4326")
+    result = compact_coverage(regions.set_geometry(regions.segmentize(1.0)), 0.8, projection="sphere")
+    geometries = result.to_geodataframe().geometry
+    assert result._map.landmasses().tolist() == [0, 0, 1]
+    assert geometries.iloc[0].intersection(geometries.iloc[2]).area == 0
+    assert geometries.iloc[1].intersection(geometries.iloc[2]).area == 0
+    assert np.nanmax(np.abs(result.area_error_pct)) < 0.5

@@ -49,3 +49,13 @@ def test_tile_count_anchors_on_the_tile_area(squares, expansion):
 def test_without_size_the_parameter_is_ignored(squares):
     result = create_layout(squares, size_max_value=36.0, show_progress=False)
     assert result.sizes == pytest.approx(RADIUS)
+
+
+def test_missing_value_does_not_change_the_scale(squares):
+    squares = squares.set_geometry(squares.geometry.where(squares.index != 0, squares.geometry.iloc[0].buffer(CELL)))
+    values = np.arange(1.0, 10.0)
+    full = _sizes(squares, values, size_max_value=9.0)
+    values[0] = np.nan
+    with pytest.warns(UserWarning, match="null"):
+        missing = _sizes(squares, values, size_max_value=9.0)
+    assert missing == pytest.approx(full[1:])

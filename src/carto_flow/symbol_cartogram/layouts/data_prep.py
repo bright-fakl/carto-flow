@@ -255,8 +255,9 @@ def prepare_layout_data(
         the area of the boundary divided by the number of points). The sizes
         then do not depend on the largest value or the sum of the column, so
         cartograms of the same geometries share one size scale, and
-        ``size_normalization`` has no effect. Rows without a value are left
-        out of the geometry area. Ignored when *size* is None.
+        ``size_normalization`` has no effect. The mean geometry area includes
+        rows without a value; the area per tile of ``tile_count`` does not.
+        Ignored when *size* is None.
     size_clip : bool
         Whether values above size_max_value get the symbol of size_max_value
         (default) or a larger one.

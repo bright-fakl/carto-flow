@@ -111,8 +111,9 @@ def create_symbol_cartogram(
         the total geometry area divided by the number of tiles; for points,
         the area of the boundary divided by the number of points). Cartograms
         of the same geometries then share one size scale, whatever their data,
-        and ``size_normalization`` has no effect. Rows without a value are
-        left out of the geometry area. Ignored when *size* is None.
+        and ``size_normalization`` has no effect. The mean geometry area
+        includes rows without a value; the area per tile of ``tile_count``
+        does not. Ignored when *size* is None.
     size_clip : bool
         Whether values above size_max_value get the symbol of size_max_value
         (default) or a larger one.
@@ -396,8 +397,9 @@ def create_layout(
         the total geometry area divided by the number of tiles; for points,
         the area of the boundary divided by the number of points). Cartograms
         of the same geometries then share one size scale, whatever their data,
-        and ``size_normalization`` has no effect. Rows without a value are
-        left out of the geometry area. Ignored when *size* is None.
+        and ``size_normalization`` has no effect. The mean geometry area
+        includes rows without a value; the area per tile of ``tile_count``
+        does not. Ignored when *size* is None.
     size_clip : bool
         Whether values above size_max_value get the symbol of size_max_value
         (default) or a larger one.

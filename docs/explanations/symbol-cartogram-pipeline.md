@@ -83,7 +83,7 @@ Because of that, the default is per layout: the tiles layout defaults to `"max"`
 
 Both modes take their factor from the data, so two datasets get their largest (`"max"`) or summed (`"total"`) symbol
 area whatever their values are. `size_max_value` takes the factor from a value instead: a symbol of that value has the
-mean geometry area, and `size_normalization` has no effect. On the same geometries a value then has the same symbol
+mean geometry area (with `tile_count`, the area of a tile), and `size_normalization` has no effect. On the same geometries a value then has the same symbol
 size in every cartogram:
 
 ```python
@@ -96,7 +96,7 @@ A value above `size_max_value` gets the symbol of `size_max_value`, or with `siz
 differs between maps in these cases, because the area that `size_max_value` is anchored on differs:
 
 - other geometries, or the same regions in another projection with other areas;
-- rows without a value, which are left out of the geometry area;
+- with `tile_count`, rows without a value, which are left out of the area of a tile;
 - another total of `tile_count`, which changes the area of a tile;
 - point input with another boundary or another number of points.
 

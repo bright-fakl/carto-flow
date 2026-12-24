@@ -50,6 +50,7 @@ import shapely
 
 from . import _kernels as K
 from .mesh import WATER, Mesh, topology
+from .obstacles import Obstacles
 
 # Weight of the coast floor penalty: the pull on a coast below its floor, relative to the tension of a coast edge.
 FLOOR_WEIGHT = 1.0
@@ -111,6 +112,8 @@ class Problem:
         Release length of a border, as a fraction of the square root of the smaller adjacent target area.
     coast_floor : ndarray, optional
         Coast length F that each region should keep (0 for none); see the coast floor in the module docstring.
+    obstacles : Obstacles, optional
+        Fixed land that the mesh must not cross.
 
     Attributes
     ----------
@@ -147,6 +150,7 @@ class Problem:
         protected: set | frozenset = frozenset(),
         release_rel: float = 0.05,
         coast_floor: np.ndarray | None = None,
+        obstacles: Obstacles | None = None,
     ):
         # Ring edges, as parallel arrays over all rings: edge k runs from vertex ei[k] to ej[k], eprev[k] is the vertex
         # before ei[k] in its ring and ep[k] the part that owns the edge.
@@ -154,6 +158,7 @@ class Problem:
         X0 = mesh.X  # the vertex positions at the start of the round
         self.n = n = len(X0)
         self.anchor = anchor
+        self.obstacles = obstacles
         self.h = mesh.spacing
         self.ei = np.concatenate([ids for *_, ids in mesh.rings])
         self.ej = np.concatenate([np.roll(ids, -1) for *_, ids in mesh.rings])

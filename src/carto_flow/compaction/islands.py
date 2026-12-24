@@ -26,6 +26,7 @@ import shapely
 import shapely.affinity
 
 from .mesh import Mesh, polygon_parts, signed_area
+from .obstacles import Obstacles
 
 
 def assemble(
@@ -35,6 +36,7 @@ def assemble(
     original: Sequence[Any],
     gap_rel: float = 0.02,
     moved: list | None = None,
+    obstacles: Obstacles | None = None,
 ) -> list:
     """One geometry per region, built from the mesh at positions ``X`` with the islands placed back.
 
@@ -58,7 +60,7 @@ def assemble(
         if exterior:
             regions[region].append(shapely.Polygon(exterior[0], [c for c in rings if signed_area(c) <= 0]))
     if mesh.islands:
-        _place_islands(mesh, X, anchor, original, gap_rel, regions, moved)
+        _place_islands(mesh, X, anchor, original, gap_rel, regions, moved, obstacles)
     out = []
     for polygons in regions:
         g = polygons[0] if len(polygons) == 1 else shapely.MultiPolygon(polygons)
@@ -99,6 +101,7 @@ def _place_islands(
     gap_rel: float,
     regions: list,
     moved: list | None = None,
+    obstacles: Obstacles | None = None,
 ) -> None:
     """Add the islands to ``regions``, each at a position that keeps a gap from other land.
 
@@ -122,8 +125,10 @@ def _place_islands(
     floor = 0.05 * gap
     offsets = _search_offsets(0.5 * gap)  # candidate shifts: steps of half a gap, up to 30 gaps away
     reach = float(np.abs(offsets).max())
-    land = np.asarray([p for g in regions for p in g], dtype=object)
-    land_region = np.asarray([r for r, g in enumerate(regions) for _ in g])
+    # obstacles are land of no region
+    fixed = obstacles.polygons if obstacles is not None else []
+    land = np.asarray([p for g in regions for p in g] + fixed, dtype=object)
+    land_region = np.asarray([r for r, g in enumerate(regions) for _ in g] + [-1] * len(fixed))
     shapely.prepare(land)
     tree = shapely.STRtree(land)
     placed: list = []
@@ -142,18 +147,18 @@ def _place_islands(
         x0, y0, x1, y1 = start.bounds
         pad = reach + gap
         near = tree.query(shapely.box(x0 - pad, y0 - pad, x1 + pad, y1 + pad))
-        obstacles = [land[i] for i in near]
+        blockers = [land[i] for i in near]
         required = [floor if land_region[i] == region else wanted for i in near]
         if bounds:
             B = np.asarray(bounds)
             near = np.where((B[:, 0] < x1 + pad) & (B[:, 2] > x0 - pad) & (B[:, 1] < y1 + pad) & (B[:, 3] > y0 - pad))[
                 0
             ]
-            obstacles += [placed[i] for i in near]
+            blockers += [placed[i] for i in near]
             required += [floor if placed_region[i] == region else wanted for i in near]
         q = start  # the position used if no free position is found
-        if obstacles:
-            o = np.asarray(obstacles, dtype=object)[:, None]
+        if blockers:
+            o = np.asarray(blockers, dtype=object)[:, None]
             need = (np.asarray(required) * (1 - 1e-9))[:, None]
             # the first offset at which no obstacle is too close, tested a batch of offsets at a time
             for lo, hi in zip((0, *_BATCH_ENDS), (*_BATCH_ENDS, len(offsets)), strict=True):

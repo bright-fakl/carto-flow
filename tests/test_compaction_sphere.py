@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import shapely
+import shapely.affinity
 from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from carto_flow import compact_coverage, create_flow_cartogram, plot_globe
@@ -109,3 +110,22 @@ def test_a_flat_result_stays_in_its_projection():
     result = compact_coverage(flow)
     assert result.projection == flow.projection
     assert result.to_geodataframe().crs.is_geographic
+
+
+@pytest.mark.parametrize("edge", [10.0, 180.0])
+def test_landmasses_do_not_move_onto_each_other(edge):
+    """Two landmasses on both sides of a strait of 1 km, also at longitude 180."""
+    gap = 1 / 111.32
+
+    def wrapped(west, east):
+        return box(west, 0, east, 4) if east <= 180 else box(west - 360, 0, east - 360, 4)
+
+    south, north = wrapped(edge - 10, edge), shapely.affinity.translate(wrapped(edge - 10, edge), 0, 4)
+    other = box(edge + gap, 0, edge + 3, 8) if edge < 180 else box(gap - 180, 0, -177, 8)
+    regions = gpd.GeoDataFrame(geometry=[south, north, other], crs="EPSG:4326")
+    result = compact_coverage(regions.set_geometry(regions.segmentize(1.0)), 0.8, projection="sphere")
+    geometries = result.to_geodataframe().geometry
+    assert result._map.landmasses().tolist() == [0, 0, 1]
+    assert geometries.iloc[0].intersection(geometries.iloc[2]).area == 0
+    assert geometries.iloc[1].intersection(geometries.iloc[2]).area == 0
+    assert np.nanmax(np.abs(result.area_error_pct)) < 0.5

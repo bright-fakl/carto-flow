@@ -3,7 +3,8 @@ Compaction of data that covers the earth (``compact_coverage(..., projection="sp
 
 The input is a map of the sphere (:mod:`carto_flow._map`). Each landmass, the polygons that share points, is compacted
 in its own Lambert azimuthal equal-area projection centered on it: a view of the map in which the planar method
-computes. The positions are put back on the sphere, in a new map.
+computes. The coasts of the other landmasses are fixed obstacles in that view (:mod:`.obstacles`), so that the
+landmasses do not move onto each other. The positions are put back on the sphere, in a new map.
 """
 
 from __future__ import annotations
@@ -22,9 +23,13 @@ from scipy.spatial import cKDTree
 from .._map import Map, read_polygons, sphere
 from ..geo_utils.local import _inverse
 from .engine import compact
+from .obstacles import Obstacles
 
 #: A polygon that touches no other and is smaller than this share of its region is left as it is.
 _SMALL_PART = 0.01
+# Landmasses closer than this many mesh spacings are obstacles for each other. A compaction moves land inward, so a
+# landmass that starts farther away is not reached.
+_REACH = 5.0
 # Distance in meters within which neighbors that do not share a point are joined.
 _JOIN = 1.0
 
@@ -176,6 +181,40 @@ def _join_maps(maps: list[tuple[Map, NDArray, NDArray]], n_regions: int) -> Map:
     )
 
 
+class _Land:
+    """The coasts of one landmass on the sphere, as obstacles for the others."""
+
+    def __init__(self, projection: pyproj.Proj, geometries: NDArray):
+        inverse = _inverse(projection)
+        self.polygons = [
+            [sphere.from_lonlat(inverse(shapely.get_coordinates(ring))) for ring in [p.exterior, *p.interiors]]
+            for p in shapely.get_parts(geometries)
+        ]
+        outlines = np.vstack([rings[0] for rings in self.polygons])
+        direction = outlines.sum(axis=0)
+        self.center = direction / np.linalg.norm(direction)
+        # the angle of the smallest cap around the center that holds the landmass
+        self.angle = float(np.arccos(np.clip(outlines @ self.center, -1.0, 1.0)).max())
+
+    def near(self, other: _Land, distance: float) -> bool:
+        """Whether the caps of the two landmasses come within *distance* meters of each other."""
+        between = np.arccos(np.clip(self.center @ other.center, -1.0, 1.0))
+        return bool(between <= self.angle + other.angle + distance / sphere.RADIUS)
+
+    def seen_in(self, projection: pyproj.Proj) -> list:
+        """The polygons in the plane of *projection*."""
+        # all rings in one projection call, which is much faster than one call per ring
+        rings = [ring for polygon in self.polygons for ring in polygon]
+        lonlat = sphere.to_lonlat(np.vstack(rings))
+        xy = np.column_stack(projection(lonlat[:, 0], lonlat[:, 1]))
+        flat = iter(np.split(xy, np.cumsum([len(ring) for ring in rings])[:-1]))
+        out = []
+        for polygon in self.polygons:
+            outline, *holes = [next(flat) for _ in polygon]
+            out += _polygonal(shapely.Polygon(outline, holes))
+        return out
+
+
 def compact_landmasses(
     map_: Map,
     index: Any,
@@ -261,13 +300,21 @@ def compact_landmasses(
     targets = areas * wanted[rows] / of_region[rows]
 
     results = np.array([piece[1] for piece in pieces], dtype=object)
-    for _, group in groups:
+    # the landmasses one after the other, the largest first; each sees the coasts of the others where they are then
+    land = [_Land(projection, results[group]) for projection, group in groups]
+    for k in np.argsort([-areas[group].sum() for _, group in groups], kind="stable"):
+        projection, group = groups[k]
         first = pieces[group[0]][1]
         alone = len(group) == 1 and first.geom_type == "Polygon"
         if alone and values is None and first.area < _SMALL_PART * of_region[rows[group[0]]]:
             continue
-        compacted = compact(read_polygons(results[group]), targets[group], *parameters)
+        spacing = np.sqrt(of_region[np.unique(rows[group])].mean()) / 20
+        near = [other for j, other in enumerate(land) if j != k and land[k].near(other, _REACH * spacing)]
+        polygons = [p for other in near for p in other.seen_in(projection)]
+        obstacles = Obstacles(polygons, spacing) if polygons else None
+        compacted = compact(read_polygons(results[group]), targets[group], *parameters, obstacles=obstacles)
         results[group] = compacted.geometries
+        land[k] = _Land(projection, results[group])
 
     errors = np.abs(np.bincount(rows, weights=shapely.area(results), minlength=n) / wanted - 1)
     maps = []

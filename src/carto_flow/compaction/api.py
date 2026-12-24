@@ -208,9 +208,10 @@ def compact_coverage(
         180 and at the poles; for input in a projected coordinate system it also has a point at least every 25 km. A region with parts
         on several landmasses has each part compacted with its landmass; with ``target_areas`` all its parts change by
         the same factor. A polygon that touches no other and is smaller than 1 % of its region is left as it is.
-        Landmasses are compacted independently, so two that are separated by a narrow strait can come to overlap; parts
-        of one region that overlap are joined, and the warning on missed areas covers the area lost. The sphere does not
-        support ``landmarks``, a target value of zero or regions collapsed to a point: with ``"auto"`` and with
+        The landmasses are compacted one after the other, the largest first, and the coasts of the others are fixed
+        obstacles, so that two separated by a narrow strait do not move onto each other. The result therefore depends
+        on the order, a coast can end up touching another, and a polygon that is left as it is holds back the landmasses
+        next to it. The sphere does not support ``landmarks``, a target value of zero or regions collapsed to a point: with ``"auto"`` and with
         ``"sphere"`` such data raises an error. ``"auto"`` chooses the coordinates from the extent and coordinate system
         of the data and warns about its choice where that is not the coordinates as given.
 

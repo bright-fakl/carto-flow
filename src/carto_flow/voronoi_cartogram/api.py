@@ -13,7 +13,6 @@ from shapely.ops import unary_union
 
 from carto_flow._history import History
 from carto_flow.geo_utils.landmark_sets import check_sets
-from carto_flow.geo_utils.plane import from_plane
 from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
 from carto_flow.geo_utils.sphere import to_lonlat
 from carto_flow.geo_utils.validity import (
@@ -24,6 +23,7 @@ from carto_flow.geo_utils.validity import (
     point_polygon,
 )
 
+from ._input import result_input, result_landmarks, state_polygons
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
 from .history import VoronoiSnapshot
 from .options import VoronoiOptions
@@ -91,7 +91,8 @@ def _premorph(
     components of the regions, unless ``premorph`` is a ``MorphOptions`` that sets ``component_scaling`` itself.
     With ``component_scaling="flow"`` the morph sizes the components, and Voronoi's own pre-scaling is skipped.
     Without *sphere* the morph runs on the coordinates of *gdf* and the geometries are in those. With *sphere* it runs
-    on the sphere and the geometries are in longitude and latitude, split at longitude 180.
+    on the sphere and the geometries are in longitude and latitude, split at longitude 180, with points along the
+    shortest paths of their edges.
     """
     import shapely
 
@@ -135,9 +136,11 @@ def _premorph(
             RuntimeWarning,
             stacklevel=3,
         )
-    # the geometries in the coordinates of the morph, which on the sphere is its equal-area plane
-    computed = morph._computed_geodataframe(include_errors=False, include_density=False).geometry.values
-    geoms = np.asarray(from_plane(computed, shortest=True) if sphere else computed, dtype=object)
+    if sphere:
+        geoms = state_polygons(morph.best._state)  # type: ignore[union-attr]
+    else:
+        computed = morph._computed_geodataframe(include_errors=False, include_density=False)
+        geoms = np.asarray(computed.geometry.values, dtype=object)
     invalid = ~shapely.is_valid(geoms)
     invalid[collapsed_indices(geoms)] = False  # still points, not rings to repair
     if invalid.any():
@@ -175,7 +178,7 @@ def _not_on_sphere(backend, options, group_by, premorph, boundary) -> list[str]:
 
 
 def create_voronoi_cartogram(
-    gdf: gpd.GeoDataFrame,
+    gdf: gpd.GeoDataFrame | Any,
     *,
     weights: str | np.ndarray | None = None,
     backend: ExactBackend | RasterBackend | SphereBackend | None = None,
@@ -195,8 +198,17 @@ def create_voronoi_cartogram(
 
     Parameters
     ----------
-    gdf : GeoDataFrame
+    gdf : GeoDataFrame or cartogram result
         Input polygons.  One point is placed at each geometry's centroid.
+
+        A cartogram result (an object with ``to_geodataframe``, such as the result of
+        :func:`~carto_flow.flow_cartogram.create_flow_cartogram` or of this function, or a ``CartogramWorkflow``)
+        stands for its ``to_geodataframe()``. With ``projection="auto"``, a result that records the coordinates it
+        was computed in (``result.projection``) is continued in those coordinates, from the computed regions
+        rather than from the converted polygons: on the sphere, the edges of a flow cartogram are the shortest paths
+        between its points. A result computed on the sphere is not continued there with arguments that the sphere
+        does not support; ``"auto"`` then chooses from its polygons. Without *landmarks*, the landmarks of the result
+        are used, where the result left them.
     weights : str, array-like of float, or None
         Per-geometry weights.  Pass a column name (str) to look up values
         from *gdf*, or a numeric array-like of length ``len(gdf)``.  With
@@ -277,7 +289,8 @@ def create_voronoi_cartogram(
         (default): no morph.
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points or polygons, for example cities or the subdivisions of the regions, to place in the
-        cells; in the CRS of *gdf*. ``result.landmarks`` has the same names. A landmark of a region ends in the cell of that region,
+        cells; in the CRS of *gdf*. With a cartogram result as *gdf*, None takes the landmarks of that result, as it
+        moved them, and ``{}`` takes none. ``result.landmarks`` has the same names. A landmark of a region ends in the cell of that region,
         at an approximately similar position: toward the north of the region stays toward the north of the cell. The
         shapes of region and cell differ, so distances and directions change, the more the less alike the two are.
         A polygon belongs to the region that contains its representative point. A landmark outside all regions stays
@@ -361,13 +374,20 @@ def create_voronoi_cartogram(
     """
     from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
+    computed, continued = None, None
+    if not isinstance(gdf, gpd.GeoDataFrame) and hasattr(gdf, "to_geodataframe"):
+        if landmarks is None:
+            landmarks = result_landmarks(gdf)
+        gdf, computed, continued = result_input(gdf, projection)
     gdf = collections_to_polygons(gdf)
-    resolution = resolve_projection(
-        gdf,
-        projection,
-        unsupported=_not_on_sphere(backend, options, group_by, premorph, boundary),
-        method="the Voronoi cartogram",
-    )
+    unsupported = _not_on_sphere(backend, options, group_by, premorph, boundary)
+    if continued is not None and not (continued.sphere and unsupported):
+        resolution = continued
+    else:
+        computed = None
+        resolution = resolve_projection(gdf, projection, unsupported=unsupported, method="the Voronoi cartogram")
+    if computed is not None:
+        computed = collections_to_polygons(computed)
     landmarks = check_sets(landmarks)
     for frame in (landmarks or {}).values():
         check_landmarks(frame, gdf, polygons=True)
@@ -377,6 +397,8 @@ def create_voronoi_cartogram(
             boundary = to_lonlat(boundary, resolution.input_crs)
         sphere_backend = backend if isinstance(backend, SphereBackend) else SphereBackend()
         options = options or VoronoiOptions()
+        if computed is not None:
+            gdf = computed
         morph = None
         if premorph is not None and premorph is not False:
             morph = partial(_premorph, gdf, weights, premorph, options.prescale_components, sphere=True)
@@ -399,7 +421,7 @@ def create_voronoi_cartogram(
     if resolution.reprojected:
         if not isinstance(boundary, str):
             boundary = resolution.forward(gpd.GeoSeries([boundary], crs=resolution.input_crs)).iloc[0]
-        gdf = resolution.forward(gdf)
+        gdf = resolution.forward(gdf) if computed is None else computed
         if source_landmarks is not None:
             landmarks = {name: resolution.forward(frame) for name, frame in source_landmarks.items()}
 

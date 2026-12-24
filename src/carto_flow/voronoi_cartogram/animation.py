@@ -160,8 +160,14 @@ def animate_voronoi_history(
     # Determine whether cell animation is possible
     has_cells = show_cells and any(s.cells is not None for s in snapshots)
 
-    # Compute axis bounds from final positions + small margin
+    # Axis limits: the points and cells of all snapshots, and the final cells, which cover the outline of the map
+    # also where cells were not recorded; plus a small margin
     all_pos = np.vstack([positions_in_view(s, i) for i, s in enumerate(snapshots)])
+    every_cells = [result.cells, *(s.cells for s in snapshots if s.cells is not None)]
+    corners = np.array([
+        shapely.total_bounds(frame_geometries(cells, source_crs, view_at(i))) for i, cells in enumerate(every_cells)
+    ])
+    all_pos = np.vstack([all_pos, corners[:, :2], corners[:, 2:]])
     x_min, y_min = np.nanmin(all_pos, axis=0)
     x_max, y_max = np.nanmax(all_pos, axis=0)
     look = landmark_style_of(st, landmark_style)

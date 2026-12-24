@@ -21,6 +21,9 @@ from carto_flow.flow_cartogram.animation import (
     linear_over,
     morph_timeline,
 )
+from carto_flow.geo_utils import disk_map
+from carto_flow.geo_utils.landmarks import place_landmarks
+from carto_flow.geo_utils.view import frame_geometries
 from carto_flow.style import Channel
 from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 from carto_flow.voronoi_cartogram.animation import animate_voronoi_history
@@ -234,3 +237,40 @@ def test_voronoi_draws_landmarks_in_the_cells(voronoi):
 )
 def test_voronoi_uses_an_outline_that_a_style_sets(voronoi, style, expected):
     assert _outline(animate_voronoi_history(voronoi, style=style)) == expected
+
+
+def test_placing_into_a_much_larger_cell_keeps_the_mesh_small(monkeypatch):
+    """A small region with a large cell takes the triangle size of the cell, not of the region."""
+    sizes = []
+    init = disk_map._Domain.__init__
+
+    def recorded(self, rings, phases, h):
+        init(self, rings, phases, h)
+        sizes.append(len(self.P))
+
+    monkeypatch.setattr(disk_map._Domain, "__init__", recorded)
+    region, cell = shapely.box(0, 0, 1, 1), shapely.box(0, 0, 100, 100)
+
+    moved = place_landmarks([shapely.Point(0.5, 0.5)], [region], [cell])
+
+    assert moved[0].distance(shapely.Point(50, 50)) < 1
+    assert max(sizes) < 10_000
+
+
+@pytest.mark.parametrize("record_cells", [True, False])
+@pytest.mark.parametrize(
+    "crs, size, projection",
+    [("EPSG:3035", 1e5, "auto"), (4326, 10.0, "auto"), (4326, 10.0, None), (4326, 10.0, "+proj=ortho +lon_0=15")],
+)
+def test_voronoi_animation_shows_the_whole_map(record_cells, crs, size, projection):
+    options = VoronoiOptions(record_history=True, record_cells=record_cells, n_iter=3, show_progress=False)
+    result = create_voronoi_cartogram(_regions(crs, size), weights="v", options=options)
+    source, view = result._view(projection)
+    cells = [result.cells, *(s.cells for s in result.history.snapshots if s.cells is not None)]
+
+    ax = _draw(animate_voronoi_history(result, projection=projection), 0)
+
+    for frame in cells:
+        xmin, ymin, xmax, ymax = shapely.total_bounds(frame_geometries(frame, source, view))
+        assert ax.get_xlim()[0] <= xmin and xmax <= ax.get_xlim()[1]
+        assert ax.get_ylim()[0] <= ymin and ymax <= ax.get_ylim()[1]

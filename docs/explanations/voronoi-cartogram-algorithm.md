@@ -343,7 +343,9 @@ On the sphere (`projection="sphere"`) the flow cartogram runs on the sphere, and
 `projection="auto"` the run continues in the coordinates the result was computed
 in, and on the sphere it follows the shortest paths between the points of the
 flow cartogram, which the straight lines of the exported polygons only
-approximate; with another `projection` the exported polygons are used. No anchor
+approximate; with another `projection` the exported polygons are used. Without
+`landmarks=`, the landmarks of the result are placed in the cells, from the
+positions the result gave them; `landmarks={}` leaves them out. No anchor
 is applied unless the backend sets `generator_anchor`: with
 `generator_anchor=0.25`, passing a flow result in the plane gives the same cells
 as `premorph` with the options of that flow. Self-intersecting regions of a

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -14,7 +16,7 @@ if TYPE_CHECKING:
 
     from ..geo_utils.projection import Resolution
 
-__all__ = ["result_input", "state_polygons"]
+__all__ = ["result_input", "result_landmarks", "state_polygons"]
 
 
 def state_polygons(state: Any) -> NDArray[np.object_]:
@@ -55,11 +57,9 @@ def result_input(result: Any, projection: Any) -> tuple[gpd.GeoDataFrame, gpd.Ge
     resolution : Resolution or None
         The coordinates of the result, in which ``"auto"`` continues. None to choose them from *frame*.
     """
-    from ..flow_cartogram.workflow import CartogramWorkflow
     from ..geo_utils.projection import Resolution
 
-    if isinstance(result, CartogramWorkflow):
-        result = result.last
+    result = _last_result(result)
     frame = result.to_geodataframe()
     resolution = getattr(result, "_resolution", None)
     if not (isinstance(projection, str) and projection == "auto") or not isinstance(resolution, Resolution):
@@ -72,3 +72,34 @@ def result_input(result: Any, projection: Any) -> tuple[gpd.GeoDataFrame, gpd.Ge
     elif resolution.reprojected:
         computed = result._computed_geodataframe().set_crs(resolution.crs, allow_override=True)
     return frame, computed, resolution
+
+
+def result_landmarks(result: Any) -> dict[str, gpd.GeoDataFrame] | None:
+    """The landmarks of a cartogram result, where the result left them; None without any.
+
+    Sets with other geometries than points and polygons are left out with a ``UserWarning``.
+    """
+    landmarks = getattr(_last_result(result), "landmarks", None)
+    if not isinstance(landmarks, Mapping):
+        return None
+    usable = {
+        name: frame
+        for name, frame in landmarks.items()
+        if frame.geom_type.isin(["Point", "Polygon", "MultiPolygon"]).all()
+    }
+    if len(usable) < len(landmarks):
+        left_out = ", ".join(repr(name) for name in landmarks if name not in usable)
+        warnings.warn(
+            f"the landmarks {left_out} of the result are not points or polygons, which the Voronoi cartogram cannot "
+            "place; they are left out",
+            UserWarning,
+            stacklevel=3,
+        )
+    return usable or None
+
+
+def _last_result(result: Any) -> Any:
+    """The last result of a ``CartogramWorkflow``; another result as it is."""
+    from ..flow_cartogram.workflow import CartogramWorkflow
+
+    return result.last if isinstance(result, CartogramWorkflow) else result

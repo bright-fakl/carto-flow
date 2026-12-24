@@ -23,7 +23,7 @@ from carto_flow.geo_utils.validity import (
     point_polygon,
 )
 
-from ._input import result_input, state_polygons
+from ._input import result_input, result_landmarks, state_polygons
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
 from .history import VoronoiSnapshot
 from .options import VoronoiOptions
@@ -207,7 +207,8 @@ def create_voronoi_cartogram(
         was computed in (``result.projection``) is continued in those coordinates, from the computed regions
         rather than from the converted polygons: on the sphere, the edges of a flow cartogram are the shortest paths
         between its points. A result computed on the sphere is not continued there with arguments that the sphere
-        does not support; ``"auto"`` then chooses from its polygons.
+        does not support; ``"auto"`` then chooses from its polygons. Without *landmarks*, the landmarks of the result
+        are used, where the result left them.
     weights : str, array-like of float, or None
         Per-geometry weights.  Pass a column name (str) to look up values
         from *gdf*, or a numeric array-like of length ``len(gdf)``.  With
@@ -288,7 +289,8 @@ def create_voronoi_cartogram(
         (default): no morph.
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points or polygons, for example cities or the subdivisions of the regions, to place in the
-        cells; in the CRS of *gdf*. ``result.landmarks`` has the same names. A landmark of a region ends in the cell of that region,
+        cells; in the CRS of *gdf*. With a cartogram result as *gdf*, None takes the landmarks of that result, as it
+        moved them, and ``{}`` takes none. ``result.landmarks`` has the same names. A landmark of a region ends in the cell of that region,
         at an approximately similar position: toward the north of the region stays toward the north of the cell. The
         shapes of region and cell differ, so distances and directions change, the more the less alike the two are.
         A polygon belongs to the region that contains its representative point. A landmark outside all regions stays
@@ -374,6 +376,8 @@ def create_voronoi_cartogram(
 
     computed, continued = None, None
     if not isinstance(gdf, gpd.GeoDataFrame) and hasattr(gdf, "to_geodataframe"):
+        if landmarks is None:
+            landmarks = result_landmarks(gdf)
         gdf, computed, continued = result_input(gdf, projection)
     gdf = collections_to_polygons(gdf)
     unsupported = _not_on_sphere(backend, options, group_by, premorph, boundary)

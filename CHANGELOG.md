@@ -159,6 +159,12 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- **Animations draw landmarks and displacement coordinates.** The flow cartogram animations and
+  `animate_voronoi_history` draw the landmarks of a result, moving with the map (`show_landmarks`, on by default;
+  `landmark_style`). The flow animations draw displacement coordinates as points with `show_coords=True`
+  (`coords_style`). Between two cartograms a set is interpolated if both have it with the same number of geometries and
+  vertices. The Voronoi animation needs recorded cells (`record_cells=True`) and places the landmarks in every
+  iteration, which takes time.
 - **`line_tolerance`** of `Cartogram.to_geodataframe`, `to_geojson` and `get_geometry` and of the same methods of
   `CartogramWorkflow`, for flow cartograms on the sphere. The points are the same for all states of a result.
 - `shape="square"` and `shape="rectangle"` of the centroid and packing layouts work on the sphere
@@ -844,6 +850,10 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **Animations use the outline of the style.** The flow cartogram animations drew no region outlines unless
+  `edgecolor` and `linewidth` were passed; they use the `edge` and `linewidth` channels of the style, as the plots do.
+  `animate_voronoi_history` uses these channels where they differ from the built-in styles, and keeps the series color
+  and width 0.4 otherwise.
 - **`animate_workflow` of a workflow on the sphere** raised for linear interpolation because its states had different
   numbers of vertices. Animations of cartograms and workflows on the sphere move the points of the states along the
   sphere, also between separate runs and between runs with `validity="repair-crossings"`.

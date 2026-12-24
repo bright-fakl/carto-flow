@@ -110,7 +110,9 @@ def _unit(lonlat: NDArray) -> NDArray:
 
 def _boundary_points(regions: Sequence, spacing: float) -> tuple[NDArray, NDArray]:
     """Points of the outlines of *regions* as unit vectors, at most *spacing* apart, and the region of each."""
-    rings, region = shapely.get_rings(np.asarray(regions, dtype=object), return_index=True)
+    parts, of_part = shapely.get_parts(np.asarray(regions, dtype=object), return_index=True)
+    rings, part = shapely.get_rings(parts, return_index=True)  # a MultiPolygon itself has no rings
+    region = of_part[part]
     xy, ring = shapely.get_coordinates(rings, return_index=True)
     vectors = _unit(plane_to_lonlat(xy))
     chord = np.linalg.norm(vectors[1:] - vectors[:-1], axis=1)
@@ -127,7 +129,7 @@ def _boundary_points(regions: Sequence, spacing: float) -> tuple[NDArray, NDArra
 
 def _outline_samples(geometry: shapely.Geometry, fractions: NDArray) -> NDArray | None:
     """Unit vectors of the points at *fractions* of the arc length of the outline of *geometry*, or None without one."""
-    rings = [r for r in shapely.get_rings(geometry) if len(shapely.get_coordinates(r)) > 1]
+    rings = [r for r in shapely.get_rings(shapely.get_parts(geometry)) if len(shapely.get_coordinates(r)) > 1]
     if not rings:
         return None
     xy, ring = shapely.get_coordinates(np.asarray(rings, dtype=object), return_index=True)
@@ -225,11 +227,15 @@ class _SphereProblem(_Problem):
     def _nearby(self, geometries: list, distance: float) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
         """Pairs of regions with outlines less than *distance* radians apart, measured over the sphere."""
         points, owner = _boundary_points(geometries, _BOUNDARY_ARC * self.step)
-        pairs = cKDTree(points).query_pairs(2.0 * math.sin(distance / 2.0), output_type="ndarray")
-        a, b = owner[pairs[:, 0]], owner[pairs[:, 1]]
-        keep = a != b
+        reach = np.nextafter(2.0 * math.sin(distance / 2.0), np.inf)
         self._near[:] = False
-        self._near[a[keep], b[keep]] = self._near[b[keep], a[keep]] = True
+        # one region at a time: a list of all close pairs of points takes much memory
+        for r in range(len(geometries) - 1):
+            mine, later = points[owner == r], owner > r
+            if len(mine) and later.any():
+                found, _ = cKDTree(mine).query(points[later], distance_upper_bound=reach)
+                self._near[r, owner[later][np.isfinite(found)]] = True
+        self._near |= self._near.T
         i, j = np.nonzero(self._near)
         return i, j
 
@@ -628,7 +634,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         piece_unit_arr = np.array(piece_unit, dtype=np.intp)
     n_pieces = len(piece_geom)
     working, morphed = (
-        morph_pieces(piece_geom, capacity, options.morph_options, show_progress)
+        morph_pieces(piece_geom, capacity, options.morph_options, show_progress, sphere=True)
         if options.pre_morph
         else (piece_geom, False)
     )

@@ -9,6 +9,13 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (tile layout on the sphere)
+
+- Regions of several polygons (MultiPolygons) have an outline when the layout looks for coasts, nearby regions and the
+  order of the tiles. Before, they had none: coastal regions could count as inland and inland ones as coast.
+- `TileLayout(pre_morph=True)` with `projection="sphere"` runs its flow cartogram on the sphere, as described below.
+  Before, it ran in the flat equal-area view.
+
 The breaking changes below make the next release 3.0.0. The
 [migration guide](https://bright-fakl.github.io/carto-flow/migrating-to-3.0/) gives the old and new form of every affected call.
 

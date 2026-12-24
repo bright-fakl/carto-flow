@@ -24,7 +24,8 @@ at longitude 180 or along a pole line, in longitude and latitude data, are joine
 **An edge is the shortest path between its two points.** An edge between two points at 60 degrees north, 40 degrees of
 longitude apart, passes north of the parallel. To follow a parallel, or any other line that is not a great circle, the
 input needs points along it, for example from
-[`densify_coverage`][carto_flow.geo_utils.densify_coverage]. Points are added on reading so that the shape is kept:
+[`densify_coverage`][carto_flow.geo_utils.densify_coverage]. Two neighbors that do not share the same corners, such as rows of
+boxes of different widths, need such points too: without them a gap can open between the regions. Points are added on reading so that the shape is kept:
 
 - longitude and latitude edges longer than 1 degree get points along their shortest path;
 - projected input gets a point every 25 km along its straight edges, converted with

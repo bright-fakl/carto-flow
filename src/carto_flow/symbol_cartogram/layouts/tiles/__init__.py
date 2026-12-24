@@ -490,6 +490,11 @@ class TileLayout(Layout):
     # The regions of the layout are polygons: for point input, cells or disks.
     needs_point_polygons: ClassVar[bool] = True
 
+    def options_unsupported_on_sphere(self) -> list[str]:
+        from ._on_sphere import unsupported_options
+
+        return unsupported_options(self._options)
+
     def __init__(self, options: TileLayoutOptions | None = None, /, **kwargs) -> None:
         if options is None:
             options = TileLayoutOptions()

@@ -1,13 +1,14 @@
 """
 Compaction of data that covers the earth (``compact_coverage(..., projection="sphere")``).
 
-Each landmass, the polygons that touch one another, is compacted in its own Lambert azimuthal equal-area projection
-centered on it, and converted back to longitude and latitude. A region with parts on several landmasses, such as a
-country with territories on another continent, has each part compacted with its landmass.
+The input is a map of the sphere (:mod:`carto_flow._map`). Each landmass, the polygons that share points, is compacted
+in its own Lambert azimuthal equal-area projection centered on it: a view of the map in which the planar method
+computes. The positions are put back on the sphere, in a new map.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -16,48 +17,182 @@ import shapely
 from numpy.typing import NDArray
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
-from ..geo_utils.densify import segmentize_exact_array
-from ..geo_utils.local import _forward, _inverse
-from ..geo_utils.sphere import (
-    DEFAULT_DENSIFY,
-    _central_point,
-    _convert,
-    _ellipsoid_area,
-    ellipsoid_parameters,
-    geodesic_area,
-)
+from .._map import Map, read_polygons, sphere
+from ..geo_utils.local import _inverse
 from .engine import compact
 
 #: A polygon that touches no other and is smaller than this share of its region is left as it is.
 _SMALL_PART = 0.01
-# Grid (meters) that the vertices of a landmass are put on, so that borders stay shared after the seam is joined.
-_GRID = 1.0
+# Distance in meters within which neighbors that do not share a point are joined.
+_JOIN = 1.0
 
 
-def _landmasses(parts: NDArray) -> NDArray:
-    """A label per polygon in longitude and latitude; polygons that touch, also across longitude 180, share one."""
-    tree = shapely.STRtree(parts)
-    first, second = tree.query(parts, predicate="intersects")
-    pairs = [(first, second)]
-    for shift in (-360.0, 360.0):
-        moved = shapely.transform(parts, lambda c, shift=shift: c + np.array([shift, 0.0]))
-        pairs.append(tuple(tree.query(moved, predicate="intersects")))
-    rows = np.concatenate([p[0] for p in pairs])
-    columns = np.concatenate([p[1] for p in pairs])
-    graph = coo_matrix((np.ones(len(rows)), (rows, columns)), shape=(len(parts), len(parts)))
-    return connected_components(graph, directed=False)[1]
+def _join_neighbors(map_: Map, tolerance: float = _JOIN) -> Map:
+    """The map with neighbors that touch without sharing points joined.
+
+    Points closer than *tolerance* meters become one point, and a point of one region on an edge of another (a
+    T-junction) is inserted into that edge.
+    """
+    tolerance = tolerance / sphere.RADIUS
+    points = map_.points
+    pairs = cKDTree(points).query_pairs(tolerance, output_type="ndarray")
+    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(points), len(points)))
+    label = connected_components(graph, directed=False)[1]
+    first = np.unique(label, return_index=True)[1]
+    vertices = first[label][map_.ring_vertices]
+
+    offsets = map_.ring_offsets
+    count = np.diff(offsets)
+    ring = np.repeat(np.arange(len(count)), count)
+    region = map_.ring_region
+    following = np.arange(1, len(vertices) + 1)
+    following[offsets[1:][count > 0] - 1] = offsets[:-1][count > 0]
+    ends = vertices[following]
+    edge = np.flatnonzero(vertices != ends)
+
+    used = np.unique(vertices)
+    a, b = points[vertices[edge]], points[ends[edge]]
+    half = 0.5 * np.linalg.norm(b - a, axis=1)
+    near = cKDTree(points[used]).query_ball_point(0.5 * (a + b), half + tolerance)
+    e = np.repeat(edge, [len(found) for found in near])
+    p = used[np.concatenate([np.asarray(found, dtype=np.int64) for found in near])] if len(edge) else e
+    keep = (p != vertices[e]) & (p != ends[e])
+    e, p = e[keep], p[keep]
+    a, b, q = points[vertices[e]], points[ends[e]], points[p]
+    normal = np.cross(a, b)
+    normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-30)[:, None]
+    keep = np.abs(np.einsum("ij,ij->i", q, normal)) <= tolerance
+    keep &= np.einsum("ij,ij->i", np.cross(a, q), normal) > 0
+    keep &= np.einsum("ij,ij->i", np.cross(q, b), normal) > 0
+    e, p = e[keep], p[keep]
+
+    # only a point of another region joins an edge, and a ring passes it once
+    members = set(zip(vertices.tolist(), region[ring].tolist(), strict=True))
+    regions_of: dict[int, set[int]] = {}
+    for v, g in members:
+        regions_of.setdefault(v, set()).add(g)
+    in_ring = set(zip(ring.tolist(), vertices.tolist(), strict=True))
+    along = np.linalg.norm(points[p] - points[vertices[e]], axis=1)
+    inserts: dict[int, list[int]] = {}
+    for k in np.lexsort((along, e)):
+        at, point = int(e[k]), int(p[k])
+        r = int(ring[at])
+        if regions_of[point] - {int(region[r])} and (r, point) not in in_ring:
+            in_ring.add((r, point))
+            inserts.setdefault(at, []).append(point)
+
+    out: list[int] = []
+    sizes = np.zeros(len(count), dtype=np.int64)
+    for i, v in enumerate(vertices.tolist()):
+        new = [v] if v != ends[i] or count[ring[i]] == 1 else []
+        new += inserts.get(i, [])
+        out += new
+        sizes[ring[i]] += len(new)
+    return replace(
+        map_,
+        ring_vertices=np.asarray(out, dtype=np.int64),
+        ring_offsets=np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64),
+    )
+
+
+def _landmasses(map_: Map) -> NDArray:
+    """A label per polygon; polygons that share a point are one landmass."""
+    n = len(map_.polygon_region)
+    polygon = np.repeat(map_.ring_polygon, np.diff(map_.ring_offsets))
+    graph = coo_matrix((np.ones(len(polygon)), (polygon, n + map_.ring_vertices)), shape=(n + len(map_.points),) * 2)
+    label = connected_components(graph, directed=False)[1][:n]
+    return np.unique(label, return_inverse=True)[1].ravel()
+
+
+def _center(map_: Map, rings: NDArray) -> tuple[float, float]:
+    """Longitude and latitude of the center of mass of the area inside the rings *rings* (a mask), as a direction."""
+    count = np.diff(map_.ring_offsets)
+    following = np.arange(1, len(map_.ring_vertices) + 1)
+    following[map_.ring_offsets[1:][count > 0] - 1] = map_.ring_offsets[:-1][count > 0]
+    mine = np.repeat(rings, count)
+    a = map_.points[map_.ring_vertices[mine]]
+    b = map_.points[map_.ring_vertices[following[mine]]]
+    normal = np.cross(a, b)
+    sine = np.linalg.norm(normal, axis=1)
+    angle = np.arctan2(sine, np.einsum("ij,ij->i", a, b))
+    moment = (normal * (angle / np.maximum(sine, 1e-30))[:, None]).sum(axis=0)
+    if not np.linalg.norm(moment) > 0:
+        moment = a.sum(axis=0)
+    lon, lat = sphere.to_lonlat((moment / np.linalg.norm(moment))[None])[0]
+    return float(lon), float(lat)
+
+
+def _polygonal(geometry: Any) -> list:
+    """The polygons with an area of a geometry, made valid."""
+    if not geometry.is_valid:
+        geometry = shapely.make_valid(geometry)
+    parts = shapely.get_parts(shapely.get_parts(geometry))
+    return [p for p in parts if p.geom_type == "Polygon" and p.area > 0]
+
+
+def _plane_polygons(rings: list[NDArray]) -> list:
+    """The polygons of the rings of one polygon of the map in a view: counterclockwise outlines, clockwise holes."""
+    rings = [r for r in rings if len(r) > 2]
+    if not rings:
+        return []
+    outline = shapely.is_ccw(np.array([shapely.LinearRing(r) for r in rings], dtype=object))
+    outlines = [r for r, ccw in zip(rings, outline, strict=True) if ccw]
+    holes = [r for r, ccw in zip(rings, outline, strict=True) if not ccw]
+    if len(outlines) == 1:
+        return _polygonal(shapely.Polygon(outlines[0], holes))
+    shells = [shapely.Polygon(r) for r in outlines]
+    inside: list[list[NDArray]] = [[] for _ in outlines]
+    for hole in holes:
+        probe = shapely.point_on_surface(shapely.make_valid(shapely.Polygon(hole)))
+        around = [i for i, shell in enumerate(shells) if shell.intersects(probe)]
+        if around:
+            inside[min(around, key=lambda i: shells[i].area)].append(hole)
+    return [p for r, own in zip(outlines, inside, strict=True) for p in _polygonal(shapely.Polygon(r, own))]
+
+
+def _join_maps(maps: list[tuple[Map, NDArray, NDArray]], n_regions: int) -> Map:
+    """One map of the sphere from maps in views, each with its points on the sphere and the region of each polygon."""
+    points = np.vstack([unit for _, unit, _ in maps])
+    point_start = np.cumsum([0] + [len(unit) for _, unit, _ in maps])
+    polygon_start = np.cumsum([0] + [len(rows) for _, _, rows in maps])
+    ring_vertices = np.concatenate([m.ring_vertices + point_start[i] for i, (m, _, _) in enumerate(maps)])
+    sizes = np.concatenate([np.diff(m.ring_offsets) for m, _, _ in maps])
+    ring_polygon = np.concatenate([m.ring_polygon + polygon_start[i] for i, (m, _, _) in enumerate(maps)])
+    none = np.full(len(points), -1)
+    return Map(
+        surface=sphere,
+        points=points,
+        ring_vertices=ring_vertices,
+        ring_offsets=np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64),
+        ring_polygon=ring_polygon,
+        polygon_region=np.concatenate([rows for _, _, rows in maps]),
+        n_regions=n_regions,
+        added_from=none,
+        added_to=none,
+        added_at=np.zeros(len(points)),
+        everywhere=np.zeros(n_regions, dtype=bool),
+    )
 
 
 def compact_landmasses(
-    lonlat: Any, values: NDArray | None, parameters: tuple[float, float, float, float, bool, float]
-) -> tuple[list, NDArray, NDArray]:
-    """Compact a coverage in longitude and latitude, landmass by landmass.
+    map_: Map,
+    index: Any,
+    ellipsoid: str,
+    values: NDArray | None,
+    parameters: tuple[float, float, float, float, bool, float],
+) -> tuple[Map, NDArray, NDArray]:
+    """Compact a map of the sphere, landmass by landmass.
 
     Parameters
     ----------
-    lonlat : GeoDataFrame
-        Polygons and multipolygons in longitude and latitude.
+    map_ : carto_flow._map.Map
+        A map of the sphere.
+    index : pandas.Index
+        The row of every region, for error messages.
+    ellipsoid : str
+        The ellipsoid of the input, as PROJ parameters.
     values : array or None
         What the areas are made proportional to; None keeps every area.
     parameters : tuple
@@ -65,82 +200,79 @@ def compact_landmasses(
 
     Returns
     -------
-    geometries : list
-        One geometry per row, in longitude and latitude.
+    map_ : carto_flow._map.Map
+        The compacted map, with new points and borders.
     wanted : array
-        Target area of every row in square meters.
+        Target area of every region in square meters.
     errors : array
-        Relative deviation of every row from its target area.
+        Relative deviation of every region from its target area.
     """
-    shape = ellipsoid_parameters(lonlat.crs)
-    parts, region = shapely.get_parts(np.asarray(lonlat.geometry.values, dtype=object), return_index=True)
-    label = _landmasses(parts)
-    sizes = shapely.area(parts) * np.cos(np.radians(shapely.get_y(shapely.centroid(parts))))
-    areas_on_earth = np.bincount(label, weights=geodesic_area(parts, lonlat.crs))
-    for landmass in np.flatnonzero(areas_on_earth > _ellipsoid_area(lonlat.crs.get_geod()) / 2.0):
-        rows = lonlat.index[np.unique(region[label == landmass])].tolist()
+    map_ = _join_neighbors(map_)
+    n = map_.n_regions
+    label = _landmasses(map_)
+    region = map_.polygon_region
+    ring_label = label[map_.ring_polygon]
+    # the area on the left of the rings of a polygon, between none and the whole sphere
+    ring_area = sphere.ring_areas(map_.points, map_.ring_vertices, map_.ring_offsets)[0]
+    sizes = np.mod(np.bincount(map_.ring_polygon, ring_area, len(region)), 4.0 * np.pi)
+    large = np.flatnonzero(np.bincount(label, sizes) > 2.0 * np.pi)
+    if len(large) or map_.everywhere.any():
+        rows = np.unique(region[label == large[0]]) if len(large) else np.flatnonzero(map_.everywhere)
         raise ValueError(
-            f"projection='sphere': the touching regions of rows {rows[:10]!r} cover more than half of the earth, which "
-            "no projection centered on them can hold. Project the data first, for example with "
+            f"projection='sphere': the touching regions of rows {index[rows].tolist()[:10]!r} cover more than half of "
+            "the earth, which no projection centered on them can hold. Project the data first, for example with "
             "gdf.to_crs(equal_area_crs()), and compact it in that plane."
         )
-    n = len(lonlat)
+    lonlat = sphere.to_lonlat(map_.points)
 
-    # project every landmass; a piece is what one region has on one landmass
-    pieces: list[tuple[int, pyproj.Proj, Any]] = []  # region, projection, geometry
-    groups: list[list[int]] = []
-    for landmass in np.unique(label):
-        members = np.flatnonzero(label == landmass)
-        center = _central_point(parts[members])
-        projection = pyproj.Proj(f"+proj=laea +lon_0={center[0]!r} +lat_0={center[1]!r} {shape}")
+    # the view of every landmass; a piece is what one region has on one landmass
+    pieces: list[tuple[int, Any]] = []  # region, geometry
+    groups: list[tuple[pyproj.Proj, list[int]]] = []
+    ring_points = np.split(map_.ring_vertices, map_.ring_offsets[1:-1])
+    for landmass in range(label.max() + 1):
+        # a ring that joining has collapsed has no area
+        rings = np.flatnonzero((ring_label == landmass) & (np.diff(map_.ring_offsets) > 2))
+        if not len(rings):
+            continue
+        center = _center(map_, np.isin(np.arange(len(ring_label)), rings))
+        projection = pyproj.Proj(f"+proj=laea +lon_0={center[0]!r} +lat_0={center[1]!r} {ellipsoid}")
+        used = np.unique(np.concatenate([ring_points[r] for r in rings]))
+        xy = np.zeros((len(map_.points), 2))
+        x, y = projection(*np.resize(lonlat[used], (max(len(used), 2), 2)).T)
+        xy[used] = np.column_stack([x, y])[: len(used)]
+        of_polygon: dict[int, list] = {}
+        for r in rings:
+            of_polygon.setdefault(int(map_.ring_polygon[r]), []).append(xy[ring_points[r]])
+        own: dict[int, list] = {}
+        for polygon, coordinates in of_polygon.items():
+            own.setdefault(int(region[polygon]), []).extend(_plane_polygons(coordinates))
         group = []
-        for row in np.unique(region[members]):
-            own = parts[members[region[members] == row]]
-            projected = _forward(shapely.multipolygons(own) if len(own) > 1 else own[0], projection)
-            projected = shapely.set_precision(projected, _GRID)
-            group.append(len(pieces))
-            pieces.append((int(row), projection, projected))
-        groups.append(group)
+        for row, parts in sorted(own.items()):
+            if parts:
+                group.append(len(pieces))
+                pieces.append((row, shapely.multipolygons(parts) if len(parts) > 1 else parts[0]))
+        if group:
+            groups.append((projection, group))
 
-    areas = np.array([piece[2].area for piece in pieces])
+    areas = np.array([piece[1].area for piece in pieces])
     rows = np.array([piece[0] for piece in pieces])
     of_region = np.bincount(rows, weights=areas, minlength=n)
     wanted = of_region if values is None else values / values.sum() * of_region.sum()
     targets = areas * wanted[rows] / of_region[rows]
 
-    total = np.bincount(region, weights=sizes, minlength=n)
-    alone = np.bincount(label)[label] == 1
-    small = {int(label[i]) for i in np.flatnonzero(alone & (sizes < _SMALL_PART * total[region]))}
-
-    results = [piece[2] for piece in pieces]
-    for landmass, group in zip(np.unique(label), groups, strict=True):
-        if int(landmass) in small and values is None:
+    results = np.array([piece[1] for piece in pieces], dtype=object)
+    for _, group in groups:
+        first = pieces[group[0]][1]
+        alone = len(group) == 1 and first.geom_type == "Polygon"
+        if alone and values is None and first.area < _SMALL_PART * of_region[rows[group[0]]]:
             continue
-        strength, coast_weight, cost, release, allow_split, coast_floor = parameters
-        compacted = compact(
-            [pieces[i][2] for i in group],
-            targets[group],
-            strength,
-            coast_weight,
-            cost,
-            release,
-            allow_split,
-            coast_floor,
-        )
-        for i, geometry in zip(group, compacted.geometries, strict=True):
-            results[i] = geometry
+        compacted = compact(read_polygons(results[group]), targets[group], *parameters)
+        results[group] = compacted.geometries
 
-    errors = np.abs(
-        np.bincount(rows, weights=shapely.area(np.asarray(results, dtype=object)), minlength=n) / wanted - 1
-    )
-    back = [
-        _convert(segmentize_exact_array([geometry], DEFAULT_DENSIFY)[0], _inverse(projection), split=True)
-        for geometry, (_, projection, _) in zip(results, pieces, strict=True)
-    ]
-    out = []
-    for row in range(n):
-        mine = [back[i] for i in np.flatnonzero(rows == row)]
-        out.append(mine[0] if len(mine) == 1 else shapely.union_all(mine))
-        if len(mine) > 1:  # pieces of two landmasses that came to overlap lose the area they share
-            errors[row] = max(errors[row], 1.0 - out[-1].area / shapely.area(mine).sum())
-    return out, wanted, errors
+    errors = np.abs(np.bincount(rows, weights=shapely.area(results), minlength=n) / wanted - 1)
+    maps = []
+    for projection, group in groups:
+        view_map = read_polygons(results[group])
+        unit = sphere.from_lonlat(_inverse(projection)(view_map.points))
+        maps.append((view_map, unit, rows[group][view_map.polygon_region]))
+    return _join_maps(maps, n), wanted, errors

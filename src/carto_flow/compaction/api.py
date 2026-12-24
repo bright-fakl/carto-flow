@@ -43,10 +43,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import shapely
 
+from .._map import SPHERE, Map, read, read_polygons, sphere, view
+from ..flow_cartogram.cartogram import Cartogram
+from ..flow_cartogram.workflow import CartogramWorkflow
 from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometries
 from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
-from ..geo_utils.sphere import to_lonlat
+from ..geo_utils.sphere import DEFAULT_DENSIFY, ellipsoid_parameters, to_lonlat
 from ..geo_utils.validity import (
     check_input,
     check_landmarks,
@@ -54,6 +57,7 @@ from ..geo_utils.validity import (
     collections_to_polygons,
     reject_points_with_value,
 )
+from ..voronoi_cartogram.result import VoronoiCartogram
 from .engine import compact
 from .points import carry, mesh_parts
 from .result import CompactedCoverage
@@ -84,8 +88,27 @@ def _warn_missed_areas(errors: np.ndarray, index: Any) -> None:
         )
 
 
+def _input(data: Any) -> tuple[Any, Map | None, Any]:
+    """The regions of the argument of :func:`compact_coverage`; for a result, also the map of the sphere that it has
+    and the coordinates that it was computed in.
+    """
+    if isinstance(data, CartogramWorkflow):
+        data = data.last
+    if isinstance(data, Cartogram):
+        snapshot = data.best
+        state = None if snapshot is None else snapshot._state
+        with warnings.catch_warnings():
+            # the polygons of the table stand for the columns and the checks; the borders come from the map
+            warnings.simplefilter("ignore", UserWarning)
+            frame = data.to_geodataframe()
+        return frame, state.map() if state is not None and state.on_sphere else None, data.projection
+    if isinstance(data, (CompactedCoverage, VoronoiCartogram)):
+        return data.to_geodataframe(), getattr(data, "_map", None), getattr(data, "projection", None)
+    return data, None, None
+
+
 def compact_coverage(
-    gdf: gpd.GeoDataFrame,
+    gdf: gpd.GeoDataFrame | Cartogram | CartogramWorkflow | VoronoiCartogram | CompactedCoverage,
     strength: float = 0.3,
     coast_weight: float = 30.0,
     adhesion: float = 0.0,
@@ -122,9 +145,12 @@ def compact_coverage(
 
     Parameters
     ----------
-    gdf : GeoDataFrame
+    gdf : GeoDataFrame, Cartogram, VoronoiCartogram or CompactedCoverage
         Polygons or multipolygons that form a coverage: no overlaps, and neighbors share their borders exactly. Use a
-        projected coordinate system.
+        projected coordinate system. A result of a flow or Voronoi cartogram or of a compaction, or a
+        ``CartogramWorkflow`` (its last result), is compacted as the table that its ``to_geodataframe()`` gives. With
+        ``projection="auto"`` it stays in the coordinates that it was computed in; a flow cartogram or a compaction
+        on the sphere passes its points and borders on.
     strength : float, default=0.3
         Greater than 0 and at most 1. Weight of boundary tension against the pull of every point toward its original
         position, which has the weight ``1 - strength``. Small values change the map little. With 1 only tension and
@@ -175,8 +201,11 @@ def compact_coverage(
         centered on it, and larger data on the sphere. An equal-area CRS compacts in that system, and None on the
         coordinates as given. The result is in the coordinate system of the input.
 
-        On the sphere each landmass (the polygons that touch one another, also across longitude 180) is compacted in
-        its own equal-area projection centered on it, so every region keeps its area on the earth. A region with parts
+        On the sphere an edge is the shortest path between its two points, and longitude and latitude edges longer
+        than 1 degree get points along them. Each landmass (the polygons that share points, after neighbors within
+        1 m of each other are joined) is compacted in its own equal-area projection centered on it, so every region
+        keeps its area on the earth. The result has the points of the computation and those of the cuts at longitude
+        180 and at the poles; for input in a projected coordinate system it also has a point at least every 25 km. A region with parts
         on several landmasses has each part compacted with its landmass; with ``target_areas`` all its parts change by
         the same factor. A polygon that touches no other and is smaller than 1 % of its region is left as it is.
         Landmasses are compacted independently, so two that are separated by a narrow strait can come to overlap; parts
@@ -238,6 +267,7 @@ def compact_coverage(
         raise ValueError(f"release must be between 0.01 and 0.2, got {release}")
     if not 0 <= coast_floor <= 1:
         raise ValueError(f"coast_floor must be between 0 and 1, got {coast_floor}")
+    gdf, map_, computed = _input(gdf)
     if len(gdf) == 0:
         raise ValueError("gdf has no rows")
     values: Any = target_areas
@@ -260,20 +290,40 @@ def compact_coverage(
         and (np.asarray(gdf[values] if isinstance(values, str) else values) == 0).any()
     ):
         unsupported.append("a target value of zero")
+    # a result stays in the coordinates that it was computed in
+    if computed is not None and isinstance(projection, str) and projection == "auto":
+        if isinstance(computed, str):
+            projection = "auto" if unsupported else computed
+        elif computed != gdf.crs:
+            projection = computed
     resolution = resolve_projection(gdf, projection, unsupported=unsupported, method="compaction")
     if resolution.sphere:
         check_input(to_plane(gdf), values, coverage=True)
-        lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf
         if values is not None:
             values = np.asarray(gdf[values] if isinstance(values, str) else values, dtype=float)
         parameters = (strength, coast_weight, 1 - _ADHESION_COST * adhesion, release, allow_split, coast_floor)
-        compacted, wanted, errors = compact_landmasses(lonlat, values, parameters)
+        if map_ is None:
+            # projected input is converted first: its two sides of longitude 180 are far apart in the projection
+            map_ = read(to_lonlat(gdf) if gdf.crs.is_projected else gdf, SPHERE)
+        new_map, wanted, errors = compact_landmasses(map_, gdf.index, ellipsoid_parameters(gdf.crs), values, parameters)
+        # A projected table draws its edges straight in the projection: points along the shortest paths carry their
+        # shape over. A table in longitude and latitude has the points of the map and of the cuts.
+        pieces = None
+        if gdf.crs.is_projected:
+            first, second, _, _ = new_map.borders()
+            length = sphere.length(new_map.points[first], new_map.points[second])
+            pieces = np.maximum(np.ceil(length / DEFAULT_DENSIFY), 1).astype(np.int64)
+        polygons = view(new_map, pieces=pieces)
+        # regions with parts on two landmasses that came to overlap lose the area they share
+        for row in np.flatnonzero(~shapely.is_valid(polygons)):
+            parts = shapely.get_parts(polygons[row])
+            polygons[row] = shapely.union_all(parts)
+            errors[row] = max(errors[row], 1.0 - polygons[row].area / shapely.area(parts).sum())
         _warn_missed_areas(errors, gdf.index)
-        out = lonlat.copy()
-        out[out.geometry.name] = type(lonlat.geometry)(compacted, index=gdf.index, crs=lonlat.crs)
-        if not gdf.crs.is_geographic:
-            out = out.to_crs(gdf.crs)
-        return CompactedCoverage(out, source, wanted, projection=resolution.used)
+        series = resolution.backward(type(gdf.geometry)(polygons, index=gdf.index, crs=gdf.crs.geodetic_crs))
+        out = gdf.copy()
+        out[out.geometry.name] = type(gdf.geometry)(series.values, index=gdf.index, crs=gdf.crs)
+        return CompactedCoverage(out, source, wanted, projection=resolution.used, _map=new_map)
     for frame in (landmarks or {}).values():
         check_landmarks(frame, gdf)
     source_landmarks = landmarks
@@ -312,7 +362,7 @@ def compact_coverage(
             )
 
     result = compact(
-        list(geometries[~point]),
+        read_polygons(geometries[~point]),
         targets[~point],
         strength,
         coast_weight,

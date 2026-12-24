@@ -15,7 +15,7 @@ import pyproj
 import pytest
 import shapely
 from scipy.spatial import cKDTree
-from shapely.geometry import Point, box
+from shapely.geometry import MultiPolygon, Point, box
 
 from carto_flow import create_symbol_cartogram, orthographic, plot_globe
 from carto_flow.data import load_world
@@ -416,7 +416,7 @@ def test_a_failing_pre_morph_falls_back_to_the_input(belt, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("no morph")
 
-    monkeypatch.setattr(flow, "create_flow_cartogram", fail)
+    monkeypatch.setattr(flow.CartogramWorkflow, "morph", fail)  # the flow cartogram of the sphere
     with pytest.warns(UserWarning, match="pre_morph failed"):
         result = _tiles(belt, layout=_morph_layout()).layout_result
     assert not result.metrics.algorithm.pre_morphed
@@ -1004,3 +1004,28 @@ def test_plot_tiling_takes_any_orthographic_projection(belt_result):
     flat = belt_result.plot_tiling(show_symbols=False)
     assert not flat.ax.patches
     plt.close("all")
+
+
+def test_a_region_of_several_polygons_has_an_outline():
+    two = MultiPolygon([box(0, 0, 10, 10), box(20, 0, 22, 2)])
+    regions = gpd.GeoDataFrame(geometry=shapely.segmentize([two, box(10, 0, 20, 10)], 1.0), crs="EPSG:4326")
+    plane = list(to_plane(regions).geometry.values)
+    problem = _on_sphere._SphereProblem.__new__(_on_sphere._SphereProblem)
+    problem._vectors = _on_sphere._centers_of(plane)
+    share, _ = problem._coasts(plane, 0.1)
+    assert np.all((share > 0.4) & (share < 0.95))
+    problem._near = np.zeros((2, 2), dtype=bool)
+    problem.step = 0.1
+    assert problem._nearby(plane, 0.05)[0].tolist() == [0, 1]
+
+
+def test_the_pre_morph_of_the_layout_runs_on_the_sphere(belt, monkeypatch):
+    asked = []
+
+    def record(pieces, capacity, *args, sphere=False, **kwargs):
+        asked.append(sphere)
+        return pieces, False
+
+    monkeypatch.setattr(_on_sphere, "morph_pieces", record)
+    _tiles(belt, layout=_morph_layout())
+    assert asked == [True]

@@ -9,6 +9,13 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (tile layout on the sphere)
+
+- Regions of several polygons (MultiPolygons) have an outline when the layout looks for coasts, nearby regions and the
+  order of the tiles. Before, they had none: coastal regions could count as inland and inland ones as coast.
+- `TileLayout(pre_morph=True)` with `projection="sphere"` runs its flow cartogram on the sphere, as described below.
+  Before, it ran in the flat equal-area view.
+
 The breaking changes below make the next release 3.0.0. The
 [migration guide](https://bright-fakl.github.io/carto-flow/migrating-to-3.0/) gives the old and new form of every affected call.
 
@@ -159,6 +166,14 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Added
 
+- `create_symbol_cartogram` and `create_layout` take the result of another cartogram, for example of
+  `create_flow_cartogram` or `create_voronoi_cartogram`. It stands for the table that its `to_geodataframe()` returns.
+  `projection="auto"` continues in the coordinates that the result was computed in, and `create_symbol_cartogram` uses
+  the landmarks of the result unless `landmarks` is given.
+- **A cartogram result can be passed to `create_voronoi_cartogram`** in place of a GeoDataFrame; it stands for its
+  `to_geodataframe()`. With `projection="auto"` the run continues in the coordinates of the result, and on the sphere
+  it follows the shortest paths between the points of a flow cartogram. Without `landmarks=`, the landmarks of the
+  result are placed in the cells, from where the result left them.
 - **`line_tolerance`** of `Cartogram.to_geodataframe`, `to_geojson` and `get_geometry` and of the same methods of
   `CartogramWorkflow`, for flow cartograms on the sphere. The points are the same for all states of a result.
 - `shape="square"` and `shape="rectangle"` of the centroid and packing layouts work on the sphere
@@ -275,6 +290,9 @@ The breaking changes below make the next release 3.0.0. The
   lie within a hemisphere.
 - **Landmarks in symbol and Voronoi cartograms on the sphere.** `landmarks=` works with `projection="sphere"`, and with
   `"auto"` for data that is computed on the sphere, across longitude 180 and the poles.
+- **`compact_coverage` takes a result.** A flow or Voronoi cartogram or a compaction can be passed in place of its
+  table. With `projection="auto"` it stays in the coordinates it was computed in; on the sphere, a flow cartogram or a
+  compaction passes its points and borders on.
 - **`compact_coverage` accepts a target value of zero and point polygons.** A region with `target_areas` value zero
   shrinks as far as its borders allow and loses its islands; before, a `ValueError` was raised. A row that is a polygon
   collapsed to a point stays a point and moves with the region around it.

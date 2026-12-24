@@ -72,8 +72,7 @@ class MorphStatus(str, Enum):
     RUNNING : str
         Algorithm is still running (intermediate status)
     FAILED : str
-        A run on the sphere ended because a ring of a polygon had degraded so far that it could not be represented.
-        The result is the best iterate before that
+        Algorithm failed due to an error
     """
 
     ORIGINAL = "original"
@@ -210,13 +209,13 @@ class MorphOptions:
 
     - ``"plane"``: the coordinates of the computation, as a plane.
     - ``"sphere"`` (``projection="sphere"``): the whole earth. The input (longitude and latitude, or any projection) is
-      converted to the cylindrical equal-area plane of the sphere, where the west and east edges are the same meridian,
-      and the velocity is solved on the sphere. Areas are those on the earth. ``to_geodataframe``, ``get_geometry``,
+      read as points on the sphere and borders between them, with the shortest path between two points as an edge, and
+      the velocity is solved on the sphere. Areas are those on the earth. ``to_geodataframe``, ``get_geometry``,
       ``get_landmarks`` and ``get_coords`` return the coordinate system of the input. ``grid`` is the number of cells
       around the equator, which must be even, or ``(nx, ny)``, for a longitude-latitude grid of the whole earth.
       Vertices move on the sphere and cross longitude 180 and the poles. Not supported: ladders of grids, a ``Grid``
-      object, a grid margin or squareness, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``, ``validity`` repairs,
-      ``density_rasterization="center"``, ``landmark_probes`` and ``get_landmarks(uniform=True)`` /
+      object, a grid margin or squareness, ``Dx``/``Dy``, ``anisotropy``, ``density_mod``, ``validity="repair-quadtree"``,
+      ``density_rasterization="center"`` (the grid is always filled exactly), ``landmark_probes`` and ``get_landmarks(uniform=True)`` /
       ``get_coords(uniform=True)``. Landmarks (points, lines, polygons) and displacement coordinates (points, grid or
       mesh) are carried by the flow: every vertex of a point or line moves on the sphere by the velocity at its position,
       across the poles and longitude 180, and a polygon moves like a region. In longitude and latitude, a returned point
@@ -877,7 +876,7 @@ class MorphOptions:
             "Dx/Dy": self.Dx != 1.0 or self.Dy != 1.0,
             "anisotropy": self.anisotropy is not None,
             "density_mod": self.density_mod is not None,
-            "validity repairs": self.validity != VALIDITY_CHECK,
+            "validity='repair-quadtree'": self.validity == VALIDITY_REPAIR_QUADTREE,
             "density_rasterization='center'": self.density_rasterization != "exact",
             "landmark_probes": self.landmark_probes > 0,
         }

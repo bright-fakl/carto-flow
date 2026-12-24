@@ -4,7 +4,7 @@ Component scaling of the flow morph, on the sphere.
 As :mod:`.component_flow` does in the plane, each component, a set of polygons such as a landmass, grows or shrinks about
 its center and moves as a whole. A component's center is a direction from the center of the earth, it grows along the
 great circles through that center, stretching equally in all directions, and it moves by a rotation of the sphere. The
-regions are the rings of a :class:`~carto_flow.flow_cartogram.sphere_rings.SphereRings`, and the velocity field is
+regions are the rings of a :class:`~carto_flow.flow_cartogram._regions.SphereRegions`, and the velocity field is
 ``(east, north)`` in meters on the longitude-latitude grid of the sphere.
 
 Classes
@@ -32,6 +32,7 @@ from scipy.spatial import cKDTree
 
 from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.plane import RADIUS
+from ._regions import SphereRegions
 from .component_flow import (
     _CUT,
     _FIT_SPACING,
@@ -45,7 +46,6 @@ from .component_flow import (
 )
 from .component_kernels import sphere_distances, sphere_pair
 from .grid import Grid
-from .sphere_rings import SphereRings, _unit
 
 __all__ = ["SphereComponentFlow", "carry_components", "sphere_component_flow", "sphere_polygon_components"]
 
@@ -53,43 +53,44 @@ __all__ = ["SphereComponentFlow", "carry_components", "sphere_component_flow", "
 _MIN_MEAN_COSINE = 0.5
 
 
-def sphere_polygon_components(rings: SphereRings) -> NDArray:
+def sphere_polygon_components(rings: SphereRegions) -> NDArray:
     """Component of every polygon of *rings*, numbered as by ``rings.ring_polygon``, by the rules of
     :func:`~carto_flow.geo_utils.components.compute_polygon_components`.
     """
     # a polygon around a pole can be several pieces in the plane
     pieces, owner = shapely.get_parts(np.asarray(rings.polygons(), dtype=object), return_index=True)
-    region_of_polygon = np.repeat(np.arange(len(rings.geom_off) - 1), np.diff(rings.geom_off))
-    regions = [shapely.multipolygons(pieces[region_of_polygon[owner] == g]) for g in range(len(rings.geom_off) - 1)]
+    region_of_polygon = rings.layout.polygon_region
+    regions = [shapely.multipolygons(pieces[region_of_polygon[owner] == g]) for g in range(rings.n_regions)]
     labels = compute_polygon_components(regions, sphere_radius=RADIUS)[0]
     first = np.unique(owner, return_index=True)[1]
     return np.unique(labels[first], return_inverse=True)[1]
 
 
-def carry_components(labels: NDArray, before: SphereRings, after: SphereRings) -> NDArray:
+def carry_components(labels: NDArray, before: SphereRegions, after: SphereRegions) -> NDArray:
     """The components of the polygons of *after*, the regions of *before* in a later state, from those of *before*.
 
     The polygons of a region correspond one to one in order. The geometry of a morph result can split a polygon or drop
     a collapsed one: a region with another number of polygons takes, for each of them, the component of its polygon in
     *before* whose center is nearest.
     """
-    count, new_count = np.diff(before.geom_off), np.diff(after.geom_off)
+    old_off, new_off = before.layout.region_offsets, after.layout.region_offsets
+    count, new_count = np.diff(old_off), np.diff(new_off)
     region = np.repeat(np.arange(len(count)), count)
-    out = np.empty(after.geom_off[-1], dtype=labels.dtype)
+    out = np.empty(new_off[-1], dtype=labels.dtype)
     same = count == new_count
     out[np.repeat(same, new_count)] = labels[same[region]]
     if not same.all():
         old = _unit_rows(before.unit_vectors(before.ring_polygon, len(labels)) + 1e-300)
         new = _unit_rows(after.unit_vectors(after.ring_polygon, len(out)) + 1e-300)
         for g in np.flatnonzero(~same):
-            mine = slice(before.geom_off[g], before.geom_off[g + 1])
-            theirs = slice(after.geom_off[g], after.geom_off[g + 1])
+            mine = slice(old_off[g], old_off[g + 1])
+            theirs = slice(new_off[g], new_off[g + 1])
             out[theirs] = labels[mine][np.argmax(new[theirs] @ old[mine].T, axis=1)]
     return out
 
 
 def sphere_component_flow(
-    rings: SphereRings,
+    rings: SphereRegions,
     target_areas: NDArray,
     grid: Grid,
     *,
@@ -124,19 +125,19 @@ def sphere_component_flow(
 class SphereComponentFlow(ComponentFlow):
     """Solver input and velocity field of the component scaling on the sphere.
 
-    The methods take the regions as :class:`~carto_flow.flow_cartogram.sphere_rings.SphereRings` in their current state.
+    The methods take the regions as :class:`~carto_flow.flow_cartogram._regions.SphereRegions` in their current state.
     The parameters are those of :class:`~carto_flow.flow_cartogram.component_flow.ComponentFlow`; *labels* has one
     entry per polygon of the rings, and areas and lengths are on the sphere.
     """
 
-    def _state(self, rings: SphereRings) -> _State:
+    def _state(self, rings: SphereRegions) -> _State:
         areas = rings.compute_areas()
-        region = np.repeat(np.arange(len(areas)), np.diff(rings.geom_off))
+        region = rings.layout.polygon_region
         part_areas = np.maximum(rings.unit_areas(rings.ring_polygon, len(region)), 0.0)
         share_of_region = part_areas / np.maximum(np.bincount(region, part_areas, len(areas)), 1e-300)[region]
         return self._sized_state(rings, region, part_areas, areas, share_of_region)
 
-    def velocity(self, rings: SphereRings, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
+    def velocity(self, rings: SphereRegions, grid: Grid) -> tuple[np.ndarray, np.ndarray]:
         """Velocity field ``(east, north)`` at the cell centers: the scaling and the motion of every component, blended.
 
         A component with center ``c``, size change ``d = log(target area / area)`` and rotation ``w`` has, at the angle
@@ -148,13 +149,13 @@ class SphereComponentFlow(ComponentFlow):
         state = self._state(rings)
         n = len(state.component_areas)
         centers, rates = self._growth(rings, state)
-        edges = _coast_edges(rings, self.labels, n, self.width * 1e-7)
+        edges = _coast_edges(rings, self.labels, n)
         step = self.width * _FIT_SPACING / RADIUS
         coasts = [_unit_rows(_along_edges(a, b, step)) if len(a) else a for a, b in edges]
         rotations = _fit_rotations(coasts, centers, state.component_areas, rates, self.reach, self.width)
         return _blend(rings, self.labels, state.part_areas, edges, centers, rates, rotations, grid, self.width)
 
-    def _growth(self, rings: SphereRings, state: _State) -> tuple[NDArray, NDArray]:
+    def _growth(self, rings: SphereRegions, state: _State) -> tuple[NDArray, NDArray]:
         """Center of every component, a unit vector, and the rate at which it grows from there."""
         n = len(state.component_areas)
         vectors = rings.unit_vectors(rings.ring_polygon, len(self.labels))
@@ -168,40 +169,19 @@ class SphereComponentFlow(ComponentFlow):
         return centers, np.where(has_center, rates, 0.0)
 
 
-def _coast_edges(rings: SphereRings, labels: NDArray, n: int, tolerance: float) -> list[tuple[NDArray, NDArray]]:
-    """The two ends, unit vectors, of every edge of the coast of each component: the edges that only one polygon has.
-
-    Vertices closer than about *tolerance*, a distance, are the same vertex. A component without coast gets all its
-    edges.
+def _coast_edges(rings: SphereRegions, labels: NDArray, n: int) -> list[tuple[NDArray, NDArray]]:
+    """The two ends, unit vectors, of every edge of the coast of each component: the ring edges that only one polygon
+    has, by the points of the map. A component without coast gets all its edges.
     """
-    points = _unit(rings.coords)
-    start = np.arange(len(points))
-    end = start + 1
-    end[rings.ring_off[1:] - 1] = rings.ring_off[:-1]  # the rings are not closed: the last edge returns to the first
-    component = labels[np.repeat(rings.ring_polygon, np.diff(rings.ring_off))]
-    coast = _unshared(points * RADIUS, start, end, tolerance)
+    start, polygon, coast = rings.coast_edges()
+    points = rings.coords
+    component = labels[polygon]
     edges = []
     for k in range(n):
         mine = component == k
-        first = mine & coast if (mine & coast).any() else mine
-        edges.append((points[start[first]], points[end[first]]))
+        first = start[mine & coast] if (mine & coast).any() else start[mine]
+        edges.append((points[first], points[first + 1]))
     return edges
-
-
-def _unshared(points: NDArray, start: NDArray, end: NDArray, tolerance: float) -> NDArray:
-    """Which of the edges between ``points[start]`` and ``points[end]`` occur only once. Points closer than about
-    *tolerance* are the same point.
-    """
-    rounded = np.round(points / tolerance)
-    order = np.lexsort(rounded.T)
-    new = np.concatenate([[False], (rounded[order[1:]] != rounded[order[:-1]]).any(axis=1)])
-    vertex = np.empty(len(points), np.int64)
-    vertex[order] = np.cumsum(new)
-    a, b = vertex[start], vertex[end]
-    _, edge, times = np.unique(
-        np.minimum(a, b) * len(points) + np.maximum(a, b), return_inverse=True, return_counts=True
-    )
-    return times[edge] == 1
 
 
 def _unit_rows(points: NDArray) -> NDArray:
@@ -325,7 +305,7 @@ def _window(a: NDArray, b: NDArray, angle: float, nx: int, ny: int) -> tuple[int
 
 
 def _blend(
-    rings: SphereRings,
+    rings: SphereRegions,
     labels: NDArray,
     part_areas: NDArray,
     edges: list[tuple[NDArray, NDArray]],

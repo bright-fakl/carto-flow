@@ -362,7 +362,7 @@ class Cartogram:
         if geometries is None or resolution is None or not self._converted():
             return geometries
         if resolution.sphere:
-            series = gpd.GeoSeries(from_plane(geometries), crs="EPSG:4326")
+            series = gpd.GeoSeries(from_plane(geometries, shortest=True), crs="EPSG:4326")
         else:
             series = gpd.GeoSeries(geometries, crs=resolution.crs)
         return np.asarray(resolution.backward(series).values, dtype=object)

@@ -10,8 +10,8 @@ import shapely
 from shapely.geometry import MultiPolygon, box
 
 from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
+from carto_flow.flow_cartogram._regions import SphereRegions
 from carto_flow.flow_cartogram.sphere_prescale import prescale_sphere
-from carto_flow.flow_cartogram.sphere_rings import SphereRings
 from carto_flow.geo_utils import prescale_connected_components
 from carto_flow.geo_utils.plane import from_plane, to_plane
 from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
@@ -73,7 +73,7 @@ def test_sphere_warns_when_a_shrinking_group_covers_another(x0):
         geometries[2] = shapely.transform(geometries[2], lambda c: c - [360.0, 0.0])
     plane = list(to_plane(gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")).geometry)
     values = np.array([1.0, 1.0, 10.0])
-    rings = SphereRings(plane)
+    rings = SphereRegions.from_plane(plane)
     density = values.sum() / rings.compute_areas().sum()
     with pytest.warns(UserWarning, match=MESSAGE):
         prescale_sphere(rings, plane, values, density)
@@ -82,7 +82,7 @@ def test_sphere_warns_when_a_shrinking_group_covers_another(x0):
 def test_sphere_does_not_warn_for_groups_that_stay_apart():
     plane = list(to_plane(gpd.GeoDataFrame(geometry=[box(0, 0, 20, 20), box(60, 0, 80, 20)], crs="EPSG:4326")).geometry)
     values = np.array([1.0, 3.0])
-    rings = SphereRings(plane)
+    rings = SphereRegions.from_plane(plane)
     density = values.sum() / rings.compute_areas().sum()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -181,7 +181,7 @@ def test_prescale_connected_components_rejects_an_unknown_overlap():
 
 def _sphere(geometries, values, exact):
     plane = list(to_plane(gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")).geometry)
-    rings = SphereRings(plane)
+    rings = SphereRegions.from_plane(plane)
     before = rings.compute_areas()
     values = np.asarray(values, float)
     density = values.sum() / before.sum()
@@ -212,7 +212,7 @@ def _sphere_limited(boxes, values, polygon=None):
     """Areas before and after ``"prescale"`` on the sphere, the targets and the scaled regions."""
     geometries = shapely.segmentize(boxes, 0.5)
     plane = list(to_plane(gpd.GeoDataFrame(geometry=geometries, crs="EPSG:4326")).geometry)
-    rings = SphereRings(plane)
+    rings = SphereRegions.from_plane(plane)
     before = rings.compute_areas()
     values = np.asarray(values, float)
     density = values.sum() / before.sum()

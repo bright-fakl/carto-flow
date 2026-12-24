@@ -100,8 +100,14 @@ def ring_areas(points: NDArray, vertices: NDArray, offsets: NDArray) -> tuple[ND
         reference[:, k] = np.bincount(ring, p[:, k], len(count))
     norm = np.linalg.norm(reference, axis=1)
     balanced = (norm < 1e-3 * count) & (count > 0)
-    reference[balanced] = points[vertices[offsets[:-1][balanced]]]
-    norm[balanced] = 1.0
+    if balanced.any():
+        # vertices spread around the sphere, as on a great circle: the fan is about the side that the ring turns to
+        turning = np.cross(p, points[vertices[following(offsets)]])
+        side = np.column_stack([np.bincount(ring, turning[:, k], len(count)) for k in range(3)])[balanced]
+        size = np.linalg.norm(side, axis=1)
+        first = points[vertices[offsets[:-1][balanced]]]
+        reference[balanced] = np.where(size[:, None] > 1e-6, side / np.maximum(size, 1e-6)[:, None], first)
+        norm[balanced] = 1.0
     reference /= np.where(norm > 0, norm, 1.0)[:, None]
     r = reference[ring]
     a, b = p, points[vertices[following(offsets)]]

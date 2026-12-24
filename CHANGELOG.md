@@ -813,6 +813,9 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Fixed
 
+- **A part of a few meters across is no longer read as the whole earth on the sphere.** With
+  `projection="sphere"`, and wherever a sphere result is read again, the area of such a part was rounding noise; a
+  negative value made the region cover the earth.
 - The flow cartogram on the sphere no longer raises "a hole has come to enclose both poles" for a ring that has folded
   over, as around a region much smaller than the grid cells, and carried its fold over a pole. Such a ring keeps its
   small area. The error names the outline or a hole according to the ring.

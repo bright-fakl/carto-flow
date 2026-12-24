@@ -34,6 +34,8 @@ _SPHERE = 4.0 * np.pi * RADIUS**2
 _POLE_SNAP = 1e-12
 #: Input vertices closer than this on the unit sphere (6 mm on the earth) are the same point.
 _SAME_POINT = 1e-9
+#: A ring with less area than this (about 500 m2) is below the rounding of the sum over its edges in the plane.
+_TINY = 1e-12 * _SPHERE
 
 
 @njit(cache=True)
@@ -143,6 +145,20 @@ def _closing_x(x: NDArray, y: NDArray, a: int, b: int) -> float:
 
 
 @njit(cache=True)
+def _small_ring_area(x: NDArray, y: NDArray, a: int, b: int) -> float:
+    """Area on the left of the ring ``a:b``, which goes around no pole, about its first vertex.
+
+    The ring is closed exactly where it started, so that the rounding errors scale with the size of the ring and not with
+    its distance from the equator.
+    """
+    s = 0.0
+    for i in range(a, b):
+        j = i + 1 if i + 1 < b else a
+        s -= 0.5 * ((y[i] - y[a]) + (y[j] - y[a])) * (x[j] - x[i])
+    return s
+
+
+@njit(cache=True)
 def _ring_areas(x: NDArray, y: NDArray, ring_off: NDArray, exterior: NDArray) -> tuple[NDArray, NDArray]:
     """Area of the region on the left of each ring (holes: minus the area on their right), and its number of turns."""
     nr = len(ring_off) - 1
@@ -168,6 +184,8 @@ def _ring_areas(x: NDArray, y: NDArray, ring_off: NDArray, exterior: NDArray) ->
         if k != 0:  # closure along the pole: on the left of an exterior, on the right of a hole
             pole_y = RADIUS * np.sign(k) * (1.0 if exterior[r] else -1.0)
             s += 2.0 * np.pi * RADIUS * k * pole_y
+        elif abs(s) < _TINY and np.max(np.abs(y[a:b])) < RADIUS:
+            s = _small_ring_area(x, y, a, b)
         area[r] = s
         turns[r] = k
     return area, turns
@@ -443,7 +461,8 @@ class SphereRings:
         self._ring_area, turns = _ring_areas(self._coords[:, 0], self._coords[:, 1], self.ring_off, self.exterior)
         # In the input, an exterior ring with the region on its left and a negative area encloses both poles: the
         # parts of it along the pole lines and longitude 180 were removed.
-        self.whole = np.where(self.exterior & (turns == 0) & (self._ring_area < 0.0), 1, whole).astype(np.int64)
+        # a negative area within rounding is a ring without area, such as a line
+        self.whole = np.where(self.exterior & (turns == 0) & (self._ring_area < -_TINY), 1, whole).astype(np.int64)
 
     @property
     def coords(self) -> NDArray:

@@ -219,7 +219,7 @@ class TestSphere:
         )
         assert len(result.symbols) == len(points)
         total = _earth_share(result.to_geodataframe().geometry.values).sum()
-        assert total == pytest.approx(_earth_share([shapely.segmentize(outline, 90)]).sum(), rel=0.01)
+        assert total == pytest.approx(_earth_share([shapely.segmentize(outline, 0.5)]).sum(), rel=0.01)
 
     def test_projected_points(self):
         gdf = _points(WORLD, crs=4326).to_crs(8857)

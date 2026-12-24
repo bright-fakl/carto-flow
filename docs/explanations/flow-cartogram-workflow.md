@@ -117,9 +117,6 @@ Source references (`_source_gdf`, `_value_column`) are stored as private attribu
 | `CONVERGED` | Both `mean_tol` and `max_tol` thresholds were met |
 | `STALLED` | `stall_patience` consecutive cycles (windows of `max(recompute_every, 10)` iterations) made no progress |
 | `COMPLETED` | `n_iter` iterations reached without converging |
-| `FAILED` | On the sphere, a ring of a polygon degraded so far that it could not be represented |
-
-A `FAILED` run has a result: the run ends with a warning and returns the best iterate before the failure, as a `STALLED` or `COMPLETED` run does. `niterations` counts the iterations before the failing one, and `workflow.morph()` and saving work as for other results. The morph raises `ValueError` when there is no earlier iterate, and for every other error.
 
 ### Accessing Results
 

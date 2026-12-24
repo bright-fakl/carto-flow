@@ -46,8 +46,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numba import njit
 
-from ..geo_utils.crossings import SegmentGrid, segment_starts
-from .displacement import displace_coords_numba
+from ..geo_utils.crossings import segment_starts
 
 if TYPE_CHECKING:
     from ._regions import PlaneRegions
@@ -272,11 +271,11 @@ class VertexLineage:
 
 
 @njit(cache=True)
-def _split_segments(start, end, best, offsets, split, near):
+def _split_segments(start, end, best, offsets, split, near, on_sphere):
     """Insert the midpoint of the start chord into the segments with split True.
 
     The end points of a chord are ordered lexicographically before the midpoint is taken, so identical segments of
-    two rings get bit-identical vertices. The inserted vertex holds the midpoint in all three coordinate arrays and
+    two rings get bit-identical vertices. On the sphere (unit vectors) it is the middle of the shortest path. The inserted vertex holds the midpoint in all three coordinate arrays and
     ``near`` is inherited by both halves of a split segment.
     """
     n_rings = offsets.shape[0] - 1
@@ -285,9 +284,10 @@ def _split_segments(start, end, best, offsets, split, near):
         if split[k]:
             n_split += 1
     n_new = start.shape[0] + n_split
-    start_o = np.empty((n_new, 2))
-    end_o = np.empty((n_new, 2))
-    best_o = np.empty((n_new, 2))
+    width = start.shape[1]
+    start_o = np.empty((n_new, width))
+    end_o = np.empty((n_new, width))
+    best_o = np.empty((n_new, width))
     offsets_o = np.empty(n_rings + 1, np.int64)
     new_index = np.empty(n_split, np.int64)
     left = np.empty(n_split, np.int64)
@@ -304,14 +304,16 @@ def _split_segments(start, end, best, offsets, split, near):
             best_o[o] = best[i]
             o += 1
             if split[k]:
-                ax, ay, bx, by = start[i, 0], start[i, 1], start[i + 1, 0], start[i + 1, 1]
-                if ax > bx or (ax == bx and ay > by):
-                    ax, ay, bx, by = bx, by, ax, ay
-                mx = ax + 0.5 * (bx - ax)
-                my = ay + 0.5 * (by - ay)
+                if on_sphere:
+                    middle = start[i] + start[i + 1]
+                    middle /= np.sqrt(np.sum(middle * middle))
+                else:
+                    a, b = start[i], start[i + 1]
+                    if a[0] > b[0] or (a[0] == b[0] and a[1] > b[1]):
+                        a, b = b, a
+                    middle = a + 0.5 * (b - a)
                 for arr in (start_o, end_o, best_o):
-                    arr[o, 0] = mx
-                    arr[o, 1] = my
+                    arr[o] = middle
                 new_index[m] = o
                 left[m] = i
                 near_o[kn] = near[k]
@@ -341,9 +343,7 @@ def _long_enough(start, offsets, min_length2):
     k = 0
     for r in range(offsets.shape[0] - 1):
         for i in range(offsets[r], offsets[r + 1] - 1):
-            dx = start[i + 1, 0] - start[i, 0]
-            dy = start[i + 1, 1] - start[i, 1]
-            keep[k] = dx * dx + dy * dy > min_length2
+            keep[k] = np.sum((start[i + 1] - start[i]) ** 2) > min_length2
             k += 1
     return keep
 
@@ -530,15 +530,13 @@ class ValidatedWindows(ValidityMethod):
     def _field_bytes(self) -> int:
         return sum(w.nbytes for w in self._windows)
 
-    def _replay(self, points: np.ndarray, grid: Grid, keep: set[int]) -> dict[int, np.ndarray]:
+    def _replay(self, geoms: PlaneRegions, points: np.ndarray, grid: Grid, keep: set[int]) -> dict[int, np.ndarray]:
         """Move points through the recorded steps of the span; the positions after the steps in ``keep``."""
         out = {}
         k = 0
         for window in self._windows:
             for dt in window.dts:
-                points = displace_coords_numba(
-                    points, grid.x_coords, grid.y_coords, window.vx, window.vy, dt, grid.dx, grid.dy, use_parallel=False
-                )
+                points = geoms.move(points, grid, window.vx, window.vy, dt)
                 k += 1
                 if k in keep:
                     out[k] = points
@@ -552,13 +550,13 @@ class ValidatedWindows(ValidityMethod):
         best_open = best_state is not None and self._best_span == self._span
         best = best_state[0] if best_state is not None else end
 
-        end_grid = SegmentGrid(end, offsets)
+        end_grid = geoms.segments(end, offsets)
         flag = end_grid.crossing_mask()
         if best_open:
-            flag |= SegmentGrid(best, offsets).crossing_mask()
+            flag |= geoms.segments(best, offsets).crossing_mask()
         if flag.any() and self._n_steps() > 0:
             n_rounds = len(self._rounds)
-            end, best, offsets = self._repair(end_grid, best, offsets, flag, grid, best_open, iteration)
+            end, best, offsets = self._repair(geoms, end_grid, best, offsets, flag, grid, best_open, iteration)
             geoms.set_vertices(end, offsets, self._rounds[n_rounds:])
             if best_state is not None:
                 best_state = (best, *best_state[1:])
@@ -566,12 +564,12 @@ class ValidatedWindows(ValidityMethod):
         self._windows = []
         return best_state
 
-    def _repair(self, end_grid, best, offsets, flag, grid, best_open, iteration):
+    def _repair(self, geoms, end_grid, best, offsets, flag, grid, best_open, iteration):
         """Rounds of insertion at the crossing segments; returns the end state, the best state and the offsets."""
         start = self._start
         end = end_grid.coords
         n_steps = self._n_steps()
-        min_length2 = (MIN_SPLIT_CELLS * min(grid.dx, grid.dy)) ** 2
+        min_length2 = (MIN_SPLIT_CELLS * geoms.length_unit(grid)) ** 2
         near = end_grid.neighborhood(flag)
         local_grid = end_grid
         local = None  # indices of the segments of the neighborhood in the current structure
@@ -597,20 +595,25 @@ class ValidatedWindows(ValidityMethod):
                     stacklevel=2,
                 )
                 break
-            start, end, best, offsets, new_index, left, near = _split_segments(start, end, best, offsets, split, near)
-            positions = self._replay(np.ascontiguousarray(start[new_index]), grid, keep_steps)
+            start, end, best, offsets, new_index, left, near = _split_segments(
+                start, end, best, offsets, split, near, geoms.on_sphere
+            )
+            positions = self._replay(geoms, np.ascontiguousarray(start[new_index]), grid, keep_steps)
             end[new_index] = positions[n_steps]
             # the end points of the split segment are the neighbors of the new vertex
-            best[new_index] = (
-                positions[self._best_steps] if best_open else 0.5 * (best[new_index - 1] + best[new_index + 1])
-            )
+            if best_open:
+                best[new_index] = positions[self._best_steps]
+            else:
+                middle = best[new_index - 1] + best[new_index + 1]
+                length = np.linalg.norm(middle, axis=1)[:, None] if geoms.on_sphere else 2.0
+                best[new_index] = middle / length
             self._rounds.append(InsertionRound(new_index, left, 0.5, iteration))
             self._inserted += len(new_index)
             local = np.flatnonzero(near)
-            local_grid = SegmentGrid(end, starts=segment_starts(offsets)[local])
+            local_grid = geoms.segments(end, starts=segment_starts(offsets)[local])
             flag = local_grid.crossing_mask()
             if best_open:
-                flag |= SegmentGrid(best, starts=local_grid.starts).crossing_mask()
+                flag |= geoms.segments(best, starts=local_grid.starts).crossing_mask()
             if not flag.any():
                 break
             flagged.append(int(flag.sum()))

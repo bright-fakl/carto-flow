@@ -42,6 +42,7 @@ from ..geo_utils.landmark_sets import check_sets, is_transient, join_geometries
 from ..geo_utils.plane import to_plane
 from ..geo_utils.projection import fits_flat_projection, resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, collections_to_polygons, reject_points_with_value
+from ._regions import SphereRegions
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
 from .errors import compute_error_metrics, floor_areas
@@ -60,7 +61,6 @@ from .resolution import (
 )
 from .sphere_component_flow import carry_components, sphere_polygon_components
 from .sphere_landmarks import coords_to_plane, landmarks_to_plane
-from .sphere_rings import SphereRings
 
 __all__ = ["CartogramWorkflow"]
 
@@ -247,6 +247,7 @@ class CartogramWorkflow:
             else:
                 options = options.copy_with(area_scale=area_scale)
 
+        self._sphere_areas: np.ndarray | None = None
         self._original_gdf = gdf.copy()
         self._column = column
         self._original_landmarks = landmarks
@@ -262,6 +263,14 @@ class CartogramWorkflow:
             )
         self._results: list[Cartogram] = [self._create_initial_cartogram(coords, options or MorphOptions())]
 
+    def _areas(self) -> np.ndarray:
+        """Areas of the input regions: on the sphere, those with the shortest paths as edges."""
+        if self._domain != "sphere":
+            return np.array(self._original_gdf.area)
+        if self._sphere_areas is None:
+            self._sphere_areas = SphereRegions.from_plane(self._original_gdf.geometry.values).compute_areas()
+        return self._sphere_areas.copy()
+
     def _create_initial_cartogram(
         self,
         coords: Any,
@@ -270,7 +279,7 @@ class CartogramWorkflow:
         """Create Cartogram representing original (unmorphed) state."""
         geometries = self._original_gdf.geometry.values
         values = np.array(self._original_gdf[self._column])
-        original_areas = np.array(self._original_gdf.area)
+        original_areas = self._areas()
         target_areas = np.sum(original_areas) * values / np.sum(values)
 
         errors = compute_error_metrics(original_areas, target_areas, eps=floor_areas(target_areas, options.error_floor))
@@ -426,7 +435,7 @@ class CartogramWorkflow:
 
         # Compute target density from original data (invariant across refinements)
         # Apply area_scale for consistent density units (e.g., m² to km²)
-        original_areas = np.array(self._original_gdf.area)
+        original_areas = self._areas()
         scaled_areas = original_areas * effective_options.area_scale
         target_density = float(np.sum(values) / np.sum(scaled_areas))
 
@@ -455,8 +464,8 @@ class CartogramWorkflow:
         if effective_options.component_scaling == "flow":
             first = self._results[0].best.geometry  # type: ignore[union-attr]
             if self._domain == "sphere":
-                input_rings = SphereRings(first)
-                latest_rings = SphereRings(latest.geometry)  # type: ignore[union-attr]
+                input_rings = SphereRegions.from_plane(first)
+                latest_rings = SphereRegions.from_plane(latest.geometry)  # type: ignore[union-attr]
                 labels = carry_components(sphere_polygon_components(input_rings), input_rings, latest_rings)
             else:
                 labels = compute_polygon_components(first)[0]  # type: ignore[arg-type]

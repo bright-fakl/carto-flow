@@ -617,6 +617,17 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Changed
 
+- **The flow cartogram on the sphere computes on shared points with shortest paths between them, and its results
+  change.** An edge of the input in longitude and latitude is the shortest path between its two points; edges longer
+  than 1 degree get points along them. Polygons cut at longitude 180 or along a pole are one polygon during the
+  computation. A border that neighbors share is moved once, and the areas and the density grid are computed from these
+  borders. Output polygons are cut at longitude 180 again and can have another number of vertices than before.
+- **`validity="repair-crossings"` works on the sphere.** `lift_geometries`, `lift_coordinates` and `align_vertices`
+  raise `ValueError` there for a state in which the polygons are closed along a pole differently.
+- **With `projection="sphere"`, every method reads longitude and latitude edges as shortest paths.** The symbol,
+  Voronoi and compaction methods read their input in the same way as the flow cartogram, so areas and positions of
+  input with long edges differ. Densify edges that are meant to follow a parallel.
+
 - **`PackingLayoutOptions.expansion` defaults to `None`** instead of 1.0. `None` is full expansion, and with
   `projection="sphere"` none, without a warning, if the symbols do not lie within a hemisphere. A number above 0 that
   cannot be applied there still warns. Results are unchanged.
@@ -818,12 +829,7 @@ The breaking changes below make the next release 3.0.0. The
   negative value made the region cover the earth.
 - The flow cartogram on the sphere no longer raises "a hole has come to enclose both poles" for a ring that has folded
   over, as around a region much smaller than the grid cells, and carried its fold over a pole. Such a ring keeps its
-  small area. The error names the outline or a hole according to the ring.
-- **A flow cartogram on the sphere that degrades a ring beyond what can be represented returns its best iterate**
-  instead of raising `ValueError`, which lost the run. It ends with a warning that names the failing iteration, the
-  returned iteration and its area errors, and with `status` `MorphStatus.FAILED`. Without an earlier iterate, and for
-  every other error, it raises as before. The tile and Voronoi pre-morphs continue from that iterate with a warning.
-  ([#406](https://github.com/bright-fakl/carto-flow/issues/406))
+  small area. No run raises this error or ends early for such a ring.
 - **The grid resolution warning of the flow cartogram suggests a grid for the globe on the sphere.** It sized the
   suggested `grid` from the extent of the input, which gave a grid coarser than the one in use. It now suggests none
   when no grid up to 2048 is enough, and names a flat projection for a local input. It also says that regions below

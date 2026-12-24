@@ -23,7 +23,7 @@ Examples
 
 import time
 import warnings
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import shapely
@@ -33,7 +33,7 @@ from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.geometry import GeometryCoordinates
 from ..geo_utils.projection import Resolution
 from ..geo_utils.validity import collapsed_indices, invalid_indices
-from ._regions import PlaneRegions
+from ._regions import PlaneRegions, SphereRegions
 from ._sphere import SphereVelocityComputer
 from .cartogram import Cartogram
 from .component_flow import ComponentFlow, component_flow
@@ -56,7 +56,6 @@ from .options import VALIDITY_REPAIR_CROSSINGS, VALIDITY_REPAIR_QUADTREE, MorphO
 from .recompute import score_rose, should_recompute
 from .sphere_component_flow import sphere_component_flow, sphere_polygon_components
 from .sphere_landmarks import SphereLandmarks, move_points
-from .sphere_rings import DegradedRingError, SphereRings
 from .stall import StallMonitor, cycle_length, region_size
 from .stepsize import DEAD_BAND_FRACTION, StepController
 from .validity import ValidatedWindows, ValidityMethod
@@ -260,23 +259,8 @@ def _normalize_coordinates(coords, format_type=None):
 # ============================================================================
 
 
-def _region_density(
-    regions: PlaneRegions | SphereRings,
-    values,
-    mean_density: float,
-    grid: "Grid",
-    options: MorphOptions,
-    parallel_density: bool,
-    n_density: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Density of *values* over the current regions, in values per area unit of the grid, and the region of every cell."""
-    if isinstance(regions, SphereRings):
-        return regions.density(values, mean_density, grid)
-    return regions.density(values, mean_density, grid, options.density_rasterization, parallel_density, n_density)
-
-
 def _solver_input(
-    regions: PlaneRegions | SphereRings,
+    regions: PlaneRegions | SphereRegions,
     values,
     grid: "Grid",
     unscaled_target_density: float,
@@ -296,11 +280,10 @@ def _solver_input(
     if timings is not None:
         t0 = time.perf_counter()
     if scaling is not None:
-        current = regions.compute_areas() if isinstance(regions, SphereRings) else regions.density_areas()
-        areas = np.maximum(current, scaling.tiny_area)
+        areas = np.maximum(regions.density_areas(), scaling.tiny_area)
         values = (1.0 + scaling.solver_input(regions)) * areas * unscaled_target_density
-    rho, geom_mask = _region_density(
-        regions, values, unscaled_target_density, grid, options, parallel_density, n_density
+    rho, geom_mask = regions.density(
+        values, unscaled_target_density, grid, options.density_rasterization, parallel_density, n_density
     )
     if timings is not None:
         timings.density_s += time.perf_counter() - t0
@@ -322,7 +305,7 @@ def _velocity_field(
     options: MorphOptions,
     timings: "Benchmark | None",
     scaling: ComponentFlow | None,
-    regions: PlaneRegions | SphereRings,
+    regions: PlaneRegions | SphereRegions,
     target_density: float,
 ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray, tuple[np.ndarray, np.ndarray] | None]:
     """Velocity field that moves the geometries, from the solver input.
@@ -358,7 +341,7 @@ def _velocity_field(
         vx += sx
         vy += sy
         scaling_field = (sx, sy)
-        if not isinstance(regions, SphereRings):  # no mesh follows the field on the sphere
+        if not regions.on_sphere:  # no mesh follows the field on the sphere
             total = rho + np.gradient(sx, grid.dx, axis=1) + np.gradient(sy, grid.dy, axis=0)
     if timings is not None:
         timings.velocity_s += time.perf_counter() - t0
@@ -505,9 +488,7 @@ def morph_geometries(
     result : Cartogram
         Complete cartogram result containing:
         - snapshots: History of CartogramSnapshot objects with algorithm state
-        - status: MorphStatus enum (CONVERGED, STALLED, COMPLETED or FAILED). FAILED: on the sphere, a ring of a
-          polygon degraded so far that it could not be represented; the run ended with a warning, and the result is
-          the best iterate before that. Without such an iterate the run raises ``ValueError``
+        - status: MorphStatus enum (CONVERGED, STALLED or COMPLETED)
         - niterations: Number of iterations run
         - best_iteration: Iteration of the returned state (the best iterate by
           the combined convergence score; equals ``niterations`` when converged)
@@ -595,9 +576,11 @@ def morph_geometries(
     _check_regions(geometries, values)
 
     # 2. Compute areas and targets
-    # Sphere: the regions as rings that move on the sphere (sphere_rings.py)
-    sphere_rings = SphereRings(geometries) if sphere else None
-    current_areas = sphere_rings.compute_areas() if sphere_rings is not None else np.array([g.area for g in geometries])
+    # Sphere: the regions as points on the sphere, with the shortest paths between them
+    sphere_regions = SphereRegions.from_plane(geometries) if sphere else None
+    current_areas = (
+        sphere_regions.compute_areas() if sphere_regions is not None else np.array([g.area for g in geometries])
+    )
 
     # 3. Compute algorithm inputs
     values_array = np.asarray(values)
@@ -617,14 +600,14 @@ def morph_geometries(
     sphere_prescaling = None
     prescale = options.component_scaling in ("prescale", "prescale-exact")
     exact = options.component_scaling == "prescale-exact"
-    if prescale and sphere_rings is not None:
+    if prescale and sphere_regions is not None:
         from .sphere_prescale import prescale_sphere
 
         sphere_prescaling = (
             list(geometries),
-            prescale_sphere(sphere_rings, geometries, values_array, unscaled_target_density, exact=exact),
+            prescale_sphere(sphere_regions, geometries, values_array, unscaled_target_density, exact=exact),
         )
-        geometries = sphere_rings.geometries()
+        geometries = sphere_regions.geometries()
     elif prescale:
         from ..geo_utils.prescale import _prescale
 
@@ -635,8 +618,8 @@ def morph_geometries(
         geometries = list(scaled)
 
     # 4. Initialize algorithm state
-    # The state of the morph: the points of the internal map in the plane, the rings on the sphere
-    regions: Any = sphere_rings if sphere_rings is not None else PlaneRegions(geometries)
+    # The state of the morph: the points of the internal map
+    regions: Any = sphere_regions if sphere_regions is not None else PlaneRegions(geometries)
     # Resolve grid using options
     grid = options.get_grid(options._calculate_bounds_from_geometries(geometries))
 
@@ -646,13 +629,13 @@ def morph_geometries(
     if options.component_scaling == "flow":
         # a run of a workflow that continues another is given the components of the workflow's input
         components = _labels
-        if components is None and sphere_rings is not None:
-            components = sphere_polygon_components(sphere_rings)
+        if components is None and sphere_regions is not None:
+            components = sphere_polygon_components(sphere_regions)
         elif components is None:
             components = compute_polygon_components(geometries)[0]
-        build: Any = component_flow if sphere_rings is None else sphere_component_flow
+        build: Any = component_flow if sphere_regions is None else sphere_component_flow
         scaling = build(
-            geometries if sphere_rings is None else sphere_rings,
+            geometries if sphere_regions is None else sphere_regions,
             np.where(target_areas > 0, target_areas, error_eps),  # the floor for a value of 0: a finite size change
             grid,
             strength=options.component_strength,
@@ -676,7 +659,7 @@ def morph_geometries(
     # pre-processing step (see carto_flow.geo_utils.densify_coverage).
     _cell_size = max(grid.dx, grid.dy)
     _longest_segment = (
-        sphere_rings.longest_edge() if sphere_rings is not None else _longest_edge_segment_length(geometries)
+        sphere_regions.longest_edge() if sphere_regions is not None else _longest_edge_segment_length(geometries)
     )
     if _longest_segment > 4 * _cell_size:
         warnings.warn(
@@ -823,9 +806,8 @@ def morph_geometries(
     best_score = np.inf
     best_step = 0
     best_state: tuple | None = None
-    # Sphere: the states of the rings and of the landmarks, which cannot be restored from their coordinates alone
-    best_sphere: tuple | None = None
-    failure: DegradedRingError | None = None
+    # What the coordinates of the regions and the landmarks do not say about the best state (None in the plane)
+    best_extra: tuple | None = None
     stall_monitor = StallMonitor(
         options.stall_patience, options.stall_min_efficiency, cycle_length(options.recompute_every)
     )
@@ -929,8 +911,13 @@ def morph_geometries(
                 if scaling_field is not None:
                     # the solver's density is not the density of the regions: rasterize that one too
                     snapshot.rho_flow = snapshot.rho
-                    unscaled = _region_density(
-                        regions, values, unscaled_target_density, grid, options, _parallel_density, _ndensity
+                    unscaled = regions.density(
+                        values,
+                        unscaled_target_density,
+                        grid,
+                        options.density_rasterization,
+                        _parallel_density,
+                        _ndensity,
                     )[0]
                     snapshot.rho = unscaled / options.area_scale
                     snapshot.vx_scaling, snapshot.vy_scaling = scaling_field
@@ -950,27 +937,16 @@ def morph_geometries(
             windows.record_step(dt_prime)
 
         # 2a. Displace geometry coordinates using the velocity field (quadtree windows: the map of the advected mesh)
-        if sphere_rings is not None:
-            trig = cast(SphereVelocityComputer, velocity_computer).trig
-            try:
-                sphere_rings.displace(vx, vy, trig, dt_prime)
-                if flat_landmarks_geoms is not None:
-                    flat_landmarks_geoms.displace(vx, vy, trig, dt_prime)
-            except DegradedRingError as error:
-                # the only error that ends a run with its best iterate, if it has one
-                if best_state is None:
-                    raise
-                failure, status = error, MorphStatus.FAILED
-                pbar.close()
-                break
-        elif windows is not None and windows.displaces_geometry:
+        if windows is not None and windows.displaces_geometry:
             regions.coords = windows.displace(grid, vx, vy, dt_prime)
         else:
             regions.displace(grid, vx, vy, dt_prime)
         regions.invalidate_cache()
 
-        # 2b. Displace landmarks if provided (using same velocity field; on the sphere with the geometries above)
-        if not sphere and landmarks is not None and flat_landmarks_geoms is not None:
+        # 2b. Displace landmarks if provided (using same velocity field)
+        if sphere and flat_landmarks_geoms is not None:
+            flat_landmarks_geoms.displace(vx, vy, grid, dt_prime)
+        elif landmarks is not None and flat_landmarks_geoms is not None:
             if landmark_log_scaling is not None:
                 accumulate_log_area_scaling(
                     flat_landmarks_geoms.coords,
@@ -1026,9 +1002,7 @@ def morph_geometries(
                     coords_log_scaling,
                 )
             if sphere:
-                flat_coords[:] = move_points(
-                    flat_coords, vx, vy, cast(SphereVelocityComputer, velocity_computer).trig, dt_prime
-                )
+                flat_coords[:] = move_points(flat_coords, vx, vy, grid, dt_prime)
             else:
                 flat_coords[:] = displace_coords_numba(
                     flat_coords,
@@ -1106,9 +1080,8 @@ def morph_geometries(
                 probe_xy.copy() if probe_xy is not None else None,
                 probe_log_scaling.copy() if probe_log_scaling is not None else None,
             )
-            if sphere_rings is not None:
-                landmarks_state = flat_landmarks_geoms.state() if flat_landmarks_geoms is not None else None
-                best_sphere = sphere_rings.state(), landmarks_state
+            landmarks_state = flat_landmarks_geoms.state() if sphere and flat_landmarks_geoms is not None else None
+            best_extra = regions.state(), landmarks_state
         stalled = stall_monitor.update(step, mean_error / log2_mean_tol, max_error / log2_max_tol, step_moved, lag)
         n_done = step + 1
 
@@ -1159,9 +1132,8 @@ def morph_geometries(
 
     # A run that ends without converging returns its best iterate: restore its
     # state and record its snapshot in iteration order (the final iterate keeps
-    # its own snapshot). `best_iteration` points at the returned snapshot. A
-    # failed run restores it in any case: the failing step may have moved points.
-    if status != MorphStatus.CONVERGED and best_state is not None and (best_step != n_done - 1 or failure):
+    # its own snapshot). `best_iteration` points at the returned snapshot.
+    if status != MorphStatus.CONVERGED and best_state is not None and best_step != n_done - 1:
         if _pt is not None:
             _t0 = _time.perf_counter()
         (
@@ -1177,18 +1149,17 @@ def morph_geometries(
         ) = best_state
         if windows is not None:
             windows.restore_best(regions, b_coords)
-        if best_sphere is not None:
-            regions.restore(best_sphere[0])
-        else:
-            regions.coords = b_coords
+        regions.coords = b_coords
+        if best_extra is not None:
+            regions.restore(best_extra[0])
         regions.invalidate_cache()
         if windows is not None:
             # the vertices inserted after the best iterate changed its areas
             b_areas = regions.compute_areas(use_parallel=False)
             b_errors = compute_error_metrics(b_areas, target_areas, eps=error_eps)
         if b_landmarks is not None and flat_landmarks_geoms is not None:
-            if best_sphere is not None:
-                flat_landmarks_geoms.restore(best_sphere[1])
+            if sphere:
+                flat_landmarks_geoms.restore(best_extra[1])  # type: ignore[index]
             else:
                 flat_landmarks_geoms.coords = b_landmarks
             landmark_log_scaling = b_log_scaling
@@ -1213,24 +1184,6 @@ def morph_geometries(
     invalid_regions = _check_output(snapshots.get_snapshot(best_step + 1))
     returned_snapshot = snapshots.get_snapshot(best_step + 1)
     returned = returned_snapshot.errors if returned_snapshot is not None else None
-    if failure is not None and returned is not None:
-        reason = str(failure).removeprefix("domain='sphere': ")
-        advice = (
-            "A finer grid, or larger values for very small regions (a target of at least one grid cell), usually "
-            "lowers the errors and may avoid the failure."
-        )
-        patience = options.stall_patience
-        if patience is None or patience > MorphOptions().stall_patience:  # type: ignore[operator]
-            advice += (
-                " The default stall_patience, or a lower n_iter, ends the run earlier, possibly with larger errors."
-            )
-        warnings.warn(
-            f"The morph failed in iteration {n_done + 1}: {reason}. The result is the best iterate before that, "
-            f"{best_step + 1} (mean area error {returned.mean_error_pct:.3g} %, max {returned.max_error_pct:.3g} %), "
-            f"with status 'failed': check it before using it. {advice}",
-            UserWarning,
-            stacklevel=2,
-        )
     n_unresolved = (
         count_unresolved(
             returned.log_errors, target_areas * 2.0**returned.log_errors, target_areas, abs_tol, log2_max_tol

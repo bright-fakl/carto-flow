@@ -44,7 +44,7 @@ def morph_pieces(
     if sphere:
         from ....geo_utils.plane import from_plane
 
-        source = gpd.GeoDataFrame(counts, geometry=from_plane(shapes), crs=_WGS84)
+        source = gpd.GeoDataFrame(counts, geometry=from_plane(shapes, shortest=True), crs=_WGS84)
         extra: dict[str, Any] = {"projection": "sphere"}
     else:
         source = gpd.GeoDataFrame(counts, geometry=shapes)
@@ -66,11 +66,7 @@ def morph_pieces(
         detail = (
             "" if errors is None else f" (mean error {errors.mean_error_pct:.2g} %, max {errors.max_error_pct:.3g} %)"
         )
-        advice = (
-            "the morph failed and these are its best shapes"
-            if cartogram.status == MorphStatus.FAILED
-            else "more iterations may help: morph_options=MorphOptions(n_iter=...)"
-        )
+        advice = "more iterations may help: morph_options=MorphOptions(n_iter=...)"
         warnings.warn(
             f"pre_morph stopped before the areas reached their targets{detail}, so the tile layout takes its targets "
             f"from shapes that are off; {advice}",

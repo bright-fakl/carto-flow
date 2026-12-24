@@ -15,12 +15,30 @@ cartogram = create_flow_cartogram(world, "pop_est", projection="sphere", options
 result = cartogram.to_geodataframe()  # in the input system, split at longitude 180
 ```
 
+## Borders and edges
+
+The regions are read as points on the sphere and borders between them. Points at the same place are one point, so a
+border between neighbors is moved once. No input point is moved or removed, except those of cuts: polygons that are cut
+at longitude 180 or along a pole line, in longitude and latitude data, are joined, and the output is cut again.
+
+**An edge is the shortest path between its two points.** An edge between two points at 60 degrees north, 40 degrees of
+longitude apart, passes north of the parallel. To follow a parallel, or any other line that is not a great circle, the
+input needs points along it, for example from
+[`densify_coverage`][carto_flow.geo_utils.densify_coverage]. Points are added on reading so that the shape is kept:
+
+- longitude and latitude edges longer than 1 degree get points along their shortest path;
+- projected input gets a point every 25 km along its straight edges, converted with
+  [`to_lonlat`][carto_flow.geo_utils.to_lonlat].
+
+A region's area is the area inside its borders, and it is followed from step to step, so that a region that grows over a
+pole, or over more than half the sphere, keeps its area. A region that has folded over has a negative area and a density
+of zero.
+
 ## Coordinates
 
-The input, in longitude and latitude or in any projection, is converted to a Lambert cylindrical equal-area plane with
-`x = R * longitude` and `y = R * sin(authalic latitude)`, where `R` is the radius of the sphere with the area of the WGS 84
-ellipsoid. An area in this plane is the area on the earth. The errors that the cartogram reports are therefore errors of
-areas on the earth.
+The geometries of the computation (`to_geodataframe` converts them back) are in a Lambert cylindrical equal-area plane
+with `x = R * longitude` and `y = R * sin(authalic latitude)`, where `R` is the radius of the sphere with the area of the
+WGS 84 ellipsoid.
 
 In the plane, `x` is not wrapped: a region keeps its `x` while it moves across longitude 180. A region around a pole is
 closed along the line of that pole (`y = ±R`). A region whose hole goes around a pole is the band between its exterior
@@ -28,15 +46,15 @@ and the hole. A region that encloses both poles, such as a lune between two meri
 corners, is the band of the whole earth (`y` from `-R` to `R`, one turn of `x`) with the rest of the earth as a hole.
 The band starts at longitude 180 if no ring of the region crosses it.
 
-[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input. `plot` and the geometry animations draw in Equal Earth by default and take `projection=`; the animations of the density and velocity fields use the plane. `plot` and the geometry animations cut the regions at longitude 180. The animations interpolate in the plane and convert each frame as it is drawn.
+[`plot_globe`](../how-to/globe-views.md) draws the result on a globe. `to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input, with points added every 25 km along the shortest paths. `plot` and the geometry animations draw in Equal Earth by default and take `projection=`; the animations of the density and velocity fields use the plane. `plot` and the geometry animations cut the regions at longitude 180. The animations interpolate in the plane and convert each frame as it is drawn.
 
 ## The flow
 
 - **The grid** is a longitude-latitude grid of the whole earth. `grid` is the number of cells around the equator, which
   must be even, or `(nx, ny)`; the default of 256 gives 256 x 128 cells, square at the equator. There is no margin, and
   the margin and squareness of a `GridSpec` do not apply.
-- **The density** of each region is its value divided by its area on the earth. A region around a pole covers the cells
-  up to that pole.
+- **The density** of each region is its value divided by its area on the earth. The cells are filled from the borders,
+  with each cell weighted by the share that the region covers. A region around a pole covers the cells up to that pole.
 - **The velocity** is the gradient of the solution of the Poisson equation with the Laplace-Beltrami operator of the
   sphere, solved by finite volumes: a Fourier transform in longitude and one tridiagonal system per wavenumber. The poles
   are points without a boundary condition. Next to a pole, the gradient uses the cells on the opposite meridian, so the
@@ -69,16 +87,20 @@ longitude 180, and close a polygon around a pole along longitude ±180 and the p
 Antarctica. A projected input is converted with [`to_lonlat`][carto_flow.geo_utils.to_lonlat], which does both.
 Longitudes that continue beyond ±180 are accepted.
 
-The conversion removes repeated points, the edges along a pole line and edges that go out and back along longitude 180.
-An edge that ends at a pole runs along the meridian of its other end. Regions that meet at a pole share the vertex there.
+## Self-intersections
+
+`validity="repair-crossings"` tests the borders for edges that cross on the sphere and splits them, as in the plane (see
+[Output Validity](flow-cartogram-validity.md)). The added vertices are vertices of the output. `lift_geometries`,
+`lift_coordinates` and `align_vertices` count the vertices of the polygons, so they raise `ValueError` for a state whose
+polygons are closed along a pole with another number of vertices than the returned ones.
 
 ## Landmarks
 
 Landmarks (`landmarks=`, named GeoDataFrames of points, lines and polygons with a coordinate system) are carried by the flow
 as in the plane. Every vertex of a point or line moves on its own on the sphere by the velocity at its position, as the
 vertices of the regions do, so landmarks pass the poles and longitude 180 and a landmark outside every region moves with
-the field around it. A polygon moves like a region: it is cleaned, closed along a pole when it goes around one, and
-split at the antimeridian in the output. Edges are straight in the plane, as for regions, and an edge of a landmark may
+the field around it. A polygon moves like a region: its points move on the sphere, it is closed along a pole when it goes around one, and
+split at the antimeridian in the output. The output edges of landmarks are straight in the plane, and an edge of a landmark may
 not span more than 180 degrees of longitude, so split a line at longitude 180. Densify a line that passes within a few
 degrees of a pole: an edge between two vertices at different longitudes there winds around the pole in the plane.
 
@@ -104,14 +126,10 @@ are not supported.
 
 `projection="sphere"` raises an error for a ladder of grids (`grid="auto"`, `LadderSpec`, `morph_multiresolution`), a
 `Grid` object, a grid margin or squareness, an odd number of cells around the equator, `Dx`/`Dy`, `anisotropy`,
-`density_mod`, `validity` repairs, `landmark_probes`, `density_rasterization="center"` and `get_landmarks(uniform=True)` /
+`density_mod`, `validity="repair-quadtree"`, `landmark_probes`, `density_rasterization="center"` and `get_landmarks(uniform=True)` /
 `get_coords(uniform=True)`. With `"auto"`, the grid and option cases raise the same error for data that `"auto"` computes on
 the sphere. The projection is set when a `CartogramWorkflow` is created and cannot change between passes; a workflow that
-computes on the sphere raises an error for an option or a ladder that the sphere does not support. A hole that comes to
-enclose both poles raises an error.
-
-Polygon edges are straight lines in the plane. Long edges at high latitudes are far from straight lines on the earth, so
-densify coarse input, for example with [`densify_coverage`][carto_flow.geo_utils.densify_coverage].
+computes on the sphere raises an error for an option or a ladder that the sphere does not support.
 
 A region that starts or stops going around a pole gains or loses the three vertices of its closure along the pole, and
 one that starts or stops enclosing both poles gains or loses the band, so snapshots before and after differ in vertices;

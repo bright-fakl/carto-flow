@@ -125,15 +125,7 @@ def _premorph(
     morph = create_flow_cartogram(
         source, column, options=morph_options, validate=False, projection="sphere" if sphere else None
     )
-    if morph.status == MorphStatus.FAILED:
-        warnings.warn(
-            f"The premorph flow cartogram failed after {morph.niterations} iterations, so the Voronoi run starts from "
-            "its best iterate, whose areas differ from their weights. result.premorph.get_errors() shows the remaining "
-            "errors.",
-            RuntimeWarning,
-            stacklevel=3,
-        )
-    elif morph.status != MorphStatus.CONVERGED:
+    if morph.status != MorphStatus.CONVERGED:
         warnings.warn(
             f"The premorph flow cartogram did not converge (status {str(morph.status.value)!r} after "
             f"{morph.niterations} of {morph_options.n_iter} iterations), so the Voronoi run starts from regions whose areas "
@@ -145,7 +137,7 @@ def _premorph(
         )
     # the geometries in the coordinates of the morph, which on the sphere is its equal-area plane
     computed = morph._computed_geodataframe(include_errors=False, include_density=False).geometry.values
-    geoms = np.asarray(from_plane(computed) if sphere else computed, dtype=object)
+    geoms = np.asarray(from_plane(computed, shortest=True) if sphere else computed, dtype=object)
     invalid = ~shapely.is_valid(geoms)
     invalid[collapsed_indices(geoms)] = False  # still points, not rings to repair
     if invalid.any():

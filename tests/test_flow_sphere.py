@@ -1,5 +1,6 @@
 """Tests for the flow cartogram on the sphere (``projection="sphere"``)."""
 
+import itertools
 import warnings
 
 import geopandas as gpd
@@ -9,16 +10,20 @@ import shapely
 from scipy.spatial import SphericalVoronoi, cKDTree
 from shapely.geometry import MultiPolygon, box
 
+from carto_flow._map import cylinder
+from carto_flow._map import sphere as surface
+from carto_flow.data import load_world
 from carto_flow.flow_cartogram import (
     Cartogram,
     CartogramWorkflow,
     MorphOptions,
     MorphOptionsValidationError,
+    MorphStatus,
     create_flow_cartogram,
 )
+from carto_flow.flow_cartogram._regions import SphereRegions, SphereSegments
 from carto_flow.flow_cartogram._sphere import SphereVelocityComputer, sphere_grid
 from carto_flow.flow_cartogram.grid import GridSpec, LadderSpec
-from carto_flow.flow_cartogram.sphere_rings import SphereRings, _ring_areas
 from carto_flow.geo_utils.plane import RADIUS, from_plane, to_plane
 from carto_flow.geo_utils.sphere import _ring, _wrap, geodesic_area
 
@@ -114,14 +119,22 @@ def cells() -> Cartogram:
 
 def _vertices(geometry: shapely.Geometry) -> np.ndarray:
     """The vertices of a region in the plane as unit vectors, without the closures along a pole."""
-    xy = SphereRings([geometry]).coords
-    return _unit(np.degrees(xy[:, 0] / RADIUS), np.degrees(np.arcsin(xy[:, 1] / RADIUS)))
+    return SphereRegions.from_plane([geometry]).coords
 
 
 def _turns(geometry: shapely.Geometry) -> np.ndarray:
     """Number of times each ring of a region in the plane goes around a pole."""
-    rings = SphereRings([geometry])
-    return _ring_areas(rings.coords[:, 0], rings.coords[:, 1], rings.ring_off, rings.exterior)[1]
+    rings = SphereRegions.from_plane([geometry])
+    offsets = rings.ring_offsets
+    x = cylinder.unroll(cylinder.from_unit(rings.coords), offsets, rings.x0)[:, 0]
+    return np.array([
+        round((x[b - 2] + _step(x[b - 2], x[a]) - x[a]) / cylinder.TURN) for a, b in itertools.pairwise(offsets)
+    ])
+
+
+def _step(x: float, to: float) -> float:
+    """The shorter way from one x to another around the earth."""
+    return (to - x + 0.5 * cylinder.TURN) % cylinder.TURN - 0.5 * cylinder.TURN
 
 
 def test_a_region_on_a_pole_reaches_its_target_and_leaves_the_pole(cells):
@@ -191,15 +204,12 @@ def test_solver_matches_spherical_harmonics():
         computed = east.reshape(-1, 1) * e_lon + north.reshape(-1, 1) * e_lat
         scale = np.linalg.norm(expected, axis=1).max()
         assert np.linalg.norm(computed - expected, axis=1).max() < 0.005 * scale
-        # a vertex on a pole moves with the velocity of the pole, whatever its longitude
-        rings = SphereRings([shapely.Polygon([(0, RADIUS), (RADIUS, RADIUS - 1e6), (-RADIUS, RADIUS - 1e6)])])
-        rings.coords[0] = [1.234 * RADIUS, RADIUS]
+        # a point on a pole moves with the velocity of the pole
         dt = 1e-6 * RADIUS / scale
-        start = _unit(np.degrees(rings.coords[:, 0] / RADIUS), np.degrees(np.arcsin(rings.coords[:, 1] / RADIUS)))
-        rings.displace(east, north, computer.trig, dt)
-        moved = _unit(np.degrees(rings.coords[:, 0] / RADIUS), np.degrees(np.arcsin(rings.coords[:, 1] / RADIUS)))
+        start = np.array([[0.0, 0.0, 1.0]])
+        moved = SphereRegions.move(start, grid, east, north, dt)
         velocity = RADIUS * (moved - start) / dt
-        np.testing.assert_allclose(velocity[0], exact(np.array([[0.0, 0.0, 1.0]]))[0], atol=0.005 * scale)
+        np.testing.assert_allclose(velocity[0], exact(start)[0], atol=0.005 * scale)
 
 
 def test_a_hole_around_a_pole():
@@ -208,19 +218,10 @@ def test_a_hole_around_a_pole():
         [(x * RADIUS, np.sin(np.radians(50)) * RADIUS) for x in np.linspace(-np.pi, np.pi, 91)]
         + [(np.pi * RADIUS, RADIUS), (-np.pi * RADIUS, RADIUS)]
     )
-    rings = SphereRings([cap])
     # a hole, given as a ring that goes clockwise around the north pole at 80 degrees
     lon = np.linspace(np.pi, -np.pi, 61)[:-1]
     hole = np.column_stack([lon * RADIUS, np.full(60, np.sin(np.radians(80)) * RADIUS)])
-    hole[:, 0] = np.unwrap(lon) * RADIUS
-    coords = np.vstack([rings.coords, hole])
-    rings.ring_off = np.append(rings.ring_off, len(coords))
-    rings.exterior = np.append(rings.exterior, False)
-    rings.poly_off, rings.geom_rings, rings.ring_geom = np.array([0, 2]), np.array([0, 2]), np.array([0, 0])
-    rings.whole = np.zeros(2, np.int64)
-    rings._ring_area = _ring_areas(coords[:, 0], coords[:, 1], rings.ring_off, rings.exterior)[0]
-    rings.coords = coords
-    assert list(_ring_areas(rings.coords[:, 0], rings.coords[:, 1], rings.ring_off, rings.exterior)[1]) == [1, -1]
+    rings = SphereRegions.from_plane([shapely.Polygon(cap.exterior, [hole])])
     band = 2 * np.pi * RADIUS**2 * (np.sin(np.radians(80)) - np.sin(np.radians(50)))
     np.testing.assert_allclose(rings.compute_areas(), [band], rtol=1e-3)
     geometry = rings.geometries()[0]
@@ -230,7 +231,7 @@ def test_a_hole_around_a_pole():
     np.testing.assert_allclose(geodesic_area(np.array([lonlat]))[0], band, rtol=2e-3)
     _, miny, _, maxy = lonlat.bounds
     assert miny > 49.9 and maxy < 80.1
-    np.testing.assert_allclose(SphereRings([geometry]).compute_areas(), [band], rtol=1e-3)
+    np.testing.assert_allclose(SphereRegions.from_plane([geometry]).compute_areas(), [band], rtol=1e-3)
 
 
 def test_regions_that_meet_at_a_pole():
@@ -265,16 +266,15 @@ def test_regions_from_pole_to_pole(values):
     gdf = _lunes(values)
     plane = to_plane(gdf)
     sphere = 4 * np.pi * RADIUS**2
-    np.testing.assert_allclose(plane.area.sum(), sphere, rtol=1e-9)
+    np.testing.assert_allclose(plane.area.sum(), sphere, rtol=1e-4)
     result = _morph(gdf, grid=64)
     assert result.status.value == "converged"
-    rings = SphereRings(list(result._computed_geometry()))
-    assert rings.whole.sum() == 1  # one region encloses both poles
+    rings = SphereRegions.from_plane(list(result._computed_geometry()))
     output = result.to_geodataframe()
     assert output.geometry.is_valid.all()
     # areas of the result in longitude and latitude, as the next morph reads them
     area = to_plane(output).area.to_numpy()
-    np.testing.assert_allclose(area, rings.compute_areas(), rtol=1e-6)
+    np.testing.assert_allclose(area, rings.compute_areas(), rtol=1e-5)
     target = sphere * np.array(values) / np.sum(values)
     assert np.all(np.abs(np.log2(area / target)) < np.log2(1.2))
 
@@ -331,15 +331,16 @@ def test_outputs_with_rings_around_a_pole(cells, tmp_path):
 
 
 def test_sides_of_the_antimeridian_stay_together(result):
-    before = shapely.get_coordinates(np.asarray(result._source_gdf.geometry.values))
-    after = shapely.get_coordinates(np.asarray(result._computed_geometry()))
-    east = {round(y): i for i, (x, y) in enumerate(before) if abs(x - np.pi * RADIUS) < 1e-3}
-    west = {round(y): i for i, (x, y) in enumerate(before) if abs(x + np.pi * RADIUS) < 1e-3}
-    shared = sorted(set(east) & set(west))
-    assert len(shared) > 5
-    gap = after[[east[y] for y in shared]] - after[[west[y] for y in shared]]
-    gap[:, 0] -= 2 * np.pi * RADIUS
-    np.testing.assert_allclose(gap, 0.0, atol=1.0)
+    """The block across longitude 180 is one polygon during the morph; the output cuts it there again."""
+    assert result._computed_geometry()[0].geom_type == "Polygon"
+    west, east = shapely.get_parts(result.to_geodataframe().geometry.iloc[0])
+    cuts = []
+    for part in (west, east):
+        xy = shapely.get_coordinates(part)
+        on = np.abs(np.abs(xy[:, 0]) - 180.0) < 1e-9
+        cuts.append(np.unique(np.round(xy[on, 1], 6)))
+    assert len(cuts[0]) > 1
+    np.testing.assert_allclose(cuts[0], cuts[1], atol=1e-5)
 
 
 def test_result_does_not_depend_on_where_the_antimeridian_is(result):
@@ -352,9 +353,11 @@ def test_result_does_not_depend_on_where_the_antimeridian_is(result):
         other = create_flow_cartogram(
             shifted, "value", projection="sphere", options=MorphOptions(**OPTIONS), validate=False
         )
-    expected = shapely.get_coordinates(np.asarray(result._computed_geometry()))
-    expected[:, 0] += columns * 2 * np.pi * RADIUS / 128
-    np.testing.assert_allclose(shapely.get_coordinates(np.asarray(other._computed_geometry())), expected, atol=1.0)
+    turn = np.radians(columns * 360 / 128)
+    rotation = np.array([[np.cos(turn), -np.sin(turn), 0], [np.sin(turn), np.cos(turn), 0], [0, 0, 1]])
+    for a, b in zip(result._computed_geometry(), other._computed_geometry(), strict=True):
+        distance = RADIUS * cKDTree(_vertices(b)).query(_vertices(a) @ rotation.T)[0]
+        assert distance.max() < 1.0
 
 
 def test_projected_input(result):
@@ -388,7 +391,7 @@ def test_save_and_load(result, tmp_path):
         {"Dx": 2.0},
         {"grid": GridSpec(128, margin=0.2)},
         {"grid": GridSpec(128, square=True)},
-        {"validity": "repair-crossings"},
+        {"validity": "repair-quadtree"},
     ],
 )
 def test_unsupported_options(options):
@@ -421,7 +424,7 @@ def _prescale(gdf, values):
     from carto_flow.flow_cartogram.sphere_prescale import prescale_sphere
 
     plane = list(to_plane(gdf).geometry)
-    rings = SphereRings(plane)
+    rings = SphereRegions.from_plane(plane)
     before = rings.compute_areas()
     values = np.asarray(values, dtype=float)
     density = values.sum() / before.sum()
@@ -460,7 +463,9 @@ def test_prescale_scales_regions_across_longitude_180_as_one_group():
     out = from_plane(rings.geometries())
     assert shapely.is_valid(out).all()
     border = [
-        sorted(np.round(shapely.get_coordinates(g)[np.abs(shapely.get_coordinates(g)[:, 0]) > 179.999, 1], 6))
+        np.unique(
+            np.round(shapely.get_coordinates(g)[np.abs(shapely.get_coordinates(g)[:, 0]) > 179.999, 1], 6)
+        ).tolist()
         for g in out[:2]
     ]
     assert len(border[0]) > 10
@@ -479,7 +484,7 @@ def test_prescale_of_polygon_groups_of_whole_regions_matches_the_region_groups()
 
     plane = list(to_plane(_island_regions()).geometry)
     values = np.array([1.0, 100.0])
-    by_region, by_polygon = SphereRings(plane), SphereRings(plane)
+    by_region, by_polygon = SphereRegions.from_plane(plane), SphereRegions.from_plane(plane)
     density = values.sum() / by_region.compute_areas().sum()
     first = prescale_sphere(by_region, plane, values, density)
     second = prescale_sphere(by_polygon, plane, values, density, polygon_components=[[0], [1], [2]])
@@ -487,7 +492,7 @@ def test_prescale_of_polygon_groups_of_whole_regions_matches_the_region_groups()
     assert [group for group, _, _ in second] == [[0], [1], [2]]  # each polygon about its own center
     np.testing.assert_allclose(by_polygon.compute_areas(), by_region.compute_areas(), rtol=1e-3)
 
-    again = SphereRings(plane)
+    again = SphereRegions.from_plane(plane)
     joined = prescale_sphere(again, plane, values, density, polygon_components=[[0, 1], [2]])
     assert [group for group, _, _ in joined] == [[0, 1], [2]]
     np.testing.assert_allclose(again.coords, by_region.coords, atol=1e-6)
@@ -499,12 +504,14 @@ def test_prescale_of_polygon_groups_scales_each_polygon_about_its_center_and_mov
     plane = list(to_plane(_island_regions()).geometry)
     polygons = list(shapely.get_parts(np.asarray(plane, dtype=object)))
     values = np.array([1.0, 100.0])
-    rings = SphereRings(plane)
+    rings = SphereRegions.from_plane(plane)
     density = values.sum() / rings.compute_areas().sum()
-    before = SphereRings(polygons).compute_areas()
+    before = SphereRegions.from_plane(polygons).compute_areas()
     scalings = prescale_sphere(rings, plane, values, density, polygon_components=[[0], [1], [2]])
 
-    after = SphereRings(list(shapely.get_parts(np.asarray(rings.geometries(), dtype=object)))).compute_areas()
+    after = SphereRegions.from_plane(
+        list(shapely.get_parts(np.asarray(rings.geometries(), dtype=object)))
+    ).compute_areas()
     share = before[:2] / before[:2].sum()
     np.testing.assert_allclose(after[:2], share * values[0] / density, rtol=1e-3)
     np.testing.assert_allclose(after[2], values[1] / density, rtol=2e-2)
@@ -595,7 +602,9 @@ def test_prescale_leaves_coords_without_prescale_coords():
 
 
 def _plane_ring(lons, lats) -> np.ndarray:
-    return np.column_stack([RADIUS * np.radians(lons), RADIUS * np.sin(np.radians(lats))])
+    """A closed ring in the plane."""
+    ring = np.column_stack([RADIUS * np.radians(lons), RADIUS * np.sin(np.radians(lats))])
+    return np.vstack([ring, ring[:1]])
 
 
 def _box_ring(west, south, east, north) -> np.ndarray:
@@ -606,28 +615,44 @@ def _box_ring(west, south, east, north) -> np.ndarray:
 _SMALL_CAP = 2 * np.pi * RADIUS**2 * (1 - np.sin(np.radians(87)))
 
 
+def _ring_area(ring: np.ndarray) -> float:
+    """Area on the left of a closed ring of unit vectors, edges as shortest paths; between -half and half the earth."""
+    n = len(ring) - 1
+    area = surface.ring_areas(ring[:n], np.arange(n), np.array([0, n]))[0]
+    return float(RADIUS**2 * ((area + 2 * np.pi) % (4 * np.pi) - 2 * np.pi))
+
+
+def _cap_between(ring: np.ndarray) -> float:
+    """Area of the part around the south pole that the ring encloses."""
+    return abs(_ring_area(ring))
+
+
 def test_folded_ring_around_a_pole_keeps_its_area():
     """An outline that goes around a pole the wrong way has a small negative area; it does not enclose both poles."""
     start = _box_ring(0, -88, 90, -86)
-    rings = SphereRings([shapely.Polygon(start)])
+    rings = SphereRegions.from_plane([shapely.Polygon(start)])
     area = rings.compute_areas()
     # eastward around the south pole with the region on the left: the region would be everything north of the ring
-    rings.coords = _plane_ring([0, 90, 180, 270], [-87] * 4)
-    np.testing.assert_allclose(rings.compute_areas(), -_SMALL_CAP, rtol=1e-9)
+    folded = cylinder.to_unit(_plane_ring([0, 90, 180, 270], [-87] * 4))
+    rings.coords = folded
+    cap = _cap_between(folded)
+    np.testing.assert_allclose(rings.compute_areas(), -cap, rtol=1e-9)
+    # the edges in the plane are straight, so the polygon there is the cap south of the parallel
     np.testing.assert_allclose(shapely.area(rings.geometries()[0]), _SMALL_CAP, rtol=1e-9)
-    rings.coords = start
+    rings.coords = cylinder.to_unit(start)
     np.testing.assert_allclose(rings.compute_areas(), area, rtol=1e-9)
 
 
 def test_folded_hole_around_a_pole_keeps_its_area():
     outline, start = _box_ring(-60, -89, 100, -80), _box_ring(0, -88, 90, -86)[::-1]
-    rings = SphereRings([shapely.Polygon(outline, [start])])
-    hole = shapely.area(shapely.Polygon(start))
+    rings = SphereRegions.from_plane([shapely.Polygon(outline, [start])])
     area = rings.compute_areas()
-    rings.coords = np.vstack([outline, _plane_ring([90, 0, -90, -180], [-87] * 4)])
-    np.testing.assert_allclose(rings.compute_areas(), area + hole + _SMALL_CAP, rtol=1e-9)
+    hole = -_ring_area(cylinder.to_unit(start))
+    folded = cylinder.to_unit(_plane_ring([90, 0, -90, -180], [-87] * 4))
+    rings.coords = np.vstack([cylinder.to_unit(outline), folded])
+    np.testing.assert_allclose(rings.compute_areas(), area + hole + _cap_between(folded), rtol=1e-9)
     rings.geometries()
-    rings.coords = np.vstack([outline, start])
+    rings.coords = np.vstack([cylinder.to_unit(outline), cylinder.to_unit(start)])
     np.testing.assert_allclose(rings.compute_areas(), area, rtol=1e-9)
 
 
@@ -639,3 +664,42 @@ def test_region_that_folds_over_a_pole_does_not_end_the_run():
     assert result.get_errors().max_error_pct < _morph(gdf, grid=32, n_iter=1).get_errors().max_error_pct
     areas = result.to_geodataframe().geometry
     assert not areas.is_empty.any()
+
+
+def test_triangle_around_a_pole_has_its_area():
+    """Three corners at 60 degrees north, joined by shortest paths around the pole."""
+    corners = cylinder.to_unit(_plane_ring([0, 120, -120], [60] * 3))
+    exact = _ring_area(corners)
+    assert exact == pytest.approx(15.8e12, rel=0.01)
+    # the polygon in the plane, closed along the pole line; its edge at 60 degrees is straight there
+    closed = _plane_ring([0, 120, 240, 360, 360, 0], [60, 60, 60, 60, 90, 90])
+    ring = SphereRegions.from_plane([shapely.Polygon(closed)])
+    np.testing.assert_allclose(ring.compute_areas(), [exact], rtol=1e-9)
+
+
+def test_repair_crossings_leaves_no_crossing_and_keeps_the_points_of_a_border():
+    gdf = load_world()
+    gdf = gdf[gdf.pop_est > 0].reset_index(drop=True)
+    crossed = {}
+    for validity in ("check", "repair-crossings"):
+        options = MorphOptions(grid=64, show_progress=False, validity=validity)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            result = create_flow_cartogram(gdf, "pop_est", projection="sphere", options=options)
+        rings = SphereRegions.from_plane(list(result._computed_geometry()))
+        crossed[validity] = int(SphereSegments(rings.coords, rings.ring_offsets).crossing_mask().sum())
+    assert crossed["check"] > 0
+    assert crossed["repair-crossings"] == 0
+    assert result.to_geodataframe().geometry.notna().all()
+
+
+def test_run_with_a_ring_that_folds_far_over_completes():
+    world = load_world()
+    asia = world[(world.continent == "Asia") & (world.gdp_md_est > 0)].reset_index(drop=True)
+    options = MorphOptions(grid=16, stall_patience=None, n_iter=3000, show_progress=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        result = create_flow_cartogram(asia, "gdp_md_est", projection="sphere", options=options)
+    assert result.status == MorphStatus.COMPLETED
+    assert result.niterations == 3000
+    assert np.isfinite(result.to_geodataframe().total_bounds).all()

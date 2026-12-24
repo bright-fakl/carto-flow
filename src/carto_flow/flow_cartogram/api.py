@@ -87,8 +87,8 @@ def create_flow_cartogram(
         projection centered on it, and larger data on the sphere. An equal-area CRS computes in that system, and None
         on the coordinates as given. The sphere does not support a ladder of grids or a ``Grid`` object, a grid margin
         or squareness, an odd number of grid cells around the equator, ``Dx``/``Dy``, anisotropy, density modulation,
-        validity repairs, ``landmark_probes`` or ``density_rasterization="center"``: with ``"auto"`` such a call is
-        rejected: with ``"auto"`` and with ``"sphere"`` it raises an error. ``"auto"`` chooses from the data alone and
+        ``validity="repair-quadtree"``, ``landmark_probes`` or ``density_rasterization="center"``: with ``"auto"`` and with ``"sphere"``
+        such a call raises an error. ``"auto"`` chooses from the data alone and
         warns about its choice where that is not the coordinates as given. The results,
         landmarks and displacement coordinates are in the coordinate system of the input; distances and areas in
         *options* are in the coordinates of the computation (``result.projection``).

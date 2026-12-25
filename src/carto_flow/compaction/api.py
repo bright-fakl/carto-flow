@@ -118,6 +118,17 @@ def _input(data: Any) -> tuple[Any, Map | None, Any]:
     return data, None, None
 
 
+def _warn_empty(geometries: np.ndarray, index: Any) -> None:
+    empty = np.flatnonzero(shapely.is_empty(geometries))
+    if len(empty):
+        warnings.warn(
+            f"{len(empty)} of {len(geometries)} regions are returned with an empty geometry (at rows "
+            f"{list(index[empty][:10])!r}).",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def compact_coverage(
     gdf: gpd.GeoDataFrame | Cartogram | CartogramWorkflow | VoronoiCartogram | CompactedCoverage,
     strength: float = 0.3,
@@ -260,7 +271,9 @@ def compact_coverage(
     part of its region and is smaller than 1 % of its region is not meshed. It moves with the nearest mesh vertex
     and is placed in open water at the nearest position that keeps a gap from other land.
 
-    Thin parts that the input already has stay as long as tension leaves their walls apart.
+    Thin parts that the input already has stay as long as tension leaves their walls apart. Points closer than a
+    ten-millionth of the map extent are one vertex; a region smaller than that is returned with an empty geometry, with
+    a ``UserWarning`` that names the rows with an empty geometry.
 
     The method is meant for maps of the size of countries or states. A map with many regions is likely slow to
     compute, because the run time grows faster than linearly with the number of regions.
@@ -335,6 +348,7 @@ def compact_coverage(
             parts = shapely.get_parts(polygons[row])
             polygons[row] = shapely.union_all(parts)
             errors[row] = max(errors[row], 1.0 - polygons[row].area / shapely.area(parts).sum())
+        _warn_empty(polygons, gdf.index)
         _warn_missed_areas(errors, gdf.index)
         series = resolution.backward(type(gdf.geometry)(polygons, index=gdf.index, crs=gdf.crs.geodetic_crs))
         out = gdf.copy()
@@ -415,6 +429,7 @@ def compact_coverage(
     sized = np.flatnonzero(targets > 0)
     errors = np.zeros(len(gdf))
     errors[sized] = np.abs(shapely.area(output[sized]) / targets[sized] - 1)
+    _warn_empty(output, gdf.index)
     _warn_missed_areas(errors, gdf.index)
     out = gdf.copy()
     out[out.geometry.name] = type(gdf.geometry)(output, index=gdf.index, crs=gdf.crs)

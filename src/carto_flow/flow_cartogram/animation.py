@@ -74,29 +74,6 @@ __all__ = [
 PositionMapper = Callable[[float, dict[str, np.ndarray]], float]
 
 
-def _geometry_to_mpl_path(geom: Any) -> Any:
-    """Convert a shapely Polygon or MultiPolygon to a matplotlib Path."""
-    from matplotlib.path import Path as MplPath
-    from shapely.geometry import MultiPolygon
-
-    if isinstance(geom, MultiPolygon):
-        sub = [
-            MplPath.make_compound_path(
-                MplPath(np.asarray(p.exterior.coords)[:, :2]),
-                *[MplPath(np.asarray(r.coords)[:, :2]) for r in p.interiors],
-            )
-            for p in geom.geoms
-        ]
-        verts = np.concatenate([p.vertices for p in sub])
-        codes = np.concatenate([p.codes for p in sub])
-        return MplPath(verts, codes)
-    else:
-        return MplPath.make_compound_path(
-            MplPath(np.asarray(geom.exterior.coords)[:, :2]),
-            *[MplPath(np.asarray(r.coords)[:, :2]) for r in geom.interiors],
-        )
-
-
 def _extract_geometry_rings(geom: Any) -> list[np.ndarray]:
     """Extract coordinate rings from a Polygon or MultiPolygon as numpy arrays.
 

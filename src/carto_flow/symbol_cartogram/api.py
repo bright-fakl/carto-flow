@@ -13,7 +13,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 
-from ._input import SymbolInput, read_input
+from .._result_input import CartogramInput, read_input
 from .options import AdjacencyMode
 from .result import SymbolCartogram
 
@@ -537,7 +537,7 @@ def create_layout(
     check_group_by_support(layout, group_by is not None)
     check_aspect_value(aspect)
     check_aspect_support(layout, aspect)
-    source = gdf if isinstance(gdf, SymbolInput) else read_input(gdf, projection)
+    source = gdf if isinstance(gdf, CartogramInput) else read_input(gdf, projection)
     gdf, computed, continued = source.frame, source.computed, source.resolution
     if size_reference is None:
         size_reference = layout.default_size_reference

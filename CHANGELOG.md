@@ -38,6 +38,12 @@ Releases before 2.0.0 have no changelog entry; see the
 The breaking changes below make the next release 3.0.0. The
 [migration guide](https://bright-fakl.github.io/carto-flow/migrating-to-3.0/) gives the old and new form of every affected call.
 
+### Fixed (compaction, regions with needles)
+
+- `compact_coverage`: a region with a needle thinner than a ten-millionth of the map could be returned with an empty
+  geometry (Tennessee of `load_us_states()`). No part of a repaired polygon is left out any more.
+- `compact_coverage` warns if a region is returned with an empty geometry.
+
 ### Breaking changes
 
 - **`size_reference` replaces `size_normalization` and `size_max_value`** in `create_symbol_cartogram`, `create_layout`,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Mapping
 from functools import partial
 from typing import Any
 
@@ -12,6 +13,7 @@ from shapely.geometry import Point
 from shapely.ops import unary_union
 
 from carto_flow._history import History
+from carto_flow._result_input import read_input, state_polygons
 from carto_flow.geo_utils.landmark_sets import check_sets
 from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
 from carto_flow.geo_utils.sphere import to_lonlat
@@ -23,7 +25,6 @@ from carto_flow.geo_utils.validity import (
     point_polygon,
 )
 
-from ._input import result_input, result_landmarks, state_polygons
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
 from .history import VoronoiSnapshot
 from .options import VoronoiOptions
@@ -175,6 +176,29 @@ def _not_on_sphere(backend, options, group_by, premorph, boundary) -> list[str]:
             unsupported.append("prescale_components")
         names += [f"the option {name}" for name in unsupported if getattr(options, name) not in (None, False)]
     return names
+
+
+def _result_landmarks(landmarks: Mapping[str, gpd.GeoDataFrame] | None) -> dict[str, gpd.GeoDataFrame] | None:
+    """The landmarks of a result that the Voronoi cartogram can place; None without any.
+
+    Sets with other geometries than points and polygons are left out with a ``UserWarning``.
+    """
+    if not isinstance(landmarks, Mapping):
+        return None
+    usable = {
+        name: frame
+        for name, frame in landmarks.items()
+        if frame.geom_type.isin(["Point", "Polygon", "MultiPolygon"]).all()
+    }
+    if len(usable) < len(landmarks):
+        left_out = ", ".join(repr(name) for name in landmarks if name not in usable)
+        warnings.warn(
+            f"the landmarks {left_out} of the result are not points or polygons, which the Voronoi cartogram cannot "
+            "place; they are left out",
+            UserWarning,
+            stacklevel=3,
+        )
+    return usable or None
 
 
 def create_voronoi_cartogram(
@@ -376,9 +400,10 @@ def create_voronoi_cartogram(
 
     computed, continued = None, None
     if not isinstance(gdf, gpd.GeoDataFrame) and hasattr(gdf, "to_geodataframe"):
+        source = read_input(gdf, projection)
         if landmarks is None:
-            landmarks = result_landmarks(gdf)
-        gdf, computed, continued = result_input(gdf, projection)
+            landmarks = _result_landmarks(source.landmarks)
+        gdf, computed, continued = source.frame, source.computed, source.resolution
     gdf = collections_to_polygons(gdf)
     unsupported = _not_on_sphere(backend, options, group_by, premorph, boundary)
     if continued is not None and not (continued.sphere and unsupported):

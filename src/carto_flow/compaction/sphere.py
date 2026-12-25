@@ -221,7 +221,7 @@ def compact_landmasses(
     ellipsoid: str,
     values: NDArray | None,
     parameters: tuple[float, float, float, float, bool, float],
-) -> tuple[Map, NDArray, NDArray]:
+) -> tuple[Map, NDArray, NDArray, list[int]]:
     """Compact a map of the sphere, landmass by landmass.
 
     Parameters
@@ -245,6 +245,8 @@ def compact_landmasses(
         Target area of every region in square meters.
     errors : array
         Relative deviation of every region from its target area.
+    blocked : list of int
+        Regions at the boundaries that lie so close together that they stopped the compaction of their landmass.
     """
     map_ = _join_neighbors(map_)
     n = map_.n_regions
@@ -302,6 +304,7 @@ def compact_landmasses(
     results = np.array([piece[1] for piece in pieces], dtype=object)
     # the landmasses one after the other, the largest first; each sees the coasts of the others where they are then
     land = [_Land(projection, results[group]) for projection, group in groups]
+    blocked: set[int] = set()
     for k in np.argsort([-areas[group].sum() for _, group in groups], kind="stable"):
         projection, group = groups[k]
         first = pieces[group[0]][1]
@@ -314,6 +317,7 @@ def compact_landmasses(
         obstacles = Obstacles(polygons, spacing) if polygons else None
         compacted = compact(read_polygons(results[group]), targets[group], *parameters, obstacles=obstacles)
         results[group] = compacted.geometries
+        blocked.update(int(rows[group[r]]) for r in compacted.blocked)
         land[k] = _Land(projection, results[group])
 
     errors = np.abs(np.bincount(rows, weights=shapely.area(results), minlength=n) / wanted - 1)
@@ -322,4 +326,4 @@ def compact_landmasses(
         view_map = read_polygons(results[group])
         unit = sphere.from_lonlat(_inverse(projection)(view_map.points))
         maps.append((view_map, unit, rows[group][view_map.polygon_region]))
-    return _join_maps(maps, n), wanted, errors
+    return _join_maps(maps, n), wanted, errors, sorted(blocked)

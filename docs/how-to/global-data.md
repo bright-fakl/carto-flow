@@ -100,6 +100,19 @@ A computation with `projection=None` in a chosen projection can be converted wit
 (`densify`, 25 km by default), because a straight edge in a projection is a curve on the earth. Do not add vertices in
 longitude and latitude instead: an edge that crosses the antimeridian would go the long way around the earth.
 
+## Continue from a result
+
+`create_voronoi_cartogram`, `create_symbol_cartogram`, `create_layout` and `compact_coverage` take a cartogram result,
+or a `CartogramWorkflow`, in place of a GeoDataFrame. It stands for the table of its `to_geodataframe()`:
+
+```python
+flow = create_flow_cartogram(world, "pop_est", projection="sphere")
+cells = create_voronoi_cartogram(flow)  # on the sphere, from the edges of the flow cartogram
+```
+
+With `projection="auto"` the call continues in the coordinates that the result was computed in (its `projection`
+attribute). With any other `projection` it starts from the polygons of the table.
+
 ## The whole earth
 
 On the sphere, regions on both sides of longitude 180 are neighbors and regions move across the poles. With `"auto"`,

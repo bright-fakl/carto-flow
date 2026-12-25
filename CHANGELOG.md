@@ -23,6 +23,34 @@ Releases before 2.0.0 have no changelog entry; see the
   of the map next to one of its ends; it was treated as coast on both sides, and the compaction could stop early
   (Burundi and Rwanda, Belgium and the Netherlands in `load_world()`). Results of such maps change.
 
+### Changed (a result is passed on to the compaction and from it)
+
+- With `projection="auto"`, `compact_coverage` takes the regions of a result of the plane in the coordinates that the
+  result was computed in, without converting them to the input coordinates and back. Results can differ from before:
+  the converted table could hold a few more points than the computed regions, and compaction reacts to small
+  differences (US states in longitude and latitude: 0.9 % of a region's area, median; 37 % for the District of
+  Columbia).
+- A `CompactedCoverage` of the plane keeps its borders and its coordinates: with `projection="auto"`,
+  `create_voronoi_cartogram`, `create_symbol_cartogram` and `create_layout` continue in the coordinates of the
+  compaction. Before, they chose coordinates from its polygons.
+- `compact_coverage` accepts a cartogram result in which outlines cross, and takes the area inside such an outline, with
+  a warning. Before, it raised for invalid geometries.
+- `compact_coverage`: input in which borders cross, as where neighbors overlap, could use up the memory: the borders that
+  cross were divided ever finer. Results of such input change.
+
+### Changed (a result on the sphere is passed on as its map)
+
+- `create_voronoi_cartogram`, `create_symbol_cartogram` and `create_layout` take the points and borders of a result on
+  the sphere instead of reading its polygons, to which points had been added every 25 km. Symbol layouts and a Voronoi
+  `premorph` can differ slightly from before; a `premorph` continues the flow cartogram of the result.
+- With `projection="auto"`, a result of `compact_coverage` on the sphere is continued on the sphere, as a flow
+  cartogram is. Before, the coordinates were chosen from its polygons.
+
+### Fixed (Voronoi cartogram from a result with crossing outlines)
+
+- `create_voronoi_cartogram` accepts a cartogram result in which outlines cross, such as a flow cartogram on a coarse
+  grid, and takes the area inside such an outline, with a warning. Before, it raised for invalid geometries.
+
 ### Changed (flow cartogram on the sphere reads its input once)
 
 - The borders and the points of a run on the sphere come from one reading of the input. Results differ from before at

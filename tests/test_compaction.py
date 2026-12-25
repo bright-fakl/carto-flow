@@ -515,3 +515,11 @@ def test_coast_share_ignores_a_slight_overlap_of_neighbors():
     left = box(0, 0, S, S)
     right = Polygon([(S - 1e-9 * S, 0), (2 * S, 0), (2 * S, S), (S - 1e-9 * S, S)])
     np.testing.assert_allclose(coast_share(read_polygons([left, right])), [0.75, 0.75])
+
+
+def test_borders_that_cross_in_the_input_are_not_divided_ever_finer():
+    """Two neighbors that overlap with crossing borders: the mesh keeps its spacing."""
+    left = Polygon([(0, 0), (S, 0), (1.2 * S, S), (0, S)])
+    right = Polygon([(S, 0), (2 * S, 0), (2 * S, S), (0.8 * S, S)])
+    mesh = build_mesh(read_polygons([left, right]))
+    assert len(mesh.X) < 500

@@ -62,6 +62,7 @@ dev = [
     "mkdocs-gallery>=0.10.4",
     "nbstripout>=0.8.1",
     "seaborn>=0.13.0",
+    "pytest-xdist>=3.6",
 ]
 data = [
     "censusdis>=1.2.4",

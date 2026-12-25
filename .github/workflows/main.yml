@@ -7,6 +7,20 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
+# A new push to a pull request cancels the run of the previous one. Every push to
+# main has a group of its own, so that no run on main is cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# The tests run in one process per core, so each process uses a single thread.
+env:
+  NUMBA_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  MPLBACKEND: Agg
+
 jobs:
   quality:
     runs-on: ubuntu-latest
@@ -29,7 +43,8 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        # Pull requests test the oldest and the newest version, pushes to main all of them
+        python-version: ${{ fromJSON(github.event_name == 'pull_request' && '["3.10", "3.13"]' || '["3.10", "3.11", "3.12", "3.13"]') }}
       fail-fast: false
     defaults:
       run:
@@ -43,15 +58,18 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # Coverage is collected on one version only, one that pull requests and main both run
       - name: Run tests
-        run: uv run python -m pytest tests --cov --cov-config=pyproject.toml --cov-report=xml
+        env:
+          COVERAGE_ARGS: ${{ matrix.python-version == '3.13' && '--cov --cov-config=pyproject.toml --cov-report=xml' || '' }}
+        run: uv run python -m pytest tests -n logical --dist worksteal --durations=40 $COVERAGE_ARGS
 
       - name: Check typing
         run: uv run mypy
 
-      - name: Upload coverage reports to Codecov with GitHub Action on Python 3.11
+      - name: Upload coverage reports to Codecov with GitHub Action on Python 3.13
         uses: codecov/codecov-action@v5
-        if: ${{ matrix.python-version == '3.11' }}
+        if: ${{ matrix.python-version == '3.13' }}
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
@@ -67,7 +85,7 @@ jobs:
           python-version: "3.12"
 
       - name: Run tests with pandas 3
-        run: uv run --with "pandas>=3" python -m pytest tests --no-cov
+        run: uv run --with "pandas>=3" python -m pytest tests -n logical --dist worksteal --no-cov
 
   wheel-smoke-test:
     runs-on: ubuntu-latest

@@ -44,6 +44,7 @@ def create_flow_cartogram(
     density_per: Literal["m2", "km2", "ha", "acre", "sqft", "sqmi"] | None = None,
     validate: bool = True,
     projection: Any = "auto",
+    _state: Any = None,
 ) -> Cartogram:
     """
     Generate a flow cartogram from a GeoDataFrame.
@@ -138,5 +139,6 @@ def create_flow_cartogram(
         density_per=density_per,
         validate=validate,
         projection=projection,
+        _state=_state,
     )
     return workflow.morph()

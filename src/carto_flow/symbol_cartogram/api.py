@@ -527,6 +527,7 @@ def create_layout(
         point_rows,
         resolve_point_shapes,
     )
+    from .layouts._shapes import shapes_of
     from .layouts._sphere import local_aspects, sphere_data, to_sphere_input, unsupported_options
 
     # Resolve layout
@@ -584,7 +585,10 @@ def create_layout(
 
     points = inside = shapes_on_sphere = None
     if not point_input:
-        if resolution.sphere:
+        if resolution.sphere and computed is not None and source.state is not None:
+            # the map of the result, whose polygons *computed* has
+            shapes_on_sphere, gdf = shapes_of(source.state.map(), source.state.ring_areas), computed
+        elif resolution.sphere:
             shapes_on_sphere, gdf = to_sphere_input(gdf if computed is None else computed)
         else:
             gdf = resolution.forward(gdf) if computed is None else computed

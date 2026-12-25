@@ -9,6 +9,12 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction, a border lost next to a junction)
+
+- `compact_coverage`: a border between two regions was lost where another junction lies within a few ten-millionths
+  of the map next to one of its ends; it was treated as coast on both sides, and the compaction could stop early
+  (Burundi and Rwanda, Belgium and the Netherlands in `load_world()`). Results of such maps change.
+
 ### Changed (flow cartogram on the sphere reads its input once)
 
 - The borders and the points of a run on the sphere come from one reading of the input. Results differ from before at

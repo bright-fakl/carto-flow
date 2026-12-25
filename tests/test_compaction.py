@@ -15,7 +15,7 @@ from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
 from carto_flow.compaction import _kernels, api, islands, solver
 from carto_flow.compaction.engine import _outline_segments, coast_share
-from carto_flow.compaction.mesh import build_mesh
+from carto_flow.compaction.mesh import _edge_counts, build_mesh, join_borders
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
 
@@ -492,3 +492,19 @@ def test_crossing_test_of_a_point_close_to_the_end_of_a_long_segment(step_of_poi
     assert bool(_kernels.unsafe(D, X, *pair, np.array([True]))[0]) is unsafe
     if not unsafe:  # pairs that are not of a very small ring keep the simple test
         assert _kernels.unsafe(D, X, *pair, np.array([False]))[0] == 1
+
+
+def test_a_vertex_next_to_the_end_of_a_shared_border_does_not_divide_it():
+    """Two junctions closer than the tolerance of T-junctions: the border that ends at one of them stays shared."""
+    x, y = S - 2.8e-7 * S, S + 2.8e-7 * S  # the second junction, a little off the first one at (S, S)
+    below = Polygon([(0, 0), (2 * S, 0), (2 * S, S), (S, S), (0, S)])
+    left = Polygon([(0, S), (S, S), (x, y), (S, 2 * S), (0, 2 * S)])
+    right = Polygon([(S, S), (2 * S, S), (2 * S, 2 * S), (S, 2 * S), (x, y)])
+    pos, rings = join_borders(read_polygons([below, left, right]))
+    coast = np.zeros(3)
+    use = _edge_counts(rings)
+    for region, _, ids in rings:
+        for a, b in zip(ids, np.roll(ids, -1), strict=True):
+            if use[(min(a, b), max(a, b))] == 1:
+                coast[region] += np.linalg.norm(pos[b] - pos[a])
+    np.testing.assert_allclose(coast, [4 * S, 2 * S, 2 * S], rtol=1e-6)

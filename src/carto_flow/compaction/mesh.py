@@ -312,11 +312,18 @@ def _split_t_junctions(rings: list, pos: np.ndarray, tol: float) -> list:
     for r, _, ids in rings:
         for v in ids:
             regions_of[v].add(r)
+    vertices = [set(ids) for *_, ids in rings]
+    users: dict = defaultdict(list)  # edge -> the rings that use it
+    for i, (*_, ids) in enumerate(rings):
+        for a, b in zip(ids, np.roll(ids, -1), strict=False):
+            users[(min(a, b), max(a, b))].append(i)
     inserts: dict = defaultdict(list)
     for p, s in zip(pi, si, strict=False):
         a, b = ra[s], rb[s]
         if p in (a, b) or not regions_of[p] - {rings[where[s, 0]][0]}:
             continue  # the vertex is an end of the segment, or belongs to the region of the segment only
+        if any(p in vertices[i] for i in users[(min(a, b), max(a, b))]):
+            continue  # a ring of this border has the vertex elsewhere: inserting it into the others would part them
         d = pos[b] - pos[a]
         t = np.dot(pos[p] - pos[a], d) / np.dot(d, d)  # position of p along the segment, 0 at a and 1 at b
         if 0 < t < 1:

@@ -9,6 +9,14 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (flow cartogram on the sphere reads its input once)
+
+- The borders and the points of a run on the sphere come from one reading of the input. Results differ from before at
+  the level of rounding, which a long run can amplify (US states on grid 128: 0.1 % of a region's area, median).
+- Projected input: the points that reading adds along long edges are always marked as added. Before, for some input,
+  such as polygons whose shared vertices differ in the last digits, they could be left unmarked and counted as points
+  of the input.
+
 ### Added (animations on a globe)
 
 - `animate_globe` animates a flow cartogram with snapshots, a Voronoi cartogram with a recorded history or a list of

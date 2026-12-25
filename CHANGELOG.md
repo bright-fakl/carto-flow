@@ -9,6 +9,14 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (a result on the sphere is passed on as its map)
+
+- `create_voronoi_cartogram`, `create_symbol_cartogram` and `create_layout` take the points and borders of a result on
+  the sphere instead of reading its polygons, to which points had been added every 25 km. Symbol layouts and a Voronoi
+  `premorph` can differ slightly from before; a `premorph` continues the flow cartogram of the result.
+- With `projection="auto"`, a result of `compact_coverage` on the sphere is continued on the sphere, as a flow
+  cartogram is. Before, the coordinates were chosen from its polygons.
+
 ### Fixed (Voronoi cartogram from a result with crossing outlines)
 
 - `create_voronoi_cartogram` accepts a cartogram result in which outlines cross, such as a flow cartogram on a coarse

@@ -34,12 +34,16 @@ class CartogramInput:
         The coordinates of the result, in which ``"auto"`` continues. None to choose them from *frame*.
     landmarks : dict or None
         The landmarks of the result, where the result left them.
+    state : State or None
+        On the sphere, the map of the result: its points and borders, with the areas of its rings. *computed* has the
+        polygons of this map, so a method that needs a map takes it from here and does not read the polygons.
     """
 
     frame: Any
     computed: gpd.GeoDataFrame | None = None
     resolution: Resolution | None = None
     landmarks: dict[str, gpd.GeoDataFrame] | None = None
+    state: Any = None
 
 
 def state_polygons(state: Any) -> NDArray[np.object_]:
@@ -75,23 +79,44 @@ def read_input(data: Any, projection: Any) -> CartogramInput:
         return CartogramInput(data)
 
     from .flow_cartogram.workflow import CartogramWorkflow
-    from .geo_utils.projection import Resolution
+    from .geo_utils.projection import Resolution, resolve_projection
 
     result: Any = data.last if isinstance(data, CartogramWorkflow) else data
     frame = result.to_geodataframe()
     landmarks = getattr(result, "landmarks", None) or None
     resolution = getattr(result, "_resolution", None)
-    if not (isinstance(projection, str) and projection == "auto") or not isinstance(resolution, Resolution):
+    if not (isinstance(projection, str) and projection == "auto"):
+        return CartogramInput(frame, landmarks=landmarks)
+    state = _sphere_state(result)
+    if state is not None:
+        if not isinstance(resolution, Resolution):
+            resolution = resolve_projection(frame, "sphere")
+        computed = frame.set_geometry(state_polygons(state), crs="EPSG:4326")
+        return CartogramInput(frame, computed, resolution, landmarks, state)
+    if not isinstance(resolution, Resolution):
         return CartogramInput(frame, landmarks=landmarks)
     computed = None
-    if resolution.sphere:
-        state = getattr(getattr(result, "best", None), "_state", None)
-        if state is not None:
-            computed = frame.set_geometry(state_polygons(state), crs="EPSG:4326")
-    elif resolution.reprojected and hasattr(result, "_computed_geodataframe"):
+    if resolution.reprojected and hasattr(result, "_computed_geodataframe"):
         # without the computed table, the polygons of the result are projected again
         computed = result._computed_geodataframe().set_crs(resolution.crs, allow_override=True)
     return CartogramInput(frame, computed, resolution, landmarks)
+
+
+def _sphere_state(result: Any) -> Any:
+    """The map of a result of the sphere with the areas of its rings: that of a flow cartogram or of a compaction.
+    None for a result of the plane and for one without a map.
+    """
+    state = getattr(getattr(result, "best", None), "_state", None)
+    if state is not None:
+        return state if state.on_sphere else None
+    map_ = getattr(result, "_map", None)
+    if map_ is None:
+        return None
+    from ._map import sphere
+    from .flow_cartogram._regions import SphereRegions
+    from .flow_cartogram._state import State
+
+    return State.of(SphereRegions.from_map(map_)) if map_.surface is sphere else None
 
 
 def uncrossed(method: str, *frames: gpd.GeoDataFrame | None) -> list[gpd.GeoDataFrame | None]:

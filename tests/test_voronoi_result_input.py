@@ -6,6 +6,7 @@ import pytest
 import shapely
 from shapely.geometry import box
 
+from carto_flow import compact_coverage
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, create_flow_cartogram
 from carto_flow.voronoi_cartogram import (
@@ -235,3 +236,23 @@ def test_a_sphere_result_with_a_region_shrunk_to_a_sliver_is_accepted():
     with pytest.warns(UserWarning, match="not valid polygons"):
         cells = create_voronoi_cartogram(flow)
     assert len(cells.to_geodataframe()) == len(load_world())
+
+
+def _fail(*args, **kwargs):
+    raise AssertionError("the polygons of the result were read")
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_the_premorph_of_a_sphere_result_continues_from_its_map(sphere, monkeypatch):
+    _, flow = sphere
+    monkeypatch.setattr("carto_flow.flow_cartogram.workflow.read_to_plane", _fail)
+    result = _voronoi(flow, premorph=MORPH)
+    assert len(result.premorph.best._state.points) == len(flow.best._state.points)
+
+
+def test_a_compaction_of_the_sphere_is_continued_on_the_sphere():
+    frame = _squares(10, 40, 5, "EPSG:4326")
+    compacted = compact_coverage(frame, projection="sphere")
+    result = _voronoi(compacted)
+    assert result._resolution.sphere
+    assert len(_cells(result)) == len(frame)

@@ -9,6 +9,12 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (Voronoi cell areas on the sphere with islands)
+
+- The solve for the cell areas on the sphere no longer stops while cells on an island still have to hand land over to
+  other cells across water. Before, a run could end far from its targets, depending on details of the input such as the
+  spacing of the points of the outlines (world countries: a mean error of 2410 % for one spacing, 0.002 % for another).
+
 ### Fixed (needles in the bundled US states)
 
 - `load_us_states`: two needles of the source data, less than 1 m wide and more than 30 km long, are removed. One
@@ -44,6 +50,8 @@ Releases before 2.0.0 have no changelog entry; see the
   Results of a following compaction, Voronoi cartogram, symbol or tile layout differ from before. A second Voronoi
   cartogram of US states no longer stops with a `GEOSException`, and compaction no longer warns that the cells do not
   match.
+- `projection="sphere"` given to `create_voronoi_cartogram`, `create_symbol_cartogram` or `create_layout` continues a
+  result of the sphere from its points and borders, as `"auto"` does. Before, it read the polygons of the result.
 
 ### Fixed (Voronoi cartogram from a result with crossing outlines)
 

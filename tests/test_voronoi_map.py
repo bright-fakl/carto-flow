@@ -78,3 +78,8 @@ def test_a_result_of_the_plane_keeps_no_map(squares):
         squares, weights="value", projection="EPSG:6933", options=VoronoiOptions(n_iter=5)
     )
     assert result._map is None
+
+
+def test_an_explicit_sphere_takes_the_map_too(result):
+    assert read_input(result, "sphere").state is not None
+    assert read_input(result, "EPSG:6933").state is None

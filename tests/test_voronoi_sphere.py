@@ -548,3 +548,18 @@ def test_the_pruned_owner_search_on_a_dense_cover_of_the_earth():
     scaled = generators * np.exp(offsets / 2.0)[:, None]
     owner = kernels.owners(samples, scaled, *kernels.sample_blocks(samples))
     np.testing.assert_array_equal(owner, _brute_owners(samples, scaled))
+
+
+@pytest.mark.parametrize("spacing", [None, 2.0, 0.2])
+def test_tiny_cells_on_a_detached_island_reach_their_areas(spacing):
+    # the two tiny cells start on an island that is far larger than their targets: a cell from the other land has to
+    # take most of it across the water, while the error of the solve does not change
+    geometries = [box(0, 0, 20, 20), box(20, 0, 40, 20), box(0, 20, 20, 40), box(20, 20, 40, 40)]
+    geometries += [box(60, -50, 62, -48), box(62, -50, 64, -48)]
+    if spacing is not None:
+        geometries = list(shapely.segmentize(geometries, spacing))
+    frame = gpd.GeoDataFrame({"value": [1, 2, 3, 4, 1e-6, 3e-6]}, geometry=geometries, crs="EPSG:4326")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        result = create_voronoi_cartogram(frame, weights="value", projection="sphere")
+    assert np.abs(result.area_errors).max() < 100 * result.options.area_error_tol

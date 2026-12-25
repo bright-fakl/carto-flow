@@ -83,7 +83,8 @@ class SphereBackend:
     stall_iterations : int or None, default 20
         The solve for the cell areas stops when its mean error has not fallen by 1 % in this many iterations. A larger
         number gives a slowly converging solve more time; ``None`` runs the solve until no step raises the dual function or
-        its 200 iterations are used.
+        its 200 iterations are used. The iterations are counted only while every group of cells that shares a boundary on
+        the land holds the sum of its targets: a group on an island moves toward other land without changing the error.
     generator_anchor : float or None, default None
         Pull of each generator toward its starting position, in ``[0, 1]``: each relaxation step moves it toward
         ``(1 - a) * middle of its cell + a * start``, so the generators settle between the two. ``0`` is plain Lloyd
@@ -464,6 +465,10 @@ def _solve_exact(
             best[:] = [error, (w, state)]
         if np.abs(share / target - 1.0).max() <= tolerance:
             return True
+        # cells that share no boundary on the land with the others, as on an island, hold the same area while their
+        # borders cross water toward other land: the error does not change until they reach it
+        if _unbalanced(_groups(state[1]), share, target, tolerance):
+            history.clear()
         history.append(error)
         return stall is not None and len(history) > stall and min(history[-stall:]) > 0.99 * min(history[:-stall])
 

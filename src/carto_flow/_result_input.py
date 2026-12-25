@@ -29,9 +29,10 @@ class CartogramInput:
         The table passed in, or ``result.to_geodataframe()``, in the coordinate system of the input of the result.
     computed : GeoDataFrame or None
         The regions in the coordinates that the result was computed in (on the sphere: longitude and latitude with
-        points along the shortest paths), where ``"auto"`` continues in them and they differ from *frame*.
+        points along the shortest paths), where the call continues in them and they differ from *frame*.
     resolution : Resolution or None
-        The coordinates of the result, in which ``"auto"`` continues. None to choose them from *frame*.
+        The coordinates of the result, in which ``"auto"`` continues, as does ``"sphere"`` for a result of the sphere.
+        None to choose them from *frame* and the argument.
     landmarks : dict or None
         The landmarks of the result, where the result left them.
     state : State or None
@@ -85,7 +86,8 @@ def read_input(data: Any, projection: Any) -> CartogramInput:
     frame = result.to_geodataframe()
     landmarks = getattr(result, "landmarks", None) or None
     resolution = getattr(result, "_resolution", None)
-    if not (isinstance(projection, str) and projection == "auto"):
+    asked = projection if isinstance(projection, str) else None
+    if asked not in ("auto", "sphere"):
         return CartogramInput(frame, landmarks=landmarks)
     state = _sphere_state(result)
     if state is not None:
@@ -93,7 +95,7 @@ def read_input(data: Any, projection: Any) -> CartogramInput:
             resolution = resolve_projection(frame, "sphere")
         computed = frame.set_geometry(state_polygons(state), crs="EPSG:4326")
         return CartogramInput(frame, computed, resolution, landmarks, state)
-    if not isinstance(resolution, Resolution):
+    if asked == "sphere" or not isinstance(resolution, Resolution):
         return CartogramInput(frame, landmarks=landmarks)
     computed = None
     if resolution.reprojected and hasattr(result, "_computed_geodataframe"):

@@ -35,9 +35,7 @@ The breaking changes below make the next release 3.0.0. The
 ### Fixed (compaction, regions with needles)
 
 - `compact_coverage`: a region with a needle thinner than a ten-millionth of the map could be returned with an empty
-  geometry (Tennessee of `load_us_states()`). All points closer than that are now one vertex, and no part of a repaired
-  polygon is left out. Results change for maps that had such points left apart, among them the bundled world and US
-  state maps.
+  geometry (Tennessee of `load_us_states()`). No part of a repaired polygon is left out any more.
 - `compact_coverage` warns if a region is returned with an empty geometry.
 
 ### Breaking changes

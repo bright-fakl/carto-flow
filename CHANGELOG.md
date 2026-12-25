@@ -9,6 +9,13 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction next to very small or thin parts)
+
+- `compact_coverage`: a part far smaller than the map that touches other land (for example a triangle of 1 m2 at a
+  coast) could stop the compaction of every region connected to it, which were then returned almost unchanged. Results
+  change only for maps with a polygon or a hole less than about 1/2000 of the square root of the mean region area across.
+- `compact_coverage` warns if it stops early because boundaries that lie very close together block every step.
+
 ### Fixed (tile layout on the sphere)
 
 - Regions of several polygons (MultiPolygons) have an outline when the layout looks for coasts, nearby regions and the

@@ -48,15 +48,24 @@ def clearance(X, p, sa, sb, h):
 
 
 @njit(cache=True)
-def unsafe(D, p, sa, sb, d):
-    """Pairs whose relative displacement reaches 0.9 of their distance. A pair that does not move is safe.
-    Returns (count, mask, relative displacement).
+def unsafe(D, X, p, sa, sb, d, small):
+    """Pairs that a step could bring to cross. A pair that does not move is safe. Returns (count, mask, relative
+    displacement).
 
-    D is the displacement of every vertex. The relative displacement of a pair is the larger of the distances between
-    the displacement of the point and each of the two displacements of the segment ends. If it is smaller than the
-    distance of the pair, the point cannot reach the segment. Example: a vertex 0.2 from an edge, moved by (0.05, 0)
-    while the edge ends stay put, has a relative displacement of 0.05 < 0.9 * 0.2: safe. Moved by 0.2 in any
-    direction it is unsafe.
+    D is the displacement of every vertex and X its position. The relative displacement of a pair is the larger of the
+    distances between the displacement of the point and each of the two displacements of the segment ends. If it is
+    smaller than 0.9 of the distance of the pair, the point cannot reach the segment. Example: a vertex 0.2 from an
+    edge, moved by (0.05, 0) while the edge ends stay put, has a relative displacement of 0.05 < 0.9 * 0.2: safe. Moved
+    by 0.2 in any direction it is unsafe.
+
+    That asks both ends of the segment to move with the point, also an end that is far from it. For a point of a ring
+    far smaller than the mesh spacing this stops the step: a point 1 m from a segment 50 km long would hold the far end
+    of the segment to 1 m. A pair marked in ``small`` is therefore also safe if the point moves little relative to the
+    point of the segment nearest to it, and the segment turns and stretches little: with that relative displacement r
+    (of the point against the nearest point, at the fraction t of the segment), the difference e of the displacements of
+    the two ends and the length L of the segment, (|r| / d)**2 + (|e| / L)**2 < 0.81. A point of the segment at a
+    distance x from the nearest one is then at least sqrt(d**2 + x**2) from the point and moves less than 0.9 of that
+    relative to it.
     """
     bad = np.zeros(len(p), np.bool_)
     rel = np.empty(len(p))
@@ -69,6 +78,15 @@ def unsafe(D, p, sa, sb, d):
         r = np.sqrt(max(r1, r2))
         rel[k] = r
         if r >= 0.9 * d[k] and r > 0.0:
+            if small[k]:
+                ux, uy = X[b, 0] - X[a, 0], X[b, 1] - X[a, 1]
+                L2 = max(ux * ux + uy * uy, 1e-300)
+                t = min(max(((X[i, 0] - X[a, 0]) * ux + (X[i, 1] - X[a, 1]) * uy) / L2, 0.0), 1.0)
+                nx = x - (1 - t) * D[a, 0] - t * D[b, 0]
+                ny = y - (1 - t) * D[a, 1] - t * D[b, 1]
+                stretch = (D[b, 0] - D[a, 0]) ** 2 + (D[b, 1] - D[a, 1]) ** 2
+                if (nx * nx + ny * ny) / d[k] ** 2 + stretch / L2 < 0.81:
+                    continue
             bad[k] = True
             n += 1
     return n, bad, rel

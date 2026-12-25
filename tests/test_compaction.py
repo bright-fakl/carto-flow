@@ -13,7 +13,7 @@ from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
-from carto_flow.compaction import _kernels, api, islands
+from carto_flow.compaction import _kernels, api, islands, solver
 from carto_flow.compaction.engine import _outline_segments, coast_share
 from carto_flow.compaction.mesh import build_mesh
 from carto_flow.compaction.problem import Problem
@@ -428,3 +428,67 @@ def test_a_result_is_compacted_as_its_table():
     passed = compact_coverage(first, 0.3)
     table = compact_coverage(first.to_geodataframe(), 0.3)
     assert all(a.equals_exact(b, 0) for a, b in zip(passed.geometries.geometry, table.geometries.geometry, strict=True))
+
+
+def squares_below_a_wide_region(speck=None):
+    """Two 1000 km squares below one wide region, with a triangle of side ``speck`` (meters) where the two meet the
+    coast, as a second part of the first square."""
+    size = 1e6
+    s = speck or 1.4
+    first = box(0, 0, size, size)
+    if speck:
+        first = MultiPolygon([first, Polygon([(size, 0), (size + s, 0), (size + s / 2, -s)])])
+    return gpd.GeoDataFrame(
+        geometry=[
+            first,
+            Polygon([(size, 0), (size + s, 0), (2 * size, 0), (2 * size, size), (size, size)]),
+            Polygon([(0, size), (size, size), (2 * size, size), (2 * size, 2 * size), (0, 2 * size)]),
+        ],
+        crs="EPSG:6933",
+    )
+
+
+def moved_share(result, source):
+    """Share of the area of each region's largest part that has moved."""
+
+    def largest(g):
+        return max(shapely.get_parts(g), key=lambda p: p.area)
+
+    pairs = zip(result.geometry, source.geometry, strict=True)
+    return [largest(a).symmetric_difference(largest(b)).area / largest(b).area for a, b in pairs]
+
+
+@pytest.mark.parametrize("speck", [1.4, 100.0])
+def test_a_tiny_part_on_the_coast_does_not_stop_the_compaction(speck):
+    source = squares_below_a_wide_region(speck)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = compact_coverage(source, strength=0.8).to_geodataframe()
+    # without the triangle the regions move by 0.126, 0.126 and 0.165
+    assert np.all(np.array(moved_share(result, source)) > 0.11)
+    assert shapely.is_valid(result.geometry.values).all()
+
+
+def test_warns_when_close_boundaries_block_every_step(monkeypatch):
+    # without the second crossing test for very small rings, the tiny triangle blocks the descent
+    monkeypatch.setattr(solver, "SMALL_RING", 0.0)
+    with pytest.warns(UserWarning, match=r"stopped early.*rows \[0, 1\]"):
+        compact_coverage(squares_below_a_wide_region(1.4), strength=0.8)
+
+
+@pytest.mark.parametrize(
+    "step_of_point, step_of_far_end, unsafe",
+    [
+        ((0.0, 3.0), (0.0, 0.0), False),  # the point follows the near end; the far end of the long segment stays
+        ((0.0, -3.0), (0.0, 0.0), True),  # the point moves toward the segment
+        ((0.0, 3.0), (0.0, 200.0), True),  # the segment turns too much
+    ],
+)
+def test_crossing_test_of_a_point_close_to_the_end_of_a_long_segment(step_of_point, step_of_far_end, unsafe):
+    # a point 1 above a segment of length 100, at its near end, which moves up by 3
+    X = np.array([[0.0, 1.0], [0.0, 0.0], [100.0, 0.0]])
+    D = np.array([step_of_point, (0.0, 3.0), step_of_far_end])
+    pair = np.array([0]), np.array([1]), np.array([2]), np.array([1.0])
+    assert bool(_kernels.unsafe(D, X, *pair, np.array([True]))[0]) is unsafe
+    if not unsafe:  # pairs that are not of a very small ring keep the simple test
+        assert _kernels.unsafe(D, X, *pair, np.array([False]))[0] == 1

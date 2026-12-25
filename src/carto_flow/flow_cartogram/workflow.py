@@ -36,12 +36,10 @@ from typing import Any, Literal, cast
 
 import numpy as np
 import pyproj
-import shapely
 
-from .._map import SPHERE, read
 from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.landmark_sets import check_sets, is_transient, join_geometries
-from ..geo_utils.plane import to_plane
+from ..geo_utils.plane import read_to_plane
 from ..geo_utils.projection import fits_flat_projection, resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, collections_to_polygons, reject_points_with_value
 from ._regions import SphereRegions
@@ -208,14 +206,14 @@ class CartogramWorkflow:
         self._resolution = resolve_projection(
             gdf, projection, unsupported=unsupported, method="the flow cartogram", stacklevel=4
         )
-        given = gdf
         # On the sphere the whole workflow runs in the equal-area plane of the sphere
         self._domain = "sphere" if self._resolution.sphere else "plane"
+        sphere_map = None
         # whether a flat projection would hold the input, which the warning about the grid of the sphere then names
         self._local = False
         if self._resolution.sphere:
             self._local = fits_flat_projection(gdf)
-            gdf = to_plane(gdf)
+            gdf, sphere_map = read_to_plane(gdf)
             options = (options or MorphOptions()).copy_with(domain="sphere")
             if coords is not None:
                 # given in the coordinate system of the input, which the sphere takes as longitude and latitude
@@ -254,7 +252,9 @@ class CartogramWorkflow:
         self._sphere_areas: np.ndarray | None = None
         self._original_gdf = gdf.copy()
         # on the sphere, the state of the input with its added points marked
-        self._input_state = self._sphere_state(given) if self._resolution.sphere else None
+        self._input_state = (
+            None if sphere_map is None else mark_added(State.of(SphereRegions.from_map(sphere_map)), sphere_map)
+        )
         self._column = column
         self._original_landmarks = landmarks
         self._coords0 = coords
@@ -269,18 +269,12 @@ class CartogramWorkflow:
             )
         self._results: list[Cartogram] = [self._create_initial_cartogram(coords, options or MorphOptions())]
 
-    def _sphere_state(self, given: Any) -> State:
-        """The state of the input on the sphere, with the points that reading it added marked."""
-        state = State.of(SphereRegions.from_plane(self._original_gdf.geometry.values))
-        with_edges = given[shapely.area(np.asarray(given.geometry.values, dtype=object)) > 0]
-        return mark_added(state, read(with_edges, SPHERE)) if len(with_edges) else state
-
     def _areas(self) -> np.ndarray:
         """Areas of the input regions: on the sphere, those with the shortest paths as edges."""
         if self._domain != "sphere":
             return np.array(self._original_gdf.area)
         if self._sphere_areas is None:
-            self._sphere_areas = SphereRegions.from_plane(self._original_gdf.geometry.values).compute_areas()
+            self._sphere_areas = self._input_state.regions().compute_areas()  # type: ignore[union-attr]
         return self._sphere_areas.copy()
 
     def _create_initial_cartogram(

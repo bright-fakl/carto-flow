@@ -20,6 +20,8 @@ from .sphere import DEFAULT_DENSIFY, _convert, to_lonlat
 if TYPE_CHECKING:
     import geopandas as gpd
 
+    from .._map import Map
+
 __all__ = ["RADIUS", "from_plane", "lonlat_to_plane", "plane_crs", "plane_to_lonlat", "to_plane"]
 
 _WGS84 = pyproj.CRS.from_epsg(4326)
@@ -49,34 +51,50 @@ def to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> gpd.
     """The regions in the plane of the sphere domain, read as the internal map of the sphere.
 
     Longitude and latitude edges are shortest paths, and those longer than 1 degree get points along them. Projected
-    input is converted first, with a point every 25 km along its straight edges. Polygons that are cut at longitude 180 or along a pole line
+    input gets a point every 25 km along its straight edges. Polygons that are cut at longitude 180 or along a pole line
     are joined, and a ring around a pole is closed along it. A ring keeps a continuous ``x``, so a polygon can reach
     beyond the edges of the plane. *option* is how the error messages name the request.
+    """
+    return read_to_plane(gdf, option)[0]
+
+
+def read_to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> tuple[gpd.GeoDataFrame, Map | None]:
+    """:func:`to_plane`, with the map of the sphere that was read, one region per row.
+
+    The map is None where a row is not a polygon; :func:`to_plane` keeps such a row for the check of the input to name.
     """
     from .._map import SPHERE, cylinder, read
 
     if gdf.crs is None:
         raise ValueError(f"{option} needs input with a coordinate system")
-    lonlat = to_lonlat(gdf) if gdf.crs.is_projected else gdf.to_crs(_WGS84)
-    geometries = np.asarray(lonlat.geometry.values, dtype=object)
-    _check_rings(geometries, gdf.index, option)
+    projected = gdf.crs.is_projected
+    given = gdf if projected else gdf.to_crs(_WGS84)
+    geometries = np.asarray(given.geometry.values, dtype=object)
+    if not projected:
+        _check_rings(geometries, gdf.index, option)
 
     present = ~(shapely.is_missing(geometries) | shapely.is_empty(geometries))
-    # a region collapsed to a point has no rings to join and stays as it is
-    collapsed = present & (shapely.area(geometries) == 0)
+    polygonal = present & np.isin(shapely.get_type_id(geometries), (3, 6))
+    map_ = read(given[polygonal], SPHERE) if polygonal.any() else None
     out = geometries.copy()
-    out[collapsed] = [shapely.transform(g, lonlat_to_plane) for g in geometries[collapsed]]
-    whole = present & ~collapsed
+    # a region collapsed to a point has no rings to join and stays as it is, as does a row that is not a polygon
+    collapsed = present & (shapely.area(geometries) == 0)
+    if collapsed.any():
+        lonlat = np.asarray((to_lonlat(given[collapsed]) if projected else given[collapsed]).geometry.values)
+        out[collapsed] = [shapely.transform(g, lonlat_to_plane) for g in lonlat]
+    whole = polygonal & ~collapsed
     if whole.any():
-        rings = cylinder.from_map(read(lonlat[whole], SPHERE))
+        assert map_ is not None  # noqa: S101
+        rings = cylinder.from_map(map_)
         xy = cylinder.from_unit(rings.points)[rings.layout.vertex]
         first = xy[rings.layout.ring_offsets[:-1], 0]
-        out[whole] = cylinder.polygons(rings, cylinder.unroll(xy, rings.layout.ring_offsets, first), first)
+        polygons = cylinder.polygons(rings, cylinder.unroll(xy, rings.layout.ring_offsets, first), first)
+        out[whole] = np.asarray(polygons, dtype=object)[~collapsed[polygonal]]
 
-    result = lonlat.copy()
-    name = lonlat.geometry.name
-    result[name] = type(lonlat.geometry)(out, index=lonlat.index, crs=lonlat.crs)
-    return result.set_crs(plane_crs(), allow_override=True)
+    result = gdf.copy()
+    name = gdf.geometry.name
+    result[name] = type(gdf.geometry)(out, index=gdf.index, crs=gdf.crs)
+    return result.set_crs(plane_crs(), allow_override=True), map_ if polygonal.all() else None
 
 
 @functools.lru_cache(maxsize=1)

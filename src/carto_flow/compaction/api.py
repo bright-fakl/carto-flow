@@ -179,8 +179,8 @@ def compact_coverage(
         Polygons or multipolygons that form a coverage: no overlaps, and neighbors share their borders exactly. Use a
         projected coordinate system. A result of a flow or Voronoi cartogram or of a compaction, or a
         ``CartogramWorkflow`` (its last result), is compacted as the table that its ``to_geodataframe()`` gives. With
-        ``projection="auto"`` it stays in the coordinates that it was computed in; a flow cartogram or a compaction
-        on the sphere passes its points and borders on. A region of a result whose outline crosses itself is taken as
+        ``projection="auto"`` it stays in the coordinates that it was computed in; a result on the sphere passes its
+        points and borders on. A region of a result whose outline crosses itself is taken as
         the area inside its outline, with a warning.
     strength : float, default=0.3
         Greater than 0 and at most 1. Weight of boundary tension against the pull of every point toward its original

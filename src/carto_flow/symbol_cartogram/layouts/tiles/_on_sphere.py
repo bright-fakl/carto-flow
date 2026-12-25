@@ -94,8 +94,8 @@ def choose_grid(data: LayoutData, tile_scale: float, n: int) -> tuple[int, int]:
             f"{_MAX_TILES} are supported. For regions in one part of the earth, use projection='auto' (it picks "
             "a local equal-area projection, with shapes within a few percent of the sphere for data within about "
             "30 degrees of its center). Or pass a larger tile_scale: fewer, larger tiles, with more space between "
-            "regions. A cartogram result computed on the sphere is continued there with 'auto': pass its "
-            "to_geodataframe() instead."
+            "regions. A cartogram result computed on the sphere is continued there with 'auto' or 'sphere': pass "
+            "its to_geodataframe() instead."
         )
     return grid_indices(wanted)
 

@@ -57,9 +57,12 @@ that still do not match.
 Methods that keep the vertices of the input, such as the flow cartogram, do not join borders: call `join_borders` before
 them where the input needs it.
 
-`compact_coverage` joins neighbors itself, with a very small tolerance that removes differences from rounding:
+Two methods join borders themselves, with a very small tolerance that removes differences from rounding:
 
-- in the plane, two ten-millionths of the larger side of the bounding box of the map (0.9 m for a map 4500 km wide);
-- on the globe, 1 m.
+- `compact_coverage` in the plane: two ten-millionths of the larger side of the bounding box of the map (0.9 m for a map
+  4500 km wide);
+- `compact_coverage` on the globe: 1 m;
+- a Voronoi cartogram on the globe: 1 mm, between its cells, in the borders that it passes on to a following step. The
+  polygons of the result are not changed.
 
-Differences above that stay, and are removed with `join_borders` before the compaction.
+Larger differences in the input of the compaction stay; remove them with `join_borders` before it.

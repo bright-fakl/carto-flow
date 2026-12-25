@@ -237,7 +237,8 @@ def create_voronoi_cartogram(
         stands for its ``to_geodataframe()``. With ``projection="auto"``, a result that records the coordinates it
         was computed in (``result.projection``) is continued in those coordinates, from the computed regions
         rather than from the converted polygons: on the sphere, the edges of a flow cartogram are the shortest paths
-        between its points. A result computed on the sphere is not continued there with arguments that the sphere
+        between its points. ``projection="sphere"`` continues a result computed on the sphere in the same way.
+        A result computed on the sphere is not continued there with arguments that the sphere
         does not support; ``"auto"`` then chooses from its polygons. Without *landmarks*, the landmarks of the result
         are used, where the result left them. A region of a result whose outline crosses itself is taken as the area
         inside the outline, with a warning.

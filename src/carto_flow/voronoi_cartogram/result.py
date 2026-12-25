@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
     import geopandas as gpd
 
+    from carto_flow._map import Map
     from carto_flow.geo_utils.projection import Resolution
 
     from .options import VoronoiOptions
@@ -440,12 +441,15 @@ class VoronoiCartogram:
     landmarks: dict[str, gpd.GeoDataFrame] | None = field(default=None, repr=False)
     _source_landmarks: dict[str, gpd.GeoDataFrame] | None = field(default=None, repr=False)
     _resolution: Resolution | None = field(default=None, repr=False)
+    # on the sphere, the map of the cells, in which a following step continues
+    _map: Map | None = field(default=None, repr=False)
 
     def save(self, path: str | Path) -> None:
         """Save the cartogram to a JSON file that :meth:`load` restores.
 
         The file holds the cells, positions, area errors, metrics, options, the source data, landmarks, the recorded
-        history and, after a run with ``premorph``, the flow cartogram as :meth:`Cartogram.save
+        history on the sphere the points and borders of the
+        cells and, after a run with ``premorph``, the flow cartogram as :meth:`Cartogram.save
         <carto_flow.flow_cartogram.Cartogram.save>` stores it. The diagnostic arrays of the solver
         (:attr:`boundary_debug`, :attr:`geodesic_debug`) are not saved.
 
@@ -457,7 +461,8 @@ class VoronoiCartogram:
         import dataclasses
 
         from carto_flow import _result_io as io
-        from carto_flow.flow_cartogram.serialization import _cartogram_data, _resolution_data
+        from carto_flow._result_input import _sphere_state
+        from carto_flow.flow_cartogram.serialization import _cartogram_data, _resolution_data, _state_data
 
         history = None
         if self.history is not None:
@@ -487,6 +492,7 @@ class VoronoiCartogram:
                 "landmarks": io.frame_sets_data(self.landmarks),
                 "source_landmarks": io.frame_sets_data(self._source_landmarks),
                 "projection": _resolution_data(self._resolution),
+                "map": None if self._map is None else _state_data(_sphere_state(self)),
             },
         )
 
@@ -506,7 +512,7 @@ class VoronoiCartogram:
         import warnings
 
         from carto_flow import _result_io as io
-        from carto_flow.flow_cartogram.serialization import _cartogram_from, _resolution_from
+        from carto_flow.flow_cartogram.serialization import _cartogram_from, _resolution_from, _state_from
 
         from .history import VoronoiSnapshot
         from .options import TopologyRepair, VoronoiOptions
@@ -524,6 +530,7 @@ class VoronoiCartogram:
             for s in data["history"]:
                 cells = None if s["cells"] is None else io.geometries_from(s["cells"])
                 history.add_snapshot(VoronoiSnapshot(s["iteration"], np.array(s["positions"]), s["area_cv"], cells))
+        state = _state_from(data.get("map"))
         return cls(
             positions=np.array(data["positions"], dtype=float).reshape(-1, 2),
             cells=io.geometries_from(data["cells"]),
@@ -538,6 +545,7 @@ class VoronoiCartogram:
             landmarks=io.frame_sets_from(data["landmarks"]),
             _source_landmarks=io.frame_sets_from(data["source_landmarks"]),
             _resolution=_resolution_from(data["projection"]),
+            _map=None if state is None else state.map(),
         )
 
     def _view(self, projection: Any) -> tuple[Any, Any]:
@@ -1020,12 +1028,16 @@ class VoronoiCartogram:
         # improvement visible), and plot_displacement() would start arrows from the
         # wrong original locations.
         new_source_gdf = self._source_gdf
+        new_map = self._map
+        if new_map is not None:  # region slot_of[d] of the map is now region d
+            new_map = dataclasses.replace(new_map, polygon_region=np.argsort(slot_of)[new_map.polygon_region])
         new_cartogram = dataclasses.replace(
             self,
             cells=new_cells,
             positions=new_positions,
             _source_gdf=new_source_gdf,
             _field=None,
+            _map=new_map,
         )
         new_cartogram._place_landmarks()
 

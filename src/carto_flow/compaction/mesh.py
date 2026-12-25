@@ -94,8 +94,12 @@ def signed_area(P: np.ndarray) -> float:
 
 
 def polygon_parts(geometry: Any) -> list:
-    """The non-empty polygons of a geometry (the single polygon, or the members of a multipolygon)."""
-    return [p for p in shapely.get_parts(geometry) if p.geom_type == "Polygon" and not p.is_empty]
+    """The non-empty polygons of a geometry: the single polygon, or the members of a multipolygon or a collection,
+    also those of a multipolygon inside a collection (which ``shapely.make_valid`` returns for a ring with a line
+    that it runs along twice)."""
+    # two levels: a collection holds multipolygons, and these hold polygons
+    parts = shapely.get_parts(shapely.get_parts(geometry))
+    return [p for p in parts if p.geom_type == "Polygon" and not p.is_empty]
 
 
 def _edge_counts(rings: list) -> dict:

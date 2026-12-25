@@ -137,6 +137,16 @@ def _warn_empty(geometries: np.ndarray, index: Any) -> None:
         )
 
 
+def _without_overlaps(map_: Map, crs: Any) -> Map:
+    """A map of the sphere in which the overlapping parts of a region are one."""
+    import geopandas as gpd
+
+    regions = view(map_)
+    for row in np.flatnonzero(~shapely.is_valid(regions)):
+        regions[row] = shapely.union_all(shapely.get_parts(regions[row]))
+    return read(gpd.GeoDataFrame(geometry=regions, crs=crs), SPHERE)
+
+
 def compact_coverage(
     gdf: gpd.GeoDataFrame | Cartogram | CartogramWorkflow | VoronoiCartogram | CompactedCoverage,
     strength: float = 0.3,
@@ -362,10 +372,14 @@ def compact_coverage(
             pieces = np.maximum(np.ceil(length / DEFAULT_DENSIFY), 1).astype(np.int64)
         polygons = view(new_map, pieces=pieces)
         # regions with parts on two landmasses that came to overlap lose the area they share
-        for row in np.flatnonzero(~shapely.is_valid(polygons)):
+        overlapping = np.flatnonzero(~shapely.is_valid(polygons))
+        for row in overlapping:
             parts = shapely.get_parts(polygons[row])
             polygons[row] = shapely.union_all(parts)
             errors[row] = max(errors[row], 1.0 - polygons[row].area / shapely.area(parts).sum())
+        if len(overlapping) and not shapely.is_empty(polygons).any():
+            # the map loses that area too: a following step draws its regions from the map
+            new_map = _without_overlaps(new_map, gdf.crs.geodetic_crs)
         _warn_empty(polygons, gdf.index)
         _warn_missed_areas(errors, gdf.index)
         series = resolution.backward(type(gdf.geometry)(polygons, index=gdf.index, crs=gdf.crs.geodetic_crs))

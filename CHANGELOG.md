@@ -9,6 +9,12 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction on the sphere: parts that the result covers)
+
+- `compact_coverage` on the sphere: a part of a region that the compacted region covers, such as a small island off
+  its coast, was missing from the table but stayed in the points and borders that a following step takes. A Voronoi
+  cartogram of such a result warned that outlines are not valid polygons.
+
 ### Fixed (needles in the bundled US states)
 
 - `load_us_states`: two needles of the source data, less than 1 m wide and more than 30 km long, are removed. One

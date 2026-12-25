@@ -198,9 +198,7 @@ class CartogramWorkflow:
         density_per: Literal["m2", "km2", "ha", "acre", "sqft", "sqmi"] | None = None,
         validate: bool = True,
         projection: Any = "auto",
-        _computed: bool = False,
     ):
-        # _computed: the regions are already in the equal-area plane of the sphere, and are not checked
         landmarks = check_sets(landmarks)
         asked = options is not None and options.domain == "sphere"
         if asked and not (isinstance(projection, str) and projection == "sphere"):
@@ -217,8 +215,7 @@ class CartogramWorkflow:
         self._local = False
         if self._resolution.sphere:
             self._local = fits_flat_projection(gdf)
-            if not _computed:
-                gdf = to_plane(gdf)
+            gdf = to_plane(gdf)
             options = (options or MorphOptions()).copy_with(domain="sphere")
             if coords is not None:
                 # given in the coordinate system of the input, which the sphere takes as longitude and latitude
@@ -239,7 +236,7 @@ class CartogramWorkflow:
             if coords is not None:
                 coords = _reproject_coords(coords, self._resolution.input_crs, self._resolution.crs)
 
-        if validate and not _computed:
+        if validate:
             # A region collapsed to a point is valid input if its value is zero: it stays a point that the flow moves.
             check_input(gdf, column, coverage=True, zero="ok", stacklevel=3)
             reject_points_with_value(gdf, gdf[column])

@@ -1,8 +1,8 @@
 """
 Symbol layouts on the sphere (``projection="sphere"``).
 
-The layout data is prepared in the cylindrical equal-area plane of the earth, where areas are the areas on the earth.
-Positions are then unit vectors of the middle of every region, and the layout places the symbols with great-circle
+The regions are read as shapes of the sphere (:mod:`._shapes`), which give their areas, middles and neighbors.
+Positions are unit vectors of the middle of every region, and the layout places the symbols with great-circle
 distances, so that regions on both sides of longitude 180 and across a pole are neighbors. Each styled symbol is drawn
 in the equal-area projection centered on it, which keeps its shape and area at every latitude, and converted to
 longitude and latitude.
@@ -20,12 +20,11 @@ import pyproj
 import shapely
 from numpy.typing import NDArray
 
-from ...geo_utils.plane import RADIUS, plane_crs, to_plane
-from ...geo_utils.sphere import DEFAULT_DENSIFY, _central_point, _convert, _unit_vectors
-from ..adjacency import compute_adjacency
-from ..options import AdjacencyMode
+from ...geo_utils.plane import RADIUS, plane_crs
+from ...geo_utils.sphere import DEFAULT_DENSIFY, _convert, _unit_vectors
 from ._aspect import geometry_aspects
 from ._oriented import separating_axis
+from ._shapes import SphereShape, read_shapes
 from .data_prep import LayoutData, _collapse
 
 _WGS84 = pyproj.CRS.from_epsg(4326)
@@ -44,9 +43,13 @@ def unsupported_options(layout: Any, pre_scale: bool, save_history: bool) -> lis
     return names
 
 
-def to_sphere_input(gdf: Any) -> Any:
-    """*gdf* in the plane from which the layout data is prepared."""
-    return to_plane(gdf, "projection='sphere'")
+def to_sphere_input(gdf: Any) -> tuple[list[SphereShape], Any]:
+    """The regions of *gdf* as shapes of the sphere, and *gdf* with their polygons in longitude and latitude."""
+    if gdf.crs is None:
+        raise ValueError("projection='sphere' needs input with a coordinate system")
+    shapes, polygons = read_shapes(gdf)
+    frame = gdf.set_geometry(gpd.GeoSeries(polygons, index=gdf.index, crs=_WGS84, name=gdf.geometry.name))
+    return shapes, frame
 
 
 def normalize(vectors: NDArray) -> NDArray:
@@ -87,31 +90,23 @@ def count_overlaps(positions: NDArray, extents: NDArray) -> int:
     return count
 
 
-def sphere_data(
-    data: LayoutData, collapse_group: float, distance_tolerance: float | None, adjacency_mode: AdjacencyMode
-) -> LayoutData:
-    """Layout data prepared in the plane, with positions on the sphere and the neighbors across longitude 180.
+def sphere_data(data: LayoutData, collapse_group: float) -> LayoutData:
+    """Layout data with positions on the sphere, as unit vectors.
 
-    The position of a region is its middle. Point input has the points as positions and the neighbors of its graph,
-    which follows great circles and so needs no neighbors across longitude 180; the polygons of its points, if any,
-    play no part.
+    The position of a region is its middle; point input has the points as positions, and the polygons of its points, if
+    any, play no part.
     """
-    regions = np.asarray(data.source_gdf.geometry.values, dtype=object)
-    centers = _from_plane(np.asarray(data.geometry_positions)) if data.point_input else _region_centers(regions)
-    vectors = _unit_vectors(centers[:, 0], centers[:, 1])
-    source = data.source_indices if data.source_indices is not None else np.arange(len(regions))
+    if data.point_input or data.shapes is None:
+        points = np.asarray(data.geometry_positions)
+        vectors = _unit_vectors(points[:, 0], points[:, 1])
+    else:
+        vectors = np.array([s.center for s in data.shapes])
+    source = data.source_indices if data.source_indices is not None else np.arange(len(vectors))
     positions = vectors[source]
     if collapse_group > 0 and data.group_ids is not None:
-        areas = data.sizes**2 if data.point_input else shapely.area(regions)[source]
+        areas = data.sizes**2 if data.point_input else np.array([s.area for s in data.shapes or []])[source]
         positions = normalize(_collapse(positions, data.group_ids, areas, collapse_group))
-    adjacency = (
-        data.adjacency
-        if data.point_input
-        else _with_seam_neighbors(data.adjacency, regions, source, distance_tolerance, adjacency_mode)
-    )
-    return dataclasses.replace(
-        data, positions=positions, geometry_positions=vectors, adjacency=adjacency, projection="sphere"
-    )
+    return dataclasses.replace(data, positions=positions, geometry_positions=vectors, projection="sphere")
 
 
 def to_result_coordinates(
@@ -146,59 +141,15 @@ def _from_plane(xy: NDArray) -> NDArray:
     return np.column_stack([np.degrees(xy[:, 0] / RADIUS), lat])
 
 
-def _region_centers(regions: NDArray) -> NDArray:
-    """Longitude and latitude of the centroid of every region given in the plane.
+def local_aspects(shapes: list[SphereShape], source: str) -> NDArray:
+    """`geometry_aspects` of regions on the sphere, each read in the equal-area projection centered on it.
 
-    The centroid is taken in the Lambert azimuthal equal-area projection centered on the region, as the flat
-    computation takes the centroid in the projection of the input.
+    Every symbol is drawn north-up in its own projection. With ``"geometry"``, which reads the largest polygon of a
+    region, the projection is centered on that polygon.
     """
-    centers = []
-    for region in regions:
-        lonlat = shapely.transform(region, _from_plane)
-        lon0, lat0 = np.radians(_central_point(np.array([lonlat])))
-
-        point = _local(lonlat, lon0, lat0).centroid
-        x, y = (0.0, 0.0) if point.is_empty else (point.x, point.y)
-        distance = np.hypot(x, y)
-        if distance == 0:
-            centers.append((np.degrees(lon0), np.degrees(lat0)))
-            continue
-        c = 2.0 * np.arcsin(min(distance / 2.0, 1.0))
-        lat = np.arcsin(np.clip(np.cos(c) * np.sin(lat0) + y * np.sin(c) * np.cos(lat0) / distance, -1.0, 1.0))
-        lon = lon0 + np.arctan2(x * np.sin(c), distance * np.cos(lat0) * np.cos(c) - y * np.sin(lat0) * np.sin(c))
-        centers.append(((np.degrees(lon) + 180.0) % 360.0 - 180.0, np.degrees(lat)))
-    return np.array(centers)
-
-
-def _local(lonlat: Any, lon0: float, lat0: float) -> Any:
-    """Geometry in longitude and latitude in the equal-area projection of the unit sphere centered at (*lon0*, *lat0*),
-    given in radians."""
-
-    def forward(xy: NDArray) -> NDArray:
-        lon, lat = np.radians(xy).T
-        cos_distance = np.sin(lat0) * np.sin(lat) + np.cos(lat0) * np.cos(lat) * np.cos(lon - lon0)
-        k = np.sqrt(2.0 / np.maximum(1.0 + cos_distance, 1e-12))
-        x = k * np.cos(lat) * np.sin(lon - lon0)
-        y = k * (np.cos(lat0) * np.sin(lat) - np.sin(lat0) * np.cos(lat) * np.cos(lon - lon0))
-        return np.column_stack([x, y])
-
-    return shapely.transform(lonlat, forward)
-
-
-def local_aspects(regions: NDArray, source: str) -> NDArray:
-    """`geometry_aspects` of regions given in the plane, each read in the equal-area projection centered on it.
-
-    The plane stretches regions at high latitudes, while every symbol is drawn north-up in its own projection. With
-    ``"geometry"``, which reads the largest polygon of a region, the projection is centered on that polygon.
-    """
-    out = []
-    for region in regions:
-        if source == "geometry" and not region.is_empty:
-            region = max(shapely.get_parts(region), key=shapely.area)
-        lonlat = shapely.transform(region, _from_plane)
-        lon0, lat0 = np.radians(_central_point(np.array([lonlat])))
-        out.append(_local(lonlat, lon0, lat0))
-    return geometry_aspects(out, source)
+    if source == "geometry":
+        shapes = [SphereShape([max(s.polygons, key=lambda p: p[1])]) if s.polygons else s for s in shapes]
+    return geometry_aspects([s.local() for s in shapes], source)
 
 
 def expand_about_mean(positions: NDArray, mean: NDArray, factor: float) -> NDArray | None:
@@ -223,41 +174,6 @@ def expand_about_mean(positions: NDArray, mean: NDArray, factor: float) -> NDArr
     tangent = np.divide(tangent, lengths, out=np.zeros_like(tangent), where=lengths > 1e-12)
     scaled = arcs * factor
     return np.cos(scaled)[:, None] * center + np.sin(scaled)[:, None] * tangent
-
-
-def seam_shifted(regions: NDArray) -> NDArray:
-    """The regions of the plane with the parts west of longitude 0 moved east by the width of the plane.
-
-    Longitude 180 is then in the middle of the map, so that regions on both sides of it touch.
-    """
-    width = 2.0 * np.pi * RADIUS
-    parts, region = shapely.get_parts(regions, return_index=True)
-    bounds = shapely.bounds(parts)
-    west = bounds[:, 0] + bounds[:, 2] < 0
-    moved = parts.copy()
-    moved[west] = [shapely.transform(p, lambda c: c + np.array([width, 0.0])) for p in parts[west]]
-    return np.array([shapely.multipolygons(moved[region == i]) for i in range(len(regions))], dtype=object)
-
-
-def _with_seam_neighbors(
-    adjacency: NDArray,
-    regions: NDArray,
-    source: NDArray,
-    distance_tolerance: float | None,
-    mode: AdjacencyMode,
-) -> NDArray:
-    """The adjacency matrix with the regions that touch across longitude 180 added."""
-    moved_regions = gpd.GeoDataFrame(geometry=list(seam_shifted(regions)))
-    seam = compute_adjacency(moved_regions, mode=mode, distance_tolerance=distance_tolerance)
-    # one row per region, then one per symbol; a region is no neighbor of itself
-    region_matrix = seam[np.ix_(source, source)]
-    region_matrix[source[:, None] == source[None, :]] = 0.0
-    out = np.maximum(adjacency, region_matrix)
-    if mode == AdjacencyMode.AREA_WEIGHTED and len(source) == len(regions):
-        # the weights of a row are shares of the area of all its neighbors
-        areas = np.where(out > 0, shapely.area(regions)[None, :], 0.0)
-        out = np.divide(areas, areas.sum(axis=1)[:, None], out=np.zeros_like(areas), where=areas > 0)
-    return out
 
 
 def around(local: Any, lon: float, lat: float) -> Any:

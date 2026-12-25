@@ -7,7 +7,7 @@ from numpy.typing import NDArray
 
 from ..geo_utils.crossings import SegmentGrid
 
-__all__ = ["crossing_edges", "following", "interpolate", "length", "middle", "ring_areas", "step"]
+__all__ = ["crossing_edges", "following", "interpolate", "length", "locate", "middle", "ring_areas", "step"]
 
 
 def following(offsets: NDArray) -> NDArray:
@@ -26,6 +26,16 @@ def length(a: NDArray, b: NDArray) -> NDArray:
 def interpolate(a: NDArray, b: NDArray, t: NDArray) -> NDArray:
     """The points at the fraction *t* of the edges from *a* to *b*."""
     return a + np.asarray(t)[:, None] * (b - a)
+
+
+def locate(a: NDArray, b: NDArray, q: NDArray) -> tuple[NDArray, NDArray]:
+    """For every point *q* the distance to the line of the edge from *a* to *b*, and whether it is between the ends."""
+    d = b - a
+    q = q - a
+    squared = np.maximum(np.einsum("ij,ij->i", d, d), 1e-300)
+    t = np.einsum("ij,ij->i", q, d) / squared
+    off = np.abs(d[:, 0] * q[:, 1] - d[:, 1] * q[:, 0]) / np.sqrt(squared)
+    return off, (t > 0) & (t < 1)
 
 
 def middle(a: NDArray, b: NDArray) -> NDArray:

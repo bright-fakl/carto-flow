@@ -17,11 +17,27 @@ Releases before 2.0.0 have no changelog entry; see the
   Results with `coast_floor` above 0 can differ. Where neighbors overlap or leave gaps wider than the tolerance for
   joining them, that stretch counts as coast, as it does for the rest of the compaction.
 
-### Fixed (compaction, a border lost next to a junction)
+### Fixed (compaction, borders between neighbors)
 
-- `compact_coverage`: a border between two regions was lost where another junction lies within a few ten-millionths
-  of the map next to one of its ends; it was treated as coast on both sides, and the compaction could stop early
-  (Burundi and Rwanda, Belgium and the Netherlands in `load_world()`). Results of such maps change.
+- `compact_coverage` joins neighbors whose copies of a border differ by distance, where before it joined the points of
+  one grid cell. Copies that differ by less than the tolerance (two ten-millionths of the map extent; 1 m on the sphere)
+  are shared along their whole length, also where they overlap. Before, parts stayed unjoined, and the compaction could
+  stop early and change the map much less than asked.
+- A shared border is no longer lost next to a second junction within the tolerance of one of its ends (Burundi and
+  Rwanda, Belgium and the Netherlands in `load_world()`).
+- A border that two regions store identically is not divided by points of other regions, and a needle or a narrow neck
+  of one region is not joined to itself.
+- A strait or a gap narrower than the tolerance is closed. The tolerance reaches a little farther than the grid did.
+- Results differ from before, also for exact input: by a few percent of a region's area at default parameters for most
+  regions of the bundled maps, and more at `strength` 1, where regions can end up in other places.
+
+### Fixed (needles in the bundled US states)
+
+- `load_us_states`: two needles of the source data, less than 1 m wide and more than 30 km long, are removed. One
+  belonged to Tennessee, between Kentucky and Virginia, and one to North Carolina, between Tennessee and Virginia.
+  With the first one, `compact_coverage` returned Tennessee with a second part without visible area. No area changes
+  by more than 1 part in 1,000,000; lengths of shared borders and results that are sensitive to small changes of the
+  input (compaction, packing and tile layouts) differ from before.
 
 ### Changed (a result is passed on to the compaction and from it)
 

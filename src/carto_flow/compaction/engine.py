@@ -32,16 +32,15 @@ new border is protected too. Both hold for the rest of the run, over all steps.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 import shapely
 
 from .._map import Map, view
 from .islands import assemble
-from .mesh import WATER, Mesh, build_mesh, mesh_from_rings, resample_arcs
+from .mesh import WATER, Mesh, build_mesh, coast_share, mesh_from_rings, resample_arcs
 from .obstacles import Obstacles
 from .problem import Problem
 from .solver import solve
@@ -88,13 +87,6 @@ def _outline_segments(mesh: Mesh) -> tuple:
     edges = np.array([k for k, c in use.items() if c == 1])
     A, B = mesh.X[edges[:, 0]], mesh.X[edges[:, 1]]
     return shapely.STRtree(shapely.linestrings(np.stack([A, B], axis=1))), A, B
-
-
-def coast_share(geometries: Sequence[Any]) -> np.ndarray:
-    """Share of the perimeter of each geometry that is coast (borders no other geometry of the coverage)."""
-    g = np.asarray(geometries, dtype=object)
-    outline = shapely.union_all(g).boundary
-    return shapely.length(shapely.intersection(shapely.boundary(g), outline)) / shapely.length(g)
 
 
 def _keeps_clear(trial: tuple, parts: Collection, obstacles: Obstacles | None) -> bool:
@@ -228,7 +220,7 @@ def compact(
     protected: set = set()  # keys of borders that may not be released any more
     history: set = set()
     # coast floor: region i keeps a coast of at least coast_floor * f_i * (perimeter of a disk of its target area)
-    floor = coast_floor * coast_share(original) * 2 * np.sqrt(np.pi * np.asarray(targets)) if coast_floor else None
+    floor = coast_floor * coast_share(map_) * 2 * np.sqrt(np.pi * np.asarray(targets)) if coast_floor else None
 
     iterations = rounds = 0
     finished = False

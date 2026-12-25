@@ -174,7 +174,8 @@ the map into a round cluster of cells, and a region that borders many others can
 a short stretch of coast. `coast_floor` $q$, between 0 and 1, keeps a minimum coast for every region that has
 coast in the input. The default 0 turns it off.
 
-Let $f_i$ be the share of the input perimeter of region $i$ that is coast, and $T_i$ its target area. The
+Let $f_i$ be the share of the input perimeter of region $i$ that is coast, measured on the joined borders (an edge
+that no other region shares), and $T_i$ its target area. The
 region keeps a coast of at least
 
 $$

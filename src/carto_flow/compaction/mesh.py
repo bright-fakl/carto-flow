@@ -25,9 +25,8 @@ coordinates already share their points.
 
 Steps of :func:`build_mesh`:
 
-1. Join the neighbors of the map that touch without sharing points (:func:`join_borders`): points closer than
-   ``snap_rel`` of the map extent become one, and a point of one region on an edge of another (a T-junction) is
-   inserted into that edge.
+1. Join the neighbors of the map that touch without sharing points (:func:`join_borders`,
+   :mod:`carto_flow._map.join`).
 2. Separate islands.
 3. Find the arcs and resample each at an even spacing, finer where the chords of an arc would cross another arc.
 
@@ -46,6 +45,7 @@ import numpy as np
 import shapely
 
 from .._map import Map, view
+from .._map.join import join
 from .obstacles import Obstacles
 from .sweep import Outlines, components
 
@@ -277,72 +277,6 @@ def resample_arcs(
     return new_mesh, np.asarray(anchors)[used], np.asarray(marks)[used]
 
 
-def _clean_ring(ids: np.ndarray) -> np.ndarray:
-    """Drop repeated vertices and back-and-forth spikes (a, b, a) left by snapping."""
-    # Snapping can merge two vertices of one ring. Delete a vertex equal to its successor, and the middle vertex of
-    # (a, b, a), until none is left; stop at three vertices.
-    seq = list(ids)
-    changed = True
-    while changed and len(seq) > 3:
-        changed = False
-        n = len(seq)
-        for k in range(n):
-            if seq[k] == seq[(k + 1) % n]:
-                del seq[(k + 1) % n]
-                changed = True
-                break
-            if seq[k] == seq[(k + 2) % n]:
-                for j in sorted({(k + 1) % n, (k + 2) % n}, reverse=True):
-                    del seq[j]
-                changed = True
-                break
-    return np.array(seq)
-
-
-def _split_t_junctions(rings: list, pos: np.ndarray, tol: float) -> list:
-    """Insert a vertex into every segment on which a vertex of another region lies.
-
-    Input coverages often have a vertex of region B in the middle of a segment of region A (a T-junction), so that A
-    stores one long segment where B stores two. Giving A the same vertex makes the shared border identical in both
-    rings. ``tol`` is the distance within which a vertex counts as lying on the segment.
-    """
-    ra = np.concatenate([ids for _, _, ids in rings])
-    rb = np.concatenate([np.roll(ids, -1) for _, _, ids in rings])
-    where = np.concatenate([
-        np.column_stack([np.full(len(ids), i), np.arange(len(ids))]) for i, (*_, ids) in enumerate(rings)
-    ])
-    segs = shapely.linestrings(np.stack([pos[ra], pos[rb]], axis=1))
-    # pairs (vertex, ring segment) closer than tol
-    pi, si = shapely.STRtree(segs).query(shapely.points(pos), predicate="dwithin", distance=tol)
-    regions_of: dict = defaultdict(set)
-    for r, _, ids in rings:
-        for v in ids:
-            regions_of[v].add(r)
-    inserts: dict = defaultdict(list)
-    for p, s in zip(pi, si, strict=False):
-        a, b = ra[s], rb[s]
-        if p in (a, b) or not regions_of[p] - {rings[where[s, 0]][0]}:
-            continue  # the vertex is an end of the segment, or belongs to the region of the segment only
-        d = pos[b] - pos[a]
-        t = np.dot(pos[p] - pos[a], d) / np.dot(d, d)  # position of p along the segment, 0 at a and 1 at b
-        if 0 < t < 1:
-            inserts[tuple(where[s])].append((t, p))
-    if not inserts:
-        return rings
-    out = []
-    for i, (r, p, ids) in enumerate(rings):
-        new: list = []
-        have = set(ids)
-        for k, v in enumerate(ids):
-            new.append(v)
-            for _, q in sorted(inserts.get((i, k), [])):
-                if q not in have:
-                    new.append(q)
-                    have.add(q)
-        out.append((r, p, np.array(new)))
-    return out
-
-
 def _divide(P: np.ndarray, spacing: float) -> np.ndarray:
     """The polyline P with every segment longer than spacing divided into equal pieces.
 
@@ -375,34 +309,38 @@ def _outlines(X: np.ndarray, used: np.ndarray, label: np.ndarray, obstacles: Obs
 def join_borders(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
     """The rings of a map in the plane, with neighbors that touch without sharing points joined.
 
-    Points closer than ``snap_rel`` of the map extent become one point at their mean, and a point of one region on an
-    edge of another is inserted into that edge. Rings that collapse are dropped. Returns the points and the rings
-    ``(region, polygon, point ids)``, exterior rings counterclockwise, holes clockwise.
+    :func:`carto_flow._map.join.join` with a tolerance of ``2 * snap_rel`` of the map extent; rings without area are
+    dropped. Returns the points and the rings ``(region, polygon, point ids)``, exterior rings counterclockwise, holes
+    clockwise.
     """
-    assert map_.layout is not None  # noqa: S101
-    layout, region = map_.layout, map_.ring_region
-    # the vertices of every ring in the order of the input, with repeats and without the closing one, turned so that
-    # the region is on the left
-    vertices = []
-    for r in range(len(layout.ring_offsets) - 1):
-        ring = layout.vertex[layout.ring_offsets[r] : layout.ring_offsets[r + 1] - 1]
-        vertices.append(np.concatenate([ring[:1], ring[:0:-1]]) if layout.reversed_rings[r] else ring)
-    offsets = np.concatenate([[0], np.cumsum([len(ring) for ring in vertices])])
-    used = map_.points[np.concatenate(vertices)]
-    snap = snap_rel * max(np.ptp(used[:, 0]), np.ptp(used[:, 1]))
-    # coordinates that fall in the same cell of size ``snap`` become one vertex, at the mean position
-    keys = np.round(used / snap).astype(np.int64)
-    unique, inverse = np.unique(keys, axis=0, return_inverse=True)
-    inverse = inverse.ravel()
-    pos = np.zeros((len(unique), 2))
-    np.add.at(pos, inverse, used)
-    pos /= np.bincount(inverse, minlength=len(unique))[:, None]
+    used = map_.points[map_.ring_vertices]
+    joined = join(map_, 2 * snap_rel * float(np.ptp(used, axis=0).max()))
+    unique, inverse = np.unique(joined.ring_vertices, return_inverse=True)
+    pos = joined.points[unique]
+    region = joined.ring_region
     rings = []
-    for r in range(len(offsets) - 1):
-        ids = _clean_ring(inverse[offsets[r] : offsets[r + 1]])
+    for r, ids in enumerate(np.split(inverse.ravel(), joined.ring_offsets[1:-1])):
         if len(ids) >= 3 and abs(signed_area(pos[ids])) > 0:
-            rings.append((int(region[r]), int(map_.ring_polygon[r]), ids))
-    return pos, _split_t_junctions(rings, pos, 2 * snap)
+            rings.append((int(region[r]), int(joined.ring_polygon[r]), ids))
+    return pos, rings
+
+
+def coast_share(map_: Map) -> np.ndarray:
+    """Share of the perimeter of each region of a map in the plane that is coast.
+
+    Measured on the joined borders (:func:`join_borders`): an edge is coast if no other ring uses it. The map is as in
+    :func:`build_mesh`.
+    """
+    pos, rings = join_borders(map_)
+    use = _edge_counts(rings)
+    coast, total = np.zeros(map_.n_regions), np.zeros(map_.n_regions)
+    for region, _, ids in rings:
+        ends = np.roll(ids, -1)
+        length = np.linalg.norm(pos[ends] - pos[ids], axis=1)
+        alone = np.array([use[(min(a, b), max(a, b))] == 1 for a, b in zip(ids, ends, strict=True)])
+        total[region] += length.sum()
+        coast[region] += length[alone].sum()
+    return coast / np.where(total > 0, total, 1.0)
 
 
 def build_mesh(

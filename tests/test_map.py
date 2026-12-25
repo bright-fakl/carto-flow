@@ -7,8 +7,9 @@ import shapely
 from scipy.spatial import cKDTree
 from shapely.geometry import MultiPolygon, Polygon, box
 
-from carto_flow._map import SPHERE, Map, drawing_pieces, read, view
+from carto_flow._map import SPHERE, Map, drawing_pieces, read, read_polygons, view
 from carto_flow._map import sphere as surface
+from carto_flow._map.join import join
 from carto_flow.data import load_us_census, load_world
 from carto_flow.geo_utils.plane import RADIUS, to_plane
 from carto_flow.geo_utils.sphere import wrap_longitudes
@@ -259,3 +260,137 @@ def test_collapsed_region():
 def test_bad_input(data, computed, message):
     with pytest.raises(ValueError, match=message):
         read(data, computed)
+
+
+# ---- joining neighbors that do not share points --------------------------------------------------------------------
+
+
+def _joined(polygons, tolerance):
+    return join(read_polygons(polygons), tolerance)
+
+
+def _uses(map_):
+    """For every edge of the rings, the directions in which it is walked."""
+    a, b, _ = map_.edges()
+    uses = {}
+    for u, v in zip(a.tolist(), b.tolist(), strict=True):
+        uses.setdefault((min(u, v), max(u, v)), []).append(u < v)
+    return uses
+
+
+def _n_shared(map_):
+    uses = _uses(map_)
+    assert all(len(d) == 1 or (len(d) == 2 and d[0] != d[1]) for d in uses.values())
+    return sum(len(d) == 2 for d in uses.values())
+
+
+def test_join_makes_near_points_one():
+    left = Polygon([(0, 0), (1, 0), (1, 1), (0, 1)])
+    right = Polygon([(1.001, 0), (2, 0), (2, 1), (1, 1.001)])
+    assert _n_shared(_joined([left, right], 0.01)) == 1
+
+
+def test_join_inserts_a_point_of_a_neighbor_into_an_edge():
+    left = Polygon([(0, 0), (1, 0), (1, 2), (0, 2)])
+    lower = Polygon([(1.001, 0), (2, 0), (2, 1), (1, 1)])
+    upper = Polygon([(1, 1), (2, 1), (2, 2), (1, 2)])
+    assert _n_shared(_joined([left, lower, upper], 0.01)) == 3
+
+
+def test_join_does_not_merge_a_chain_of_near_points():
+    """Three points in a row, each within the tolerance of the next: the ends stay apart."""
+    a = Polygon([(0, 0), (10, 0), (5, -5)])
+    b = Polygon([(0.8, 0), (5, 5), (-5, 5)])
+    c = Polygon([(1.6, 0), (20, 5), (20, -5)])
+    out = _joined([a, b, c], 1.0)
+    used = out.points[np.unique(out.ring_vertices)]
+    assert ((used[:, 1] == 0) & (used[:, 0] < 3)).sum() == 2
+
+
+def test_join_leaves_a_needle_and_a_narrow_neck():
+    needle = Polygon([(0, 0), (10, 0), (10, 10), (5.001, 10), (5, 2), (4.999, 10), (0, 10)])
+    neck = Polygon([(20, 0), (30, 0), (30, 10), (25.001, 10), (25, 5), (30, 9), (30, 10), (20, 10), (24.999, 5)])
+    for polygon in (needle, neck):
+        map_ = read_polygons([polygon])
+        np.testing.assert_array_equal(join(map_, 0.01).ring_vertices, map_.ring_vertices)
+
+
+def test_join_does_not_change_a_shared_border():
+    """A junction next to the end of a shared border: the other junction is not inserted into that border."""
+    x, j, k, y, u = (0, 0), (7, 0), (5.999, 0.001), (10, 0), (6, 4)
+    polygons = [Polygon([x, j, k, u, (0, 4)]), Polygon([(0, -3), (10, -3), y, j, x]), Polygon([j, y, (10, 4), u, k])]
+    map_ = read_polygons(polygons)
+    np.testing.assert_array_equal(join(map_, 0.01).ring_vertices, map_.ring_vertices)
+
+
+def test_join_does_not_join_overlapping_borders_that_run_the_same_way():
+    under = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
+    over = Polygon([(5, 0.001), (8, 0.001), (8, 3), (5, 3)])
+    assert _n_shared(_joined([under, over], 0.01)) == 0
+
+
+def test_join_collapses_a_shared_border_shorter_than_the_tolerance():
+    """Two junctions within the tolerance of each other become one for all regions."""
+    polygons = [
+        Polygon([(0, 0), (1, 0), (1.001, 1), (0, 1)]),
+        Polygon([(0, 1), (1.001, 1), (1, 1.001), (1, 2), (0, 2)]),
+        Polygon([(1, 0), (2, 0), (2, 2), (1, 2), (1, 1.001), (1.001, 1)]),
+    ]
+    map_ = _joined(polygons, 0.01)
+    assert len(np.unique(map_.ring_vertices)) == len(np.unique(read_polygons(polygons).ring_vertices)) - 1
+    assert _n_shared(map_) == 3
+
+
+def _polygons_of(map_):
+    """The polygon of the one ring that every region of these maps has."""
+    rings = np.split(map_.ring_vertices, map_.ring_offsets[1:-1])
+    return np.array([Polygon(map_.points[ids]) for ids in rings])
+
+
+@pytest.mark.parametrize("case", ["pushed in", "middle pushed in", "crossing", "different vertices"])
+def test_join_closes_a_partial_overlap_within_the_tolerance(case):
+    """Two copies of a border that overlap in places: no overlap is left and the whole border is shared."""
+    d, ys = 0.009, [2, 4, 6, 8]
+    left, right = [(10, y) for y in ys], [(10, y) for y in ys]
+    ends = [(10, 0), (10, 10)]
+    if case == "pushed in":
+        right = [(10 - d, y) for y in ys]
+        ends = [(10 - d, 0), (10 - d, 10)]
+    elif case == "middle pushed in":
+        right = [(10 - d, y) for y in ys]
+    elif case == "crossing":
+        right = [(10 - d * (-1) ** i, y) for i, y in enumerate(ys)]
+    else:
+        left, right = [(10, 3), (10, 7)], [(10 - d, 5)]
+    a = Polygon([(0, 0), (10, 0), *left, (10, 10), (0, 10)])
+    b = Polygon([ends[0], (20, 0), (20, 10), ends[1], *right[::-1]])
+    map_ = _joined([a, b], 0.01)
+    _n_shared(map_)  # no edge is used twice in one direction, or more than twice
+    polygons = _polygons_of(map_)
+    assert shapely.coverage_is_valid(polygons)
+    assert shapely.intersection(*polygons).area == pytest.approx(0, abs=1e-12)
+    # every edge that one region uses is on the outside of the two squares
+    once = [points for points, directions in _uses(map_).items() if len(directions) == 1]
+    for u, v in once:
+        middle = map_.points[[u, v]].mean(axis=0)
+        assert min(abs(middle[0]), abs(middle[0] - 20), abs(middle[1]), abs(middle[1] - 10)) < 0.01
+
+
+def test_join_restores_a_coverage_whose_copies_differ():
+    """A grid of squares, every region with its own vertices moved: borders and junctions are shared again, with no
+    gap or overlap."""
+    rng = np.random.default_rng(0)
+    cells = [shapely.segmentize(box(i, j, i + 1, j + 1), 0.25) for i in range(4) for j in range(4)]
+    exact = _n_shared(read_polygons(cells))
+    for _ in range(20):
+        moved = [shapely.transform(c, lambda xy: _moved_ring(xy, rng, 0.003)) for c in cells]
+        map_ = _joined(moved, 0.01)
+        assert _n_shared(map_) == exact
+        assert shapely.coverage_is_valid(_polygons_of(map_))
+
+
+def _moved_ring(xy, rng, amount):
+    """A closed ring with every vertex moved by up to *amount* along each axis."""
+    out = xy + rng.uniform(-amount, amount, xy.shape)
+    out[-1] = out[0]
+    return out

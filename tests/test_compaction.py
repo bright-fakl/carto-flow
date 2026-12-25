@@ -14,8 +14,8 @@ from shapely.geometry import LineString, MultiPolygon, Polygon, box
 from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
 from carto_flow.compaction import _kernels, api, islands, solver
-from carto_flow.compaction.engine import _outline_segments, coast_share
-from carto_flow.compaction.mesh import build_mesh
+from carto_flow.compaction.engine import _outline_segments
+from carto_flow.compaction.mesh import _edge_counts, build_mesh, coast_share, join_borders
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
 
@@ -76,7 +76,7 @@ def sawtooth_coast(teeth=5, depth=1.0):
 
 def coast_length(geometries):
     g = np.asarray(geometries, dtype=object)
-    return coast_share(g) * shapely.length(g)
+    return coast_share(read_polygons(g)) * shapely.length(g)
 
 
 def border_length(result):
@@ -218,7 +218,7 @@ def test_coast_floor_keeps_coast():
     gdf = frame(sawtooth_coast())
     areas = gdf.area.values
     disk = 2 * np.sqrt(np.pi * areas)
-    share = coast_share(list(gdf.geometry))
+    share = coast_share(read_polygons(gdf.geometry))
     results = {
         q: compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=q).geometries
         for q in (0.0, 0.25, 0.5, 1.0)
@@ -228,7 +228,7 @@ def test_coast_floor_keeps_coast():
     for q in (0.25, 0.5):
         assert (coast[q] >= 0.9 * q * share * disk).all()
     assert coast[1.0][-1] > 1.2 * coast[0.0][-1]
-    shares = [coast_share(list(r.geometry))[-1] for r in results.values()]
+    shares = [coast_share(read_polygons(r.geometry))[-1] for r in results.values()]
     assert all(a <= b for a, b in pairwise(shares))
     check_coverage(results[1.0], areas)
 
@@ -492,6 +492,29 @@ def test_crossing_test_of_a_point_close_to_the_end_of_a_long_segment(step_of_poi
     assert bool(_kernels.unsafe(D, X, *pair, np.array([True]))[0]) is unsafe
     if not unsafe:  # pairs that are not of a very small ring keep the simple test
         assert _kernels.unsafe(D, X, *pair, np.array([False]))[0] == 1
+
+
+def test_a_vertex_next_to_the_end_of_a_shared_border_does_not_divide_it():
+    """Two junctions closer than the tolerance of T-junctions: the border that ends at one of them stays shared."""
+    x, y = S - 2.8e-7 * S, S + 2.8e-7 * S  # the second junction, a little off the first one at (S, S)
+    below = Polygon([(0, 0), (2 * S, 0), (2 * S, S), (S, S), (0, S)])
+    left = Polygon([(0, S), (S, S), (x, y), (S, 2 * S), (0, 2 * S)])
+    right = Polygon([(S, S), (2 * S, S), (2 * S, 2 * S), (S, 2 * S), (x, y)])
+    pos, rings = join_borders(read_polygons([below, left, right]))
+    coast = np.zeros(3)
+    use = _edge_counts(rings)
+    for region, _, ids in rings:
+        for a, b in zip(ids, np.roll(ids, -1), strict=True):
+            if use[(min(a, b), max(a, b))] == 1:
+                coast[region] += np.linalg.norm(pos[b] - pos[a])
+    np.testing.assert_allclose(coast, [4 * S, 2 * S, 2 * S], rtol=1e-6)
+
+
+def test_coast_share_ignores_a_slight_overlap_of_neighbors():
+    """Neighbors whose copies of a border differ slightly share that border: it is not coast."""
+    left = box(0, 0, S, S)
+    right = Polygon([(S - 1e-9 * S, 0), (2 * S, 0), (2 * S, S), (S - 1e-9 * S, S)])
+    np.testing.assert_allclose(coast_share(read_polygons([left, right])), [0.75, 0.75])
 
 
 def test_borders_that_cross_in_the_input_are_not_divided_ever_finer():

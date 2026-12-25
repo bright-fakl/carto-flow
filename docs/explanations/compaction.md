@@ -90,9 +90,12 @@ border through it, so neighbors cannot separate or overlap.
 
 The mesh is built in four steps:
 
-1. **Snap.** Coordinates that are almost identical become one vertex.
-2. **T-junctions.** Where a vertex of one region lies on a segment of another, the other region
-   gets the vertex too, so that both describe the shared border with the same vertices.
+1. **Near points.** Borders that two neighbors store identically are left as they are. Where they do not, points
+   closer than a tolerance become one vertex: two ten-millionths of the map extent, or 1 m on the sphere. All points of
+   such a group are within the tolerance of each other, and two points of one region are joined only along an edge of
+   that region, so the walls of a needle stay apart.
+2. **T-junctions.** Where a vertex of one region lies on an unshared edge of another, the other region gets the vertex
+   too, so that both describe the shared border with the same vertices.
 3. **Detached parts.** Small parts without a border are taken out of the mesh
    ([Small detached parts](#small-detached-parts)).
 4. **Resampling.** Every arc is divided into equal pieces. Junctions stay where they are.
@@ -177,7 +180,8 @@ the map into a round cluster of cells, and a region that borders many others can
 a short stretch of coast. `coast_floor` $q$, between 0 and 1, keeps a minimum coast for every region that has
 coast in the input. The default 0 turns it off.
 
-Let $f_i$ be the share of the input perimeter of region $i$ that is coast, and $T_i$ its target area. The
+Let $f_i$ be the share of the input perimeter of region $i$ that is coast, measured on the joined borders (an edge
+that no other region shares), and $T_i$ its target area. The
 region keeps a coast of at least
 
 $$
@@ -377,7 +381,8 @@ The positional order is
 
 ## Limits
 
-- The input must be a clean coverage. Borders that do not match are treated as separate coasts.
+- The input should be a clean coverage. Copies of a border that differ by less than the tolerance of the mesh are
+  joined, and so is a strait or a gap narrower than it. Copies that differ by more are treated as separate coasts.
 - The method is meant for maps of the size of countries or states. A map with many regions is likely slow to
   compute, because the run time grows faster than linearly with the number of regions (see
   [Compaction performance](../performance/compaction.ipynb)).

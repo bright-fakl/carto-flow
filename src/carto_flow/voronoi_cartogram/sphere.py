@@ -14,16 +14,19 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import geopandas as gpd
 import numpy as np
 import shapely
 from numpy.typing import NDArray
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
-from scipy.spatial import ConvexHull, QhullError
+from scipy.spatial import ConvexHull, QhullError, cKDTree
 from shapely import STRtree
 from shapely.geometry import Point, Polygon, box
 from shapely.geometry.polygon import orient
 
+from .._map import SPHERE, Map, read, sphere
+from .._map.join import join
 from ..geo_utils.plane import RADIUS, to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, point_polygon
@@ -39,6 +42,8 @@ _WGS84 = "EPSG:4326"
 _STEP = np.radians(0.5)
 #: The same for the cells of the result, so that the area of a polygon agrees with the area that the solve reports.
 _RESULT_STEP = np.radians(0.1)
+#: Distance in meters within which the map of the cells joins points, apart by the rounding of the cell polygons.
+_SAME_POINT = 1e-3
 #: Iterations of the area solve on the exact cell polygons.
 _EXACT_ITERATIONS = 200
 _CHUNK = 20_000
@@ -79,7 +84,8 @@ class SphereBackend:
     stall_iterations : int or None, default 20
         The solve for the cell areas stops when its mean error has not fallen by 1 % in this many iterations. A larger
         number gives a slowly converging solve more time; ``None`` runs the solve until no step raises the dual function or
-        its 200 iterations are used.
+        its 200 iterations are used. The iterations are counted only while every group of cells that shares a boundary on
+        the land holds the sum of its targets: a group on an island moves toward other land without changing the error.
     generator_anchor : float or None, default None
         Pull of each generator toward its starting position, in ``[0, 1]``: each relaxation step moves it toward
         ``(1 - a) * middle of its cell + a * start``, so the generators settle between the two. ``0`` is plain Lloyd
@@ -219,7 +225,8 @@ def _sphere_voronoi(
         before, after = np.abs(unrefined / target - 1.0), np.abs(refined / target - 1.0)
         if after.mean() < before.mean() and after.max() <= max(before.max(), tolerance):
             offsets, unrefined, group = refined_offsets, refined, refined_group
-    cells = _cells(generators, offsets, land, _RESULT_STEP)
+    drawn: list[NDArray] = []
+    cells = _cells(generators, offsets, land, _RESULT_STEP, drawn)
     share = unrefined
     out = np.full(n, Polygon(), dtype=object)
     out[present] = cells
@@ -265,6 +272,7 @@ def _sphere_voronoi(
         area_errors=area_errors,
         _weighted=weights is not None,
         premorph=morph_result,
+        _map=_cell_map(out, drawn, land),
     )
 
 
@@ -458,6 +466,10 @@ def _solve_exact(
             best[:] = [error, (w, state)]
         if np.abs(share / target - 1.0).max() <= tolerance:
             return True
+        # cells that share no boundary on the land with the others, as on an island, hold the same area while their
+        # borders cross water toward other land: the error does not change until they reach it
+        if _unbalanced(_groups(state[1]), share, target, tolerance):
+            history.clear()
         history.append(error)
         return stall is not None and len(history) > stall and min(history[-stall:]) > 0.99 * min(history[:-stall])
 
@@ -642,8 +654,13 @@ def _landmass_transfer(regions: Any, land: Any, present: NDArray, target: NDArra
     return transfer, message
 
 
-def _cells(generators: NDArray, offsets: NDArray, land: Any, step: float = _STEP) -> list:
-    """The cells on the land as polygons in longitude and latitude, their great-circle edges at steps of *step*."""
+def _cells(
+    generators: NDArray, offsets: NDArray, land: Any, step: float = _STEP, drawn: list[NDArray] | None = None
+) -> list:
+    """The cells on the land as polygons in longitude and latitude, their great-circle edges at steps of *step*.
+
+    With *drawn*, the points that the steps add between the corners of the cells are appended to it.
+    """
     points = generators * np.exp(offsets / 2.0)[:, None]
     parts = shapely.get_parts(land)
     tree = STRtree(parts) if len(parts) > 1 else None
@@ -654,10 +671,14 @@ def _cells(generators: NDArray, offsets: NDArray, land: Any, step: float = _STEP
         normals = points[i] - points[np.asarray(neighbors, dtype=np.int64)]
         # the sphere in eight triangles, each clipped by the half spaces of the cell
         corners, counts = kernels.clip_cell(normals)
-        pieces = [
-            shapely.make_valid(shapely.polygons(kernels.ring(corners[k, : counts[k]], 90.0 * (k // 2) - 135.0, step)))
-            for k in np.flatnonzero(counts >= 3)
-        ]
+        eighths = [(corners[k, : counts[k]], 90.0 * (k // 2) - 135.0) for k in np.flatnonzero(counts >= 3)]
+        rings = [kernels.ring(vertices, middle, step) for vertices, middle in eighths]
+        if drawn is not None:
+            for ring, (vertices, middle) in zip(rings, eighths, strict=True):
+                # a step longer than any edge leaves the corners
+                corner = set(map(tuple, kernels.ring(vertices, middle, 4.0)))
+                drawn.append(np.array([p for p in ring if tuple(p) not in corner]).reshape(-1, 2))
+        pieces = [shapely.make_valid(shapely.polygons(ring)) for ring in rings]
         cell = shapely.union_all(pieces, grid_size=1e-9)
         # the parts of the land that the cell can meet; the others only slow down the intersection
         near_land = land if tree is None else shapely.multipolygons(parts[np.sort(tree.query(cell))])
@@ -665,6 +686,33 @@ def _cells(generators: NDArray, offsets: NDArray, land: Any, step: float = _STEP
         near_land = shapely.clip_by_rect(near_land, *cell.bounds)
         out[i] = _polygons(shapely.intersection(cell, near_land))
     return out
+
+
+def _cell_map(cells: NDArray, drawn: list[NDArray], land: Any) -> Map | None:
+    """The cells as a map of the sphere, in which the border between two cells is a shortest path.
+
+    The drawing points of the cell polygons (*drawn*) are left out. The points of the land are kept, and so are the
+    poles, where a polygon in longitude and latitude needs both of its corners. None if a region has no cell polygon.
+    """
+    if not drawn or shapely.is_empty(cells).any():
+        return None
+    added = cKDTree(sphere.from_lonlat(np.vstack(drawn)))
+    given = cKDTree(sphere.from_lonlat(shapely.get_coordinates(land)))
+    tolerance = _SAME_POINT / sphere.RADIUS
+
+    def ring(line: Any) -> NDArray:
+        lonlat = np.asarray(line.coords)[:-1]
+        unit = sphere.from_lonlat(lonlat)
+        keep = (added.query(unit)[0] > tolerance) | (given.query(unit)[0] <= tolerance)
+        keep |= np.abs(lonlat[:, 1]) >= 90.0 - 1e-9
+        return lonlat[keep] if keep.sum() >= 3 else lonlat
+
+    geometries = []
+    for cell in cells:
+        parts = [Polygon(ring(p.exterior), [ring(hole) for hole in p.interiors]) for p in shapely.get_parts(cell)]
+        geometries.append(parts[0] if len(parts) == 1 else shapely.multipolygons(parts))
+    map_ = read(gpd.GeoDataFrame(geometry=geometries, crs=_WGS84), SPHERE)
+    return join(map_, _SAME_POINT / sphere.RADIUS)
 
 
 class _Land:

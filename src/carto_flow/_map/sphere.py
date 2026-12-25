@@ -19,6 +19,7 @@ __all__ = [
     "from_lonlat",
     "interpolate",
     "length",
+    "locate",
     "middle",
     "ring_areas",
     "step",
@@ -72,6 +73,17 @@ def interpolate(a: NDArray, b: NDArray, t: NDArray) -> NDArray:
     out = (np.sin((1.0 - t) * angle) / sine)[:, None] * a + (np.sin(t * angle) / sine)[:, None] * b
     out[flat] = (a + t[:, None] * (b - a))[flat]
     return out / np.linalg.norm(out, axis=1)[:, None]
+
+
+def locate(a: NDArray, b: NDArray, q: NDArray) -> tuple[NDArray, NDArray]:
+    """For every point *q* the distance, in units of the radius, to the great circle of the edge from *a* to *b*, and
+    whether it is between the ends."""
+    normal = np.cross(a, b)
+    normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-30)[:, None]
+    off = np.abs(np.einsum("ij,ij->i", q, normal))
+    inside = np.einsum("ij,ij->i", np.cross(a, q), normal) > 0
+    inside &= np.einsum("ij,ij->i", np.cross(q, b), normal) > 0
+    return off, inside
 
 
 def middle(a: NDArray, b: NDArray) -> NDArray:

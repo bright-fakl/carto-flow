@@ -77,7 +77,8 @@ def create_symbol_cartogram(
         computed in (``result.projection``) is continued in those coordinates,
         from the computed regions rather than from the converted polygons: on the
         sphere, the edges of a flow cartogram are the shortest paths between its
-        points. A result computed on the sphere is not continued there with a
+        points. ``projection="sphere"`` continues a result computed on the sphere in
+        the same way. A result computed on the sphere is not continued there with a
         layout or arguments that the sphere does not support; ``"auto"`` then
         chooses from its polygons. The landmarks of a result are used unless
         ``landmarks`` is given.

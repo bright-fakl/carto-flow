@@ -18,6 +18,34 @@ Releases before 2.0.0 have no changelog entry; see the
 - Results where this occurred differ from before, in places far from it too, as the compaction reacts to small
   differences.
 
+### Fixed (Voronoi cell areas on the sphere with islands)
+
+- The solve for the cell areas on the sphere no longer stops while cells on an island still have to hand land over to
+  other cells across water. Before, a run could end far from its targets, depending on details of the input such as the
+  spacing of the points of the outlines (world countries: a mean error of 2410 % for one spacing, 0.002 % for another).
+
+### Fixed (compaction, coast floor)
+
+- `coast_floor` of `compact_coverage` measures the share of coast of a region on the borders that the compaction
+  computes with, as the floor itself does. Before, it was measured on the input polygons, where neighbors whose copies of
+  a border differ in the last digits counted as coast, and a few countries of the world map were off by up to 0.03.
+  Results with `coast_floor` above 0 can differ. Where neighbors overlap or leave gaps wider than the tolerance for
+  joining them, that stretch counts as coast, as it does for the rest of the compaction.
+
+### Fixed (compaction, borders between neighbors)
+
+- `compact_coverage` joins neighbors whose copies of a border differ by distance, where before it joined the points of
+  one grid cell. Copies that differ by less than the tolerance (two ten-millionths of the map extent; 1 m on the sphere)
+  are shared along their whole length, also where they overlap. Before, parts stayed unjoined, and the compaction could
+  stop early and change the map much less than asked.
+- A shared border is no longer lost next to a second junction within the tolerance of one of its ends (Burundi and
+  Rwanda, Belgium and the Netherlands in `load_world()`).
+- A border that two regions store identically is not divided by points of other regions, and a needle or a narrow neck
+  of one region is not joined to itself.
+- A strait or a gap narrower than the tolerance is closed. The tolerance reaches a little farther than the grid did.
+- Results differ from before, also for exact input: by a few percent of a region's area at default parameters for most
+  regions of the bundled maps, and more at `strength` 1, where regions can end up in other places.
+
 ### Fixed (needles in the bundled US states)
 
 - `load_us_states`: two needles of the source data, less than 1 m wide and more than 30 km long, are removed. One
@@ -48,6 +76,13 @@ Releases before 2.0.0 have no changelog entry; see the
   `premorph` can differ slightly from before; a `premorph` continues the flow cartogram of the result.
 - With `projection="auto"`, a result of `compact_coverage` on the sphere is continued on the sphere, as a flow
   cartogram is. Before, the coordinates were chosen from its polygons.
+- A `VoronoiCartogram` on the sphere keeps the points and borders of its cells, also in saved files, and a following
+  step takes them: the border between two cells is a shortest path without the points that were added to draw it.
+  Results of a following compaction, Voronoi cartogram, symbol or tile layout differ from before. A second Voronoi
+  cartogram of US states no longer stops with a `GEOSException`, and compaction no longer warns that the cells do not
+  match. The table of the cells (`to_geodataframe()`) passed instead can still raise (#469).
+- `projection="sphere"` given to `create_voronoi_cartogram`, `create_symbol_cartogram` or `create_layout` continues a
+  result of the sphere from its points and borders, as `"auto"` does. Before, it read the polygons of the result.
 
 ### Fixed (Voronoi cartogram from a result with crossing outlines)
 

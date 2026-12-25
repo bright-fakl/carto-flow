@@ -63,7 +63,7 @@ Releases before 2.0.0 have no changelog entry; see the
   step takes them: the border between two cells is a shortest path without the points that were added to draw it.
   Results of a following compaction, Voronoi cartogram, symbol or tile layout differ from before. A second Voronoi
   cartogram of US states no longer stops with a `GEOSException`, and compaction no longer warns that the cells do not
-  match.
+  match. The table of the cells (`to_geodataframe()`) passed instead can still raise (#469).
 - `projection="sphere"` given to `create_voronoi_cartogram`, `create_symbol_cartogram` or `create_layout` continues a
   result of the sphere from its points and borders, as `"auto"` does. Before, it read the polygons of the result.
 

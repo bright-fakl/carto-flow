@@ -10,6 +10,7 @@ from shapely.geometry import box
 
 from carto_flow import compact_coverage
 from carto_flow._result_input import read_input
+from carto_flow.flow_cartogram import create_flow_cartogram
 from carto_flow.voronoi_cartogram import VoronoiCartogram, VoronoiOptions, create_voronoi_cartogram
 
 pytestmark = pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor", "ignore:projection='auto'")
@@ -83,3 +84,13 @@ def test_a_result_of_the_plane_keeps_no_map(squares):
 def test_an_explicit_sphere_takes_the_map_too(result):
     assert read_input(result, "sphere").state is not None
     assert read_input(result, "EPSG:6933").state is None
+
+
+@pytest.mark.parametrize("projection", ["auto", "sphere"])
+def test_every_result_of_the_sphere_is_read_from_its_map(squares, result, projection):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        flow = create_flow_cartogram(squares, "value", projection="sphere")
+        compacted = compact_coverage(result, strength=0.2)
+    for given in (flow, result, compacted):
+        assert read_input(given, projection).state is not None

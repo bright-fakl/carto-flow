@@ -47,7 +47,8 @@ that still do not match.
 - A part, a hole or a whole region that is narrower than the tolerance can disappear; a region that disappears gets an
   empty polygon and a warning.
 - Overlaps and gaps wider than the tolerance stay.
-- With a tolerance that is large compared with the detail of the outlines, some borders can still not match.
+- A tolerance larger than needed can make the result worse: with one that is large compared with the distance between the
+  points of the outlines, holes can open at the closed end of an inlet, and borders can cross and not match.
 - On the globe, the edge between two points is the shortest path. A long edge of one neighbor that follows a parallel
   lies far from the points that the other neighbor has along the parallel; add points with `shapely.segmentize` first.
 

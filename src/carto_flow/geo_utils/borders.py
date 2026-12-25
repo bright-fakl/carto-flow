@@ -68,6 +68,8 @@ def join_borders(geometries: _Input, tolerance: float) -> _Input:
     - A gap or a strait between two regions that is narrower than *tolerance* is closed, also where it is meant to be
       there.
     - A part or a hole that is narrower than *tolerance* can disappear.
+    - Use a tolerance not much larger than the differences to close. One that is large compared with the distance
+      between the points of the outlines can leave holes where an inlet was closed, or borders that cross.
     - Overlaps and gaps wider than *tolerance* stay. :func:`~carto_flow.geo_utils.validate_geometries` with
       ``coverage=True`` names the rows that still do not match.
     - Coastlines are not simplified: points of a region that no neighbor comes within *tolerance* of stay as they are.

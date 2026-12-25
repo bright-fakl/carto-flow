@@ -34,6 +34,15 @@ The breaking changes below make the next release 3.0.0. The
 
 ### Breaking changes
 
+- **`size_reference` replaces `size_normalization` and `size_max_value`** in `create_symbol_cartogram`, `create_layout`,
+  `prepare_layout_data` and the presets. It is the value whose symbol fills a cell (a region of mean area, or a tile):
+  `"max"` as before, `"mean"` for what `"total"` did, or a number. A number sets one size scale for cartograms of the
+  same geometries; `size_max_value` was canceled by the scaling to the data, so two datasets got the same largest symbol
+  and it only limited the values. Passing a removed argument raises `TypeError`. `size_clip` applies only with a number.
+  `Layout.default_size_normalization` is now `default_size_reference`.
+- **`compute_symbol_sizes(values, *, scale, size_reference, unit_size, size_clip)`** replaces the arguments
+  `target_max_size` and `size_max_value`: `size_reference` (`"max"`, `"mean"` or a number) names the value whose symbol
+  has the radius `unit_size`. All arguments after `values` are keyword-only; passing one by position raises `TypeError`.
 - **Flow cartograms on the sphere are exported with the points of the computation.** `to_geodataframe`, `to_geojson`
   and `get_geometry` added a point every 25 km along every edge; they add none now, apart from those of the cuts at
   longitude 180 and at the poles. `line_tolerance=` (meters) adds points where the straight lines in longitude and
@@ -402,10 +411,10 @@ The breaking changes below make the next release 3.0.0. The
   [Tile Layout Algorithm](explanations/symbol-cartogram-tile-layout.md).
 
 - **`TileLayout` draws symbols from the sizes of the tiles for one tile per region, `tile_count` and `group_by`.** Symbols were
-  drawn from the sizes of the regions, so `size_normalization` and `tile_size_expansion="shared"` had no effect. The default
+  drawn from the sizes of the regions, so the size normalization and `tile_size_expansion="shared"` had no effect. The default
   tile has the area that makes the tiles cover the input (the area of the geometries divided by the number of tiles) whatever
-  `size_normalization` is, and a symbol is drawn at its size from the pipeline relative to that tile: with `"max"` (the
-  default of this layout, as for the grid layout) the largest symbol fills its tile, with `"total"` the symbol areas sum to the
+  `size_reference` is, and a symbol is drawn at its size from the pipeline relative to that tile: with `"max"` (the
+  default of this layout, as for the grid layout) the largest symbol fills its tile, with `"mean"` the symbol areas sum to the
   area of the geometries and the largest symbols are larger than their tiles. `tile_size_expansion="shared"` with `tile_count`
   gives each symbol of a region with k tiles `1 / k` of the area (`1 / sqrt(k)` of the radius) of the symbol of a region with
   one tile. The new option `tile_scale` (default 1.0, a
@@ -708,9 +717,9 @@ The breaking changes below make the next release 3.0.0. The
   width around each boundary (default 1 % of the mean region diameter) and no longer also the minimum length.
 - **The overlay colors of `PlotStyle.dark()` differ under red-green color vision deficiency.** The series, accent, positive and highlight colors changed slightly (`#85b7e0`, `#facc38`, `#54d497`, `#bf9cfc`).
 - **`demers_cartogram` packs squares that touch their neighbors.** The preset used the grid layout with a square tiling,
-  which put each square in a lattice cell: with the default `size_normalization="max"` the squares covered 15 % of the
+  which put each square in a lattice cell: with the default largest-symbol sizing the squares covered 15 % of the
   geometry area and none of the neighboring squares touched. It now uses `PackingLayout(shape="square")` with
-  `size_normalization="total"` (new parameter), so the total square area equals the geometry area and 76 % of the
+  `size_reference="mean"` (new parameter), so the total square area equals the geometry area and 76 % of the
   neighboring pairs on the census snapshot touch or nearly touch. The grid version is still available as
   `create_symbol_cartogram(gdf, size, layout="grid", styling=Styling(symbol="square"))`.
 - **`CentroidLayout` keeps the requested `spacing`.** The cleanup passes after the attraction cycles are capped, so overlaps

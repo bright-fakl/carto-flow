@@ -189,7 +189,7 @@ class TestSphere:
     def test_whole_earth_without_boundary(self, layout):
         gdf = _points(WORLD, crs=4326, value=range(1, 8))
         result = create_symbol_cartogram(
-            gdf, "value", layout=layout, projection="sphere", size_normalization="max", show_progress=False
+            gdf, "value", layout=layout, projection="sphere", size_reference="max", show_progress=False
         )
         out = result.to_geodataframe()
         assert result.projection == "sphere"
@@ -200,7 +200,7 @@ class TestSphere:
     def test_auto_takes_points_spread_over_the_earth_to_the_sphere(self):
         gdf = _points(WORLD, crs=4326, value=range(1, 8))
         with pytest.warns(UserWarning, match="on the sphere"):
-            result = create_symbol_cartogram(gdf, "value", size_normalization="max", show_progress=False)
+            result = create_symbol_cartogram(gdf, "value", size_reference="max", show_progress=False)
         assert result.projection == "sphere"
 
     def test_compact_points_need_a_boundary(self):

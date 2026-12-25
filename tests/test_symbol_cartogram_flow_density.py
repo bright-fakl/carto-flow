@@ -98,7 +98,7 @@ class TestFlowDensityLayout:
             gdf,
             "value",
             layout=FlowDensityLayout(max_iterations=200, grid_size=64, convergence_tolerance=0.02),
-            size_normalization="total",
+            size_reference="mean",
             show_progress=False,
         )
         xy, radii = positions_and_radii(result)
@@ -111,7 +111,7 @@ class TestFlowDensityLayout:
             gdf,
             "value",
             layout=FlowDensityLayout(max_iterations=200, grid_size=64),
-            size_normalization="total",
+            size_reference="mean",
             show_progress=False,
         )
         layout_result = result.layout_result
@@ -138,7 +138,7 @@ class TestFlowDensityLayout:
                 "value",
                 group_by="group",
                 layout=FlowDensityLayout(max_iterations=200, grid_size=64, cross_group_pull_scale=scale),
-                size_normalization="total",
+                size_reference="mean",
                 show_progress=False,
             )
 

@@ -57,14 +57,15 @@ result = create_symbol_cartogram(districts, group_by="state", layout="tiles")
 The first step is to decide how large the tiles are. A tile has the area that makes the tiles cover
 the input: the total area of the input divided by the number of tiles. A map of 50 regions with a
 total area of 1000 square units gets tiles of 20 square units. This does not depend on the symbol
-sizes or on `size_normalization`.
+sizes or on `size_reference`.
 
 The symbol in a tile is drawn with the area that the pipeline computed, compared with the area of
-that default tile. This area comes from the `size` column, `size_normalization` and, with
-`tile_count`, `tile_size_expansion`. With the default `size_normalization="max"` the largest symbol
-has the area of a tile and fills it, and the other symbols have smaller areas in proportion. With
-`"total"` the symbol areas add up to the total input area, so when the sizes differ the largest
-symbols are larger than their tiles. With `tile_count`, `tile_size_expansion="shared"` gives each
+that default tile. This area comes from the `size` column, `size_reference` and, with
+`tile_count`, `tile_size_expansion`. With the default `size_reference="max"` the largest symbol
+has the area of a tile and fills it, and the other symbols have smaller areas in proportion. With a
+number, a symbol of that value fills a tile. With `"mean"` the symbol areas add up to the total input
+area, so when the sizes differ the largest symbols are larger than their tiles. With `tile_count`,
+`tile_size_expansion="shared"` gives each
 symbol of a region with k tiles `1 / k` of the area of the symbol of a region with one tile (its
 radius is `1 / sqrt(k)` as large), so the k tiles together have the area of one symbol; `"copied"`
 gives all tiles of a region the symbol of the region. These options act in the same way with one tile per

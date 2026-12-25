@@ -403,10 +403,10 @@ class TestVisualization:
             plot_tiling(result)
 
 
-class TestSizeNormalizationDefault:
-    """Which ``size_normalization`` the pipeline applies when none is given."""
+class TestSizeReferenceDefault:
+    """Which ``size_reference`` the pipeline applies when none is given."""
 
-    def test_prepare_layout_data_defaults_to_total(self):
+    def test_prepare_layout_data_defaults_to_mean(self):
         """Total symbol area matches total geometry area by default."""
         from carto_flow.symbol_cartogram.layouts import prepare_layout_data
 
@@ -416,8 +416,8 @@ class TestSizeNormalizationDefault:
         total_symbol_area = float(np.pi * np.sum(data.sizes**2))
         assert total_symbol_area == pytest.approx(float(gdf.geometry.area.sum()))
 
-    def test_radius_layouts_default_to_total(self):
-        """Layouts that place symbols by radius inherit the ``"total"`` default."""
+    def test_radius_layouts_default_to_mean(self):
+        """Layouts that place symbols by radius inherit the ``"mean"`` default."""
         from carto_flow.symbol_cartogram import create_layout
 
         gdf = make_grid_gdf()
@@ -442,23 +442,23 @@ class TestSizeNormalizationDefault:
         from carto_flow.symbol_cartogram import create_layout
 
         gdf = make_grid_gdf()
-        result = create_layout(gdf, "population", layout="tiles", size_normalization="total", show_progress=False)
+        result = create_layout(gdf, "population", layout="tiles", size_reference="mean", show_progress=False)
 
         total_symbol_area = float(np.pi * np.sum(result.sizes**2))
         assert total_symbol_area == pytest.approx(float(gdf.geometry.area.sum()))
 
 
-class TestSizeNormalizationValidation:
-    """An unrecognised ``size_normalization`` is rejected, not silently ignored."""
+class TestSizeReferenceValidation:
+    """An unrecognized ``size_reference`` is rejected, not silently ignored."""
 
-    @pytest.mark.parametrize("bad", ["Total", "totals", "mean", "", None, 1])
+    @pytest.mark.parametrize("bad", ["Max", "total", "", None, True, 0, -1.0, float("nan"), float("inf")])
     def test_invalid_value_raises(self, bad):
-        """Anything outside the two options raises rather than falling back."""
+        """Anything but "max", "mean" or a positive number raises rather than falling back."""
         from carto_flow.symbol_cartogram.layouts import prepare_layout_data
 
         gdf = make_grid_gdf()
-        with pytest.raises(ValueError, match="Unknown size_normalization"):
-            prepare_layout_data(gdf, "population", size_normalization=bad)
+        with pytest.raises(ValueError, match="Unknown size_reference"):
+            prepare_layout_data(gdf, "population", size_reference=bad)
 
     def test_message_names_the_value_and_the_valid_options(self):
         """The message is actionable: what was passed, and what is accepted."""
@@ -466,22 +466,32 @@ class TestSizeNormalizationValidation:
 
         gdf = make_grid_gdf()
         with pytest.raises(ValueError) as excinfo:
-            prepare_layout_data(gdf, "population", size_normalization="Total")
+            prepare_layout_data(gdf, "population", size_reference="Max")
 
         message = str(excinfo.value)
-        assert "'Total'" in message
-        assert '"total"' in message
+        assert "'Max'" in message
+        assert '"mean"' in message
         assert '"max"' in message
 
-    @pytest.mark.parametrize("valid", ["max", "total"])
-    def test_valid_values_still_accepted(self, valid):
-        """Both documented options keep working."""
+    @pytest.mark.parametrize("valid", ["max", "mean", 7, np.float32(2.5)])
+    def test_valid_values_are_accepted(self, valid):
+        """The documented kinds of value work."""
         from carto_flow.symbol_cartogram.layouts import prepare_layout_data
 
         gdf = make_grid_gdf()
-        data = prepare_layout_data(gdf, "population", size_normalization=valid)
+        data = prepare_layout_data(gdf, "population", size_reference=valid)
 
         assert len(data.sizes) == len(gdf)
+
+    @pytest.mark.parametrize("name", ["size_normalization", "size_max_value"])
+    def test_removed_arguments_raise(self, name):
+        """The 2.x names are not accepted."""
+        from carto_flow.symbol_cartogram import create_layout, create_symbol_cartogram
+
+        gdf = make_grid_gdf()
+        for call in (create_layout, create_symbol_cartogram):
+            with pytest.raises(TypeError, match=name):
+                call(gdf, "population", show_progress=False, **{name: 1})
 
     def test_entry_points_reject_the_value_too(self):
         """The guard sits where every entry point funnels through."""
@@ -489,8 +499,8 @@ class TestSizeNormalizationValidation:
 
         gdf = make_grid_gdf()
         for call in (create_layout, create_symbol_cartogram):
-            with pytest.raises(ValueError, match="Unknown size_normalization"):
-                call(gdf, "population", size_normalization="mean", show_progress=False)
+            with pytest.raises(ValueError, match="Unknown size_reference"):
+                call(gdf, "population", size_reference="total", show_progress=False)
 
     def test_layout_defaults_still_resolve(self):
         """Omitting the argument still reaches the layout's own default."""

@@ -83,7 +83,7 @@ def count_overlaps(positions: NDArray, extents: NDArray) -> int:
     if count:
         warnings.warn(
             f"projection='sphere': {count} pairs of symbols overlap; the symbols may cover too much of the sphere "
-            "to be separated (size_normalization='max' gives smaller symbols)",
+            "to be separated (size_reference='max' or a larger number gives smaller symbols)",
             UserWarning,
             stacklevel=2,
         )

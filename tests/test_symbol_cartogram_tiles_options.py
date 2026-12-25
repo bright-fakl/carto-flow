@@ -50,26 +50,26 @@ _INPUTS = [(_single_input, {}), (_grouped_input, {"group_by": "g"}), (_counted_i
 
 
 @pytest.mark.parametrize(("make", "kwargs"), _INPUTS)
-def test_the_default_tile_covers_the_input_whatever_the_normalization(make, kwargs):
+def test_the_default_tile_covers_the_input_whatever_the_reference(make, kwargs):
     gdf = make()
     sizes = {
-        norm: _run(gdf, size="v", size_normalization=norm, **kwargs).layout_result.metrics.algorithm.tile_size
-        for norm in ("max", "total")
+        norm: _run(gdf, size="v", size_reference=norm, **kwargs).layout_result.metrics.algorithm.tile_size
+        for norm in ("max", "mean")
     }
-    assert sizes["max"] == pytest.approx(sizes["total"])
+    assert sizes["max"] == pytest.approx(sizes["mean"])
     assert sizes["max"] == pytest.approx(_run(gdf, **kwargs).layout_result.metrics.algorithm.tile_size)
 
 
 @pytest.mark.parametrize(("make", "kwargs"), _INPUTS)
-def test_max_normalization_lets_the_largest_symbol_fill_its_tile(make, kwargs):
-    result = _run(make(), size="v", size_normalization="max", **kwargs)
+def test_max_reference_lets_the_largest_symbol_fill_its_tile(make, kwargs):
+    result = _run(make(), size="v", size_reference="max", **kwargs)
     assert _scales(result).max() == pytest.approx(1 / 1.05, rel=1e-6)
 
 
 @pytest.mark.parametrize(("make", "kwargs"), _INPUTS)
-def test_total_normalization_gives_symbols_with_the_area_of_the_input(make, kwargs):
+def test_mean_reference_gives_symbols_with_the_area_of_the_input(make, kwargs):
     gdf = make()
-    result = _run(gdf, size="v", size_normalization="total", **kwargs)
+    result = _run(gdf, size="v", size_reference="mean", **kwargs)
     # radius of a symbol in input units: scale * (1 + spacing) * radius of the default tile
     tile_area = gdf.geometry.area.sum() / len(result.symbols)
     radius = _scales(result) * 1.05 * np.sqrt(tile_area / np.pi)
@@ -78,11 +78,11 @@ def test_total_normalization_gives_symbols_with_the_area_of_the_input(make, kwar
 
 
 @pytest.mark.parametrize(("make", "kwargs"), _INPUTS)
-@pytest.mark.parametrize("norm", ["max", "total"])
+@pytest.mark.parametrize("norm", ["max", "mean"])
 def test_tile_scale_scales_the_tile_area_and_the_symbols_with_it(make, kwargs, norm):
     gdf = make()
-    default = _run(gdf, size="v", size_normalization=norm, **kwargs)
-    big = _run(gdf, TileLayout(tile_scale=2.25), size="v", size_normalization=norm, **kwargs)
+    default = _run(gdf, size="v", size_reference=norm, **kwargs)
+    big = _run(gdf, TileLayout(tile_scale=2.25), size="v", size_reference=norm, **kwargs)
     area = big.layout_result.tiles_gdf.geometry.area.mean() / default.layout_result.tiles_gdf.geometry.area.mean()
     assert area == pytest.approx(2.25)
     # the fraction of the tile that a symbol takes is the same, so the drawn symbol area grows with the tile area
@@ -262,13 +262,13 @@ def test_all_zero_sizes_fall_back_to_the_mean_area_of_a_needed_tile():
 
 
 @pytest.mark.parametrize("expansion", ["copied", "shared"])
-@pytest.mark.parametrize("norm", ["max", "total"])
-def test_tile_count_expansions_with_both_normalizations(expansion, norm):
+@pytest.mark.parametrize("norm", ["max", "mean"])
+def test_tile_count_expansions_with_both_references(expansion, norm):
     gdf = _counted_input()
-    result = _run(gdf, size="v", tile_count="n", tile_size_expansion=expansion, size_normalization=norm)
+    result = _run(gdf, size="v", tile_count="n", tile_size_expansion=expansion, size_reference=norm)
     tile_area = gdf.geometry.area.sum() / len(result.symbols)
     radius = _scales(result) * 1.05 * np.sqrt(tile_area / np.pi)
-    if norm == "total":
+    if norm == "mean":
         assert np.pi * (radius**2).sum() == pytest.approx(gdf.geometry.area.sum())
     else:
         assert radius.max() == pytest.approx(np.sqrt(tile_area / np.pi), rel=1e-6)

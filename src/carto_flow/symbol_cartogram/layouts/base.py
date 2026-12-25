@@ -323,8 +323,8 @@ class Layout(ABC):
         Whether ``projection="auto"`` places the symbols on the sphere for data that covers too much of the earth
         for one local projection, when the layout supports the sphere. A layout with ``False`` is then computed in
         the Equal Earth projection, and uses the sphere only when asked for with ``projection="sphere"``.
-    default_size_normalization : {"max", "total"}
-        Which ``size_normalization`` the pipeline applies when the caller
+    default_size_reference : {"max", "mean"}
+        Which ``size_reference`` the pipeline applies when the caller
         does not pass one. Class-level flag; layouts that set their own
         symbol scale from a tile lattice override it.
     needs_point_polygons : bool
@@ -339,7 +339,7 @@ class Layout(ABC):
     supports_sphere: ClassVar[bool] = False
     supports_aspect: ClassVar[bool] = False
     sphere_on_auto: ClassVar[bool] = True
-    default_size_normalization: ClassVar[Literal["max", "total"]] = "total"
+    default_size_reference: ClassVar[Literal["max", "mean"]] = "mean"
     needs_point_polygons: ClassVar[bool] = False
 
     def options_unsupported_on_sphere(self) -> list[str]:

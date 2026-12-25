@@ -36,9 +36,8 @@ def create_symbol_cartogram(
     layout: Layout | str = "packing",
     # Preprocessing options (passed to create_layout)
     size_scale: Literal["sqrt", "linear", "log"] = "sqrt",
-    size_max_value: float | None = None,
+    size_reference: Literal["max", "mean"] | float | None = None,
     size_clip: bool = True,
-    size_normalization: Literal["max", "total"] | None = None,
     tile_size_expansion: Literal["shared", "copied"] = "copied",
     collapse_group: float = 0.0,
     adjacency_mode: AdjacencyMode = AdjacencyMode.BINARY,
@@ -119,26 +118,29 @@ def create_symbol_cartogram(
         Pass a Layout instance for full control over algorithm options.
     size_scale : str
         Scaling method for proportional sizing: "sqrt", "linear", or "log".
-    size_max_value : float, optional
-        Reference max value for consistent scaling across cartograms.
-    size_clip : bool
-        Whether to clip values exceeding size_max_value.
-    size_normalization : {"max", "total"}, optional
-        How to normalize symbol sizes relative to original geometry areas:
+    size_reference : {"max", "mean"} or float, optional
+        The value whose symbol fills a cell. A cell has the mean geometry area
+        (with ``tile_count``, the total geometry area divided by the number of
+        tiles; for points, the area of the boundary divided by the number of
+        points); in the tiles layout it is a tile.
 
-        - ``"total"``: all sizes are scaled so that the total symbol area
-          equals the total original geometry area (standard for Dorling
-          cartograms).
-        - ``"max"``: the largest symbol has area equal to the mean geometry
-          area.  With the default ``sqrt`` scale this makes the covered
-          fraction of the map equal ``mean(value) / max(value)``, so it
-          depends on how skewed the sizing column is.
+        - ``"mean"``: the symbol areas add up to the cell areas, as usual for
+          Dorling cartograms. With the ``"sqrt"`` scale a symbol of the mean
+          value fills a cell.
+        - ``"max"``: the largest symbol fills a cell. With the ``"sqrt"``
+          scale the symbols then cover a fraction ``mean(value) / max(value)``
+          of the map.
+        - a number: a symbol of that value fills a cell. Cartograms of the same
+          geometries then share one size scale, whatever their data. The mean
+          geometry area includes rows without a value; the area per tile of
+          ``tile_count`` does not. Without *size* a number has no effect.
 
-        When omitted, each layout picks its own default: ``"total"`` for the
+        When omitted, each layout picks its own default: ``"mean"`` for the
         layouts that place symbols by their radii, ``"max"`` for the tiles
-        layout, whose tiles cover the input whatever the
-        normalization: with ``"max"`` the largest symbol fills its tile, with
-        ``"total"`` symbols can be larger than their tiles.
+        layout.
+    size_clip : bool
+        With a number as ``size_reference``, whether values above it get the
+        symbol of that number (default) or a larger one.
     collapse_group : float
         Pre-collapse starting positions toward each group's centroid (0-1).
         At 1.0 all items in a group start coincident at the group centroid,
@@ -192,7 +194,7 @@ def create_symbol_cartogram(
         that are joined by an edge of the Gabriel graph (two points with no
         other point in the disk on the segment between them) that lies in the
         boundary. Symbol sizes are normalized to the area of the boundary and
-        the number of points: with ``size_normalization="total"`` the symbols
+        the number of points: with ``size_reference="mean"`` the symbols
         together cover the boundary, with ``"max"`` the largest has the area of
         the boundary divided by the number of points. Points outside the
         boundary are ignored, with a warning. Point input has binary neighbors
@@ -295,9 +297,8 @@ def create_symbol_cartogram(
         aspect=aspect,
         layout=layout,
         size_scale=size_scale,
-        size_max_value=size_max_value,
+        size_reference=size_reference,
         size_clip=size_clip,
-        size_normalization=size_normalization,
         tile_size_expansion=tile_size_expansion,
         collapse_group=collapse_group,
         adjacency_mode=adjacency_mode,
@@ -358,9 +359,8 @@ def create_layout(
     layout: Layout | str = "packing",
     # Preprocessing options
     size_scale: Literal["sqrt", "linear", "log"] = "sqrt",
-    size_max_value: float | None = None,
+    size_reference: Literal["max", "mean"] | float | None = None,
     size_clip: bool = True,
-    size_normalization: Literal["max", "total"] | None = None,
     tile_size_expansion: Literal["shared", "copied"] = "copied",
     collapse_group: float = 0.0,
     adjacency_mode: AdjacencyMode = AdjacencyMode.BINARY,
@@ -402,26 +402,29 @@ def create_layout(
         or "centroid". Defaults to "packing".
     size_scale : str
         Scaling method for proportional sizing: "sqrt", "linear", or "log".
-    size_max_value : float, optional
-        Reference max value for consistent scaling across cartograms.
-    size_clip : bool
-        Whether to clip values exceeding size_max_value.
-    size_normalization : {"max", "total"}, optional
-        How to normalize symbol sizes relative to original geometry areas:
+    size_reference : {"max", "mean"} or float, optional
+        The value whose symbol fills a cell. A cell has the mean geometry area
+        (with ``tile_count``, the total geometry area divided by the number of
+        tiles; for points, the area of the boundary divided by the number of
+        points); in the tiles layout it is a tile.
 
-        - ``"total"``: all sizes are scaled so that the total symbol area
-          equals the total original geometry area (standard for Dorling
-          cartograms).
-        - ``"max"``: the largest symbol has area equal to the mean geometry
-          area.  With the default ``sqrt`` scale this makes the covered
-          fraction of the map equal ``mean(value) / max(value)``, so it
-          depends on how skewed the sizing column is.
+        - ``"mean"``: the symbol areas add up to the cell areas, as usual for
+          Dorling cartograms. With the ``"sqrt"`` scale a symbol of the mean
+          value fills a cell.
+        - ``"max"``: the largest symbol fills a cell. With the ``"sqrt"``
+          scale the symbols then cover a fraction ``mean(value) / max(value)``
+          of the map.
+        - a number: a symbol of that value fills a cell. Cartograms of the same
+          geometries then share one size scale, whatever their data. The mean
+          geometry area includes rows without a value; the area per tile of
+          ``tile_count`` does not. Without *size* a number has no effect.
 
-        When omitted, each layout picks its own default: ``"total"`` for the
+        When omitted, each layout picks its own default: ``"mean"`` for the
         layouts that place symbols by their radii, ``"max"`` for the tiles
-        layout, whose tiles cover the input whatever the
-        normalization: with ``"max"`` the largest symbol fills its tile, with
-        ``"total"`` symbols can be larger than their tiles.
+        layout.
+    size_clip : bool
+        With a number as ``size_reference``, whether values above it get the
+        symbol of that number (default) or a larger one.
     collapse_group : float
         Pre-collapse starting positions toward each group's centroid (0-1).
         At 1.0 all items in a group start coincident at the group centroid,
@@ -536,8 +539,8 @@ def create_layout(
     check_aspect_support(layout, aspect)
     source = gdf if isinstance(gdf, SymbolInput) else read_input(gdf, projection)
     gdf, computed, continued = source.frame, source.computed, source.resolution
-    if size_normalization is None:
-        size_normalization = layout.default_size_normalization
+    if size_reference is None:
+        size_reference = layout.default_size_reference
 
     gdf = collections_to_polygons(gdf)
     if computed is not None:
@@ -612,9 +615,8 @@ def create_layout(
         tile_count=tile_count,
         group_by=group_by,
         size_scale=size_scale,
-        size_max_value=size_max_value,
+        size_reference=size_reference,
         size_clip=size_clip,
-        size_normalization=size_normalization,
         tile_size_expansion=tile_size_expansion,
         collapse_group=collapse_group,
         adjacency_mode=adjacency_mode,

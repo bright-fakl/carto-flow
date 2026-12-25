@@ -24,7 +24,7 @@ symbol_carto = smb.create_symbol_cartogram(
     layout=smb.PackingLayout(),
     # size the circles such that their total area
     # matches the total area of the original geometries
-    size_normalization="total",
+    size_reference="mean",
     # compute adjacency as the fraction of a geometry's perimeter that
     # is shared with another geometry
     adjacency_mode="weighted",

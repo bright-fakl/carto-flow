@@ -134,7 +134,7 @@ class TileLayoutOptions:
         At 1 the tiles cover the input; at 1.5 a tile has half as much area
         again, and the layout covers more than the land. At 0.7 a tile has 70
         percent of that area and unused tiles remain under the land. This
-        does not depend on ``size_normalization``. The symbols change with the
+        does not depend on ``size_reference``. The symbols change with the
         tiles: a symbol keeps its size relative to its tile, so symbols grow
         and shrink with the tile. A larger ``tile_scale`` gives a rounder, more
         spread-out layout and a different assignment, because distances are
@@ -423,13 +423,14 @@ class TileLayout(Layout):
 
     The default tile has the area that makes the tiles cover the input: the
     area of the geometries divided by the number of tiles. It does not depend
-    on the symbol sizes or on ``size_normalization``. Every symbol is drawn in
+    on the symbol sizes or on ``size_reference``. Every symbol is drawn in
     its tile at the area the pipeline computed for it (``LayoutData.sizes``
     holds the radii of the circles with those areas), so the area of a symbol
-    relative to the area of its tile is what ``size_normalization`` sets. With
+    relative to the area of its tile is what ``size_reference`` sets. With
     ``"max"``, the default of this layout, the largest symbol has the area of
-    a tile and fills it. With ``"total"`` the symbol areas sum to the area of
-    the geometries; when the sizes differ, the largest symbols are larger than
+    a tile and fills it; with a number, a symbol of that value does. With
+    ``"mean"`` the symbol areas sum to the area of the geometries; when the
+    sizes differ, the largest symbols are larger than
     their tiles. With ``tile_count``, ``tile_size_expansion="shared"`` gives
     each symbol of a region with k tiles ``1 / k`` of the area (``1 / sqrt(k)``
     of the radius) of the symbol of a region with one tile. A ``tile_scale``
@@ -486,7 +487,7 @@ class TileLayout(Layout):
     supports_group_by = True
     supports_sphere = True
     sphere_on_auto: ClassVar[bool] = False
-    default_size_normalization: ClassVar[Literal["max", "total"]] = "max"
+    default_size_reference: ClassVar[Literal["max", "mean"]] = "max"
     # The regions of the layout are polygons: for point input, cells or disks.
     needs_point_polygons: ClassVar[bool] = True
 
@@ -595,7 +596,7 @@ class TileLayout(Layout):
 
         # --- 2. Lattice -----------------------------------------------------------------------
         # The default tile has the area that makes the n tiles cover the input: the total area of the
-        # geometries divided by n. It does not depend on the symbol sizes or on `size_normalization`.
+        # geometries divided by n. It does not depend on the symbol sizes or on `size_reference`.
         # `tile_scale` multiplies that area. `unit_area` is the area of a tile of size 1 (it depends on
         # the tiling), so the tile size, a length, that gives the wanted area is sqrt(tile_area / unit_area).
         tiling_obj = _orient_tiling(resolve_tiling(opts.tiling), opts.rotation, opts.offset)
@@ -758,9 +759,9 @@ class TileLayout(Layout):
         # Symbol size of each geometry: all tiles of a geometry share one size. `data.sizes` has one
         # entry per tile with `tile_count` (`source_indices` gives the geometry of each) and one per
         # geometry otherwise. They are radii in the units of the input, set by the `size` column,
-        # `size_normalization` and `tile_size_expansion`. A symbol is drawn at its radius divided by
+        # `size_reference` and `tile_size_expansion`. A symbol is drawn at its radius divided by
         # the coverage radius, as a fraction of the radius of its tile (its area is the square of that
-        # fraction times the tile area). So with "max" the largest symbol fills its tile, with "total"
+        # fraction times the tile area). So with "max" the largest symbol fills its tile, with "mean"
         # symbols can be larger than their tiles, and with a `tile_scale` other than 1 the symbols grow
         # and shrink with the tile: the fraction does not change.
         # Without a positive size every symbol fills its tile.

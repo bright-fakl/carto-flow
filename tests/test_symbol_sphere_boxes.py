@@ -150,7 +150,7 @@ def test_group_by_point_input_and_export(layout, tmp_path):
         "value",
         layout=layout(shape="square"),
         boundary=_regions([(-180, -20, 180, 70)]).geometry.iloc[0],
-        size_normalization="max",
+        size_reference="max",
         projection="sphere",
         show_progress=False,
     )

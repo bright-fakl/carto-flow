@@ -13,8 +13,11 @@ domain of validity, where self-intersections are a property of the projection
 rather than of the data.
 """
 
+import geopandas as gpd
+import numpy as np
 import pytest
 import shapely
+from shapely.geometry import Polygon
 
 from carto_flow.data import load_world
 
@@ -58,6 +61,27 @@ DATASETS = [
 ]
 
 
+def _needles(gdf, width=1.0, min_length=100.0):
+    """Rows with a ring that comes within ``width`` meters of itself, at least ``min_length`` meters along the ring."""
+    if gdf.crs.is_geographic:
+        gdf = gdf.to_crs("EPSG:6933")
+    rows = set()
+    for row, geometry in enumerate(gdf.geometry):
+        for ring in shapely.get_rings(shapely.get_parts(geometry)):
+            points = shapely.get_coordinates(ring)
+            starts, steps = points[:-1], np.diff(points, axis=0)
+            lengths = np.hypot(*steps.T)
+            along = np.concatenate([[0.0], np.cumsum(lengths)])
+            segments = shapely.linestrings(np.stack([points[:-1], points[1:]], axis=1))
+            tree = shapely.STRtree(segments)
+            vertex, segment = tree.query(shapely.points(starts), predicate="dwithin", distance=width)
+            position = shapely.line_locate_point(segments[segment], shapely.points(starts[vertex]))
+            apart = np.abs(along[vertex] - (along[segment] + position))
+            if np.any(np.minimum(apart, along[-1] - apart) >= min_length):
+                rows.add(row)
+    return sorted(rows)
+
+
 def _invalid(gdf):
     """Return ``(index, reason)`` for every invalid geometry in ``gdf``."""
     return [(i, shapely.is_valid_reason(g)) for i, g in gdf.geometry.items() if not shapely.is_valid(g)]
@@ -74,6 +98,24 @@ def test_bundled_dataset_valid_as_loaded(dataset):
 def test_bundled_dataset_valid_after_equal_area_reprojection(dataset, crs):
     gdf = _load(dataset).to_crs(crs)
     assert _invalid(gdf) == []
+
+
+def test_a_needle_is_found():
+    """A square with a slot 0.1 m wide and 1 km deep, so that the check below cannot pass by finding nothing."""
+    slot = [(5000.0, 0.0), (5000.0, 1000.0), (5000.1, 0.0)]
+    needle = Polygon([(0, 0), *slot, (10000, 0), (10000, 10000), (0, 10000)])
+    square = Polygon([(0, 0), (10000, 0), (10000, 10000), (0, 10000)])
+    assert _needles(gpd.GeoDataFrame(geometry=[square, needle], crs="EPSG:6933")) == [1]
+
+
+@pytest.mark.parametrize("dataset", [name for name in DATASETS if name != "cities"])
+def test_bundled_dataset_has_no_needles(dataset):
+    assert _needles(_load(dataset)) == []
+
+
+@pytest.mark.parametrize("dataset", ["world", "us_states"])
+def test_bundled_neighbors_share_their_borders(dataset):
+    assert shapely.coverage_is_valid(_load(dataset).geometry.values)
 
 
 def test_us_state_population_columns_and_coverage():

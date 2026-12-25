@@ -9,6 +9,11 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (Voronoi cartogram from a result with crossing outlines)
+
+- `create_voronoi_cartogram` accepts a cartogram result in which outlines cross, such as a flow cartogram on a coarse
+  grid, and takes the area inside such an outline, with a warning. Before, it raised for invalid geometries.
+
 ### Added (animations on a globe)
 
 - `animate_globe` animates a flow cartogram with snapshots, a Voronoi cartogram with a recorded history or a list of

@@ -213,3 +213,16 @@ def test_landmark_lines_of_a_result_are_left_out(plane):
     flow = create_flow_cartogram(frame, "value", options=options, landmarks={"roads": lines})
     with pytest.warns(UserWarning, match="'roads'.*left out"):
         assert _voronoi(flow).landmarks is None
+
+
+def test_a_result_with_a_crossing_outline_is_accepted():
+    class Result:
+        def to_geodataframe(self) -> gpd.GeoDataFrame:
+            bowtie = shapely.Polygon([(1, 0), (2, 1.01), (2, 0), (1, 1)])
+            return gpd.GeoDataFrame(geometry=[shapely.box(0, 0, 1, 1), bowtie])
+
+    with pytest.warns(UserWarning, match="not valid polygons") as caught:
+        cells = create_voronoi_cartogram(Result()).to_geodataframe()
+    assert sum("not valid polygons" in str(w.message) for w in caught) == 1
+    assert cells.geometry.is_valid.all()
+    assert cells.area.sum() > 1.0

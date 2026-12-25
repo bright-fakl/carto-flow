@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -10,11 +11,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .geo_utils.sphere import DEFAULT_DENSIFY
+from .geo_utils.validity import collapsed_indices, invalid_indices, repair_polygons
 
 if TYPE_CHECKING:
     from .geo_utils.projection import Resolution
 
-__all__ = ["CartogramInput", "read_input", "state_polygons"]
+__all__ = ["CartogramInput", "read_input", "state_polygons", "uncrossed"]
 
 
 @dataclass(frozen=True)
@@ -90,3 +92,32 @@ def read_input(data: Any, projection: Any) -> CartogramInput:
         # without the computed table, the polygons of the result are projected again
         computed = result._computed_geodataframe().set_crs(resolution.crs, allow_override=True)
     return CartogramInput(frame, computed, resolution, landmarks)
+
+
+def uncrossed(method: str, *frames: gpd.GeoDataFrame | None) -> list[gpd.GeoDataFrame | None]:
+    """The regions of a result as valid polygons.
+
+    The outline of a region of a flow cartogram can cross itself. Such a region is replaced by the area inside its
+    outline, with one ``UserWarning`` that names the rows; *method* is how the warning names the caller. A region
+    collapsed to a point stays as it is, as does a frame that is None.
+    """
+    out: list[gpd.GeoDataFrame | None] = []
+    rows: dict[Any, None] = {}
+    for frame in frames:
+        if frame is not None:
+            geometries = list(frame.geometry)
+            crossed = np.setdiff1d(invalid_indices(geometries), collapsed_indices(geometries))
+            if len(crossed):
+                rows.update(dict.fromkeys(frame.index[crossed].tolist()))
+                repaired = repair_polygons(geometries, crossed)
+                frame = frame.copy()
+                frame[frame.geometry.name] = gpd.GeoSeries(repaired, index=frame.index, crs=frame.crs)
+        out.append(frame)
+    if rows:
+        warnings.warn(
+            f"the outlines of rows {list(rows)[:5]!r} of the result are not valid polygons; {method} takes the area "
+            "inside them",
+            UserWarning,
+            stacklevel=3,
+        )
+    return out

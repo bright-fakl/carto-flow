@@ -13,7 +13,7 @@ from shapely.geometry import Point
 from shapely.ops import unary_union
 
 from carto_flow._history import History
-from carto_flow._result_input import read_input, state_polygons
+from carto_flow._result_input import read_input, state_polygons, uncrossed
 from carto_flow.geo_utils.landmark_sets import check_sets
 from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
 from carto_flow.geo_utils.sphere import to_lonlat
@@ -232,7 +232,8 @@ def create_voronoi_cartogram(
         rather than from the converted polygons: on the sphere, the edges of a flow cartogram are the shortest paths
         between its points. A result computed on the sphere is not continued there with arguments that the sphere
         does not support; ``"auto"`` then chooses from its polygons. Without *landmarks*, the landmarks of the result
-        are used, where the result left them.
+        are used, where the result left them. A region of a result whose outline crosses itself is taken as the area
+        inside the outline, with a warning.
     weights : str, array-like of float, or None
         Per-geometry weights.  Pass a column name (str) to look up values
         from *gdf*, or a numeric array-like of length ``len(gdf)``.  With
@@ -404,6 +405,7 @@ def create_voronoi_cartogram(
         if landmarks is None:
             landmarks = _result_landmarks(source.landmarks)
         gdf, computed, continued = source.frame, source.computed, source.resolution
+        gdf, computed = uncrossed("the Voronoi cartogram", gdf, computed)
     gdf = collections_to_polygons(gdf)
     unsupported = _not_on_sphere(backend, options, group_by, premorph, boundary)
     if continued is not None and not (continued.sphere and unsupported):

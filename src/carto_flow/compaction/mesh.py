@@ -44,6 +44,9 @@ from typing import Any
 
 import numpy as np
 import shapely
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 from .._map import Map, view
 from .obstacles import Obstacles
@@ -350,6 +353,24 @@ def _divide(P: np.ndarray, spacing: float) -> np.ndarray:
     return np.concatenate(out)
 
 
+def _merge_points(points: np.ndarray, snap: float) -> np.ndarray:
+    """The number of the vertex that each point becomes: points closer than ``snap`` get the same number.
+
+    Points in the same cell of a grid of size ``snap`` are one vertex. Two points can be closer than ``snap`` and lie
+    in two cells, so cells that hold such a pair are joined too. A pair left apart would turn the two walls of a
+    needle thinner than ``snap`` into a ring that is not simple.
+    """
+    cells, inverse = np.unique(np.round(points / snap).astype(np.int64), axis=0, return_inverse=True)
+    inverse = inverse.ravel()
+    pairs = inverse[cKDTree(points).query_pairs(snap, output_type="ndarray")]
+    pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+    if len(pairs) == 0:
+        return inverse
+    links = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(cells), len(cells)))
+    # the groups are numbered in the order of their first cell, so the order of the vertices is kept
+    return connected_components(links, directed=False)[1][inverse]
+
+
 def join_borders(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
     """The rings of a map in the plane, with neighbors that touch without sharing points joined.
 
@@ -368,13 +389,11 @@ def join_borders(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
     offsets = np.concatenate([[0], np.cumsum([len(ring) for ring in vertices])])
     used = map_.points[np.concatenate(vertices)]
     snap = snap_rel * max(np.ptp(used[:, 0]), np.ptp(used[:, 1]))
-    # coordinates that fall in the same cell of size ``snap`` become one vertex, at the mean position
-    keys = np.round(used / snap).astype(np.int64)
-    unique, inverse = np.unique(keys, axis=0, return_inverse=True)
-    inverse = inverse.ravel()
-    pos = np.zeros((len(unique), 2))
+    inverse = _merge_points(used, snap)
+    count = np.bincount(inverse)
+    pos = np.zeros((len(count), 2))
     np.add.at(pos, inverse, used)
-    pos /= np.bincount(inverse, minlength=len(unique))[:, None]
+    pos /= count[:, None]
     rings = []
     for r in range(len(offsets) - 1):
         ids = _clean_ring(inverse[offsets[r] : offsets[r + 1]])

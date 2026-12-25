@@ -1,4 +1,4 @@
-"""Tests for compact_coverage: regions that could be returned empty."""
+"""Tests for compact_coverage: needles thinner than the snap distance, and regions that could be returned empty."""
 
 import warnings
 
@@ -10,7 +10,7 @@ from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Polyg
 
 import carto_flow.data as data
 from carto_flow import compact_coverage
-from carto_flow.compaction.mesh import polygon_parts
+from carto_flow.compaction.mesh import _merge_points, polygon_parts
 
 
 def regions_around_a_needle(width=0.06):
@@ -40,6 +40,13 @@ def test_a_needle_thinner_than_the_snap_distance_keeps_its_region():
         result = compact_coverage(source, 0.3).to_geodataframe()
     np.testing.assert_allclose(result.area, source.area, rtol=1e-3)
     assert shapely.is_valid(result.geometry.values).all()
+
+
+def test_points_closer_than_the_snap_distance_are_one_vertex():
+    # two points 0.02 apart on the two sides of a cell of the grid of size 1, one far away
+    points = np.array([[0.49, 0.0], [0.51, 0.0], [5.0, 0.0]])
+    merged = _merge_points(points, 1.0)
+    np.testing.assert_array_equal(merged, [0, 0, 1])
 
 
 def test_polygons_of_a_collection_are_all_kept():

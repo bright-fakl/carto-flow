@@ -400,7 +400,8 @@ def create_voronoi_cartogram(
     from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
     computed, continued = None, None
-    if not isinstance(gdf, gpd.GeoDataFrame) and hasattr(gdf, "to_geodataframe"):
+    from_result = not isinstance(gdf, gpd.GeoDataFrame) and hasattr(gdf, "to_geodataframe")
+    if from_result:
         source = read_input(gdf, projection)
         if landmarks is None:
             landmarks = _result_landmarks(source.landmarks)
@@ -430,7 +431,15 @@ def create_voronoi_cartogram(
         if premorph is not None and premorph is not False:
             morph = partial(_premorph, gdf, weights, premorph, options.prescale_components, sphere=True)
         result = _sphere_voronoi(
-            gdf, weights, sphere_backend, options, boundary, validate, morph, PREMORPH_GENERATOR_ANCHOR
+            gdf,
+            weights,
+            sphere_backend,
+            options,
+            boundary,
+            validate,
+            morph,
+            PREMORPH_GENERATOR_ANCHOR,
+            from_result,
         )
         result._resolution = resolution
         if landmarks is not None:

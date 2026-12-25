@@ -31,6 +31,11 @@ Releases before 2.0.0 have no changelog entry; see the
   `premorph` can differ slightly from before; a `premorph` continues the flow cartogram of the result.
 - With `projection="auto"`, a result of `compact_coverage` on the sphere is continued on the sphere, as a flow
   cartogram is. Before, the coordinates were chosen from its polygons.
+- A `VoronoiCartogram` on the sphere keeps the points and borders of its cells, also in saved files, and a following
+  step takes them: the border between two cells is a shortest path without the points that were added to draw it.
+  Results of a following compaction, Voronoi cartogram, symbol or tile layout differ from before. A second Voronoi
+  cartogram of US states no longer stops with a `GEOSException`, and compaction no longer warns that the cells do not
+  match.
 
 ### Fixed (Voronoi cartogram from a result with crossing outlines)
 

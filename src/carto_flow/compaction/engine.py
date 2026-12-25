@@ -71,6 +71,8 @@ class EngineResult:
     rounds: int
     iterations: int
     finished: bool  # no topology change was pending when the run ended
+    # regions at the features that blocked the last descent; empty if it was not blocked
+    blocked: tuple = ()
 
 
 def _outline_segments(mesh: Mesh) -> tuple:
@@ -184,6 +186,13 @@ def _apply(
     return rings, positions, anchors, applied
 
 
+def _regions_at(mesh: Mesh, vertices: tuple) -> tuple:
+    """The regions whose rings use one of the vertices."""
+    if not vertices:
+        return ()
+    return tuple(sorted({int(r) for r, _, ids in mesh.rings if np.isin(ids, vertices).any()}))
+
+
 def compact(
     map_: Map,
     targets: np.ndarray,
@@ -223,6 +232,7 @@ def compact(
 
     iterations = rounds = 0
     finished = False
+    blocked: tuple = ()  # of the last descent
     # continuation: strength and border cost grow from the input values (strength 0, cost 1) to the requested ones
     for t in np.arange(1, STEPS + 1) / STEPS:
         step_strength, step_cost = strength * t, 1 + (border_cost - 1) * t
@@ -256,6 +266,7 @@ def compact(
             else:
                 solution = solve(problem, MAX_ITERATIONS)
                 iterations += solution.iterations
+                blocked = _regions_at(mesh, solution.blocked)
                 X = solution.X
                 # borders that tension has shortened to about their release length, and collapsed arms
                 lengths = problem.arc_lengths(X)
@@ -301,8 +312,9 @@ def compact(
             )
             solution = solve(problem, MAX_ITERATIONS)
             iterations += solution.iterations
+            blocked = _regions_at(mesh, solution.blocked)
             mesh.X = solution.X
         rounds += step_rounds
     islands: list = []
     output = assemble(mesh, mesh.X, anchor, original, moved=islands, obstacles=obstacles)
-    return EngineResult(output, anchor, mesh.X, mesh.rings, islands, rounds, iterations, finished)
+    return EngineResult(output, anchor, mesh.X, mesh.rings, islands, rounds, iterations, finished, blocked)

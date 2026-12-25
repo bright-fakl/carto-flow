@@ -88,6 +88,17 @@ def _warn_missed_areas(errors: np.ndarray, index: Any) -> None:
         )
 
 
+def _warn_blocked(rows: Any) -> None:
+    if len(rows):
+        warnings.warn(
+            "The compaction stopped early: boundaries that lie very close together block every step, so the regions "
+            f"connected to them may have changed less than asked (at rows {list(rows[:10])!r}). Look for very small or "
+            "very thin parts there.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def _input(data: Any) -> tuple[Any, Map | None, Any]:
     """The regions of the argument of :func:`compact_coverage`; for a result, also the map of the sphere that it has
     and the coordinates that it was computed in.
@@ -235,7 +246,8 @@ def compact_coverage(
     UserWarning
         If the input is not a clean coverage or is in geographic coordinates, if ``target_areas`` changes the area of
         a region by more than a factor of 1.5, or if a region misses its target area by more than 1 %. Regions with the
-        value zero are left out of the last two checks.
+        value zero are left out of the last two checks. Also if the compaction stops early because boundaries that lie
+        very close together block every step.
 
     Notes
     -----
@@ -306,7 +318,10 @@ def compact_coverage(
         if map_ is None:
             # projected input is converted first: its two sides of longitude 180 are far apart in the projection
             map_ = read(to_lonlat(gdf) if gdf.crs.is_projected else gdf, SPHERE)
-        new_map, wanted, errors = compact_landmasses(map_, gdf.index, ellipsoid_parameters(gdf.crs), values, parameters)
+        new_map, wanted, errors, blocked = compact_landmasses(
+            map_, gdf.index, ellipsoid_parameters(gdf.crs), values, parameters
+        )
+        _warn_blocked(gdf.index[blocked].tolist())
         # A projected table draws its edges straight in the projection: points along the shortest paths carry their
         # shape over. A table in longitude and latitude has the points of the map and of the cuts.
         pieces = None
@@ -372,6 +387,7 @@ def compact_coverage(
         allow_split,
         coast_floor,
     )
+    _warn_blocked(gdf.index[~point][list(result.blocked)].tolist())
     output = geometries.copy()
     output[~point] = np.asarray(result.geometries, dtype=object)
 

@@ -23,7 +23,6 @@ from carto_flow.symbol_cartogram.layouts._points import (
     resolve_point_shapes,
 )
 from carto_flow.symbol_cartogram.layouts.base import _LAYOUT_REGISTRY
-from carto_flow.symbol_cartogram.options import AdjacencyMode
 
 BOUNDARY = box(0, 0, 10, 10)
 XY = np.random.default_rng(3).uniform(0.5, 9.5, (12, 2))
@@ -352,7 +351,7 @@ class TestEveryLayoutAndStrategyOnTheSphere:
         )
         from carto_flow.symbol_cartogram.layouts._sphere import sphere_data
 
-        shifted = sphere_data(data, 1.0, None, AdjacencyMode.BINARY)
+        shifted = sphere_data(data, 1.0)
         # group a: the second point has nine times the area, so the collapsed position lies nearer to it
         a = _unit(WORLD[:2])
         weights = data.sizes[:2] ** 2
@@ -454,10 +453,10 @@ class TestShapesOnTheSphere:
         assert plane.area.sum() == pytest.approx(4 * np.pi * RADIUS**2, rel=1e-6)
 
     @pytest.mark.parametrize("shapes", list(SHAPE_STRATEGIES))
-    def test_polygons_of_a_point_input_are_in_the_plane_of_the_sphere(self, shapes):
+    def test_polygons_of_a_point_input_are_shapes_of_the_sphere(self, shapes):
         gdf = _world(value=np.arange(1.0, len(WORLD) + 1))
         data = prepare_layout_data(gdf, "value", points=build_sphere_point_input(WORLD, EARTH, shapes))
-        areas = shapely.area(np.asarray(data.source_gdf.geometry.values, dtype=object))
+        areas = np.array([s.area for s in data.shapes])
         assert (areas > 0).all()
         if shapes == "disk":
             np.testing.assert_allclose(areas, np.pi * data.sizes**2, rtol=0.01)

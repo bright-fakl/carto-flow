@@ -484,7 +484,11 @@ def _build_force_layout_result(
 
     # Extract CRS from source_gdf (use WKT to preserve projection info)
     crs = None
-    if data.source_gdf.crs is not None:
+    if data.projection == "sphere":  # the positions of the transforms are stored in the plane of the sphere
+        from ...geo_utils.plane import plane_crs
+
+        crs = plane_crs().to_wkt()
+    elif data.source_gdf.crs is not None:
         crs = data.source_gdf.crs.to_wkt()
 
     # Fall back to legacy SimulationHistory(positions=...) when no typed history given

@@ -21,20 +21,37 @@ works). The step length is measured in mesh spacings ``h``: a typical vertex mov
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from . import _kernels as K
 from .problem import Problem
 
+# A ring whose extent is below this many mesh spacings gets the second crossing test of ``_kernels.unsafe``.
+SMALL_RING = 0.01
+
+
+def small_vertices(problem: Problem, count: int) -> np.ndarray:
+    """Mask over ``count`` vertices of those on a ring far smaller than the mesh spacing."""
+    small = np.zeros(count, bool)
+    for _, _, ids in problem.mesh.rings:
+        if np.ptp(problem.mesh.X[ids], axis=0).max() < SMALL_RING * problem.h:
+            small[ids] = True
+    return small
+
 
 @dataclass
 class Solution:
-    """Result of :func:`solve`: the vertex positions and the number of descent iterations used."""
+    """Result of :func:`solve`: the vertex positions and the number of descent iterations used.
+
+    ``blocked`` is empty unless the descent could not take a single step because features lie too close together;
+    it then holds the vertices of the closest of them.
+    """
 
     X: np.ndarray
     iterations: int
+    blocked: tuple = field(default=())
 
 
 class _Safety:
@@ -46,6 +63,9 @@ class _Safety:
     displacement is large; if they move apart or toward each other by 0.9 of their distance or more, the step is unsafe.
     The pairs are found once and reused until some vertex has moved by more than half of ``radius - h``.
 
+    Pairs of a ring far smaller than the mesh spacing (:func:`small_vertices`) get a second test, so that such a ring
+    does not hold back the long edges next to it (see ``_kernels.unsafe``).
+
     The obstacles of the problem take part with vertices that do not move, numbered after those of the mesh.
     """
 
@@ -55,6 +75,8 @@ class _Safety:
         self.reference: np.ndarray | None = None
         self.pairs: tuple = ()
         self.distance: np.ndarray = np.empty(0)
+        self.positions: np.ndarray = np.empty((0, 2))  # of the last call of clearance, obstacle vertices included
+        self.small: np.ndarray = np.empty(0, bool)  # pairs with a point or a segment of a very small ring
         self.fixed: np.ndarray = np.empty((0, 2))  # obstacle vertices that occur in a pair
 
     def clearance(self, X: np.ndarray) -> np.ndarray:
@@ -67,8 +89,12 @@ class _Safety:
             if obstacles is not None:
                 p, a, b, self.fixed = obstacles.near_pairs(X, self.problem.ua, self.problem.ub, self.radius)
                 self.pairs = tuple(np.concatenate(both) for both in zip(self.pairs, (p, a, b), strict=True))
+            p, a, b = self.pairs
+            small = small_vertices(self.problem, len(X) + len(self.fixed))
+            self.small = small[p] | (small[a] & small[b])
             self.reference = X.copy()
-        clearance, self.distance = K.clearance(self._with_fixed(X, self.fixed), *self.pairs, h)
+        self.positions = self._with_fixed(X, self.fixed).copy()
+        clearance, self.distance = K.clearance(self.positions, *self.pairs, h)
         return clearance[: len(X)]
 
     def _with_fixed(self, values: np.ndarray, fixed: np.ndarray) -> np.ndarray:
@@ -84,7 +110,8 @@ class _Safety:
         """
         if not K.max_norm(step) < 0.45 * self.problem.h:
             return None
-        return K.unsafe(self._with_fixed(step, np.zeros_like(self.fixed)), *self.pairs, self.distance)
+        step = self._with_fixed(step, np.zeros_like(self.fixed))
+        return K.unsafe(step, self.positions, *self.pairs, self.distance, self.small)
 
     def damp(self, step: np.ndarray, result: tuple) -> np.ndarray:
         """The step with the displacement of the vertices of unsafe pairs shortened, so that their relative
@@ -92,6 +119,11 @@ class _Safety:
         n = self.problem.n + len(self.fixed)
         factor = K.damping(n, *self.pairs, self.distance, result[1], result[2])[: len(step)]
         return step * factor[:, None]
+
+    def closest(self, mask: np.ndarray) -> tuple:
+        """The mesh vertices of the closest pair among those of ``mask``."""
+        k = np.flatnonzero(mask)[np.argmin(self.distance[mask])]
+        return tuple(int(pair[k]) for pair in self.pairs if pair[k] < self.problem.n)
 
 
 def percentile95(values: np.ndarray) -> float:
@@ -207,9 +239,12 @@ def solve(
         alpha = step_size * h / max(percentile95(np.linalg.norm(direction, axis=1)), 1e-300)
         step = _limit(alpha * direction, 0.4 * h)
         new = None  # accepted new positions
+        unsafe: np.ndarray | None = None  # pairs that the undamped step would bring to cross
         # find a step that keeps the boundaries apart: damp the vertices of unsafe pairs and test again
-        for _ in range(6):
+        for attempt in range(6):
             result = safety.check(step)  # cheap test first: project only a step that passes it
+            if attempt == 0 and result is not None and result[0]:
+                unsafe = result[1]
             if result is not None and result[0] == 0:
                 candidate = problem.project(X + step, problem.Tp, prepared)
                 result = safety.check(candidate - X)
@@ -243,4 +278,6 @@ def solve(
         # stop test 2: the energy has stopped falling
         if k > window and history[-window] - energy < energy_tol * (history[0] - energy):
             break
-    return Solution(X, it)
+    # not one step was accepted, and even the last, smallest one was held back by features close together
+    blocked = safety.closest(unsafe) if len(history) == 1 and step_size <= 1e-4 and unsafe is not None else ()
+    return Solution(X, it, blocked)

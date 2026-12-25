@@ -6,6 +6,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 
+import math
 import warnings
 
 import geopandas as gpd
@@ -15,15 +16,16 @@ import pyproj
 import pytest
 import shapely
 from scipy.spatial import cKDTree
-from shapely.geometry import MultiPolygon, Point, box
+from shapely.geometry import Point, box
 
 from carto_flow import create_symbol_cartogram, orthographic, plot_globe
 from carto_flow.data import load_world
 from carto_flow.geo_utils import geodesic_area
-from carto_flow.geo_utils.plane import RADIUS, to_plane
+from carto_flow.geo_utils.plane import RADIUS
 from carto_flow.geo_utils.projection import resolve_projection
 from carto_flow.symbol_cartogram import CentroidLayout, PackingLayout, SymbolCartogram, TileLayout
 from carto_flow.symbol_cartogram.layouts import Layout
+from carto_flow.symbol_cartogram.layouts._shapes import SphereShape, read_shapes
 from carto_flow.symbol_cartogram.layouts.tiles import _on_sphere, _sphere_grid
 from carto_flow.symbol_cartogram.layouts.tiles._lattice import Lattice
 from carto_flow.symbol_cartogram.layouts.tiles._on_sphere import grid_tiles
@@ -126,6 +128,10 @@ def test_the_grid_is_kept_between_calls():
 # ---------------------------------------------------------------------------
 # The layout
 # ---------------------------------------------------------------------------
+
+
+def _shapes(regions):
+    return read_shapes(regions)[0]
 
 
 def _regions(boxes, values=None):
@@ -298,10 +304,8 @@ def test_regions_at_the_poles():
 
 
 def test_land_masses_join_regions_across_longitude_180():
-    plane = np.asarray(
-        to_plane(_regions([(170, -5, 180, 5), (-180, -5, -170, 5), (0, 0, 10, 10)])).geometry.values, dtype=object
-    )
-    part = _on_sphere.land_masses(plane)
+    shapes = _shapes(_regions([(170, -5, 180, 5), (-180, -5, -170, 5), (0, 0, 10, 10)]))
+    part = _on_sphere.land_masses(shapes)
     assert part[0] == part[1] != part[2]
     assert part[0] == 0  # the mass of two regions comes first
 
@@ -311,12 +315,12 @@ def test_near_regions_are_found_over_the_sphere():
 
     # two squares on either side of longitude 180 with a gap, one far away
     regions = _regions([(170, -2, 179, 2), (-179, -2, -170, 2), (0, 0, 9, 4)])
-    plane = list(to_plane(regions).geometry.values)
+    shapes = _shapes(regions)
     grid = build_grid(6, 3)
     problem = _on_sphere._SphereProblem.__new__(_on_sphere._SphereProblem)
     problem.step = grid.step
     problem._near = np.zeros((3, 3), dtype=bool)
-    i, j = problem._nearby(plane, 0.5 * grid.step)
+    i, j = problem._nearby(shapes, 0.5 * grid.step)
     assert set(zip(i.tolist(), j.tolist(), strict=True)) == {(0, 1), (1, 0)}
 
 
@@ -367,13 +371,18 @@ def test_pre_morph_places_the_tiles_of_a_belt_across_longitude_180(belt, counts)
 def test_the_targets_of_the_problem_are_the_centers_of_the_working_shapes(belt):
     """The position of a region stays its own; the cost of a tile follows the working shape."""
     grid = build_grid(6, 3)
-    plane = list(to_plane(belt).geometry.values)
-    part = _on_sphere.land_masses(np.asarray(plane, dtype=object))
-    vectors = _on_sphere._centers_of(plane)
-    shifted = [shapely.affinity.translate(g, xoff=3.0 * grid.step * RADIUS) for g in plane]
+    shapes = _shapes(belt)
+    part = _on_sphere.land_masses(shapes)
+    vectors = _on_sphere._centers_of(shapes)
+    turn = math.degrees(3.0 * grid.step)
+    shifted = _shapes(
+        belt.set_geometry(
+            belt.geometry.map(lambda g: shapely.transform(g, lambda c: c + np.array([turn, 0.0]))), crs=belt.crs
+        )
+    )
 
-    same = _on_sphere._SphereProblem(plane, part, grid, None, vectors)
-    moved = _on_sphere._SphereProblem(plane, part, grid, None, vectors, shifted)
+    same = _on_sphere._SphereProblem(shapes, part, grid, None, vectors)
+    moved = _on_sphere._SphereProblem(shapes, part, grid, None, vectors, shifted)
     np.testing.assert_array_equal(moved.position, same.position)
     assert not np.allclose(moved.cost, same.cost)
     # the nearest tile of a region moves east with its working shape
@@ -391,7 +400,7 @@ def test_pre_morph_warns_when_it_stops_before_the_targets(sphere):
     capacity = np.array([1, 4, 1, 2, 1, 3])
     if sphere:
         boxes = gpd.GeoSeries([box(-180 + 30 * i, -10, -150 + 30 * i, 10) for i in range(6)], crs="EPSG:4326")
-        pieces = list(to_plane(gpd.GeoDataFrame(geometry=boxes.segmentize(1))).geometry.values)
+        pieces = _shapes(gpd.GeoDataFrame(geometry=boxes.segmentize(1)))
     else:
         pieces = [box(i, 0, i + 1, 1) for i in range(6)]
 
@@ -739,8 +748,7 @@ def test_components_use_the_great_circle_over_longitude_180():
 
 
 def test_a_land_mass_is_ranked_as_the_outline_carried_to_its_anchor():
-    plane = to_plane(_regions([(0, 0, 20, 8), (20, 0, 40, 8)])).geometry
-    outlines = [shapely.union_all(plane.values)]
+    outlines = [SphereShape.union(_shapes(_regions([(0, 0, 20, 8), (20, 0, 40, 8)])))]
     grid = build_grid(8, 0)
     rank = _on_sphere._tile_order(outlines, grid, grid.step)
     free = np.arange(len(grid.centers))
@@ -795,8 +803,7 @@ def test_the_sphere_lattice_projects_directions_onto_the_tangent_plane_keeping_l
 
 @pytest.mark.parametrize("latitude", [0.0, 40.0, 75.0])
 def test_the_coast_of_a_region_points_away_from_its_neighbor_in_the_tangent_plane(latitude):
-    plane = to_plane(_regions([(0, latitude, 10, latitude + 10), (10, latitude, 20, latitude + 10)])).geometry
-    shapes = list(plane.values)
+    shapes = _shapes(_regions([(0, latitude, 10, latitude + 10), (10, latitude, 20, latitude + 10)]))
     vectors = _on_sphere._centers_of(shapes)
     problem = _on_sphere._SphereProblem.__new__(_on_sphere._SphereProblem)
     problem._vectors = vectors
@@ -1004,28 +1011,3 @@ def test_plot_tiling_takes_any_orthographic_projection(belt_result):
     flat = belt_result.plot_tiling(show_symbols=False)
     assert not flat.ax.patches
     plt.close("all")
-
-
-def test_a_region_of_several_polygons_has_an_outline():
-    two = MultiPolygon([box(0, 0, 10, 10), box(20, 0, 22, 2)])
-    regions = gpd.GeoDataFrame(geometry=shapely.segmentize([two, box(10, 0, 20, 10)], 1.0), crs="EPSG:4326")
-    plane = list(to_plane(regions).geometry.values)
-    problem = _on_sphere._SphereProblem.__new__(_on_sphere._SphereProblem)
-    problem._vectors = _on_sphere._centers_of(plane)
-    share, _ = problem._coasts(plane, 0.1)
-    assert np.all((share > 0.4) & (share < 0.95))
-    problem._near = np.zeros((2, 2), dtype=bool)
-    problem.step = 0.1
-    assert problem._nearby(plane, 0.05)[0].tolist() == [0, 1]
-
-
-def test_the_pre_morph_of_the_layout_runs_on_the_sphere(belt, monkeypatch):
-    asked = []
-
-    def record(pieces, capacity, *args, sphere=False, **kwargs):
-        asked.append(sphere)
-        return pieces, False
-
-    monkeypatch.setattr(_on_sphere, "morph_pieces", record)
-    _tiles(belt, layout=_morph_layout())
-    assert asked == [True]

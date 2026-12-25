@@ -129,3 +129,21 @@ def test_landmasses_do_not_move_onto_each_other(edge):
     assert geometries.iloc[0].intersection(geometries.iloc[2]).area == 0
     assert geometries.iloc[1].intersection(geometries.iloc[2]).area == 0
     assert np.nanmax(np.abs(result.area_error_pct)) < 0.5
+
+
+def test_a_tiny_part_on_the_coast_does_not_stop_the_compaction():
+    side = 10 / 111_320  # about 10 m, in degrees
+    speck = Polygon([(10, 0), (10 + side, 0), (10 + side / 2, -side)])
+    first = box(0, 0, 10, 10)
+    regions = gpd.GeoDataFrame(
+        geometry=[
+            MultiPolygon([first, speck]),
+            Polygon([(10, 0), (10 + side, 0), (20, 0), (20, 10), (10, 10)]),
+            Polygon([(0, 10), (10, 10), (20, 10), (20, 20), (0, 20)]),
+        ],
+        crs="EPSG:4326",
+    )
+    result = compact_coverage(regions, strength=0.8, projection="sphere").to_geodataframe()
+    moved = max(shapely.get_parts(result.geometry.iloc[0]), key=lambda p: p.area)
+    # without the triangle the share of the area that moves is 0.126
+    assert moved.symmetric_difference(first).area / first.area > 0.11

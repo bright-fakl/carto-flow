@@ -15,6 +15,12 @@ Releases before 2.0.0 have no changelog entry; see the
   keyframes on a globe, seen from a fixed point (`view=(lon, lat)` or geometries) or turning between two
   (`view=(start, end)`). Landmarks and displacement coordinates are drawn as in the map animations. A gallery example
   shows both views.
+### Fixed (compaction next to very small or thin parts)
+
+- `compact_coverage`: a part far smaller than the map that touches other land (for example a triangle of 1 m2 at a
+  coast) could stop the compaction of every region connected to it, which were then returned almost unchanged. Results
+  change only for maps with a polygon or a hole less than about 1/2000 of the square root of the mean region area across.
+- `compact_coverage` warns if it stops early because boundaries that lie very close together block every step.
 
 ### Fixed (tile layout on the sphere)
 
@@ -22,6 +28,12 @@ Releases before 2.0.0 have no changelog entry; see the
   order of the tiles. Before, they had none: coastal regions could count as inland and inland ones as coast.
 - `TileLayout(pre_morph=True)` with `projection="sphere"` runs its flow cartogram on the sphere, as described below.
   Before, it ran in the flat equal-area view.
+
+### Changed (symbol layouts on the sphere)
+
+- Areas, middles, neighbors, land masses, coasts and tile land cover of symbol and tile layouts with
+  `projection="sphere"` are measured on the sphere, not in a flat equal-area view of it. Regions near a pole are no
+  longer neighbors across gaps that the flat view shrinks, and border lengths are the lengths on the earth.
 
 The breaking changes below make the next release 3.0.0. The
 [migration guide](https://bright-fakl.github.io/carto-flow/migrating-to-3.0/) gives the old and new form of every affected call.

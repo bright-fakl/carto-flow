@@ -133,7 +133,7 @@ def from_plane(geometries: Any, shortest: bool = False) -> NDArray[np.object_]:
             continue
         if geometry.area > 0 or geometry.length > 0:
             geometry = (
-                along_shortest_paths(geometry)
+                _along_shortest_paths(geometry)
                 if shortest and geometry.area > 0
                 else segmentize_exact_array([geometry], DEFAULT_DENSIFY)[0]
             )
@@ -157,7 +157,7 @@ def from_plane(geometries: Any, shortest: bool = False) -> NDArray[np.object_]:
     return out
 
 
-def along_shortest_paths(geometry: Any) -> Any:
+def _along_shortest_paths(geometry: Any) -> Any:
     """Polygons with points every 25 km (measured in the plane) on the shortest paths of their edges. Edges along a pole
     line, and those across half the plane or more, stay straight.
     """

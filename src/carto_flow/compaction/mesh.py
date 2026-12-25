@@ -357,6 +357,16 @@ def _divide(P: np.ndarray, spacing: float) -> np.ndarray:
     return np.concatenate(out)
 
 
+def _crossing_arcs(X: np.ndarray, arcs: list) -> set:
+    """The pairs of arcs, or an arc with itself, that have segments which cross."""
+    A = np.concatenate([ids[:-1] for ids in arcs])
+    B = np.concatenate([ids[1:] for ids in arcs])
+    arc = np.repeat(np.arange(len(arcs)), [len(ids) - 1 for ids in arcs])
+    segments = shapely.linestrings(np.stack([X[A], X[B]], axis=1))
+    i, j = shapely.STRtree(segments).query(segments, predicate="crosses")
+    return set(zip(arc[i].tolist(), arc[j].tolist(), strict=True))
+
+
 def join_borders(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
     """The rings of a map in the plane, with neighbors that touch without sharing points joined.
 
@@ -482,6 +492,9 @@ def build_mesh(
     stuck: set = set()
     if obstacles is not None:
         stuck = {ai for ai, a in enumerate(arcs) if len(obstacles.hits(pos[a][:-1], pos[a][1:]))}
+    # pairs of arcs that already cross in the input, as where regions overlap: finer chords follow the input, so they
+    # would cross as well
+    crossed = _crossing_arcs(pos, arcs)
     for _ in range(12):
         points = [pos[v] for v in node_ids]
         resampled, segment_arc = [], []
@@ -500,17 +513,15 @@ def build_mesh(
             resampled.append(np.array(chain))
             segment_arc.extend([ai] * (len(chain) - 1))
         X = np.array(points)
-        A = np.concatenate([ids[:-1] for ids in resampled])
-        B = np.concatenate([ids[1:] for ids in resampled])
-        segs = shapely.linestrings(np.stack([X[A], X[B]], axis=1))
-        crossing = shapely.STRtree(segs).query(segs, predicate="crosses")
-        bad = crossing.ravel()
+        new = _crossing_arcs(X, resampled) - crossed
+        bad = {ai for pair in new for ai in pair}
         if obstacles is not None:
-            hit = [k for k in obstacles.hits(X[A], X[B]) if segment_arc[k] not in stuck]
-            bad = np.concatenate([bad, np.array(hit, dtype=bad.dtype)])
-        if len(bad) == 0:
+            A = np.concatenate([ids[:-1] for ids in resampled])
+            B = np.concatenate([ids[1:] for ids in resampled])
+            bad |= {segment_arc[k] for k in obstacles.hits(X[A], X[B])} - stuck
+        if not bad:
             break
-        arc_spacing[np.unique(np.asarray(segment_arc)[bad])] *= 0.5
+        arc_spacing[list(bad)] *= 0.5
     # Rebuild each ring from the resampled arcs, reading an arc backward where the ring runs against it.
     new_rings = []
     for r, p, steps in ring_arcs:

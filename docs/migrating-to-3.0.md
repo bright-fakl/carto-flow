@@ -353,6 +353,60 @@ cartogram = create_flow_cartogram(states, "Population", projection=None)
 **If you change nothing:** results for data that is not equal-area differ from 2.x, with a warning, and distances in
 options (buffers, tolerances) are in meters. See [Cartograms for global data](how-to/global-data.md).
 
+## Edges and points
+
+In 2.x every edge of the input was a straight line in the coordinates of the input, and a result had the points of the
+input. With `projection=None`, and with input in an equal-area projection that `"auto"` keeps, this is unchanged.
+Otherwise the edge keeps its meaning in other coordinates:
+
+| Input | Computed | An edge of the input is | Points added along it |
+|---|---|---|---|
+| longitude and latitude | in a projection | the shortest path on the earth | every 25 km |
+| longitude and latitude | on the sphere | the shortest path on the earth | on edges longer than 1 degree |
+| another projection | in a projection or on the sphere | a straight line of the input projection | every 25 km |
+
+The result keeps the added points, so a table from `to_geodataframe` can have several times the points of the input.
+
+**An edge on the globe is the shortest path between its two points**, not a parallel: an edge between two points at
+60 degrees north, 40 degrees of longitude apart, passes north of 60 degrees. Add points along edges that are meant to
+follow a parallel before the call, for example with
+[`densify_coverage`][carto_flow.geo_utils.densify_coverage].
+
+A flow cartogram computed on the sphere exports the points of its computation and those of the cuts at longitude 180
+and at the poles, and no more. Straight lines between them in longitude and latitude differ from the edges of the
+cartogram where an edge is long; `line_tolerance` (meters) adds points there:
+
+```python
+world = examples.load_world()
+cartogram = create_flow_cartogram(world, "pop_est", projection="sphere")
+result = cartogram.to_geodataframe(line_tolerance=1000)
+```
+
+See [Flow Cartogram on the Sphere](explanations/flow-cartogram-sphere.md).
+
+## Passing a result on
+
+A cartogram result can be given to `create_voronoi_cartogram`, `create_symbol_cartogram`, `create_layout` and
+`compact_coverage` in place of its GeoDataFrame. With `projection="auto"` the call continues in the coordinates that
+the result was computed in, so nothing is converted to the coordinates of the input and back:
+
+```python
+from carto_flow import compact_coverage
+from carto_flow.voronoi_cartogram import create_voronoi_cartogram
+
+flow = create_flow_cartogram(states, "Population")
+cells = create_voronoi_cartogram(flow)
+symbols = smb.create_symbol_cartogram(flow, "Population")
+compacted = compact_coverage(flow)
+```
+
+See [Continue from a result](how-to/global-data.md#continue-from-a-result).
+
+## Saved flow cartograms
+
+Files written with `Cartogram.save` by 2.x load with `Cartogram.load`. Workflows that 2.x saved with `save_workflow`
+do not load; `load_workflow` raises `ValueError`, so compute them again.
+
 ## Scaling of separate landmasses
 
 `MorphOptions.prescale_components` is replaced by `component_scaling`.
@@ -530,3 +584,6 @@ with tempfile.TemporaryDirectory() as folder:
 14. Join the result of a symbol cartogram to other data by the index of the input, not by row number.
 15. Remove `tol` from calls of `split`, and pass the arguments after `strategy` by name.
 16. Replace `size_normalization` and `size_max_value` with `size_reference` (`"total"` is `"mean"`).
+17. For longitude and latitude input, check for edges that are meant to follow a parallel, and do not rely on a result
+    having the points of the input.
+18. Compute saved workflows again.

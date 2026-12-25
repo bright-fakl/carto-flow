@@ -156,3 +156,15 @@ def test_a_table_is_used_as_it_is():
     gdf = _grid("EPSG:6933", side=1e5)
     cartogram = create_symbol_cartogram(gdf, "v", show_progress=False)
     np.testing.assert_array_equal(cartogram.to_geodataframe()["v"], gdf["v"])
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize("layout", ["packing", "centroid"])
+def test_a_sphere_result_gives_its_map_to_the_layout(layout, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("the polygons of the result were read")
+
+    result = _flow(_CASES["longitude-latitude"][0], "sphere")
+    monkeypatch.setattr("carto_flow.symbol_cartogram.layouts._shapes.read", fail)
+    cartogram = _symbols(result, layout=layout)
+    assert len(cartogram.to_geodataframe()) == 9

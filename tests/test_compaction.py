@@ -508,3 +508,11 @@ def test_a_vertex_next_to_the_end_of_a_shared_border_does_not_divide_it():
             if use[(min(a, b), max(a, b))] == 1:
                 coast[region] += np.linalg.norm(pos[b] - pos[a])
     np.testing.assert_allclose(coast, [4 * S, 2 * S, 2 * S], rtol=1e-6)
+
+
+def test_borders_that_cross_in_the_input_are_not_divided_ever_finer():
+    """Two neighbors that overlap with crossing borders: the mesh keeps its spacing."""
+    left = Polygon([(0, 0), (S, 0), (1.2 * S, S), (0, S)])
+    right = Polygon([(S, 0), (2 * S, 0), (2 * S, S), (0.8 * S, S)])
+    mesh = build_mesh(read_polygons([left, right]))
+    assert len(mesh.X) < 500

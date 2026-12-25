@@ -44,6 +44,7 @@ import numpy as np
 import shapely
 
 from .._map import SPHERE, Map, read, read_polygons, sphere, view
+from .._result_input import CartogramInput, read_input, sphere_map, uncrossed
 from ..flow_cartogram.cartogram import Cartogram
 from ..flow_cartogram.workflow import CartogramWorkflow
 from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometries
@@ -99,23 +100,30 @@ def _warn_blocked(rows: Any) -> None:
         )
 
 
-def _input(data: Any) -> tuple[Any, Map | None, Any]:
+def _input(data: Any) -> tuple[CartogramInput, Map | None, Any]:
     """The regions of the argument of :func:`compact_coverage`; for a result, also the map of the sphere that it has
     and the coordinates that it was computed in.
     """
-    if isinstance(data, CartogramWorkflow):
-        data = data.last
-    if isinstance(data, Cartogram):
-        snapshot = data.best
-        state = None if snapshot is None else snapshot._state
-        with warnings.catch_warnings():
-            # the polygons of the table stand for the columns and the checks; the borders come from the map
-            warnings.simplefilter("ignore", UserWarning)
-            frame = data.to_geodataframe()
-        return frame, state.map() if state is not None and state.on_sphere else None, data.projection
-    if isinstance(data, (CompactedCoverage, VoronoiCartogram)):
-        return data.to_geodataframe(), getattr(data, "_map", None), getattr(data, "projection", None)
-    return data, None, None
+    if not hasattr(data, "to_geodataframe"):
+        return CartogramInput(data), None, None
+    result = data.last if isinstance(data, CartogramWorkflow) else data
+    with warnings.catch_warnings():
+        # the polygons of the table stand for the columns and the checks; the borders come from the map
+        warnings.simplefilter("ignore", UserWarning)
+        source = read_input(result, "auto")
+    return source, sphere_map(result), result.projection
+
+
+def _check_values(gdf: Any, values: Any) -> None:
+    """The check of ``target_areas`` on the sphere for a result, whose regions are not read again for a check."""
+    if values is None:
+        return
+    if isinstance(values, str) and values not in gdf.columns:
+        raise ValueError(f"column {values!r} not found in the GeoDataFrame.")
+    array = np.asarray(gdf[values] if isinstance(values, str) else values, dtype=float)
+    bad = ~np.isfinite(array) | (array <= 0)
+    if bad.any():
+        raise ValueError(f"missing, infinite, negative or zero values at rows {gdf.index[bad].tolist()[:10]!r}")
 
 
 def _warn_empty(geometries: np.ndarray, index: Any) -> None:
@@ -172,7 +180,8 @@ def compact_coverage(
         projected coordinate system. A result of a flow or Voronoi cartogram or of a compaction, or a
         ``CartogramWorkflow`` (its last result), is compacted as the table that its ``to_geodataframe()`` gives. With
         ``projection="auto"`` it stays in the coordinates that it was computed in; a flow cartogram or a compaction
-        on the sphere passes its points and borders on.
+        on the sphere passes its points and borders on. A region of a result whose outline crosses itself is taken as
+        the area inside its outline, with a warning.
     strength : float, default=0.3
         Greater than 0 and at most 1. Weight of boundary tension against the pull of every point toward its original
         position, which has the weight ``1 - strength``. Small values change the map little. With 1 only tension and
@@ -293,7 +302,13 @@ def compact_coverage(
         raise ValueError(f"release must be between 0.01 and 0.2, got {release}")
     if not 0 <= coast_floor <= 1:
         raise ValueError(f"coast_floor must be between 0 and 1, got {coast_floor}")
-    gdf, map_, computed = _input(gdf)
+    given, map_, computed_in = _input(gdf)
+    from_result = given.frame is not gdf
+    gdf, computed = given.frame, given.computed
+    if from_result:
+        # with a map, the computation does not take the polygons of the sphere
+        gdf, computed = uncrossed("the compaction", gdf, None if map_ is not None else computed)
+    assert gdf is not None  # noqa: S101
     if len(gdf) == 0:
         raise ValueError("gdf has no rows")
     values: Any = target_areas
@@ -317,14 +332,17 @@ def compact_coverage(
     ):
         unsupported.append("a target value of zero")
     # a result stays in the coordinates that it was computed in
-    if computed is not None and isinstance(projection, str) and projection == "auto":
-        if isinstance(computed, str):
-            projection = "auto" if unsupported else computed
-        elif computed != gdf.crs:
-            projection = computed
+    if computed_in is not None and isinstance(projection, str) and projection == "auto":
+        if isinstance(computed_in, str):
+            projection = "auto" if unsupported else computed_in
+        elif computed_in != gdf.crs:
+            projection = computed_in
     resolution = resolve_projection(gdf, projection, unsupported=unsupported, method="compaction")
     if resolution.sphere:
-        check_input(to_plane(gdf), values, coverage=True)
+        if map_ is None:
+            check_input(to_plane(gdf), values, coverage=True)
+        else:
+            _check_values(gdf, values)
         if values is not None:
             values = np.asarray(gdf[values] if isinstance(values, str) else values, dtype=float)
         parameters = (strength, coast_weight, 1 - _ADHESION_COST * adhesion, release, allow_split, coast_floor)
@@ -353,11 +371,15 @@ def compact_coverage(
         series = resolution.backward(type(gdf.geometry)(polygons, index=gdf.index, crs=gdf.crs.geodetic_crs))
         out = gdf.copy()
         out[out.geometry.name] = type(gdf.geometry)(series.values, index=gdf.index, crs=gdf.crs)
-        return CompactedCoverage(out, source, wanted, projection=resolution.used, _map=new_map)
+        return CompactedCoverage(out, source, wanted, projection=resolution.used, _map=new_map, _resolution=resolution)
     for frame in (landmarks or {}).values():
         check_landmarks(frame, gdf)
     source_landmarks = landmarks
-    gdf = resolution.forward(gdf)
+    if computed is not None and resolution.reprojected and given.resolution.crs == resolution.crs:  # type: ignore[union-attr]
+        # the regions of the result as it computed them, not converted to the input coordinates and back
+        gdf = gdf.set_geometry(computed.geometry.values, crs=resolution.crs)
+    else:
+        gdf = resolution.forward(gdf)
     if landmarks is not None:
         landmarks = {name: resolution.forward(frame) for name, frame in landmarks.items()}
     check_input(gdf, values, coverage=True, zero="ok")
@@ -442,4 +464,6 @@ def compact_coverage(
                     frame = frame.set_crs(None, allow_override=True)
                 carried[name] = frame
     warn_off_the_map(output, resolution.crs)
-    return CompactedCoverage(out, source, targets, carried, projection=resolution.used)
+    return CompactedCoverage(
+        out, source, targets, carried, projection=resolution.used, _map=read_polygons(output), _resolution=resolution
+    )

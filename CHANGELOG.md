@@ -9,6 +9,14 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (needles in the bundled US states)
+
+- `load_us_states`: two needles of the source data, less than 1 m wide and more than 30 km long, are removed. One
+  belonged to Tennessee, between Kentucky and Virginia, and one to North Carolina, between Tennessee and Virginia.
+  With the first one, `compact_coverage` returned Tennessee with a second part without visible area. No area changes
+  by more than 1 part in 1,000,000; lengths of shared borders and results that are sensitive to small changes of the
+  input (compaction, packing and tile layouts) differ from before.
+
 ### Changed (a result is passed on to the compaction and from it)
 
 - With `projection="auto"`, `compact_coverage` takes the regions of a result of the plane in the coordinates that the

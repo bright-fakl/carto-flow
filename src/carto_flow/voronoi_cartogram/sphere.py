@@ -111,13 +111,17 @@ def _sphere_voronoi(
     validate: bool,
     premorph: Callable[[], tuple[Any, list]] | None = None,
     premorph_anchor: float = 0.0,
+    from_result: bool = False,
 ) -> VoronoiCartogram:
     """The cartogram on the sphere. *premorph* runs a flow cartogram and returns it with the morphed regions in
     longitude and latitude, from which the cells then start; *premorph_anchor* is then the generator anchor, unless
-    the backend sets one."""
+    the backend sets one. With *from_result*, the regions are those of a cartogram result, which are not read into the
+    plane again for the check of the input."""
     if gdf.crs is None:
         raise ValueError("projection='sphere' needs input with a coordinate system")
-    if validate:
+    if isinstance(weights, str) and weights not in gdf.columns:
+        raise ValueError(f"weights column {weights!r} not found in GeoDataFrame")
+    if validate and not from_result:
         check_input(to_plane(gdf), weights, coverage=True, zero="ok")
     lonlat = to_lonlat(gdf) if gdf.crs.is_projected else wrap_longitudes(gdf.to_crs(_WGS84))
     n = len(lonlat)

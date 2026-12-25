@@ -6,6 +6,7 @@ import pytest
 import shapely
 from shapely.geometry import box
 
+from carto_flow.data import load_world
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, create_flow_cartogram
 from carto_flow.voronoi_cartogram import (
     RasterBackend,
@@ -213,3 +214,24 @@ def test_landmark_lines_of_a_result_are_left_out(plane):
     flow = create_flow_cartogram(frame, "value", options=options, landmarks={"roads": lines})
     with pytest.warns(UserWarning, match="'roads'.*left out"):
         assert _voronoi(flow).landmarks is None
+
+
+def test_a_result_with_a_crossing_outline_is_accepted():
+    class Result:
+        def to_geodataframe(self) -> gpd.GeoDataFrame:
+            bowtie = shapely.Polygon([(1, 0), (2, 1.01), (2, 0), (1, 1)])
+            return gpd.GeoDataFrame(geometry=[shapely.box(0, 0, 1, 1), bowtie])
+
+    with pytest.warns(UserWarning, match="not valid polygons") as caught:
+        cells = create_voronoi_cartogram(Result()).to_geodataframe()
+    assert sum("not valid polygons" in str(w.message) for w in caught) == 1
+    assert cells.geometry.is_valid.all()
+    assert cells.area.sum() > 1.0
+
+
+def test_a_sphere_result_with_a_region_shrunk_to_a_sliver_is_accepted():
+    """The regions of a result are not read into the plane again, where such an outline can cross itself."""
+    flow = create_flow_cartogram(load_world(), "pop_est", projection="sphere")
+    with pytest.warns(UserWarning, match="not valid polygons"):
+        cells = create_voronoi_cartogram(flow)
+    assert len(cells.to_geodataframe()) == len(load_world())

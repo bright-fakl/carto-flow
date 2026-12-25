@@ -9,6 +9,11 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (Voronoi cartogram from a result with crossing outlines)
+
+- `create_voronoi_cartogram` accepts a cartogram result in which outlines cross, such as a flow cartogram on a coarse
+  grid, and takes the area inside such an outline, with a warning. Before, it raised for invalid geometries.
+
 ### Changed (flow cartogram on the sphere reads its input once)
 
 - The borders and the points of a run on the sphere come from one reading of the input. Results differ from before at

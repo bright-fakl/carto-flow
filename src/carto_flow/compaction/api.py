@@ -308,6 +308,7 @@ def compact_coverage(
     if from_result:
         # with a map, the computation does not take the polygons of the sphere
         gdf, computed = uncrossed("the compaction", gdf, None if map_ is not None else computed)
+    assert gdf is not None  # noqa: S101
     if len(gdf) == 0:
         raise ValueError("gdf has no rows")
     values: Any = target_areas

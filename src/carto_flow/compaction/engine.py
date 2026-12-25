@@ -41,11 +41,12 @@ import shapely
 
 from .._map import Map, view
 from .islands import assemble
-from .mesh import WATER, Mesh, build_mesh, mesh_from_rings, resample_arcs
+from .mesh import WATER, Mesh, _outlines, build_mesh, mesh_from_rings, resample_arcs
 from .obstacles import Obstacles
 from .problem import Problem
 from .solver import solve
 from .surgery import exchange, find_thin_arms, retract, retraction_parts, rings_valid
+from .sweep import Outlines, components, winding
 
 # area target of a region whose target is zero, relative to the mean target
 ZERO_TARGET = 1e-6
@@ -97,14 +98,24 @@ def coast_share(geometries: Sequence[Any]) -> np.ndarray:
     return shapely.length(shapely.intersection(shapely.boundary(g), outline)) / shapely.length(g)
 
 
-def _keeps_clear(trial: tuple, parts: Collection, obstacles: Obstacles | None) -> bool:
-    """Whether the rings of ``parts`` in ``trial`` (rings, positions, anchors) cross no obstacle."""
-    if obstacles is None:
+def _keeps_clear(trial: tuple, parts: Collection, problem: Problem, X: np.ndarray, outlines: Outlines) -> bool:
+    """Whether the rings of ``parts`` in ``trial`` (rings, positions, anchors) cross no obstacle, and the change from
+    the mesh at ``X`` leaves every other outline and obstacle on the side it was on."""
+    new = np.asarray(trial[1])
+    after = [new[np.asarray(ids)] for _, part, ids in trial[0] if part in parts]
+    if problem.obstacles is not None and any(len(problem.obstacles.hits(r, np.roll(r, -1, axis=0))) for r in after):
+        return False
+    if not outlines.several:
         return True
-    X = np.asarray(trial[1])
-    return not any(
-        len(obstacles.hits(X[np.asarray(ids)], X[np.roll(ids, -1)])) for _, part, ids in trial[0] if part in parts
-    )
+    changed = [np.asarray(ids) for _, part, ids in problem.mesh.rings if part in parts]
+    before = [X[ids] for ids in changed]
+    own = np.unique(outlines.labels[np.searchsorted(outlines.used, np.concatenate(changed))])
+    loops = before + after
+    box = np.array([np.min([r.min(axis=0) for r in loops], axis=0), np.max([r.max(axis=0) for r in loops], axis=0)])
+    points = outlines.around(box, own)
+    if not len(points):
+        return True
+    return bool(np.all(sum(winding(points, r) for r in before) == sum(winding(points, r) for r in after)))
 
 
 def _apply(
@@ -115,7 +126,7 @@ def _apply(
 
     The changes are tried in order on a trial copy. One is skipped if it touches vertices that an earlier one in this
     round has changed (the plan was made for the old mesh), and it is kept only if the changed polygons are valid and
-    do not overlap (``rings_valid``) and cross no obstacle. A release is retried with shorter new borders (times 0.6, up to four tries); if
+    do not overlap (``rings_valid``) and cross no obstacle and pass over no other outline. A release is retried with shorter new borders (times 0.6, up to four tries); if
     all fail, the border is protected. A zip that gives invalid polygons is retried on half of each walk, down to two
     vertices.
     """
@@ -127,6 +138,8 @@ def _apply(
     positions, anchors = list(X), list(anchor)
     touched: set = set()
     applied = False
+    label = components([np.append(ids, ids[0]) for *_, ids in mesh.rings], len(X))
+    outlines = _outlines(X, np.unique(np.concatenate([ids for *_, ids in mesh.rings])), label, problem.obstacles)
     # releases first, shortest border (relative to its release length) first
     for arc in releases:
         if problem.kind[arc] is None or touched.intersection(int(v) for v in mesh.arcs[arc]):
@@ -149,7 +162,7 @@ def _apply(
             if (
                 changed is not None
                 and rings_valid(trial[0], np.asarray(trial[1]), parts)
-                and _keeps_clear(trial, parts, problem.obstacles)
+                and _keeps_clear(trial, parts, problem, X, outlines)
             ):
                 break
             changed = None
@@ -173,7 +186,7 @@ def _apply(
             trial = list(rings), list(positions), list(anchors)
             changed = retract(*trial, problem, X, ri, tip, forward[:n_forward], backward[:n_backward])
             if changed is not None and not (
-                rings_valid(trial[0], np.asarray(trial[1]), parts) and _keeps_clear(trial, parts, problem.obstacles)
+                rings_valid(trial[0], np.asarray(trial[1]), parts) and _keeps_clear(trial, parts, problem, X, outlines)
             ):
                 changed = None
             n_forward = (n_forward + 1) // 2 if n_forward > 2 else 1

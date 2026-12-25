@@ -9,6 +9,15 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction over small islands and across outlines)
+
+- `compact_coverage` no longer moves a coast or a border over a small island, or over another outline that is not
+  connected to it. A chord across the mouth of a narrow bay could cover an island in the bay without crossing its
+  edges: on the sphere the island of the same region (the table was valid, the borders passed on were not) or of
+  another region (the two regions of the result overlapped), and in the plane a small region of its own.
+- Results where this occurred differ from before, in places far from it too, as the compaction reacts to small
+  differences.
+
 ### Fixed (needles in the bundled US states)
 
 - `load_us_states`: two needles of the source data, less than 1 m wide and more than 30 km long, are removed. One

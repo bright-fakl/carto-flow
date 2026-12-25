@@ -15,6 +15,20 @@ Releases before 2.0.0 have no changelog entry; see the
   other cells across water. Before, a run could end far from its targets, depending on details of the input such as the
   spacing of the points of the outlines (world countries: a mean error of 2410 % for one spacing, 0.002 % for another).
 
+### Fixed (compaction, borders between neighbors)
+
+- `compact_coverage` joins neighbors whose copies of a border differ by distance, where before it joined the points of
+  one grid cell. Copies that differ by less than the tolerance (two ten-millionths of the map extent; 1 m on the sphere)
+  are shared along their whole length, also where they overlap. Before, parts stayed unjoined, and the compaction could
+  stop early and change the map much less than asked.
+- A shared border is no longer lost next to a second junction within the tolerance of one of its ends (Burundi and
+  Rwanda, Belgium and the Netherlands in `load_world()`).
+- A border that two regions store identically is not divided by points of other regions, and a needle or a narrow neck
+  of one region is not joined to itself.
+- A strait or a gap narrower than the tolerance is closed. The tolerance reaches a little farther than the grid did.
+- Results differ from before, also for exact input: by a few percent of a region's area at default parameters for most
+  regions of the bundled maps, and more at `strength` 1, where regions can end up in other places.
+
 ### Fixed (needles in the bundled US states)
 
 - `load_us_states`: two needles of the source data, less than 1 m wide and more than 30 km long, are removed. One

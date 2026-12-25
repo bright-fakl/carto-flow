@@ -18,7 +18,8 @@ from numpy.typing import NDArray
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from .._map import Map, join_neighbors, read_polygons, sphere
+from .._map import Map, read_polygons, sphere
+from .._map.join import join
 from ..geo_utils.local import _inverse
 from .engine import compact
 from .obstacles import Obstacles
@@ -178,7 +179,7 @@ def compact_landmasses(
     blocked : list of int
         Regions at the boundaries that lie so close together that they stopped the compaction of their landmass.
     """
-    map_ = join_neighbors(map_, _JOIN)
+    map_ = join(map_, _JOIN / sphere.RADIUS)
     n = map_.n_regions
     label = _landmasses(map_)
     region = map_.polygon_region

@@ -5,9 +5,8 @@
 sphere, is in :mod:`~carto_flow._map.plane` and :mod:`~carto_flow._map.sphere`, two modules with the same functions.
 """
 
-from .join import join_neighbors
 from .map import Map
 from .read import SPHERE, read, read_polygons
 from .view import drawing_pieces, view
 
-__all__ = ["SPHERE", "Map", "drawing_pieces", "join_neighbors", "read", "read_polygons", "view"]
+__all__ = ["SPHERE", "Map", "drawing_pieces", "read", "read_polygons", "view"]

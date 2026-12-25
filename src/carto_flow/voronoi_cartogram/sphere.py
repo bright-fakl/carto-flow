@@ -25,7 +25,8 @@ from shapely import STRtree
 from shapely.geometry import Point, Polygon, box
 from shapely.geometry.polygon import orient
 
-from .._map import SPHERE, Map, join_neighbors, read, sphere
+from .._map import SPHERE, Map, read, sphere
+from .._map.join import join
 from ..geo_utils.plane import RADIUS, to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, point_polygon
@@ -711,7 +712,7 @@ def _cell_map(cells: NDArray, drawn: list[NDArray], land: Any) -> Map | None:
         parts = [Polygon(ring(p.exterior), [ring(hole) for hole in p.interiors]) for p in shapely.get_parts(cell)]
         geometries.append(parts[0] if len(parts) == 1 else shapely.multipolygons(parts))
     map_ = read(gpd.GeoDataFrame(geometry=geometries, crs=_WGS84), SPHERE)
-    return join_neighbors(map_, _SAME_POINT)
+    return join(map_, _SAME_POINT / sphere.RADIUS)
 
 
 class _Land:

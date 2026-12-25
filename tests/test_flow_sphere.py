@@ -10,7 +10,7 @@ import shapely
 from scipy.spatial import SphericalVoronoi, cKDTree
 from shapely.geometry import MultiPolygon, box
 
-from carto_flow._map import cylinder
+from carto_flow._map import SPHERE, cylinder, read
 from carto_flow._map import sphere as surface
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import (
@@ -703,3 +703,16 @@ def test_run_with_a_ring_that_folds_far_over_completes():
     assert result.status == MorphStatus.COMPLETED
     assert result.niterations == 3000
     assert np.isfinite(result.to_geodataframe().total_bounds).all()
+
+
+def test_the_state_of_projected_input_has_the_points_and_marks_of_one_reading():
+    """Also where the corners of neighbors differ in the last digits."""
+    scale = 1.0 + 1e-11
+    boxes = [box(x * scale, y * scale, (x + 2e6) * scale, (y + 2e6) * scale) for x in (-2e6, 0) for y in (-1e6, 1e6)]
+    gdf = gpd.GeoDataFrame(
+        {"v": [1.0, 3.0, 1.0, 2.0]}, geometry=boxes, crs="+proj=eqc +lon_0=180 +datum=WGS84 +units=m"
+    )
+    map_ = read(gdf, SPHERE)
+    state = CartogramWorkflow(gdf, "v", projection="sphere")._input_state
+    assert len(state.points) == len(map_.points)
+    assert (state.added_from >= 0).sum() == map_.added.sum() > 0

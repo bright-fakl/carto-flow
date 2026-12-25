@@ -1048,24 +1048,6 @@ def _find_column(
     raise ValueError(f"Column '{name}' not found in symbols or source data. Available columns: {public}")
 
 
-def _apply_cmap(
-    values: NDArray,
-    cmap: Any,
-    norm: Normalize | None,
-    vmin: float | None,
-    vmax: float | None,
-) -> NDArray:
-    """Apply *cmap* (a name or a ``Colormap``) to a float array, returning an ``(n, 4)`` RGBA array."""
-    import matplotlib.colors as mc
-    import matplotlib.pyplot as plt
-
-    cm = plt.get_cmap(cmap)
-    _vmin = vmin if vmin is not None else float(np.nanmin(values))
-    _vmax = vmax if vmax is not None else float(np.nanmax(values))
-    _norm = norm if norm is not None else mc.Normalize(vmin=_vmin, vmax=_vmax)
-    return cm(_norm(values.astype(float)))
-
-
 def _split_cmap(
     cmap_param: Any,
     fallback: Any = "viridis",

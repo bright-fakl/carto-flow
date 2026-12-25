@@ -17,6 +17,27 @@ Releases before 2.0.0 have no changelog entry; see the
   by more than 1 part in 1,000,000; lengths of shared borders and results that are sensitive to small changes of the
   input (compaction, packing and tile layouts) differ from before.
 
+### Changed (a result on the sphere is passed on as its map)
+
+- `create_voronoi_cartogram`, `create_symbol_cartogram` and `create_layout` take the points and borders of a result on
+  the sphere instead of reading its polygons, to which points had been added every 25 km. Symbol layouts and a Voronoi
+  `premorph` can differ slightly from before; a `premorph` continues the flow cartogram of the result.
+- With `projection="auto"`, a result of `compact_coverage` on the sphere is continued on the sphere, as a flow
+  cartogram is. Before, the coordinates were chosen from its polygons.
+
+### Fixed (Voronoi cartogram from a result with crossing outlines)
+
+- `create_voronoi_cartogram` accepts a cartogram result in which outlines cross, such as a flow cartogram on a coarse
+  grid, and takes the area inside such an outline, with a warning. Before, it raised for invalid geometries.
+
+### Changed (flow cartogram on the sphere reads its input once)
+
+- The borders and the points of a run on the sphere come from one reading of the input. Results differ from before at
+  the level of rounding, which a long run can amplify (US states on grid 128: 0.1 % of a region's area, median).
+- Projected input: the points that reading adds along long edges are always marked as added. Before, for some input,
+  such as polygons whose shared vertices differ in the last digits, they could be left unmarked and counted as points
+  of the input.
+
 ### Added (animations on a globe)
 
 - `animate_globe` animates a flow cartogram with snapshots, a Voronoi cartogram with a recorded history or a list of

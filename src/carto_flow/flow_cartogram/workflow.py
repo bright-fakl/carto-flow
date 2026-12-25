@@ -34,14 +34,13 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import geopandas as gpd
 import numpy as np
 import pyproj
-import shapely
 
-from .._map import SPHERE, read
 from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.landmark_sets import check_sets, is_transient, join_geometries
-from ..geo_utils.plane import to_plane
+from ..geo_utils.plane import plane_crs, read_to_plane
 from ..geo_utils.projection import fits_flat_projection, resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, collections_to_polygons, reject_points_with_value
 from ._regions import SphereRegions
@@ -198,7 +197,9 @@ class CartogramWorkflow:
         density_per: Literal["m2", "km2", "ha", "acre", "sqft", "sqmi"] | None = None,
         validate: bool = True,
         projection: Any = "auto",
+        _state: State | None = None,
     ):
+        # _state: the map of a sphere result, one region per row of gdf, which then stands for the polygons of gdf
         landmarks = check_sets(landmarks)
         asked = options is not None and options.domain == "sphere"
         if asked and not (isinstance(projection, str) and projection == "sphere"):
@@ -208,14 +209,18 @@ class CartogramWorkflow:
         self._resolution = resolve_projection(
             gdf, projection, unsupported=unsupported, method="the flow cartogram", stacklevel=4
         )
-        given = gdf
         # On the sphere the whole workflow runs in the equal-area plane of the sphere
         self._domain = "sphere" if self._resolution.sphere else "plane"
+        sphere_map = None
         # whether a flat projection would hold the input, which the warning about the grid of the sphere then names
         self._local = False
         if self._resolution.sphere:
             self._local = fits_flat_projection(gdf)
-            gdf = to_plane(gdf)
+            if _state is None:
+                gdf, sphere_map = read_to_plane(gdf)
+            else:
+                polygons = gpd.GeoSeries(_state.geometries(), index=gdf.index, crs=gdf.crs)
+                gdf = gdf.set_geometry(polygons.rename(gdf.geometry.name)).set_crs(plane_crs(), allow_override=True)
             options = (options or MorphOptions()).copy_with(domain="sphere")
             if coords is not None:
                 # given in the coordinate system of the input, which the sphere takes as longitude and latitude
@@ -254,7 +259,10 @@ class CartogramWorkflow:
         self._sphere_areas: np.ndarray | None = None
         self._original_gdf = gdf.copy()
         # on the sphere, the state of the input with its added points marked
-        self._input_state = self._sphere_state(given) if self._resolution.sphere else None
+        if not self._resolution.sphere:
+            self._input_state = None
+        else:
+            self._input_state = self._sphere_state(sphere_map) if _state is None else _state
         self._column = column
         self._original_landmarks = landmarks
         self._coords0 = coords
@@ -269,18 +277,18 @@ class CartogramWorkflow:
             )
         self._results: list[Cartogram] = [self._create_initial_cartogram(coords, options or MorphOptions())]
 
-    def _sphere_state(self, given: Any) -> State:
+    def _sphere_state(self, map_: Any) -> State:
         """The state of the input on the sphere, with the points that reading it added marked."""
-        state = State.of(SphereRegions.from_plane(self._original_gdf.geometry.values))
-        with_edges = given[shapely.area(np.asarray(given.geometry.values, dtype=object)) > 0]
-        return mark_added(state, read(with_edges, SPHERE)) if len(with_edges) else state
+        if map_ is None:  # a row that is not a polygon, which the regions name in their error
+            return State.of(SphereRegions.from_plane(self._original_gdf.geometry.values))
+        return mark_added(State.of(SphereRegions.from_map(map_)), map_)
 
     def _areas(self) -> np.ndarray:
         """Areas of the input regions: on the sphere, those with the shortest paths as edges."""
         if self._domain != "sphere":
             return np.array(self._original_gdf.area)
         if self._sphere_areas is None:
-            self._sphere_areas = SphereRegions.from_plane(self._original_gdf.geometry.values).compute_areas()
+            self._sphere_areas = self._input_state.regions().compute_areas()  # type: ignore[union-attr]
         return self._sphere_areas.copy()
 
     def _create_initial_cartogram(

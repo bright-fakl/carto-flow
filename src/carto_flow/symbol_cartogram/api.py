@@ -13,7 +13,7 @@ import geopandas as gpd
 import numpy as np
 import shapely
 
-from ._input import SymbolInput, read_input
+from .._result_input import CartogramInput, read_input
 from .options import AdjacencyMode
 from .result import SymbolCartogram
 
@@ -527,6 +527,7 @@ def create_layout(
         point_rows,
         resolve_point_shapes,
     )
+    from .layouts._shapes import shapes_of
     from .layouts._sphere import local_aspects, sphere_data, to_sphere_input, unsupported_options
 
     # Resolve layout
@@ -537,7 +538,7 @@ def create_layout(
     check_group_by_support(layout, group_by is not None)
     check_aspect_value(aspect)
     check_aspect_support(layout, aspect)
-    source = gdf if isinstance(gdf, SymbolInput) else read_input(gdf, projection)
+    source = gdf if isinstance(gdf, CartogramInput) else read_input(gdf, projection)
     gdf, computed, continued = source.frame, source.computed, source.resolution
     if size_reference is None:
         size_reference = layout.default_size_reference
@@ -584,7 +585,10 @@ def create_layout(
 
     points = inside = shapes_on_sphere = None
     if not point_input:
-        if resolution.sphere:
+        if resolution.sphere and computed is not None and source.state is not None:
+            # the map of the result, whose polygons *computed* has
+            shapes_on_sphere, gdf = shapes_of(source.state.map(), source.state.ring_areas), computed
+        elif resolution.sphere:
             shapes_on_sphere, gdf = to_sphere_input(gdf if computed is None else computed)
         else:
             gdf = resolution.forward(gdf) if computed is None else computed

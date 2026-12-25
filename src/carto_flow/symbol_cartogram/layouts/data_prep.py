@@ -16,10 +16,12 @@ import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike, NDArray
 
+from ...geo_utils.plane import RADIUS
 from ...geo_utils.prescale import components_from_adjacency
-from ..adjacency import compute_adjacency
+from ..adjacency import adjacency_matrix, compute_adjacency
 from ..options import AdjacencyMode
 from ._aspect import check_aspect_for_points, region_aspects, split_aspect
+from ._shapes import SphereShape, bordering_pairs, lonlat, read_shapes
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -80,7 +82,8 @@ class LayoutData:
     projection : str | None
         ``"sphere"`` for a layout on the sphere (``projection="sphere"`` of ``create_layout``), else None. On the
         sphere ``positions`` and ``geometry_positions`` are unit vectors of shape (N, 3) and (G, 3), ``sizes`` are
-        in meters, and ``source_gdf`` and ``bounds`` are in the cylindrical equal-area plane of the earth.
+        in meters, ``source_gdf`` and ``bounds`` are in longitude and latitude, and ``shapes`` are the regions as shapes
+        of the sphere, in the order of ``source_gdf`` (None for point input without polygons).
     aspect : (N,) array | None
         Width divided by height of each symbol (``aspect`` of ``create_layout``, one value per symbol); None if not
         given.
@@ -108,6 +111,7 @@ class LayoutData:
     # polygon input, where the layouts take the area of the geometries.
     point_input: bool = False
     total_area: float | None = None
+    shapes: list[SphereShape] | None = None  # the regions on the sphere, in the order of source_gdf
     # Kept for the export of a tile layout: the sizing column, and the group_by value of each group id.
     _size_column: str | None = None
     _group_values: list | None = None
@@ -270,6 +274,7 @@ def prepare_layout_data(
     points: PointInput | None = None,
     aspect: float | str | ArrayLike | None = None,
     _keep: NDArray[np.bool_] | None = None,
+    _shapes: list[SphereShape] | None = None,
 ) -> LayoutData:
     """Prepare data for layout algorithms.
 
@@ -423,6 +428,7 @@ def prepare_layout_data(
         if aspect_rows is not None:
             aspect_rows = aspect_rows[kept]
 
+    shapes = None if _shapes is None else [s for s, k in zip(_shapes, kept, strict=True) if k]
     n = len(gdf)
 
     if points is not None:
@@ -437,13 +443,15 @@ def prepare_layout_data(
     if points is not None:
         geometry_areas: NDArray[np.floating] = np.full(n, points.total_area / n)
     else:
-        geometry_areas = np.array([g.area for g in gdf.geometry])
+        geometry_areas = np.array([g.area for g in (gdf.geometry if shapes is None else shapes)])
     mean_area = float(np.mean(geometry_areas))
     unit_cell_radius = np.sqrt(mean_area / np.pi)
 
     # 2. Extract centroids (G-level); for point input the points are the positions
     if points is not None:
         geometry_positions = np.array(points.positions, dtype=float)
+    elif shapes is not None:
+        geometry_positions = lonlat(np.array([s.center for s in shapes]))
     else:
         geometry_positions = np.array([[g.centroid.x, g.centroid.y] for g in gdf.geometry])
 
@@ -464,6 +472,8 @@ def prepare_layout_data(
             geometry_positions = geometry_positions[~null_mask]
             geometry_areas = geometry_areas[~null_mask]
             gdf = gdf[~null_mask]
+            if shapes is not None:
+                shapes = [s for s, null in zip(shapes, null_mask, strict=True) if not null]
             if aspect_rows is not None:
                 aspect_rows = aspect_rows[~null_mask]
 
@@ -494,6 +504,11 @@ def prepare_layout_data(
         if AdjacencyMode(adjacency_mode) != AdjacencyMode.BINARY:
             raise ValueError("Point input has binary neighbors only: use adjacency_mode='binary'")
         adjacency_G = np.array(points.adjacency, dtype=float)
+    elif shapes is not None:
+        perimeters = np.array([s.length * RADIUS for s in shapes])
+        adjacency_G = adjacency_matrix(
+            bordering_pairs(shapes, distance_tolerance), perimeters, geometry_areas, AdjacencyMode(adjacency_mode)
+        )
     else:
         adjacency_G = compute_adjacency(
             gdf,
@@ -604,9 +619,11 @@ def prepare_layout_data(
         tile_area = (
             np.bincount(source_indices, weights=sizes**2, minlength=G) if source_indices is not None else sizes**2
         )
-        shapes = points.make_shapes(np.sqrt(tile_area))
-        if shapes is not None:
-            gdf = gdf.set_geometry(gpd.GeoSeries(shapes, index=gdf.index, crs=gdf.crs))
+        made = points.make_shapes(np.sqrt(tile_area))
+        if made is not None:
+            gdf = gdf.set_geometry(gpd.GeoSeries(made, index=gdf.index, crs=gdf.crs))
+            if points.sphere:
+                shapes = read_shapes(gdf)[0]
 
     # 6. group_by / tile_count group encoding — always expanded to N-level
     # When tile_count is set, each geometry is its own group: group k = geometry k.
@@ -663,4 +680,5 @@ def prepare_layout_data(
         point_input=points is not None,
         aspect=aspect_N,
         total_area=None if points is None else points.total_area,
+        shapes=shapes,
     )

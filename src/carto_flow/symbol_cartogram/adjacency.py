@@ -78,9 +78,17 @@ def compute_adjacency(
         For WEIGHTED and AREA_WEIGHTED modes, the matrix is asymmetric.
 
     """
-    n = len(gdf)
-
     pairs = find_neighbor_pairs(gdf.geometry.tolist(), distance_tolerance)
+    perimeters = np.array([g.length for g in gdf.geometry])
+    areas = np.array([g.area for g in gdf.geometry])
+    return adjacency_matrix(pairs, perimeters, areas, mode)
+
+
+def adjacency_matrix(
+    pairs: list[tuple[int, int, float]], perimeters: NDArray, areas: NDArray, mode: AdjacencyMode
+) -> NDArray[np.floating]:
+    """The matrix of :func:`compute_adjacency` from the neighbor pairs and the perimeters and areas of the regions."""
+    n = len(areas)
     adjacency: NDArray[np.floating] = np.zeros((n, n), dtype=float)
 
     if mode == AdjacencyMode.BINARY:
@@ -89,7 +97,6 @@ def compute_adjacency(
             adjacency[j, i] = 1.0
 
     elif mode == AdjacencyMode.WEIGHTED:
-        perimeters = np.array([g.length for g in gdf.geometry])
         for i, j, shared_length in pairs:
             # the border is measured along one of the two, so it can slightly exceed the other's outline
             adjacency[i, j] = min(shared_length / perimeters[i], 1.0)
@@ -101,7 +108,6 @@ def compute_adjacency(
             adjacency[i, j] = 1.0
             adjacency[j, i] = 1.0
 
-        areas = np.array([g.area for g in gdf.geometry])
         weighted = np.zeros((n, n), dtype=float)
         for i in range(n):
             neighbor_mask = adjacency[i] > 0

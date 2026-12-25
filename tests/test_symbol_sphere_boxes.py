@@ -21,6 +21,7 @@ from carto_flow.symbol_cartogram.layouts._pairs import (
     pair_reach,
     symbol_extents,
 )
+from carto_flow.symbol_cartogram.layouts._shapes import read_shapes
 from carto_flow.symbol_cartogram.layouts._sphere import angular_radii, local_aspects
 
 LAYOUTS = [CentroidLayout, PackingLayout]
@@ -186,7 +187,7 @@ def test_ratios_from_the_geometry_are_read_in_the_projection_of_each_region():
     assert equator == pytest.approx(4.0, rel=0.05)
     plane = to_plane(data).geometry.values
     assert geometry_aspects(plane, "geometry")[0] > 3 * high
-    np.testing.assert_allclose(local_aspects(np.asarray(plane), "geometry"), [high, equator])
+    np.testing.assert_allclose(local_aspects(read_shapes(data)[0], "geometry"), [high, equator])
 
 
 def test_boxes_along_the_equator_are_boxes_of_the_plane():

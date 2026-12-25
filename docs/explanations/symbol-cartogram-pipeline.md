@@ -62,10 +62,11 @@ class LayoutData:
     projection: str | None  # "sphere" with create_layout(projection="sphere")
 ```
 
-With `projection="sphere"` (packing and centroid layouts) the data is prepared in a cylindrical equal-area projection
-of the whole earth, the positions are unit vectors of the centroid of every region (for point input, the points, whose
-neighbors are the great-circle Gabriel graph limited to the boundary), and regions that touch across
-longitude 180 are neighbors. The layout measures distances along the sphere. Styled symbols are drawn in the
+With `projection="sphere"` (packing, centroid and tile layouts) the regions are read on the sphere, where edges between
+longitude and latitude vertices are shortest paths, those longer than 1 degree getting points along them. Areas are
+the areas on the earth, the positions are unit vectors of the centroid of every region (for point input, the points,
+whose neighbors are the great-circle Gabriel graph limited to the boundary), and neighbors are found along the outlines
+by great-circle distance, so longitude 180 and the poles are places like any other. The layout measures distances along the sphere. Styled symbols are drawn in the
 equal-area projection centered on each of them and converted to longitude and latitude. See
 [Draw Cartograms on a Globe](../how-to/globe-views.md#symbols-on-the-sphere).
 

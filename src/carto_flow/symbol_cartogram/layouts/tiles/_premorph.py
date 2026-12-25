@@ -8,10 +8,14 @@ from typing import Any
 
 import geopandas as gpd
 import numpy as np
+import pyproj
 import shapely
 from numpy.typing import NDArray
 
-from ....geo_utils.plane import along_shortest_paths, plane_crs
+from ...._map import Map, sphere, view
+from .._shapes import SphereShape, lonlat, shapes_of
+
+_WGS84 = pyproj.CRS.from_epsg(4326)
 
 
 def morph_pieces(
@@ -25,32 +29,34 @@ def morph_pieces(
 ) -> tuple[list, bool]:
     """The pieces deformed by a flow cartogram with areas in proportion to their tile counts.
 
-    Returns the shapes and whether they are morphed. On the sphere (*sphere*), *pieces* and the shapes are in the
-    cylindrical equal-area plane of the layout, and the flow cartogram runs on the sphere. If the morph fails or
-    returns an empty shape, the pieces are returned as they are, with a warning. A piece of zero area has no area to
-    grow: it enters with a count of zero and stays a point.
+    Returns the shapes and whether they are morphed. On the sphere (*sphere*), *pieces* and the returned shapes are
+    :class:`~.._shapes.SphereShape`, and the flow cartogram runs on the sphere. If the morph fails or returns an empty
+    shape, the pieces are returned as they are, with a warning. A piece of zero area has no area to grow: it enters with
+    a count of zero and stays a point.
     """
-    from ....flow_cartogram import CartogramWorkflow, create_flow_cartogram
+    from ....flow_cartogram import create_flow_cartogram
     from ....flow_cartogram.options import MorphOptions, MorphStatus
 
     options = morph_options or MorphOptions(n_iter=100, show_progress=show_progress)
     if show_progress:
         print("[tiles] pre-morph")
     flat = np.array([g.area == 0 for g in pieces])
+    polygons = [_lonlat_polygon(g) for g in pieces] if sphere else pieces
     # the flow cartogram takes polygons only: a collapsed piece (a point) goes in as a polygon of one point
-    shapes = [shapely.Polygon([g.bounds[:2]] * 4) if is_flat else g for g, is_flat in zip(pieces, flat, strict=True)]
+    shapes = [shapely.Polygon([g.bounds[:2]] * 4) if is_flat else g for g, is_flat in zip(polygons, flat, strict=True)]
     counts = {"count": np.where(flat, 0.0, np.asarray(capacity).astype(np.float64))}
+    source = gpd.GeoDataFrame(counts, geometry=shapes, crs=_WGS84 if sphere else None)
+    extra: dict[str, Any] = {"projection": "sphere"} if sphere else {}
     try:
-        if sphere:
-            # the flow cartogram computes in the plane the pieces are in: they are handed over as they are
-            source = gpd.GeoDataFrame(counts, geometry=_with_shortest_edges(shapes), crs=plane_crs())
-            workflow = CartogramWorkflow(source, "count", options=options, projection="sphere", _computed=True)
-            cartogram = workflow.morph()
-        else:
-            source = gpd.GeoDataFrame(counts, geometry=shapes)
-            cartogram = create_flow_cartogram(source, "count", options=options, validate=False)
+        cartogram = create_flow_cartogram(source, "count", options=options, validate=False, **extra)
         best = cartogram.best
-        morphed = None if best is None else list(shapely.make_valid(np.asarray(best.geometry, dtype=object)))
+        if best is None:
+            morphed = None
+        elif sphere:
+            state = best._state
+            morphed = shapes_of(state.map(), state.ring_areas)
+        else:
+            morphed = list(shapely.make_valid(np.asarray(best.geometry, dtype=object)))
     except Exception as error:  # the layout falls back to the input geometries
         warnings.warn(f"pre_morph failed ({error}); using the input geometries", UserWarning, stacklevel=stacklevel)
         return list(pieces), False
@@ -74,6 +80,27 @@ def morph_pieces(
     return morphed, True
 
 
-def _with_shortest_edges(shapes: list) -> list:
-    """The shapes with points every 25 km on the shortest paths of their edges; collapsed shapes as they are."""
-    return [g if g.area == 0 else along_shortest_paths(g) for g in shapes]
+def _lonlat_polygon(shape: SphereShape) -> Any:
+    """A shape of the sphere as polygons in longitude and latitude."""
+    if shape.area == 0:
+        return shape.centroid
+    parts = []
+    for rings, _ in shape.polygons:
+        vertices = sphere.from_lonlat(lonlat(np.vstack(rings)))
+        offsets = np.concatenate([[0], np.cumsum([len(r) for r in rings])]).astype(np.int64)
+        n = len(rings)
+        region = Map(
+            sphere,
+            vertices,
+            np.arange(len(vertices)),
+            offsets,
+            np.zeros(n, dtype=np.int64),
+            np.zeros(1, dtype=np.int64),
+            1,
+            np.full(len(vertices), -1),
+            np.full(len(vertices), -1),
+            np.zeros(len(vertices)),
+            np.zeros(1, dtype=bool),
+        )
+        parts.append(view(region)[0])
+    return parts[0] if len(parts) == 1 else shapely.union_all(parts)

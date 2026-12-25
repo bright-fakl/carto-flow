@@ -513,7 +513,6 @@ def create_layout(
     ... )
 
     """
-    from ..geo_utils.plane import lonlat_to_plane, plane_crs
     from ..geo_utils.projection import resolve_projection
     from ..geo_utils.validity import collections_to_polygons, reject_empty
     from .layouts import check_aspect_support, check_group_by_support, get_layout, prepare_layout_data
@@ -583,21 +582,20 @@ def create_layout(
             "(projection='sphere', or 'auto' for points spread over the earth) is the default the whole earth."
         )
 
-    points = inside = None
+    points = inside = shapes_on_sphere = None
     if not point_input:
         if resolution.sphere:
-            gdf = to_sphere_input(gdf if computed is None else computed)
+            shapes_on_sphere, gdf = to_sphere_input(gdf if computed is None else computed)
         else:
             gdf = resolution.forward(gdf) if computed is None else computed
     else:
         # The extent of the computation, the neighbors and the area to cover come from the points and the boundary
         shapes = resolve_point_shapes(layout, point_shapes)
         if resolution.sphere:
-            # Points and boundary are in longitude and latitude; the layout data is prepared in the plane of the sphere
+            # Points and boundary are in longitude and latitude
             outline = lonlat_boundary(frame)
             xy, inside = point_rows(gdf, size, outline, xy=lonlat_points(gdf))
-            plane = lonlat_to_plane(xy)
-            gdf = gdf.set_geometry(gpd.GeoSeries(shapely.points(plane), index=gdf.index, crs=plane_crs()))
+            gdf = gdf.set_geometry(gpd.GeoSeries(shapely.points(xy), index=gdf.index, crs="EPSG:4326"))
         else:
             gdf = resolution.forward(gdf)
             outline = resolution.forward(frame).geometry.iloc[0]
@@ -608,7 +606,7 @@ def create_layout(
         points = build(xy[inside], outline, shapes)
 
     if resolution.sphere and isinstance(aspect, str) and is_geometry_aspect(aspect):
-        aspect = local_aspects(np.asarray(gdf.geometry.values, dtype=object), aspect)
+        aspect = local_aspects(shapes_on_sphere or [], aspect)
 
     # Preprocess
     data = prepare_layout_data(
@@ -627,10 +625,11 @@ def create_layout(
         points=points,
         aspect=aspect,
         _keep=inside,
+        _shapes=shapes_on_sphere,
     )
 
     if resolution.sphere:
-        data = sphere_data(data, collapse_group, distance_tolerance, AdjacencyMode(adjacency_mode))
+        data = sphere_data(data, collapse_group)
 
     # Override adjacency if provided
     if adjacency is not None:

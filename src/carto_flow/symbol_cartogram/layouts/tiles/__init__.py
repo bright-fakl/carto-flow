@@ -328,6 +328,7 @@ def _split_into_pieces(
     order: NDArray[np.intp],
     step: float,
     close: Callable[[shapely.Geometry, list], list[bool]] | None = None,
+    union: Callable[[list], Any] = shapely.union_all,
 ) -> tuple[list, list[int], list[int]]:
     """Pieces of the units, in the order of *order*: shape, tile capacity and unit of each piece.
 
@@ -347,7 +348,7 @@ def _split_into_pieces(
         near = [p.distance(main) < step for p in parts] if close is None else close(main, parts)
         core = [p for p, is_near in zip(parts, near, strict=True) if is_near]
         remote = [p for p in parts if all(p is not q for q in core)]
-        shapes = [shapely.union_all(core), *remote]
+        shapes = [union(core), *remote]
         caps = _split_capacity(np.array([s.area for s in shapes]), int(unit_cap[u]))
         for shape, cap in zip(shapes, caps.tolist(), strict=True):
             if cap > 0:

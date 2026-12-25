@@ -34,12 +34,13 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import geopandas as gpd
 import numpy as np
 import pyproj
 
 from ..geo_utils.components import compute_polygon_components
 from ..geo_utils.landmark_sets import check_sets, is_transient, join_geometries
-from ..geo_utils.plane import read_to_plane
+from ..geo_utils.plane import plane_crs, read_to_plane
 from ..geo_utils.projection import fits_flat_projection, resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, collections_to_polygons, reject_points_with_value
 from ._regions import SphereRegions
@@ -196,7 +197,9 @@ class CartogramWorkflow:
         density_per: Literal["m2", "km2", "ha", "acre", "sqft", "sqmi"] | None = None,
         validate: bool = True,
         projection: Any = "auto",
+        _state: State | None = None,
     ):
+        # _state: the map of a sphere result, one region per row of gdf, which then stands for the polygons of gdf
         landmarks = check_sets(landmarks)
         asked = options is not None and options.domain == "sphere"
         if asked and not (isinstance(projection, str) and projection == "sphere"):
@@ -213,7 +216,11 @@ class CartogramWorkflow:
         self._local = False
         if self._resolution.sphere:
             self._local = fits_flat_projection(gdf)
-            gdf, sphere_map = read_to_plane(gdf)
+            if _state is None:
+                gdf, sphere_map = read_to_plane(gdf)
+            else:
+                polygons = gpd.GeoSeries(_state.geometries(), index=gdf.index, crs=gdf.crs)
+                gdf = gdf.set_geometry(polygons.rename(gdf.geometry.name)).set_crs(plane_crs(), allow_override=True)
             options = (options or MorphOptions()).copy_with(domain="sphere")
             if coords is not None:
                 # given in the coordinate system of the input, which the sphere takes as longitude and latitude
@@ -252,7 +259,10 @@ class CartogramWorkflow:
         self._sphere_areas: np.ndarray | None = None
         self._original_gdf = gdf.copy()
         # on the sphere, the state of the input with its added points marked
-        self._input_state = self._sphere_state(sphere_map) if self._resolution.sphere else None
+        if not self._resolution.sphere:
+            self._input_state = None
+        else:
+            self._input_state = self._sphere_state(sphere_map) if _state is None else _state
         self._column = column
         self._original_landmarks = landmarks
         self._coords0 = coords

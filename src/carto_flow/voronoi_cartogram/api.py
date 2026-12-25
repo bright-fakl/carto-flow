@@ -81,6 +81,7 @@ def _premorph(
     prescale: bool = False,
     *,
     sphere: bool = False,
+    state: Any = None,
 ):
     """Flow-cartogram morph of *gdf* by *weights*; returns the morph result and repaired geometries.
 
@@ -91,6 +92,7 @@ def _premorph(
     only the polygonal parts.  With *prescale* (``VoronoiOptions.prescale_components``) the morph pre-scales the connected
     components of the regions, unless ``premorph`` is a ``MorphOptions`` that sets ``component_scaling`` itself.
     With ``component_scaling="flow"`` the morph sizes the components, and Voronoi's own pre-scaling is skipped.
+    With *state*, the map of a result whose polygons *gdf* has, the morph continues from that map.
     Without *sphere* the morph runs on the coordinates of *gdf* and the geometries are in those. With *sphere* it runs
     on the sphere and the geometries are in longitude and latitude, split at longitude 180, with points along the
     shortest paths of their edges.
@@ -125,7 +127,12 @@ def _premorph(
             values = gdf[weights].to_numpy(dtype=float)
         source[column] = np.where(point, 0.0, values)
     morph = create_flow_cartogram(
-        source, column, options=morph_options, validate=False, projection="sphere" if sphere else None
+        source,
+        column,
+        options=morph_options,
+        validate=False,
+        projection="sphere" if sphere else None,
+        _state=state,
     )
     if morph.status != MorphStatus.CONVERGED:
         warnings.warn(
@@ -400,19 +407,20 @@ def create_voronoi_cartogram(
     from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
     computed, continued = None, None
+    state = None  # the map of a result of the sphere
     from_result = not isinstance(gdf, gpd.GeoDataFrame) and hasattr(gdf, "to_geodataframe")
     if from_result:
         source = read_input(gdf, projection)
         if landmarks is None:
             landmarks = _result_landmarks(source.landmarks)
-        gdf, computed, continued = source.frame, source.computed, source.resolution
+        gdf, computed, continued, state = source.frame, source.computed, source.resolution, source.state
         gdf, computed = uncrossed("the Voronoi cartogram", gdf, computed)
     gdf = collections_to_polygons(gdf)
     unsupported = _not_on_sphere(backend, options, group_by, premorph, boundary)
     if continued is not None and not (continued.sphere and unsupported):
         resolution = continued
     else:
-        computed = None
+        computed = state = None
         resolution = resolve_projection(gdf, projection, unsupported=unsupported, method="the Voronoi cartogram")
     if computed is not None:
         computed = collections_to_polygons(computed)
@@ -429,7 +437,7 @@ def create_voronoi_cartogram(
             gdf = computed
         morph = None
         if premorph is not None and premorph is not False:
-            morph = partial(_premorph, gdf, weights, premorph, options.prescale_components, sphere=True)
+            morph = partial(_premorph, gdf, weights, premorph, options.prescale_components, sphere=True, state=state)
         result = _sphere_voronoi(
             gdf,
             weights,

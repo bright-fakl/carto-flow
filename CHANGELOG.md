@@ -16,6 +16,14 @@ Releases before 2.0.0 have no changelog entry; see the
   on the globe (tolerance in meters). Rings that do not take part keep their coordinates exactly, and coastlines are not
   simplified. Gaps and straits narrower than the tolerance are closed. Overlaps wider than the tolerance stay.
 
+### Fixed (compaction, coast floor)
+
+- `coast_floor` of `compact_coverage` measures the share of coast of a region on the borders that the compaction
+  computes with, as the floor itself does. Before, it was measured on the input polygons, where neighbors whose copies of
+  a border differ in the last digits counted as coast, and a few countries of the world map were off by up to 0.03.
+  Results with `coast_floor` above 0 can differ. Where neighbors overlap or leave gaps wider than the tolerance for
+  joining them, that stretch counts as coast, as it does for the rest of the compaction.
+
 ### Fixed (compaction, borders between neighbors)
 
 - `compact_coverage` joins neighbors whose copies of a border differ by distance, where before it joined the points of

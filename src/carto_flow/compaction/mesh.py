@@ -313,6 +313,24 @@ def joined_rings(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
     return pos, rings
 
 
+def coast_share(map_: Map) -> np.ndarray:
+    """Share of the perimeter of each region of a map in the plane that is coast.
+
+    Measured on the joined borders (:func:`joined_rings`): an edge is coast if no other ring uses it. The map is as in
+    :func:`build_mesh`.
+    """
+    pos, rings = joined_rings(map_)
+    use = _edge_counts(rings)
+    coast, total = np.zeros(map_.n_regions), np.zeros(map_.n_regions)
+    for region, _, ids in rings:
+        ends = np.roll(ids, -1)
+        length = np.linalg.norm(pos[ends] - pos[ids], axis=1)
+        alone = np.array([use[(min(a, b), max(a, b))] == 1 for a, b in zip(ids, ends, strict=True)])
+        total[region] += length.sum()
+        coast[region] += length[alone].sum()
+    return coast / np.where(total > 0, total, 1.0)
+
+
 def build_mesh(
     map_: Map,
     spacing_rel: float = 1 / 20,

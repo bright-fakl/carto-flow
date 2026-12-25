@@ -16,7 +16,7 @@ from .geo_utils.validity import collapsed_indices, invalid_indices, repair_polyg
 if TYPE_CHECKING:
     from .geo_utils.projection import Resolution
 
-__all__ = ["CartogramInput", "read_input", "state_polygons", "uncrossed"]
+__all__ = ["CartogramInput", "read_input", "sphere_map", "state_polygons", "uncrossed"]
 
 
 @dataclass(frozen=True)
@@ -102,21 +102,33 @@ def read_input(data: Any, projection: Any) -> CartogramInput:
     return CartogramInput(frame, computed, resolution, landmarks)
 
 
-def _sphere_state(result: Any) -> Any:
-    """The map of a result of the sphere with the areas of its rings: that of a flow cartogram or of a compaction.
-    None for a result of the plane and for one without a map.
+def sphere_map(result: Any) -> Any:
+    """The map of a result of the sphere (:class:`~carto_flow._map.map.Map`): that of a flow cartogram or of a
+    compaction. None for a result of the plane and for one without a map.
     """
     state = getattr(getattr(result, "best", None), "_state", None)
     if state is not None:
-        return state if state.on_sphere else None
+        return state.map() if state.on_sphere else None
     map_ = getattr(result, "_map", None)
     if map_ is None:
         return None
     from ._map import sphere
+
+    return map_ if map_.surface is sphere else None
+
+
+def _sphere_state(result: Any) -> Any:
+    """:func:`sphere_map` as a state, with the areas of its rings."""
+    state = getattr(getattr(result, "best", None), "_state", None)
+    if state is not None:
+        return state if state.on_sphere else None
+    map_ = sphere_map(result)
+    if map_ is None:
+        return None
     from .flow_cartogram._regions import SphereRegions
     from .flow_cartogram._state import State
 
-    return State.of(SphereRegions.from_map(map_)) if map_.surface is sphere else None
+    return State.of(SphereRegions.from_map(map_))
 
 
 def uncrossed(method: str, *frames: gpd.GeoDataFrame | None) -> list[gpd.GeoDataFrame | None]:

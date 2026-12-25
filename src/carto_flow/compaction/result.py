@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import geopandas as gpd
 
     from .._map import Map
+    from ..geo_utils.projection import Resolution
 
 
 @dataclass
@@ -43,8 +44,10 @@ class CompactedCoverage:
     target_areas: np.ndarray
     landmarks: dict[str, gpd.GeoDataFrame] | None = None
     projection: Any = None
-    # the compacted map of the sphere, which a following step takes its borders from
+    # the compacted map, on the sphere or in the plane of the computation, and the coordinates of the computation,
+    # in which a following step continues
     _map: Map | None = field(default=None, repr=False)
+    _resolution: Resolution | None = field(default=None, repr=False)
 
     @property
     def area_error_pct(self) -> np.ndarray:
@@ -62,6 +65,14 @@ class CompactedCoverage:
     def to_geodataframe(self) -> gpd.GeoDataFrame:
         """The compacted regions with the columns of the input."""
         return self.geometries.copy()
+
+    def _computed_geodataframe(self) -> gpd.GeoDataFrame:
+        """:meth:`to_geodataframe` of a compaction in the plane, in the coordinates that it ran in."""
+        from .._map import view
+
+        assert self._map is not None and self._resolution is not None  # noqa: S101
+        frame = self.to_geodataframe()
+        return frame.set_geometry(view(self._map), crs=self._resolution.crs)
 
     def to_geojson(self, path: str | Path | None = None, to_wgs84: bool = False) -> str | None:
         """Export the compacted regions as GeoJSON.

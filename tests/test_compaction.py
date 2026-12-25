@@ -492,3 +492,11 @@ def test_crossing_test_of_a_point_close_to_the_end_of_a_long_segment(step_of_poi
     assert bool(_kernels.unsafe(D, X, *pair, np.array([True]))[0]) is unsafe
     if not unsafe:  # pairs that are not of a very small ring keep the simple test
         assert _kernels.unsafe(D, X, *pair, np.array([False]))[0] == 1
+
+
+def test_borders_that_cross_in_the_input_are_not_divided_ever_finer():
+    """Two neighbors that overlap with crossing borders: the mesh keeps its spacing."""
+    left = Polygon([(0, 0), (S, 0), (1.2 * S, S), (0, S)])
+    right = Polygon([(S, 0), (2 * S, 0), (2 * S, S), (0.8 * S, S)])
+    mesh = build_mesh(read_polygons([left, right]))
+    assert len(mesh.X) < 500

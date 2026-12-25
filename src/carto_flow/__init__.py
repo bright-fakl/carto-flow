@@ -76,6 +76,10 @@ Multi-resolution cartogram with refinement:
 # ============================================================================
 # Colors
 # ============================================================================
+# ============================================================================
+# Globe views
+# ============================================================================
+from ._globe_animation import animate_globe
 from .colors import position_colors
 
 # ============================================================================
@@ -118,10 +122,6 @@ from .geo_utils import (
     unpack_geometries,
     unpack_geometry,
 )
-
-# ============================================================================
-# Globe views
-# ============================================================================
 from .globe import orthographic, plot_globe, to_globe_html
 from .grouped_cartogram import GroupedCartogram, create_grouped_cartogram, subdivide
 
@@ -176,6 +176,7 @@ __all__ = [
     "SymbolCartogram",
     "SymbolCartogramStatus",
     # Cartogram sub-modules
+    "animate_globe",
     "anisotropy",
     "compact_coverage",
     "compute_complex_polygon_areas_numba",

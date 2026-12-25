@@ -210,7 +210,7 @@ def _clip_polygons(geometries: NDArray, view: tuple[float, float], visible: Any)
     return out
 
 
-def _borders(geometries: NDArray) -> NDArray:
+def _borders(geometries: NDArray, tolerance: float = _ON_CUT) -> NDArray:
     """The ring segments of polygons that are not cuts of the map at longitude ±180 or at a pole."""
     present = geometries[~(shapely.is_missing(geometries) | shapely.is_empty(geometries))]
     rings = shapely.get_rings(shapely.get_parts(present))
@@ -220,7 +220,9 @@ def _borders(geometries: NDArray) -> NDArray:
     start, end = coordinates[:-1], coordinates[1:]
     cut = np.zeros(len(start), dtype=bool)
     for axis, limit in ((0, 180.0), (1, 90.0)):
-        cut |= (np.abs(np.abs(start[:, axis]) - limit) < _ON_CUT) & (np.abs(start[:, axis] - end[:, axis]) < _ON_CUT)
+        cut |= (np.abs(np.abs(start[:, axis]) - limit) < tolerance) & (
+            np.abs(start[:, axis] - end[:, axis]) < tolerance
+        )
     point = (start == end).all(axis=1)  # a region without area is a ring of equal points
     keep = (ring[1:] == ring[:-1]) & ~cut & ~point
     return shapely.linestrings(np.stack([start[keep], end[keep]], axis=1))

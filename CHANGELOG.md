@@ -9,6 +9,12 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Added (animations on a globe)
+
+- `animate_globe` animates a flow cartogram with snapshots, a Voronoi cartogram with a recorded history or a list of
+  keyframes on a globe, seen from a fixed point (`view=(lon, lat)` or geometries) or turning between two
+  (`view=(start, end)`). Landmarks and displacement coordinates are drawn as in the map animations. A gallery example
+  shows both views.
 ### Fixed (compaction next to very small or thin parts)
 
 - `compact_coverage`: a part far smaller than the map that touches other land (for example a triangle of 1 m2 at a

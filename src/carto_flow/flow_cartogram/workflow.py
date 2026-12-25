@@ -252,9 +252,7 @@ class CartogramWorkflow:
         self._sphere_areas: np.ndarray | None = None
         self._original_gdf = gdf.copy()
         # on the sphere, the state of the input with its added points marked
-        self._input_state = (
-            None if sphere_map is None else mark_added(State.of(SphereRegions.from_map(sphere_map)), sphere_map)
-        )
+        self._input_state = self._sphere_state(sphere_map) if self._resolution.sphere else None
         self._column = column
         self._original_landmarks = landmarks
         self._coords0 = coords
@@ -268,6 +266,12 @@ class CartogramWorkflow:
                 self._original_gdf.geometry.values, options.landmark_probes
             )
         self._results: list[Cartogram] = [self._create_initial_cartogram(coords, options or MorphOptions())]
+
+    def _sphere_state(self, map_: Any) -> State:
+        """The state of the input on the sphere, with the points that reading it added marked."""
+        if map_ is None:  # a row that is not a polygon, which the regions name in their error
+            return State.of(SphereRegions.from_plane(self._original_gdf.geometry.values))
+        return mark_added(State.of(SphereRegions.from_map(map_)), map_)
 
     def _areas(self) -> np.ndarray:
         """Areas of the input regions: on the sphere, those with the shortest paths as edges."""

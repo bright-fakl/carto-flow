@@ -210,7 +210,7 @@ def _joined(geometries: NDArray, tolerance: float, crs: pyproj.CRS | None, index
             for v in inserts.get(int(k), []):
                 entries.append((v, -1, True, _near(at[v], entries[-1][3], geographic)))
         entries = _cleaned(entries)
-        coordinates = np.array([e[3] for e in entries]).reshape(-1, 2)
+        coordinates: NDArray = np.array([e[3] for e in entries]).reshape(-1, 2)
         if backwards[r]:
             # back to the direction of the input, from the same first point
             coordinates = coordinates[::-1]

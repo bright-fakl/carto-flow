@@ -9,6 +9,13 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Added (joining the borders of neighbors)
+
+- `carto_flow.geo_utils.join_borders(geometries, tolerance)` makes neighbors whose copies of a border differ by less
+  than the tolerance share it, in the plane (tolerance in the units of the coordinates) or, for longitude and latitude,
+  on the globe (tolerance in meters). Rings that do not take part keep their coordinates exactly, and coastlines are not
+  simplified. Gaps and straits narrower than the tolerance are closed. Overlaps wider than the tolerance stay.
+
 ### Fixed (compaction, borders between neighbors)
 
 - `compact_coverage` joins neighbors whose copies of a border differ by distance, where before it joined the points of

@@ -39,6 +39,8 @@ validate_geometries
     Check the input of a cartogram for invalid geometries, bad values and coverage problems.
 repair_polygons
     Replace invalid polygons by valid ones.
+join_borders
+    Make neighbors whose borders differ by less than a tolerance share them.
 simplify_coverage
     Simplify polygon geometries while preserving shared boundaries.
 densify_coverage
@@ -112,6 +114,7 @@ See Also
 
 # Import and re-export main functions and classes from geometry module
 from .adjacency import contact_tolerance, find_bordering_pairs, mean_region_diameter
+from .borders import join_borders
 from .components import components_from_adjacency, compute_connected_components
 from .contiguity import (
     repair_adjacency,
@@ -166,6 +169,7 @@ __all__ = [
     "find_crossing_pairs",
     "find_crossing_segments",
     "geodesic_area",
+    "join_borders",
     "mean_region_diameter",
     "prescale_connected_components",
     "reconstruct_geometries",

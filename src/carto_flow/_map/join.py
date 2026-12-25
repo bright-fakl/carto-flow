@@ -26,7 +26,7 @@ from scipy.spatial import cKDTree
 from .map import Map
 from .plane import following
 
-__all__ = ["join"]
+__all__ = ["join", "join_steps"]
 
 
 def join(map_: Map, tolerance: float) -> Map:
@@ -35,13 +35,15 @@ def join(map_: Map, tolerance: float) -> Map:
     *tolerance* is a distance in the units of the points (radians on the sphere). Points that are not used any more
     stay in :attr:`Map.points`, and the layout of the input is dropped, since the rings no longer follow it.
     """
+    points, vertices, inserts = join_steps(map_, tolerance)
     offsets = map_.ring_offsets
-    ring = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
-    region = map_.ring_region
-    points, vertices = _join_points(map_, ring, region, tolerance)
-    rings = [r.tolist() for r in np.split(vertices, offsets[1:-1])]
-    _insert_points(map_.surface, points, rings, region, tolerance)
-    rings = [_without_spurs(r) for r in rings]
+    rings = []
+    for i in range(len(offsets) - 1):
+        ids: list[int] = []
+        for k in range(offsets[i], offsets[i + 1]):
+            ids.append(int(vertices[k]))
+            ids += inserts.get(int(k), [])
+        rings.append(_without_spurs(ids))
     return replace(
         map_,
         points=points,
@@ -51,6 +53,28 @@ def join(map_: Map, tolerance: float) -> Map:
     )
 
 
+def join_steps(
+    map_: Map, tolerance: float, *, mismatches_only: bool = False, anchors: NDArray | None = None
+) -> tuple[NDArray, NDArray, dict[int, list[int]]]:
+    """What :func:`join` does, before the rings are put together.
+
+    Returns the points, for every entry of :attr:`Map.ring_vertices` the point that it is now, and the points to insert
+    after it, by position in :attr:`Map.ring_vertices`.
+
+    With *mismatches_only*, only places where the borders of two regions differ change: a short edge that two rings use
+    is left; points become one only where two of them belong to regions of which neither has the other's, so that the
+    points of a coast that no neighbor reaches stay apart; and a region does not get a point that it has already.
+
+    With *anchors*, a mask of the points, a group that holds such a point gets its position instead of the mean.
+    """
+    offsets = map_.ring_offsets
+    ring = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
+    region = map_.ring_region
+    points, vertices = _join_points(map_, ring, region, tolerance, mismatches_only, anchors)
+    inserts = _insert_points(map_.surface, points, vertices, offsets, region, tolerance, mismatches_only)
+    return points, vertices, inserts
+
+
 def _open_edges(a: NDArray, b: NDArray) -> NDArray:
     """Which of the edges ``a -> b`` no other edge runs along."""
     ends = np.column_stack([np.minimum(a, b), np.maximum(a, b)])
@@ -58,22 +82,29 @@ def _open_edges(a: NDArray, b: NDArray) -> NDArray:
     return (a != b) & (count[edge.ravel()] == 1)
 
 
-def _join_points(map_: Map, ring: NDArray, region: NDArray, tolerance: float) -> tuple[NDArray, NDArray]:
+def _join_points(
+    map_: Map,
+    ring: NDArray,
+    region: NDArray,
+    tolerance: float,
+    mismatches_only: bool,
+    anchors: NDArray | None,
+) -> tuple[NDArray, NDArray]:
     """The points and the ring vertices with the near points of the open and the short edges made one."""
     points = map_.points
     a = map_.ring_vertices
     b = a[following(map_.ring_offsets)]
     open_ = _open_edges(a, b)
     # the points of the open edges, and the two ends of every edge that is shorter than the tolerance
-    at = open_ | ((a != b) & (np.linalg.norm(points[b] - points[a], axis=1) <= tolerance))
+    at = open_
+    if not mismatches_only:
+        at = at | ((a != b) & (np.linalg.norm(points[b] - points[a], axis=1) <= tolerance))
     candidates = np.unique(np.concatenate([a[at], b[at]]))
     if len(candidates) < 2:
         return points, a
     pairs = candidates[cKDTree(points[candidates]).query_pairs(tolerance, output_type="ndarray")]
     if not len(pairs):
         return points, a
-    order = np.lexsort((pairs[:, 1], pairs[:, 0], np.linalg.norm(points[pairs[:, 0]] - points[pairs[:, 1]], axis=1)))
-
     # the regions of the points in question, and which of them an edge of the region connects
     near = np.zeros(len(points), dtype=bool)
     near[pairs] = True
@@ -83,6 +114,12 @@ def _join_points(map_: Map, ring: NDArray, region: NDArray, tolerance: float) ->
     both = near[a] & near[b]
     linked = set(zip(region[ring[both]].tolist(), a[both].tolist(), b[both].tolist(), strict=True))
     linked |= {(r, v, u) for r, u, v in linked}
+
+    keys = [pairs[:, 1], pairs[:, 0], np.linalg.norm(points[pairs[:, 0]] - points[pairs[:, 1]], axis=1)]
+    if mismatches_only:
+        # the pairs that differ first, so that two points of one region do not take the place of a neighbor's point
+        keys.append(np.array([not _differ([regions_of[p], regions_of[q]]) for p, q in pairs.tolist()]))
+    order = np.lexsort(keys)
 
     group: dict[int, list[int]] = {}  # point -> the points of its group, a list that the members share
     for p, q in pairs[order].tolist():
@@ -103,21 +140,40 @@ def _join_points(map_: Map, ring: NDArray, region: NDArray, tolerance: float) ->
     label = np.arange(len(points))
     out = points.copy()
     for v, members in group.items():
-        if v == members[0] and len(members) > 1:
-            label[members] = v
+        if v != members[0] or len(members) == 1:
+            continue
+        if mismatches_only and not _differ([regions_of[m] for m in members]):
+            continue
+        label[members] = v
+        anchored = [] if anchors is None else [m for m in members if anchors[m]]
+        if anchored:
+            out[v] = points[anchored[0]]
+        else:
             out[v] = map_.surface.step(points[members].mean(axis=0)[None], np.zeros((1, points.shape[1])))[0]
     return out, label[a]
 
 
-def _insert_points(surface, points: NDArray, rings: list[list[int]], region: NDArray, tolerance: float) -> None:
-    """Insert into every open edge the points of the open edges that lie on it. Changes *rings*."""
-    size = np.array([len(r) for r in rings])
-    offsets = np.concatenate([[0], np.cumsum(size)]).astype(np.int64)
-    a = np.array([v for r in rings for v in r], dtype=np.int64)
+def _differ(regions: list[set[int]]) -> bool:
+    """Whether two of the sets of regions have neither the other in it."""
+    distinct = [set(s) for s in {frozenset(s) for s in regions}]
+    return any(not (p <= q or q <= p) for i, p in enumerate(distinct) for q in distinct[i + 1 :])
+
+
+def _insert_points(
+    surface,
+    points: NDArray,
+    a: NDArray,
+    offsets: NDArray,
+    region: NDArray,
+    tolerance: float,
+    mismatches_only: bool,
+) -> dict[int, list[int]]:
+    """The points of the open edges that lie on an open edge, in order, by the position of its first point in *a*."""
     b = a[following(offsets)]
     edge = np.flatnonzero(_open_edges(a, b))
     if not len(edge):
-        return
+        return {}
+    size = np.diff(offsets)
     open_points = np.unique(np.concatenate([a[edge], b[edge]]))
     start, end = points[a[edge]], points[b[edge]]
     half = 0.5 * np.linalg.norm(end - start, axis=1)
@@ -130,9 +186,9 @@ def _insert_points(surface, points: NDArray, rings: list[list[int]], region: NDA
     keep = (off <= tolerance) & inside
     e, p = e[keep], p[keep]
     if not len(e):
-        return
+        return {}
 
-    ring = np.repeat(np.arange(len(rings)), size)
+    ring = np.repeat(np.arange(len(size)), size)
     of_ring = region[ring]
     # the steps of the rings that start or end at a candidate
     candidate = np.zeros(len(points), dtype=bool)
@@ -149,8 +205,10 @@ def _insert_points(surface, points: NDArray, rings: list[list[int]], region: NDA
     for k in np.lexsort((p, along, e)):
         at, point = int(edge[e[k]]), int(p[k])
         own = int(of_ring[at])
-        others = {r for r, _, _ in steps[point]} - {own}
-        if not others:
+        holders = {r for r, _, _ in steps[point]}
+        if mismatches_only and own in holders:
+            continue  # the region has the point already
+        if not holders - {own}:
             continue  # a point of the region of the edge only: a needle or a narrow neck stays
         direction = points[b[at]] - points[a[at]]
         senses = set()  # in which directions the other regions run along the edge at the point
@@ -163,12 +221,7 @@ def _insert_points(surface, points: NDArray, rings: list[list[int]], region: NDA
                 senses.add(bool(step @ direction > 0))
         if senses != {True}:
             inserts[at].append(point)
-    for i in {int(ring[at]) for at in inserts}:
-        out: list[int] = []
-        for k in range(offsets[i], offsets[i + 1]):
-            out.append(int(a[k]))
-            out += inserts.get(int(k), [])
-        rings[i] = out
+    return dict(inserts)
 
 
 def _without_spurs(ids: list[int]) -> list[int]:

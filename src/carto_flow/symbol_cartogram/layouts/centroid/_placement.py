@@ -11,52 +11,6 @@ from .._pairs import PushRule, measure, pair_reach, random_directions, symbol_ex
 from .._pairs import directions as pair_directions
 
 
-def compact_initial_positions(
-    centroid: NDArray[np.floating],
-    radius: float,
-    count: int,
-    spacing: float = 0.0,
-) -> NDArray[np.floating]:
-    """Arrange `count` circles in a Fibonacci spiral around centroid.
-
-    Produces a compact, non-overlapping arrangement with no coincident starts.
-
-    Parameters
-    ----------
-    centroid : (2,) array
-        Center point for the arrangement.
-    radius : float
-        Circle radius.
-    count : int
-        Number of circles to arrange.
-    spacing : float
-        Gap between circles as fraction of radius. Default: 0.0
-
-    Returns
-    -------
-    positions : (count, 2) array
-        Circle center positions.
-
-    Examples
-    --------
-    >>> centroid = np.array([0.0, 0.0])
-    >>> positions = compact_initial_positions(centroid, 1.0, 7)
-    >>> positions.shape
-    (7, 2)
-
-    """
-    if count == 1:
-        return centroid[None, :].copy()
-    golden_angle = np.pi * (3.0 - np.sqrt(5.0))  # ~137.5 degrees
-    step = 2.0 * radius * (1.0 + spacing)
-    positions = np.empty((count, 2))
-    for k in range(count):
-        r = np.sqrt(k) * step
-        theta = k * golden_angle
-        positions[k] = centroid + r * np.array([np.cos(theta), np.sin(theta)])
-    return positions
-
-
 def resolve_overlaps(
     positions: NDArray[np.floating],
     radii: NDArray[np.floating],

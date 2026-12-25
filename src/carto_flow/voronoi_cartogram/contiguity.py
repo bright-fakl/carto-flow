@@ -103,14 +103,6 @@ def _repair_orientation(
             return 1.0  # degenerate → treat as satisfied
         return float(np.dot(d_in[k], d_out) / (n_in * n_out))
 
-    def _current_score() -> float:
-        total = 0.0
-        for k, (pi, pj) in enumerate(adj_pairs):
-            si, sj = slot_of[pi], slot_of[pj]
-            if _v_adj(si, sj):
-                total += _cosine(si, sj, k)
-        return total
-
     def _delta_swap(a: int, b: int):
         """Return (adjacency_net_gain, orientation_delta) for swapping a and b."""
         sa, sb = slot_of[a], slot_of[b]

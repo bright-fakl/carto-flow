@@ -571,32 +571,6 @@ class RasterField(BaseField):
 
     # -- Cell construction helpers ------------------------------------------
 
-    def _fill_label_flat(
-        self,
-        labels_active: np.ndarray,
-        active_mask: np.ndarray,
-    ) -> np.ndarray:
-        """Build a full (nx*ny,) int32 label array from labels for active pixels.
-
-        Inactive (water/outside) pixels are filled by nearest-centroid NN so
-        that the returned array can be reshaped to (ny, nx) and passed directly
-        to ``_label_2d_to_cell_polys``.
-        """
-        from scipy.spatial import cKDTree
-
-        nx, ny = self._grid_nx, self._grid_ny
-        x_coords = self._grid_x_coords
-        y_coords = self._grid_y_coords
-        label_flat = np.full(nx * ny, -1, dtype=np.int32)
-        label_flat[np.where(active_mask)[0]] = labels_active
-        inactive_flat = np.where(~active_mask)[0]
-        if len(inactive_flat) > 0:
-            inactive_x = x_coords[inactive_flat % nx].astype(np.float64)
-            inactive_y = y_coords[inactive_flat // nx].astype(np.float64)
-            _, nn = cKDTree(self.points).query(np.column_stack([inactive_x, inactive_y]))
-            label_flat[inactive_flat] = nn.astype(np.int32)
-        return label_flat
-
     def _label_2d_to_cell_polys(
         self,
         label_2d: np.ndarray,
@@ -734,67 +708,6 @@ class RasterField(BaseField):
                 )
 
         return cell_polys
-
-    def _get_weighted_cells_from_grid(self) -> np.ndarray:
-        gx, gy = self._grid_pts_x, self._grid_pts_y
-        pts32 = self.points.astype(np.float32)
-        w32 = self._weights.astype(np.float32)
-        m = len(gx)
-        labels = np.empty(m, dtype=np.intp)
-        chunk = 4096
-        for start in range(0, m, chunk):
-            end = min(start + chunk, m)
-            dx = gx[start:end, None] - pts32[None, :, 0]
-            dy = gy[start:end, None] - pts32[None, :, 1]
-            labels[start:end] = ((dx * dx + dy * dy) / w32[None, :]).argmin(axis=1)
-
-        # For elastic grids, _grid_pts_x covers all nx*ny pixels (no fill needed).
-        # For rigid grids, _grid_pts_x covers only active pixels; fill the rest.
-        if self._boundary_elasticity > 0.0:
-            label_flat = labels.astype(np.int32)
-        else:
-            label_flat = self._fill_label_flat(labels.astype(np.int32), self._initial_active_mask)
-        return self._label_2d_to_cell_polys(label_flat.reshape(self._grid_ny, self._grid_nx))
-
-    def _get_geodesic_raster_cells(self) -> np.ndarray:
-        from ..geodesic import geodesic_label_active
-
-        if self._boundary_elasticity > 0.0:
-            active = self._elastic_active_mask
-            gx = self._grid_pts_x[active]
-            gy = self._grid_pts_y[active]
-        else:
-            active = self._initial_active_mask
-            gx = self._grid_pts_x
-            gy = self._grid_pts_y
-
-        _result = geodesic_label_active(
-            self.points,
-            gx,
-            gy,
-            active,
-            self._grid_nx,
-            self._grid_ny,
-            return_debug=self._debug_geodesic,
-            grid_x_coords=self._grid_x_coords,
-            grid_y_coords=self._grid_y_coords,
-        )
-        if self._debug_geodesic:
-            labels, _di = _result
-            self._debug_geodesic_last = _di
-            if _di["n_misplaced"] > 0:
-                import warnings
-
-                warnings.warn(
-                    f"geodesic labeling (get_cells): "
-                    f"{_di['n_misplaced']} seed(s) placed in wrong "
-                    f"connected component (cross-water labeling likely)",
-                    stacklevel=3,
-                )
-        else:
-            labels = _result
-        label_flat = self._fill_label_flat(labels.astype(np.int32), active)
-        return self._label_2d_to_cell_polys(label_flat.reshape(self._grid_ny, self._grid_nx))
 
     def _build_cells_upsampled(self, res: int) -> np.ndarray:
         """Re-run NN (or geodesic) labeling at resolution *res* and return cell polys.

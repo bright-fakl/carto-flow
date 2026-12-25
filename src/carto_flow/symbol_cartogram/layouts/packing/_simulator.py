@@ -566,63 +566,6 @@ class TopologyPreservingSimulator:
         s_pairs = d_min[valid] / d[valid]
         return float(np.max(s_pairs))
 
-    def _separate_overlapping_pairs_partial(self, step_fraction: float = 0.5) -> float:
-        """Single pass pushing overlapping circles apart with partial steps.
-
-        Called once per outer iteration to maintain balance with global
-        expansion. The ratio between global_step_fraction and step_fraction
-        directly controls relative correction weight.
-
-        Parameters
-        ----------
-        step_fraction : float
-            Fraction of full separation to apply (0-1].
-
-        Returns
-        -------
-        max_overlap : float
-            Maximum remaining overlap after projection.
-
-        """
-        diff = self.positions[self.all_pairs_j] - self.positions[self.all_pairs_i]
-        d, touch = self._measure(self.all_pairs_i, diff, self.all_reach)
-        d_min = touch + self.spacing
-        overlap = d_min - d
-
-        overlap_mask = overlap > 0
-        if not np.any(overlap_mask):
-            return 0.0
-
-        max_overlap = float(np.max(overlap[overlap_mask]))
-
-        idx = np.where(overlap_mask)[0]
-        diff_overlap = diff[idx]
-        d_overlap = d[idx]
-        reach_overlap = self.all_reach[idx]
-        overlap_vals = overlap[idx]
-
-        valid_dist = d_overlap > 1e-10
-        directions = np.zeros((len(idx), self.dim))
-
-        if np.any(valid_dist):
-            directions[valid_dist] = self._unit_directions(
-                self.all_pairs_i[idx][valid_dist],
-                diff_overlap[valid_dist],
-                d_overlap[valid_dist],
-                reach_overlap[valid_dist],
-            )
-
-        if np.any(~valid_dist):
-            directions[~valid_dist] = self._random_directions(reach_overlap[~valid_dist])
-
-        shifts = step_fraction * 0.5 * overlap_vals[:, None] * directions
-
-        np.add.at(self.positions, self.all_pairs_i[idx], -shifts)
-        np.add.at(self.positions, self.all_pairs_j[idx], shifts)
-        self._retract()
-
-        return max_overlap
-
     def _jitter_coincident(self) -> None:
         """Apply tiny random perturbation to coincident circle pairs.
 

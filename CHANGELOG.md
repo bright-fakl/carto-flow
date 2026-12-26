@@ -9,6 +9,14 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Added (symbol sizes and gap after creation, tile cartograms)
+
+- `SymbolCartogram.from_tilegram` takes `size`, `size_scale`, `size_reference`, `size_clip`, `spacing` and `styling`,
+  with the meaning they have at creation. Without them each symbol is its full tile, as before.
+- `SymbolCartogram.restyle` takes `size`, `size_scale`, `size_reference`, `size_clip` and `spacing` for tile cartograms,
+  computed or loaded: a given setting replaces the earlier one, and the tiles of every region stay. Other layouts raise
+  `ValueError` for them. A file saved by an earlier development version has to be computed again to take them.
+
 ### Fixed (compaction, stalled runs are reported)
 
 - `compact_coverage` now warns that it stopped early whenever its last descent stalled: the steps became too small

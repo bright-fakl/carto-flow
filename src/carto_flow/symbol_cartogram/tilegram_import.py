@@ -7,13 +7,14 @@ import dataclasses
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import shapely
 from scipy.sparse import csr_array
 
 from ..geo_utils.plane import RADIUS
+from ._resize import _resize, _resized
 from ._tilegram_read import (
     _TILEGRAM_VERSION,
     _load,
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 
     from .layouts.layout_result import TileLayoutResult
     from .result import SymbolCartogram
+    from .styling import Styling
 
 
 # ---------------------------------------------------------------------------
@@ -604,14 +606,36 @@ def _layout_from_document(document: dict[str, Any]) -> tuple[TileLayoutResult, g
     return result, source
 
 
-def _from_tilegram(source: dict[str, Any] | str | Path) -> SymbolCartogram:
+def _from_tilegram(
+    source: dict[str, Any] | str | Path,
+    *,
+    size: str | None = None,
+    size_scale: Literal["sqrt", "linear", "log"] = "sqrt",
+    size_reference: Literal["max", "mean"] | float | None = None,
+    size_clip: bool = True,
+    spacing: float = 0.0,
+    styling: Styling | None = None,
+) -> SymbolCartogram:
     """The cartogram of a document; see :meth:`SymbolCartogram.from_tilegram`."""
     from .styling import Styling
 
     document = _load(source)
     _validate(document)
     result, data = _layout_from_document(document)
-    cartogram = Styling().apply(result)
+    if size is not None or size_reference is not None or size_scale != "sqrt" or not size_clip or spacing != 0:
+        result = _resize(
+            result,
+            data,
+            None,
+            size=size,
+            size_scale=size_scale,
+            size_reference=size_reference,
+            size_clip=size_clip,
+            spacing=spacing,
+        )
+    if isinstance(styling, dict):
+        styling = Styling(**styling)
+    cartogram = (styling or Styling()).apply(result)
     cartogram._source_gdf = data
     return cartogram
 
@@ -640,6 +664,8 @@ def _apply_to_document_cartogram(cartogram: SymbolCartogram, document: dict[str,
 
     # Only the assignment is taken over.
     new_result, _ = _layout_from_document({**old, "assignment": document["assignment"]})
+    if result._sizing is not None:  # type: ignore[union-attr]
+        new_result = _resized(new_result, result.sizes, result._sizing, result.counts)  # type: ignore[union-attr]
     edited = (cartogram.styling or Styling()).apply(new_result)
     edited._source_gdf = cartogram._source_gdf
     edited._valid_mask = cartogram._valid_mask

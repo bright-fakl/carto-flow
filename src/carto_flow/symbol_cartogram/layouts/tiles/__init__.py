@@ -31,6 +31,7 @@ Vocabulary used in the code:
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import warnings
 from collections.abc import Callable
@@ -46,7 +47,7 @@ from ..base import Layout, _apply_kwargs_to_options, _orient_tiling, _validate_l
 from ..data_prep import LayoutData
 from ..layout_result import AlgorithmMetrics, LayoutResult, TileLayoutResult
 from ._assignment import match_members
-from ._output import _build_geodataframes, _build_transforms
+from ._output import _build_geodataframes, _build_transforms, _tile_shares
 
 if TYPE_CHECKING:
     from ...tiling import TilingResult
@@ -819,9 +820,8 @@ class TileLayout(Layout):
             assignment,
             output_tiles,
             tiling_result,
-            symbol_sizes,
-            spacing=opts.spacing,
-            reference_size=coverage_radius if float(np.max(data.sizes)) > 0 else None,
+            _tile_shares(symbol_sizes, coverage_radius, opts.spacing),
+            reference_size=1.0,
         )
         crs = source_gdf.crs.to_wkt() if source_gdf.crs is not None else None
         per_region = np.bincount(assignment[assignment >= 0], minlength=n_geoms)
@@ -873,6 +873,9 @@ class TileLayout(Layout):
             counts=counts,
             allowed_tile_indices=allowed,
             _size_column=data._size_column,
+            _sizing=None
+            if data._sizing is None
+            else dataclasses.replace(data._sizing, coverage_radius=coverage_radius, spacing=opts.spacing),
             _group_values=data._group_values,
             valid_mask=data.valid_mask,
             source_indices=src_idx,

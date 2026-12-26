@@ -30,6 +30,22 @@ if TYPE_CHECKING:
 
 
 @dataclass
+class Sizing:
+    """How the symbols of a tile layout were sized: the settings, and the areas the sizes are measured against."""
+
+    size: str | None  # the sizing column
+    size_scale: Literal["sqrt", "linear", "log"]
+    size_reference: Literal["max", "mean"] | float
+    size_clip: bool
+    tile_size_expansion: Literal["shared", "copied"]
+    per_tile: bool  # one size per tile (``tile_count``), not per region
+    unit_radius: float  # radius of the symbol of the reference value
+    total_area: float  # what the symbol areas add up to with "mean"
+    coverage_radius: float = 0.0  # radius of a symbol that fills its tile; set by the layout, as is spacing
+    spacing: float = 0.0
+
+
+@dataclass
 class LayoutData:
     """Preprocessed data for layout algorithms.
 
@@ -115,6 +131,7 @@ class LayoutData:
     # Kept for the export of a tile layout: the sizing column, and the group_by value of each group id.
     _size_column: str | None = None
     _group_values: list | None = None
+    _sizing: Sizing | None = None
 
 
 def _check_size_reference(size_reference: object) -> None:
@@ -182,6 +199,50 @@ def _reference_factor(
         return float(unit_size / largest) if largest > 0 else 1.0
     current_total = float(np.pi * np.sum(relative**2))
     return float(np.sqrt(total_area / current_total)) if current_total > 0 else 1.0
+
+
+def _finite_sizes(values: ArrayLike, size: str) -> NDArray[np.floating]:
+    """The values of the sizing column as floats; infinite ones become the largest finite one, with a warning."""
+    out = np.asarray(values, dtype=float)
+    inf_mask = np.isinf(out)
+    if np.any(inf_mask):
+        n_inf = int(np.sum(inf_mask))
+        finite_vals = out[~inf_mask]
+        replacement = float(np.max(finite_vals)) if len(finite_vals) > 0 else 0.0
+        warnings.warn(
+            f"Found {n_inf} infinite value(s) in '{size}'; replacing with max finite value ({replacement})",
+            UserWarning,
+            stacklevel=3,
+        )
+        out = out.copy()
+        out[inf_mask] = replacement
+    return out
+
+
+def _region_sizes(
+    values: ArrayLike | None,
+    n_regions: int,
+    scale: Literal["sqrt", "linear", "log"],
+    size_reference: Literal["max", "mean"] | float,
+    size_clip: bool,
+) -> tuple[NDArray[np.floating], Literal["max", "mean"] | float]:
+    """Relative size of every region, and the reference that applies to them.
+
+    Without *values* all are one. A number names a value of the sizing column, so it then has no effect.
+    """
+    if values is None:
+        return np.ones(n_regions), size_reference if isinstance(size_reference, str) else "mean"
+    return _relative_sizes(values, scale, size_reference, size_clip), size_reference
+
+
+def _per_tile_sizes(
+    relative: NDArray[np.floating], source_indices: NDArray[np.intp], counts: NDArray, expansion: str
+) -> NDArray[np.floating]:
+    """The relative sizes of the regions for their tiles; see ``tile_size_expansion``."""
+    if expansion == "shared":
+        # Area-preserving: radius_copy = r_i / sqrt(K_i)
+        return relative[source_indices] / np.sqrt(counts[source_indices].astype(float))
+    return relative[source_indices]  # "copied"
 
 
 def compute_symbol_sizes(
@@ -478,26 +539,9 @@ def prepare_layout_data(
                 aspect_rows = aspect_rows[~null_mask]
 
         # Handle infinite values: replace with max finite value (or 0 if all infinite)
-        values = np.asarray(values, dtype=float)
-        inf_mask = np.isinf(values)
-        if np.any(inf_mask):
-            n_inf = int(np.sum(inf_mask))
-            finite_vals = values[~inf_mask]
-            replacement = float(np.max(finite_vals)) if len(finite_vals) > 0 else 0.0
-            warnings.warn(
-                f"Found {n_inf} infinite value(s) in '{size}'; replacing with max finite value ({replacement})",
-                UserWarning,
-                stacklevel=2,
-            )
-            values = values.copy()
-            values[inf_mask] = replacement
+        values = _finite_sizes(values, size)
 
-        reference = size_reference
-        sizes_G = _relative_sizes(values, size_scale, reference, size_clip)
-    else:
-        # Uniform relative sizes: all ones. A number names a value of the sizing column, so it has no effect.
-        reference = size_reference if isinstance(size_reference, str) else "mean"
-        sizes_G = np.ones(n)
+    sizes_G, reference = _region_sizes(None if size is None else values, n, size_scale, size_reference, size_clip)
 
     # 4. Compute adjacency (G-level)
     if points is not None:
@@ -573,11 +617,7 @@ def prepare_layout_data(
 
         positions = geometry_positions[source_indices]  # (N, 2)
 
-        if tile_size_expansion == "shared":
-            # Area-preserving: radius_copy = r_i / sqrt(K_i)
-            sizes = sizes_G[source_indices] / np.sqrt(counts[source_indices].astype(float))
-        else:  # "copied"
-            sizes = sizes_G[source_indices]
+        sizes = _per_tile_sizes(sizes_G, source_indices, counts, tile_size_expansion)
 
         # Block-expand adjacency
         expanded = adjacency_G[np.ix_(source_indices, source_indices)].copy()
@@ -675,6 +715,16 @@ def prepare_layout_data(
         group_ids_G=group_ids_G,
         _size_column=size if size is not None else tile_count,
         _group_values=group_values,
+        _sizing=Sizing(
+            size=size,
+            size_scale=size_scale,
+            size_reference=size_reference if isinstance(size_reference, str) else float(size_reference),
+            size_clip=bool(size_clip),
+            tile_size_expansion=tile_size_expansion,
+            per_tile=source_indices is not None,
+            unit_radius=float(effective_ucr),
+            total_area=float(np.sum(geometry_areas)),
+        ),
         counts_G=counts_G_out,
         sizes_G=sizes_G_out,
         point_input=points is not None,

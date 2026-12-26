@@ -52,13 +52,24 @@ cartogram.plot("population")
 ```
 
 - `properties`, `name` and `group` of the regions are the columns of the data. The index holds the region ids as text: `gdf.index.astype(str)` makes integer labels match.
-- Each symbol is its full tile, so a lattice may mix tile shapes.
+- Each symbol is its full tile, so a lattice may mix tile shapes. See [Sizes and gap](#sizes-and-gap) for other sizes.
 - A document with a sphere lattice gives a cartogram on the sphere (`projection` is `"sphere"`): its tables and symbols are in longitude and latitude, and it plots like a computed one.
 - The input geometry of a region is taken from the first of `references` that holds shapes for regions. A region without such shapes has no geometry and no displacement, and without any shapes `n_land_holes` is `None`. A reference given by `href` is not read.
 - A `crs` that cannot be parsed is ignored with a warning.
 - A region may hold more or fewer tiles than `tiles`.
 
 The result has `layout_type` `"tilegram"`. It plots, restyles and saves like a computed cartogram, and `apply_tilegram` takes an edited assignment of it. `to_tilegram` writes the fields that carto-flow uses; other fields, `ext` and `title` are not kept.
+
+### Sizes and gap
+
+The document holds no symbol sizes or gap. `from_tilegram` takes `size`, `size_scale`, `size_reference`, `size_clip` and `styling` as `create_symbol_cartogram` does, and `spacing` as `TileLayout` does; `restyle` changes them later.
+
+```python
+cartogram = SymbolCartogram.from_tilegram("map.tilegram.json", size="population", spacing=0.05)
+wider = cartogram.restyle(spacing=0.1)
+```
+
+`size` names a property of the regions, and every region needs a value. `spacing` defaults to 0, unlike `TileLayout`: pass the value of the layout (0.05 unless set) to get the symbols of the computed cartogram.
 
 ## Metrics
 

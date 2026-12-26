@@ -9,6 +9,23 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (tile layout memory for large lattices)
+
+- The memory of `TileLayout` with one tile per region no longer grows with the square of the number of lattice tiles.
+  A lattice of 25,000 tiles took 1.6 GB and one of 100,000 tiles 4.6 GB more for one table alone; they now peak at
+  about 0.6 GB and 1.2 GB with few regions. Results do not change. A warning reports matrices estimated above 2 GB, as
+  with `tile_count` and `group_by`.
+- Regions that are very small for the extent of the map no longer exhaust memory: a tile window of more than 200,000
+  tiles raises `ValueError` before the lattice is built, with the `tile_scale` that fits. Before, this limit applied
+  only to a `tile_scale` below 1.
+
+### Fixed (plots of cartograms without reference outlines)
+
+- `plot_displacement`, `plot_adjacency` with `use_original_positions=True` and `plot_comparison` raise a `ValueError`
+  that names the missing reference outlines for a cartogram loaded from a tilegram without them. Before, they raised
+  unrelated errors or drew nothing.
+- With outlines for only some regions, these plots leave out the others, also in another projection.
+
 ### Fixed (compaction, borders that cross or almost touch)
 
 - `compact_coverage` could return two neighbors that overlap, such as New Jersey and Delaware at `strength=1,

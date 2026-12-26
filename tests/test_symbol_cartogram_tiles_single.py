@@ -125,13 +125,21 @@ def _problem(geoms, tiling) -> _single._Problem:
     )
 
 
+def test_energy_arrays_grow_linearly_with_the_lattice():
+    """A matrix of all pairs of tiles would take gigabytes for a lattice of 100,000 tiles."""
+    problem = _problem(_grid(3, 3), HexagonTiling())
+    terms = problem.terms()
+    m = len(problem.lattice)
+    assert max(np.size(value) for value in terms) <= 16 * m < m * m
+
+
 def _energy(terms: _anneal.Terms, tiles: np.ndarray) -> float:
     """The energy evaluated from scratch."""
     n, m = terms.cost.shape
     occupant = np.full(m, -1)
     occupant[tiles] = np.arange(n)
     total = terms.cost[np.arange(n), tiles].sum()
-    touch = terms.touching[np.ix_(tiles, tiles)]
+    touch = (terms.nbr[tiles][:, :, None] == tiles[None, None, :]).any(axis=1)
     offset = terms.centers[tiles][None] - terms.centers[tiles][:, None]
     true = terms.position[None] - terms.position[:, None]
     norm = np.linalg.norm(offset, axis=-1) * np.linalg.norm(true, axis=-1)
@@ -267,5 +275,5 @@ def test_a_tile_scale_must_be_a_positive_number(scale):
 
 
 def test_a_tile_scale_far_below_one_is_rejected():
-    with pytest.raises(ValueError, match="use a larger tile_scale"):
+    with pytest.raises(ValueError, match="Use a tile_scale of at least"):
         _layout(_grid(5, 4), tile_scale=1e-6)

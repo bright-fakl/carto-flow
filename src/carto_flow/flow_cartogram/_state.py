@@ -24,7 +24,7 @@ from .._map import Map, cylinder, sphere
 from .._map.layout import Layout
 from .._map.view import _distance_off, view
 
-__all__ = ["State", "blend", "curve", "drawing_pieces", "mark_added", "resample"]
+__all__ = ["State", "blend", "curve", "drawing_pieces", "mark_added", "mark_points", "resample"]
 
 _SPHERE = 4.0 * np.pi
 _MOST_PIECES = 4096
@@ -285,16 +285,22 @@ def mark_added(state: State, map_: Map) -> State:
     added = np.flatnonzero(map_.added)
     if not len(added):
         return state
+    start, end = map_.points[map_.added_from[added]], map_.points[map_.added_to[added]]
+    return mark_points(state, map_.points[added], start, end, map_.added_at[added], _SAME)
+
+
+def mark_points(state: State, position: NDArray, start: NDArray, end: NDArray, at: NDArray, tolerance: float) -> State:
+    """The state with its points at *position* marked as added at the fraction *at* of the edge from *start* to *end*."""
     tree = cKDTree(state.points)
 
-    def find(index: NDArray) -> NDArray:
-        distance, found = tree.query(map_.points[index])
-        return np.where(distance <= _SAME, found, -1)
+    def find(positions: NDArray) -> NDArray:
+        distance, found = tree.query(positions)
+        return np.where(distance <= tolerance, found, -1)
 
-    point, start, end = find(added), find(map_.added_from[added]), find(map_.added_to[added])
-    known = (point >= 0) & (start >= 0) & (end >= 0)
+    point, one, other = find(position), find(start), find(end)
+    known = (point >= 0) & (one >= 0) & (other >= 0)
     added_from, added_to, added_at = state.added_from.copy(), state.added_to.copy(), state.added_at.copy()
-    added_from[point[known]] = start[known]
-    added_to[point[known]] = end[known]
-    added_at[point[known]] = map_.added_at[added][known]
+    added_from[point[known]] = one[known]
+    added_to[point[known]] = other[known]
+    added_at[point[known]] = at[known]
     return replace(state, added_from=added_from, added_to=added_to, added_at=added_at)

@@ -43,8 +43,8 @@ from ..geo_utils.landmark_sets import check_sets, is_transient, join_geometries
 from ..geo_utils.plane import plane_crs, read_to_plane
 from ..geo_utils.projection import fits_flat_projection, resolve_projection, warn_off_the_map
 from ..geo_utils.validity import check_input, collections_to_polygons, reject_points_with_value
-from ._regions import SphereRegions
-from ._state import State, mark_added
+from ._regions import PlaneRegions, SphereRegions
+from ._state import State, mark_added, mark_points
 from .algorithm import morph_geometries
 from .cartogram import Cartogram
 from .errors import compute_error_metrics, floor_areas
@@ -211,13 +211,13 @@ class CartogramWorkflow:
         )
         # On the sphere the whole workflow runs in the equal-area plane of the sphere
         self._domain = "sphere" if self._resolution.sphere else "plane"
-        sphere_map = None
+        sphere_map = marks = None
         # whether a flat projection would hold the input, which the warning about the grid of the sphere then names
         self._local = False
         if self._resolution.sphere:
             self._local = fits_flat_projection(gdf)
             if _state is None:
-                gdf, sphere_map = read_to_plane(gdf)
+                gdf, sphere_map = read_to_plane(gdf, check=validate)
             else:
                 polygons = gpd.GeoSeries(_state.geometries(), index=gdf.index, crs=gdf.crs)
                 gdf = gdf.set_geometry(polygons.rename(gdf.geometry.name)).set_crs(plane_crs(), allow_override=True)
@@ -235,7 +235,7 @@ class CartogramWorkflow:
                     for name, frame in landmarks.items()
                 }
         elif self._resolution.reprojected:
-            gdf = self._resolution.forward(gdf)
+            gdf, marks = self._resolution.forward_marked(gdf)
             if landmarks is not None:
                 landmarks = {name: self._resolution.forward(frame) for name, frame in landmarks.items()}
             if coords is not None:
@@ -258,11 +258,13 @@ class CartogramWorkflow:
 
         self._sphere_areas: np.ndarray | None = None
         self._original_gdf = gdf.copy()
-        # on the sphere, the state of the input with its added points marked
-        if not self._resolution.sphere:
-            self._input_state = None
-        else:
+        # the state of the input with its added points marked: on the sphere, and in a projection that added points
+        # where edges would cross
+        self._input_state: State | None
+        if self._resolution.sphere:
             self._input_state = self._sphere_state(sphere_map) if _state is None else _state
+        else:
+            self._input_state = None if marks is None else self._plane_state(marks)
         self._column = column
         self._original_landmarks = landmarks
         self._coords0 = coords
@@ -276,6 +278,11 @@ class CartogramWorkflow:
                 self._original_gdf.geometry.values, options.landmark_probes
             )
         self._results: list[Cartogram] = [self._create_initial_cartogram(coords, options or MorphOptions())]
+
+    def _plane_state(self, marks: Any) -> State:
+        """The state of the input in the plane, with the points added where edges would cross marked."""
+        state = State.of(PlaneRegions(self._original_gdf.geometry.values))
+        return mark_points(state, marks.points, marks.start, marks.end, marks.at, 1e-6)
 
     def _sphere_state(self, map_: Any) -> State:
         """The state of the input on the sphere, with the points that reading it added marked."""

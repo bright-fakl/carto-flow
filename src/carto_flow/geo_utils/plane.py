@@ -7,6 +7,7 @@ areas are the areas on the earth. A region around a pole is closed along the pol
 from __future__ import annotations
 
 import functools
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -47,18 +48,22 @@ def plane_crs() -> pyproj.CRS:
     return pyproj.CRS.from_proj4(f"+proj=cea +lat_ts={standard!r} +lon_0=0 +ellps=WGS84 +units=m +no_defs")
 
 
-def to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> gpd.GeoDataFrame:
+def to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'", check: bool = False) -> gpd.GeoDataFrame:
     """The regions in the plane of the sphere domain, read as the internal map of the sphere.
 
     Longitude and latitude edges are shortest paths, and those longer than 1 degree get points along them. Projected
     input gets a point every 25 km along its straight edges. Polygons that are cut at longitude 180 or along a pole line
     are joined, and a ring around a pole is closed along it. A ring keeps a continuous ``x``, so a polygon can reach
-    beyond the edges of the plane. *option* is how the error messages name the request.
+    beyond the edges of the plane. Where edges of a polygon that is valid in *gdf* would cross in the plane, more points
+    are added on them (see :func:`~carto_flow._map.read.read`). With *check*, a ``ValueError`` names the rows whose
+    edges cross with any number of points. *option* is how the error messages name the request.
     """
-    return read_to_plane(gdf, option)[0]
+    return read_to_plane(gdf, option, check)[0]
 
 
-def read_to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> tuple[gpd.GeoDataFrame, Map | None]:
+def read_to_plane(
+    gdf: gpd.GeoDataFrame, option: str = "projection='sphere'", check: bool = False
+) -> tuple[gpd.GeoDataFrame, Map | None]:
     """:func:`to_plane`, with the map of the sphere that was read, one region per row.
 
     The map is None where a row is not a polygon; :func:`to_plane` keeps such a row for the check of the input to name.
@@ -76,6 +81,22 @@ def read_to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") ->
     present = ~(shapely.is_missing(geometries) | shapely.is_empty(geometries))
     polygonal = present & np.isin(shapely.get_type_id(geometries), (3, 6))
     map_ = read(given[polygonal], SPHERE) if polygonal.any() else None
+    if check and map_ is not None and len(map_.tangled):
+        rows = gdf.index[polygonal][map_.tangled].tolist()
+        raise ValueError(
+            f"invalid input: rows {rows[:10]!r} have edges that do not meet as given but cross each other when read "
+            "as shortest paths on the sphere. Add points along the edges as they are meant, for example with "
+            "carto_flow.geo_utils.densify_coverage."
+        )
+    if check and map_ is not None and len(map_.overlapping):
+        rows = gdf.index[polygonal][map_.overlapping].tolist()
+        warnings.warn(
+            f"rows {rows[:10]!r}{' and others' if len(rows) > 10 else ''} have borders that cross each other when read "
+            "as shortest paths on the sphere, although they do not meet as given, so that these regions overlap "
+            "slightly. Neighbors need the same points on a shared border.",
+            UserWarning,
+            stacklevel=3,
+        )
     out = geometries.copy()
     # a region collapsed to a point has no rings to join and stays as it is, as does a row that is not a polygon
     collapsed = present & (shapely.area(geometries) == 0)

@@ -39,6 +39,26 @@ _CUT_TOLERANCE = 1e-6
 _CUT_GAP = 1e-3
 
 
+@dataclass(frozen=True, eq=False)
+class AddedPoints:
+    """Points added to edges in the conversion to a projection, in its coordinates.
+
+    Attributes
+    ----------
+    points : numpy.ndarray
+        ``(n, 2)`` positions of the added points.
+    start, end : numpy.ndarray
+        ``(n, 2)`` positions of the ends of the edge of the input that every point is on.
+    at : numpy.ndarray
+        Where on the edge the point is, from 0 at *start* to 1 at *end*.
+    """
+
+    points: NDArray[np.float64]
+    start: NDArray[np.float64]
+    end: NDArray[np.float64]
+    at: NDArray[np.float64]
+
+
 @dataclass(frozen=True)
 class Resolution:
     """The coordinates of a computation.
@@ -71,14 +91,27 @@ class Resolution:
         """A GeoDataFrame or GeoSeries in the coordinates of the computation (unchanged on the sphere).
 
         Vertices are added along long edges, so that :meth:`backward` can convert vertex by vertex and a region keeps
-        its area on the earth.
+        its area on the earth. Where two edges would cross as straight lines of the projection although they do not meet
+        in *data*, points are added on them first, along the shortest paths for longitude and latitude and along the
+        straight lines of a projected input.
         """
+        return self.forward_marked(data)[0]
+
+    def forward_marked(self, data: Any) -> tuple[Any, AddedPoints | None]:
+        """:meth:`forward`, with the points added where edges would cross, or None if there are none."""
         if data is None or self.crs is None or not self.reprojected:
-            return data
+            return data, None
         if data.crs is None:
             data = data.set_crs(self.input_crs)
         if data.geom_type.isin(["Point", "MultiPoint"]).all():
-            return data.to_crs(self.crs)
+            return data.to_crs(self.crs), None
+        given = np.asarray(data.geometry.values, dtype=object)
+        pointed, marks = _points_where_crossing(given, data.crs, self.crs, data.index)
+        return self._forward_polygons(data if marks is None else _with_geometries(data, pointed)), marks
+
+    def _forward_polygons(self, data: Any) -> Any:
+        """*data* in the coordinates of the computation, with points added along long edges."""
+        assert self.crs is not None  # noqa: S101
         out = _to_crs_joined(data, self.crs) if data.crs.is_geographic else data.to_crs(self.crs)
         geometries = np.asarray(out.geometry.values, dtype=object).copy()
         # a polygon collapsed to a point has no edges
@@ -216,6 +249,139 @@ def _map_sequences(geometry: Any, function: Any) -> Any:
     if geometry.geom_type in ("LineString", "LinearRing"):
         return type(geometry)(function(shapely.get_coordinates(geometry)))
     return type(geometry)([_map_sequences(part, function) for part in geometry.geoms])
+
+
+def _points_where_crossing(
+    geometries: NDArray, source: Any, target: Any, index: Any
+) -> tuple[NDArray, AddedPoints | None]:
+    """*geometries* with points on the edges whose straight segments in *target* cross where the edges do not.
+
+    All edges of all polygons are tested against each other (see :func:`~carto_flow._map.untangle.untangle`), and every
+    polygon that has an edge gets its points. Where edges cross with any number of points, a ``UserWarning`` names the
+    rows. Returns the geometries, unchanged where nothing is added, and the added points in *target*.
+    """
+    from .._map import sphere
+    from .._map.read import _share_region
+    from .._map.untangle import untangle
+
+    source = pyproj.CRS(source)
+    rows = np.flatnonzero(np.isin(shapely.get_type_id(geometries), (3, 6)) & ~shapely.is_empty(geometries))
+    rings = shapely.get_rings(shapely.get_parts(geometries[rows]))
+    if not len(rings):
+        return geometries, None
+    xy, ring = shapely.get_coordinates(rings, return_index=True)
+    unique, vertex = np.unique(xy, axis=0, return_inverse=True)
+    vertex = vertex.ravel()
+    segment = np.flatnonzero(ring[1:] == ring[:-1])
+    ends = np.sort(np.column_stack([vertex[segment], vertex[segment + 1]]), axis=1)
+    pairs, edge = np.unique(ends, axis=0, return_inverse=True)
+    edge = edge.ravel()
+    # every edge from its lower end, so that both sides of a border get the same points
+    low, high = unique[pairs[:, 0]], unique[pairs[:, 1]]
+    transformer = pyproj.Transformer.from_crs(source, target, always_xy=True)
+
+    def project(positions: NDArray) -> NDArray:
+        return np.column_stack(transformer.transform(positions[:, 0], positions[:, 1]))
+
+    if source.is_geographic:
+        from_unit, to_unit = sphere.from_lonlat(low), sphere.from_lonlat(high)
+
+    def between(edges: NDArray, t: NDArray) -> NDArray:
+        """Positions in *source* at the fractions *t* of the *edges*."""
+        if not source.is_geographic:
+            return low[edges] + t[:, None] * (high[edges] - low[edges])
+        out = sphere.to_lonlat(sphere.interpolate(from_unit[edges], to_unit[edges], t))
+        out[:, 0] += 360.0 * np.round((low[edges, 0] - out[:, 0]) / 360.0)
+        return out
+
+    def cuts(edges: NDArray, pieces: NDArray) -> tuple[NDArray, NDArray, NDArray]:
+        start = np.concatenate([[0], np.cumsum(pieces - 1)])
+        of = np.repeat(np.arange(len(edges)), pieces - 1)
+        return start, edges[of], (np.arange(start[-1]) - start[of] + 1) / pieces[of]
+
+    def inner(edges: NDArray, pieces: NDArray) -> tuple[NDArray, NDArray]:
+        start, edge_of_point, t = cuts(edges, pieces)
+        return start, project(between(edge_of_point, t))
+
+    projected = project(unique)
+    begin, end = projected[pairs[:, 0]], projected[pairs[:, 1]]
+    drawn = pairs[:, 0] != pairs[:, 1]
+    if source.is_geographic:
+        # edges with no shortest path of their own: along a pole, and the long way around
+        drawn &= ~(
+            (np.abs(low) >= [np.inf, 90.0 - _CUT_TOLERANCE]).any(axis=1) & (np.abs(high[:, 1]) >= 90.0 - _CUT_TOLERANCE)
+        )
+        drawn &= np.abs(high[:, 0] - low[:, 0]) < 180.0
+    # an edge that the projection cuts apart is no line in it: its middle is far from the middle of its ends
+    middle = project(between(np.arange(len(pairs)), np.full(len(pairs), 0.5)))
+    with np.errstate(invalid="ignore"):
+        drawn &= np.linalg.norm(middle - 0.5 * (begin + end), axis=1) <= 0.25 * np.linalg.norm(end - begin, axis=1)
+
+    tolerance = 1e-9 if source.is_geographic else 1e-6 / source.axis_info[0].unit_conversion_factor
+
+    ring_of_row = np.repeat(rows, shapely.get_num_geometries(geometries[rows]))
+    ring_of_row = np.repeat(ring_of_row, shapely.get_num_interior_rings(shapely.get_parts(geometries[rows])) + 1)
+    row_of_segment = ring_of_row[ring[segment]]
+
+    def paths_cross(found: NDArray) -> NDArray:
+        i, j = found[:, 0], found[:, 1]
+        crossed = sphere.arcs_cross(from_unit[i], to_unit[i], from_unit[j], to_unit[j])
+        return crossed & ~_share_region(found, edge, row_of_segment)
+
+    pieces, unresolved = untangle(
+        np.ones(len(pairs), dtype=np.int64),
+        inner,
+        begin,
+        end,
+        np.stack([low, high], axis=1),
+        source.is_geographic,
+        tolerance,
+        drawn,
+        paths_cross if source.is_geographic else None,
+    )
+    if len(unresolved):
+        crossed = index[np.unique(row_of_segment[np.isin(edge, unresolved)])].tolist()
+        warnings.warn(
+            f"rows {crossed[:10]!r}{' and others' if len(crossed) > 10 else ''} have edges that cross in the "
+            "projection although they do not meet as given. Neighbors need the same points on a shared border.",
+            UserWarning,
+            stacklevel=4,
+        )
+    refined = np.flatnonzero(pieces > 1)
+    if not len(refined):
+        return geometries, None
+    start, of, t = cuts(np.arange(len(pairs)), pieces)
+    position = between(of, t)
+
+    count = pieces[edge] - 1
+    changed = np.unique(ring_of_row[ring[segment[count > 0]]])
+    # the rings with the points of their edges, in the direction of the ring
+    added: list[list] = [[] for _ in range(len(rings))]
+    for k in np.flatnonzero(count).tolist():
+        i, e = segment[k], edge[k]
+        inside = position[start[e] : start[e + 1]]
+        added[ring[i]].append((i, inside if vertex[i] == pairs[e, 0] else inside[::-1]))
+    first = np.concatenate([[0], np.cumsum(np.bincount(ring, minlength=len(rings)))])
+    new_rings = []
+    for r in range(len(rings)):
+        sequence, last = [], first[r]
+        for i, inside in added[r]:
+            sequence += [xy[last : i + 1], inside]
+            last = i + 1
+        new_rings.append(np.vstack([*sequence, xy[last : first[r + 1]]]))
+
+    out = geometries.copy()
+    ring_number = 0
+    for row in rows.tolist():
+        parts = []
+        for polygon in shapely.get_parts(geometries[row]):
+            n = 1 + shapely.get_num_interior_rings(polygon)
+            parts.append(shapely.Polygon(new_rings[ring_number], new_rings[ring_number + 1 : ring_number + n]))
+            ring_number += n
+        if row in changed:
+            out[row] = parts[0] if geometries[row].geom_type == "Polygon" else shapely.MultiPolygon(parts)
+    marks = AddedPoints(points=project(position), start=projected[pairs[of, 0]], end=projected[pairs[of, 1]], at=t)
+    return out, marks
 
 
 def _densify(geometries: NDArray, length: float) -> NDArray:

@@ -2,6 +2,11 @@
 
 Practical notebooks showing how to accomplish specific tasks with carto-flow. Each guide answers one focused question.
 
+## Input
+
+### [Join the Borders of Neighbors](join-borders.md)
+Close the narrow gaps and overlaps between neighbors whose copies of a border differ, with `join_borders` and a tolerance that you choose.
+
 ## Global Data
 
 ### [Cartograms for Global Data](global-data.md)

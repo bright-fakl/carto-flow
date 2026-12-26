@@ -21,6 +21,8 @@ nav:
       - Multi-Resolution Cartograms: tutorials/multiresolution-flow-cartogram.ipynb
   - How-to:
     - Overview: how-to/index.md
+    - Input:
+      - Join the Borders of Neighbors: how-to/join-borders.md
     - Flow Cartogram:
       - Diagnose and Improve Convergence: how-to/diagnose-convergence.ipynb
       - Save and Export Results: how-to/save-and-export-results.ipynb

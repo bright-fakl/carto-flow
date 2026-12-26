@@ -25,7 +25,7 @@ coordinates already share their points.
 
 Steps of :func:`build_mesh`:
 
-1. Join the neighbors of the map that touch without sharing points (:func:`join_borders`,
+1. Join the neighbors of the map that touch without sharing points (:func:`joined_rings`,
    :mod:`carto_flow._map.join`).
 2. Separate islands.
 3. Find the arcs and resample each at an even spacing, finer where the chords of an arc would cross another arc.
@@ -294,7 +294,7 @@ def _crossing_arcs(X: np.ndarray, arcs: list) -> set:
     return set(zip(arc[i].tolist(), arc[j].tolist(), strict=True))
 
 
-def join_borders(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
+def joined_rings(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
     """The rings of a map in the plane, with neighbors that touch without sharing points joined.
 
     :func:`carto_flow._map.join.join` with a tolerance of ``2 * snap_rel`` of the map extent; rings without area are
@@ -316,10 +316,10 @@ def join_borders(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
 def coast_share(map_: Map) -> np.ndarray:
     """Share of the perimeter of each region of a map in the plane that is coast.
 
-    Measured on the joined borders (:func:`join_borders`): an edge is coast if no other ring uses it. The map is as in
+    Measured on the joined borders (:func:`joined_rings`): an edge is coast if no other ring uses it. The map is as in
     :func:`build_mesh`.
     """
-    pos, rings = join_borders(map_)
+    pos, rings = joined_rings(map_)
     use = _edge_counts(rings)
     coast, total = np.zeros(map_.n_regions), np.zeros(map_.n_regions)
     for region, _, ids in rings:
@@ -360,7 +360,7 @@ def build_mesh(
     geometries = shapely.orient_polygons(view(map_))  # exterior counterclockwise, holes clockwise
     polygons = [(r, poly) for r, g in enumerate(geometries) for poly in shapely.get_parts(g)]  # per polygon of the map
     # 1. The rings of the map, with neighbors that touch without sharing points joined.
-    pos, rings = join_borders(map_, snap_rel)
+    pos, rings = joined_rings(map_, snap_rel)
 
     # 2. Islands: a part is an island if none of its edges is shared with another ring, it is not the largest part of
     # its region and its area is below island_rel of the region's area.

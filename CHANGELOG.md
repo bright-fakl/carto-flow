@@ -12,9 +12,11 @@ Releases before 2.0.0 have no changelog entry; see the
 ### Fixed (thin polygons near a pole on the sphere)
 
 - A polygon that is valid in longitude and latitude is no longer rejected as self-intersecting with
-  `projection="sphere"`. Reading it into the plane of the sphere could cross a part of it that is only meters wide; such
-  a polygon is now repaired there. One case is the cell table of a world Voronoi cartogram with `premorph=True`, as
-  input to another cartogram.
+  `projection="sphere"` where edges of a part only meters wide crossed in the plane of the sphere. More points are added
+  on those edges, along the shortest paths, until they do not cross. One case is the cell table of a world Voronoi
+  cartogram with `premorph=True`, as input to another cartogram.
+- Edges whose shortest paths cross each other, in a polygon that is valid with straight edges, raise a `ValueError`
+  that names the rows.
 
 ### Fixed (compaction, borders that cross or almost touch)
 

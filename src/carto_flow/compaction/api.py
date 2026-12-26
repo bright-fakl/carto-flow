@@ -340,7 +340,7 @@ def compact_coverage(
     resolution = resolve_projection(gdf, projection, unsupported=unsupported, method="compaction")
     if resolution.sphere:
         if map_ is None:
-            check_input(to_plane(gdf), values, coverage=True)
+            check_input(to_plane(gdf, check=True), values, coverage=True)
         else:
             _check_values(gdf, values)
         if values is not None:

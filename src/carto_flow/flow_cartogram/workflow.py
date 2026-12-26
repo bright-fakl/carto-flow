@@ -217,7 +217,7 @@ class CartogramWorkflow:
         if self._resolution.sphere:
             self._local = fits_flat_projection(gdf)
             if _state is None:
-                gdf, sphere_map = read_to_plane(gdf)
+                gdf, sphere_map = read_to_plane(gdf, check=validate)
             else:
                 polygons = gpd.GeoSeries(_state.geometries(), index=gdf.index, crs=gdf.crs)
                 gdf = gdf.set_geometry(polygons.rename(gdf.geometry.name)).set_crs(plane_crs(), allow_override=True)

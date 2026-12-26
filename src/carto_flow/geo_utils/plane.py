@@ -16,7 +16,6 @@ from numpy.typing import NDArray
 
 from .densify import segmentize_exact_array
 from .sphere import DEFAULT_DENSIFY, _convert, to_lonlat
-from .validity import repair_polygons
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -48,20 +47,22 @@ def plane_crs() -> pyproj.CRS:
     return pyproj.CRS.from_proj4(f"+proj=cea +lat_ts={standard!r} +lon_0=0 +ellps=WGS84 +units=m +no_defs")
 
 
-def to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> gpd.GeoDataFrame:
+def to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'", check: bool = False) -> gpd.GeoDataFrame:
     """The regions in the plane of the sphere domain, read as the internal map of the sphere.
 
     Longitude and latitude edges are shortest paths, and those longer than 1 degree get points along them. Projected
     input gets a point every 25 km along its straight edges. Polygons that are cut at longitude 180 or along a pole line
     are joined, and a ring around a pole is closed along it. A ring keeps a continuous ``x``, so a polygon can reach
-    beyond the edges of the plane. A polygon that is valid in *gdf* is valid in the plane: where the shortest paths cross
-    a part of it that is narrower than their distance from the straight edges, it is repaired there. *option* is how the
-    error messages name the request.
+    beyond the edges of the plane. Where edges of a polygon that is valid in *gdf* would cross in the plane, more points
+    are added on them (see :func:`~carto_flow._map.read.read`). With *check*, a ``ValueError`` names the rows whose
+    edges cross with any number of points. *option* is how the error messages name the request.
     """
-    return read_to_plane(gdf, option)[0]
+    return read_to_plane(gdf, option, check)[0]
 
 
-def read_to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> tuple[gpd.GeoDataFrame, Map | None]:
+def read_to_plane(
+    gdf: gpd.GeoDataFrame, option: str = "projection='sphere'", check: bool = False
+) -> tuple[gpd.GeoDataFrame, Map | None]:
     """:func:`to_plane`, with the map of the sphere that was read, one region per row.
 
     The map is None where a row is not a polygon; :func:`to_plane` keeps such a row for the check of the input to name.
@@ -79,6 +80,13 @@ def read_to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") ->
     present = ~(shapely.is_missing(geometries) | shapely.is_empty(geometries))
     polygonal = present & np.isin(shapely.get_type_id(geometries), (3, 6))
     map_ = read(given[polygonal], SPHERE) if polygonal.any() else None
+    if check and map_ is not None and len(map_.tangled):
+        rows = gdf.index[polygonal][map_.tangled].tolist()
+        raise ValueError(
+            f"invalid input: rows {rows[:10]!r} are valid as given, but their edges cross each other when read as "
+            "shortest paths on the sphere. Add points along the edges as they are meant, for example with "
+            "shapely.segmentize."
+        )
     out = geometries.copy()
     # a region collapsed to a point has no rings to join and stays as it is, as does a row that is not a polygon
     collapsed = present & (shapely.area(geometries) == 0)
@@ -93,23 +101,11 @@ def read_to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") ->
         first = xy[rings.layout.ring_offsets[:-1], 0]
         polygons = cylinder.polygons(rings, cylinder.unroll(xy, rings.layout.ring_offsets, first), first)
         out[whole] = np.asarray(polygons, dtype=object)[~collapsed[polygonal]]
-        crossed = np.flatnonzero(whole)[~shapely.is_valid(out[whole])]
-        crossed = crossed[shapely.is_valid(geometries[crossed])]
-        for i in crossed:
-            out[i] = _repair_parts(out[i])
 
     result = gdf.copy()
     name = gdf.geometry.name
     result[name] = type(gdf.geometry)(out, index=gdf.index, crs=gdf.crs)
     return result.set_crs(plane_crs(), allow_override=True), map_ if polygonal.all() else None
-
-
-def _repair_parts(geometry: Any) -> Any:
-    """*geometry* with its invalid polygons repaired; the other polygons stay, however small they are."""
-    parts = shapely.get_parts(repair_polygons(list(shapely.get_parts(geometry))))
-    repaired = parts[0] if len(parts) == 1 else shapely.multipolygons(parts)
-    # parts that cross each other
-    return repaired if repaired.is_valid else repair_polygons([repaired])[0]
 
 
 @functools.lru_cache(maxsize=1)

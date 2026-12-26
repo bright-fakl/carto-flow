@@ -35,6 +35,7 @@ from scipy.spatial import cKDTree
 
 from ....geo_utils.plane import RADIUS
 from ....geo_utils.sphere import DEFAULT_DENSIFY, _convert, _unit_vectors
+from ..._tilegram_read import sphere_tile_vectors
 from .._shapes import SphereShape, azimuthal, bordering_pairs, near_pairs, touching_labels
 from ..layout_result import AlgorithmMetrics, Transform
 from ._allocation import Allocation, allocate_tiles, allocation_size
@@ -77,6 +78,17 @@ def unsupported_options(options: Any) -> list[str]:
     return [name for name, used in given if used]
 
 
+class SphereGridTooSmall(ValueError):
+    """The regions need more tiles than the largest grid of the sphere has.
+
+    ``reason`` says how many, for a message of its own.
+    """
+
+    def __init__(self, message: str, wanted: int) -> None:
+        super().__init__(message)
+        self.reason = f"the grid of the sphere would need {wanted} tiles, and at most {_MAX_TILES} are supported"
+
+
 def choose_grid(data: LayoutData, tile_scale: float, n: int) -> tuple[int, int]:
     """Indices of the grid: the smallest with at least as many tiles as the earth holds of ``tile_scale`` tile areas.
 
@@ -88,14 +100,15 @@ def choose_grid(data: LayoutData, tile_scale: float, n: int) -> tuple[int, int]:
         raise ValueError("the regions have no area")
     wanted = max(n, math.ceil(4.0 * math.pi * RADIUS**2 * n / (tile_scale * area)))
     if wanted > _MAX_TILES:
-        raise ValueError(
+        raise SphereGridTooSmall(
             f"projection='sphere': the grid covers the whole earth and its tile size follows the mean area of the "
             f"regions, so regions that cover only a small part of the earth need {wanted} tiles, and at most "
             f"{_MAX_TILES} are supported. For regions in one part of the earth, use projection='auto' (it picks "
             "a local equal-area projection, with shapes within a few percent of the sphere for data within about "
             "30 degrees of its center). Or pass a larger tile_scale: fewer, larger tiles, with more space between "
             "regions. A cartogram result computed on the sphere is continued there with 'auto' or 'sphere': pass "
-            "its to_geodataframe() instead."
+            "its to_geodataframe() instead.",
+            wanted,
         )
     return grid_indices(wanted)
 
@@ -287,36 +300,77 @@ def _tile_lonlat(lon: float, lat: float, local: shapely.Polygon) -> Any:
     return _convert(shapely.segmentize(local, DEFAULT_DENSIFY), unproject, split=True)
 
 
-def _result_grid(result: TileLayoutResult) -> Any:
-    """The grid of *result*.
+def _result_tiles(result: TileLayoutResult) -> tuple[NDArray, list]:
+    """The centers and corners (unit vectors) of every tile of *result*, used or not.
 
-    The indices of the grid follow from the number of tiles, and the rotation about the polar axis from the position
-    of one used tile.
+    Those of the grid of a computed layout, or of the lattice of a tilegram document.
     """
-    algorithm = None if result.metrics is None else result.metrics.algorithm
-    if algorithm is None or result.assignments is None:
-        raise ValueError("Tiling data not available (the result holds no tile count or assignment).")
-    m, k = grid_indices(algorithm.n_tiles)
-    grid = build_grid(m, k)
-    # the used tile farthest from the poles, and its longitude in the grid and in the result
-    used = np.asarray(result.assignments)
-    i = int(np.argmin(np.abs(grid.centers[used, 2])))
-    placed = math.degrees(result.transforms[i].position[0] / RADIUS)  # the positions are in the plane
-    return build_grid(m, k, placed - float(_lonlat(grid.centers[used[i : i + 1]])[0, 0]))
+    if result.document is not None:
+        return sphere_tile_vectors(result.document["lattice"])
+    if result._grid is None:
+        raise ValueError("Tiling data not available (the result holds no grid): compute the layout again.")
+    grid = build_grid(*result._grid)
+    return grid.centers, grid.corners
 
 
 def grid_outlines(result: TileLayoutResult) -> list:
-    """The outline of every tile of the grid of *result* as one ring in longitude and latitude, not split anywhere."""
-    return [_lonlat(_outline(corners)) for corners in _result_grid(result).corners]
+    """The outline of every tile of *result* as one ring in longitude and latitude, not split anywhere."""
+    return [_lonlat(_outline(corners)) for corners in _result_tiles(result)[1]]
 
 
 def grid_tiles(result: TileLayoutResult) -> list:
-    """Every tile of the grid of *result*, used or not, in longitude and latitude, in the order of the grid."""
-    grid = _result_grid(result)
+    """Every tile of *result*, used or not, in longitude and latitude, in the order of the grid or lattice."""
+    centers, corners = _result_tiles(result)
     return [
-        _tile_lonlat(lon, lat, _local_tile(lon, lat, corners))
-        for (lon, lat), corners in zip(_lonlat(grid.centers), grid.corners, strict=True)
+        _tile_lonlat(lon, lat, _local_tile(lon, lat, c))
+        for (lon, lat), c in zip(_lonlat(centers), corners, strict=True)
     ]
+
+
+def draw_tiles(centers: NDArray, corners: list) -> tuple[list, list]:
+    """The tiles with *centers* and *corners* (unit vectors): their symbols and their outlines.
+
+    The symbol of a tile is its shape in meters in the equal-area projection centered on it; the outline is in longitude
+    and latitude, split at longitude 180.
+    """
+    from ...symbols import _CenteredTileSymbol
+
+    shapes, outlines = [], []
+    for (lon, lat), c in zip(_lonlat(centers), corners, strict=True):
+        local = _local_tile(lon, lat, c)
+        shapes.append(_CenteredTileSymbol(local, (0.0, 0.0)))
+        outlines.append(_tile_lonlat(lon, lat, local))
+    return shapes, outlines
+
+
+def tile_tables(
+    outlines: list, region_of: NDArray[np.intp], counts: NDArray[np.intp], group_ids_G: NDArray | None, index: Any
+) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """The tables of the used tiles and of the regions, or of the groups with *group_ids_G*.
+
+    *outlines* are the used tiles in longitude and latitude and *region_of* the region of each; *index* is that of the
+    regions.
+    """
+    tiles_gdf = gpd.GeoDataFrame({"geometry_id": region_of.tolist()}, geometry=outlines, crs=_WGS84)
+    n_geoms = len(counts)
+    by_region: list[list] = [[] for _ in range(n_geoms)]
+    for outline, g in zip(outlines, region_of.tolist(), strict=True):
+        by_region[g].append(outline)
+    if group_ids_G is not None:
+        groups = np.unique(group_ids_G)
+        members = [np.flatnonzero(group_ids_G == g) for g in groups]
+        held = [[o for g in m.tolist() for o in by_region[g]] for m in members]
+        columns: dict = {
+            "tile_count": [len(x) for x in held],
+            "target_count": [int(counts[m].sum()) for m in members],
+            "group_id": groups.tolist(),
+        }
+        index = None
+    else:
+        held = by_region
+        columns = {"tile_count": [len(x) for x in held], "target_count": counts.tolist()}
+    regions_gdf = gpd.GeoDataFrame(columns, geometry=[_merged(x) if x else None for x in held], index=index, crs=_WGS84)
+    return tiles_gdf, regions_gdf
 
 
 # ---------------------------------------------------------------------------
@@ -471,7 +525,7 @@ def _occupancy(used: NDArray[np.bool_], nbrs: list[list[int]], land_share: NDArr
 
 def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True) -> TileLayoutResult:
     """The tile layout of *data* on the sphere: tiles of the hexagon grid for the regions or groups, as a result."""
-    from ...symbols import HexagonSymbol, _CenteredTileSymbol
+    from ...symbols import HexagonSymbol
     from .. import _sphere
     from ..layout_result import TileLayoutResult
     from . import TileMetrics, _canonical_order, _split_into_pieces, _warn_dense
@@ -609,12 +663,8 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
     taken = np.flatnonzero(assignment >= 0)
     output_tiles = taken[np.argsort(assignment[taken], kind="stable")]  # by region, then by tile
     region_of = assignment[output_tiles]
-    centers = _lonlat(grid.centers[output_tiles])
-    local = [
-        _local_tile(lon, lat, grid.corners[t]) for (lon, lat), t in zip(centers, output_tiles.tolist(), strict=True)
-    ]
-    shapes = [_CenteredTileSymbol(polygon, (0.0, 0.0)) for polygon in local]
-    radius = np.array([s.radius for s in shapes])
+    shapes, outlines_ll = draw_tiles(grid.centers[output_tiles], [grid.corners[t] for t in output_tiles.tolist()])
+    radius = np.array([symbol.radius for symbol in shapes])
     base_size = float(radius.mean())
     # A symbol of a region draws at its radius as a share of the radius of a tile with the mean area of a needed tile,
     # as on the plane: at "max" the largest symbol fills its tile.
@@ -631,33 +681,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         for i, ((x, y), g) in enumerate(zip(positions, region_of.tolist(), strict=True))
     ]
 
-    outlines_ll = [_tile_lonlat(lon, lat, polygon) for (lon, lat), polygon in zip(centers, local, strict=True)]
-    tiles_gdf = gpd.GeoDataFrame({"geometry_id": region_of.tolist()}, geometry=outlines_ll, crs=_WGS84)
-    if data.group_ids_G is not None:
-        groups = np.unique(data.group_ids_G)
-        members = [np.flatnonzero(data.group_ids_G == g) for g in groups]
-        regions_gdf = gpd.GeoDataFrame(
-            {
-                "tile_count": [int(np.isin(region_of, m_).sum()) for m_ in members],
-                "target_count": [len(m_) for m_ in members],
-                "group_id": groups.tolist(),
-            },
-            geometry=[
-                _merged([o for o, g in zip(outlines_ll, region_of.tolist(), strict=True) if g in set(m_.tolist())])
-                for m_ in members
-            ],
-            crs=_WGS84,
-        )
-    else:
-        by_region = [
-            [o for o, g in zip(outlines_ll, region_of.tolist(), strict=True) if g == i] for i in range(n_geoms)
-        ]
-        regions_gdf = gpd.GeoDataFrame(
-            {"tile_count": [len(x) for x in by_region], "target_count": counts.tolist()},
-            geometry=[_merged(x) if x else None for x in by_region],
-            index=data.source_gdf.index,
-            crs=_WGS84,
-        )
+    tiles_gdf, regions_gdf = tile_tables(outlines_ll, region_of, counts, data.group_ids_G, data.source_gdf.index)
     per_region = np.bincount(region_of, minlength=n_geoms)
     regions_correct = int(np.sum(per_region == counts))
     n_split, n_stray = split_groups(label, n_pieces, lattice.nbrs)
@@ -705,6 +729,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         counts=counts,
         allowed_tile_indices=allowed,
         tile_symbols=list(shapes),
+        _grid=(m, k, float(options.rotation)),
         _size_column=data._size_column,
         _group_values=data._group_values,
         valid_mask=data.valid_mask,

@@ -750,9 +750,11 @@ class SymbolCartogram:
         """Export the tiles as a tilegram document that an editor can display and change.
 
         The document is a JSON-compatible dictionary (see :func:`~carto_flow.symbol_cartogram.tilegram_schema`
-        for its schema). It holds the periodic lattice of the tiles (polygons of the prototiles and which tiles
-        touch), the regions, the tiles of each region, the groups of ``group_by``, the bordering pairs of regions,
-        and the outlines of the input simplified to 3 % of a tile width. Regions are identified by the index label
+        for its schema). It holds the lattice of the tiles (in the plane the periodic lattice: polygons of the
+        prototiles and which tiles touch; on the sphere every tile of the grid, with its center and corners in
+        longitude and latitude, and the pairs that share an edge), the regions, the tiles of each region, the groups of ``group_by``, the bordering pairs of regions,
+        and the outlines of the input simplified to 3 % of a tile width (in longitude and latitude on the sphere).
+        Regions are identified by the index label
         of their row, as text. A group has its ``group_by`` value, as text, as id and name. A region with a null
         value in the sizing column is not part of the layout and not of the document.
 
@@ -778,8 +780,8 @@ class SymbolCartogram:
         Raises
         ------
         ValueError
-            If the cartogram was not made with ``layout="tiles"``, has no tile set (read by :meth:`load` from a file
-            that holds none), has no input GeoDataFrame, a column is missing, or index labels or group values are
+            If the cartogram was not made with ``layout="tiles"``, has no tile set or, on the sphere, no grid (read by
+            :meth:`load` from a file that holds none), has no input GeoDataFrame, a column is missing, or index labels or group values are
             not unique as text.
 
         Examples
@@ -793,7 +795,8 @@ class SymbolCartogram:
     def apply_tilegram(self, document: dict[str, Any] | str | Path) -> SymbolCartogram:
         """Apply the edited tiles of a tilegram document and return a new cartogram.
 
-        Only the assignment of the document is used: the tiles of every region. The result has the same data and
+        Only the assignment of the document is used: the tiles of every region. On the sphere the lattice must hold the
+        tiles of the grid in the same order. The result has the same data and
         styling as this cartogram, tiles and region tables of the edited tiles, symbol transforms for the new
         tiles, and metrics recomputed for them (``regions_correct``, ``n_split_groups``, ``n_stray_tiles``,
         ``n_pockets``, ``n_holes`` and ``n_land_holes``). Nothing is solved again.
@@ -813,7 +816,8 @@ class SymbolCartogram:
         ValueError
             If the document breaks a rule of the format, or changes something other than the assignment: the
             regions, their tile counts or group membership, the tile outlines of the lattice (compared to a
-            thousandth of a tile). Any tile of the lattice may be used: the tile set of the cartogram grows to cover it.
+            thousandth of a tile). Any tile of the lattice may be used: in the plane the tile set of the cartogram grows
+            to cover it.
             :meth:`from_tilegram` loads such a document as a new cartogram. Also raised for the cases of
             :meth:`to_tilegram`.
         TypeError
@@ -839,8 +843,9 @@ class SymbolCartogram:
 
         Each symbol is its full tile. The input geometry of a region is taken from the first of ``references``
         that holds shapes for regions; without it the geometry is None, the region has no displacement, and the
-        metrics have no land holes. A reference by ``href`` is not read. A ``crs`` that cannot be parsed is
-        ignored with a warning. Fields that carto-flow does not use are not kept.
+        metrics have no land holes. A reference by ``href`` is not read. A ``crs`` that cannot be parsed, or that
+        is not geographic with a sphere lattice, is ignored with a warning. A sphere lattice gives a cartogram on
+        the sphere, in longitude and latitude. Fields that carto-flow does not use are not kept.
 
         A region may hold more or fewer tiles than its ``tiles``; ``regions_correct`` counts those that hold
         exactly that many. ``n_split_groups`` counts the regions, and the groups with ``contiguous`` true, whose
@@ -850,7 +855,7 @@ class SymbolCartogram:
         Parameters
         ----------
         document : dict, str or Path
-            A document of major version 1, with a periodic or an explicit lattice, or the path of its file.
+            A document of major version 1, with a periodic, explicit or sphere lattice, or the path of its file.
 
         Returns
         -------

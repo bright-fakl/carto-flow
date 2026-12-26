@@ -117,15 +117,19 @@ def to_result_coordinates(
     Returns the positions in the plane, for the transforms; *data* with the region positions and bounds in longitude
     and latitude; and the position history in longitude and latitude.
     """
+    regions = np.asarray(data.geometry_positions)
+    data = dataclasses.replace(data, geometry_positions=_lonlat(regions), bounds=(-180.0, -90.0, 180.0, 90.0))
+    return plane_positions(positions), data, None if history is None else [_lonlat(h) for h in history]
+
+
+def plane_positions(positions: NDArray) -> NDArray:
+    """Unit vectors as points of the plane of the transforms of a layout result."""
     lonlat = _lonlat(positions)
     forward = pyproj.Transformer.from_crs(_WGS84, plane_crs(), always_xy=True)
     # an array of one element is read as a scalar by pyproj, with a deprecation warning
     lat = np.resize(lonlat[:, 1], max(len(lonlat), 2))
     y = np.asarray(forward.transform(np.zeros(len(lat)), lat)[1])[: len(lonlat)]
-    plane = np.column_stack([RADIUS * np.radians(lonlat[:, 0]), y])
-    regions = np.asarray(data.geometry_positions)
-    data = dataclasses.replace(data, geometry_positions=_lonlat(regions), bounds=(-180.0, -90.0, 180.0, 90.0))
-    return plane, data, None if history is None else [_lonlat(h) for h in history]
+    return np.column_stack([RADIUS * np.radians(lonlat[:, 0]), y])
 
 
 def _lonlat(vectors: NDArray) -> NDArray:

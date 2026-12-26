@@ -7,6 +7,7 @@ private helpers. The ``__init__`` module re-exports the public function.
 from __future__ import annotations
 
 import dataclasses
+import warnings
 from typing import TYPE_CHECKING, Any, Literal
 
 import geopandas as gpd
@@ -175,15 +176,16 @@ def create_symbol_cartogram(
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
         coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing, the centroid and the
         tiles layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. The tiles layout gives every region one tile of a hexagon grid of the earth, and
-        uses the sphere only when asked for (``"auto"`` computes it in the Equal Earth projection for data of the
-        whole earth). ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
+        projection centered on it. The tiles layout gives every region tiles of a hexagon grid of the earth; with
+        ``"auto"``, data that would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth
+        projection, with a warning. ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
         the weighted mean direction of the symbols. If the symbols have no such direction, ``compactness`` has no effect,
         with a warning. If they do not lie within a hemisphere around it, ``expansion`` has no effect, with a warning
         only for a number above 0. ``shape="square"`` and ``"rectangle"`` symbols are north-up in the
         projection centered on each of them; their overlaps are found in a flat approximation per pair, so that very
         large symbols can overlap slightly. ``save_history`` with the centroid layout and ``pre_scale``
-        raise with ``"sphere"``, and with ``"auto"`` for data computed on the sphere. The other layouts raise with
+        and ``offset`` and tilings other than the hexagon of the tiles layout raise with ``"sphere"``, and with
+        ``"auto"`` for data computed on the sphere. The other layouts raise with
         ``"sphere"``; with ``"auto"`` they use the Equal Earth projection, with a warning. ``to_geodataframe`` returns
         the coordinate system of the input;
         ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
@@ -459,15 +461,16 @@ def create_layout(
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
         coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing, the centroid and the
         tiles layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. The tiles layout gives every region one tile of a hexagon grid of the earth, and
-        uses the sphere only when asked for (``"auto"`` computes it in the Equal Earth projection for data of the
-        whole earth). ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
+        projection centered on it. The tiles layout gives every region tiles of a hexagon grid of the earth; with
+        ``"auto"``, data that would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth
+        projection, with a warning. ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
         the weighted mean direction of the symbols. If the symbols have no such direction, ``compactness`` has no effect,
         with a warning. If they do not lie within a hemisphere around it, ``expansion`` has no effect, with a warning
         only for a number above 0. ``shape="square"`` and ``"rectangle"`` symbols are north-up in the
         projection centered on each of them; their overlaps are found in a flat approximation per pair, so that very
         large symbols can overlap slightly. ``save_history`` with the centroid layout and ``pre_scale``
-        raise with ``"sphere"``, and with ``"auto"`` for data computed on the sphere. The other layouts raise with
+        and ``offset`` and tilings other than the hexagon of the tiles layout raise with ``"sphere"``, and with
+        ``"auto"`` for data computed on the sphere. The other layouts raise with
         ``"sphere"``; with ``"auto"`` they use the Equal Earth projection, with a warning. ``to_geodataframe`` returns
         the coordinate system of the input;
         ``distance_tolerance`` is in meters when the data was projected or is on the sphere.
@@ -514,6 +517,52 @@ def create_layout(
     ... )
 
     """
+    from .layouts.tiles._on_sphere import SphereGridTooSmall
+
+    arguments: dict[str, Any] = dict(locals())
+    del arguments["SphereGridTooSmall"]
+    try:
+        return _create_layout(**arguments)
+    except SphereGridTooSmall as error:
+        if not (isinstance(projection, str) and projection == "auto"):
+            raise
+        warnings.warn(
+            f"projection='auto': computing in the Equal Earth projection (EPSG:8857), not on the sphere: {error.reason}",
+            UserWarning,
+            stacklevel=2,
+        )
+        if isinstance(gdf, CartogramInput):  # it carries the coordinates that "auto" gave
+            arguments["gdf"] = gdf.frame
+        arguments["projection"] = "EPSG:8857"
+        return _create_layout(**arguments)
+
+
+def _create_layout(
+    gdf: Any,
+    size: str | None = None,
+    *,
+    tile_count: str | None = None,
+    group_by: str | None = None,
+    aspect: float | str | ArrayLike | None = None,
+    layout: Layout | str = "packing",
+    # Preprocessing options
+    size_scale: Literal["sqrt", "linear", "log"] = "sqrt",
+    size_reference: Literal["max", "mean"] | float | None = None,
+    size_clip: bool = True,
+    tile_size_expansion: Literal["shared", "copied"] = "copied",
+    collapse_group: float = 0.0,
+    adjacency_mode: AdjacencyMode = AdjacencyMode.BINARY,
+    adjacency: NDArray | None = None,
+    distance_tolerance: float | None = None,
+    pre_scale: bool = False,
+    projection: Any = "auto",
+    boundary: Any = None,
+    point_shapes: Literal["cell", "disk"] | None = None,
+    # Runtime options
+    show_progress: bool = True,
+    save_history: bool = False,
+) -> LayoutResult:
+    """:func:`create_layout` in the coordinates that *projection* gives."""
     from ..geo_utils.projection import resolve_projection
     from ..geo_utils.validity import collections_to_polygons, reject_empty
     from .layouts import check_aspect_support, check_group_by_support, get_layout, prepare_layout_data
@@ -571,11 +620,11 @@ def create_layout(
         resolution = resolve_projection(
             gdf if frame is None else frame,
             projection,
-            unsupported=unsupported,
+            unsupported=[*unsupported, *layout.options_unsupported_on_sphere()],
             method=type(layout).__name__,
             has_sphere=layout.supports_sphere,
             auto_sphere=layout.sphere_on_auto,
-            stacklevel=3,
+            stacklevel=4,  # the caller of create_layout
         )
     if point_input and frame is None and not resolution.sphere:
         raise ValueError(

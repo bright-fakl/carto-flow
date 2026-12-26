@@ -9,6 +9,10 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (isotile 0.1.1 is required)
+
+- The requirement is `isotile>=0.1.1`, which uses less memory and time to generate the tiles of large regions.
+
 ### Fixed (compaction, stalled runs are reported)
 
 - `compact_coverage` now warns that it stopped early whenever its last descent stalled: the steps became too small

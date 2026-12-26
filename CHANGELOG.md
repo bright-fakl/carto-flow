@@ -78,6 +78,8 @@ Releases before 2.0.0 have no changelog entry; see the
   outline of the map are left out, so that `from_tilegram` placed the tiles elsewhere. `color_by="aspect"` of the tile
   set plot took the aspects of other tiles, and `apply_tilegram` raised `IndexError` for a tile outside the lattice.
 - `apply_tilegram` adds no tiles beyond the outline of the map.
+- A cartogram built by `from_tilegram` holds no tiles beyond the outline of the map, so that `plot_tiling` in longitude
+  and latitude no longer raises for it. Its `n_tiles` and `n_allowed` are smaller for such a map.
 - `apply_tilegram` and `from_tilegram` raise `ValueError` for a document that assigns a tile beyond the outline of the
   map of its projected `crs`, and name the tiles and regions.
 - `TilingResult` raises `ValueError` if a per-tile field does not have one entry per polygon.

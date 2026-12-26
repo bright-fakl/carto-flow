@@ -843,7 +843,8 @@ class SymbolCartogram:
 
         Each symbol is its full tile. The input geometry of a region is taken from the first of ``references``
         that holds shapes for regions; without it the geometry is None, the region has no displacement, and the
-        metrics have no land holes. A reference by ``href`` is not read. A ``crs`` that cannot be parsed, or that
+        metrics have no land holes. With a projected ``crs``, the lattice of the cartogram leaves out the tiles that
+        reach beyond the outline of its map, as a computed layout does. A reference by ``href`` is not read. A ``crs`` that cannot be parsed, or that
         is not geographic with a sphere lattice, is ignored with a warning. A sphere lattice gives a cartogram on
         the sphere, in longitude and latitude. Fields that carto-flow does not use are not kept.
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import itertools
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
@@ -160,8 +161,38 @@ def _sparse(pairs: set[tuple[int, int]], n: int) -> csr_array:
     return matrix
 
 
-def _periodic(lattice: dict[str, Any], refs: list[tuple[int, ...]]) -> _Lattice:
-    """The cells of a periodic lattice around the assigned tiles *refs*, or around cell (0, 0) without any."""
+def _translated(
+    shapes: list[shapely.Polygon], keys: Sequence[tuple[int, ...]], basis: NDArray
+) -> list[shapely.Polygon]:
+    """The tile of each reference ``(i, j, k)`` of a periodic lattice."""
+    offsets = np.array([key[:2] for key in keys], dtype=float).reshape(-1, 2) @ basis
+    return [shapely.transform(shapes[key[2]], lambda c, d=d: c + d) for key, d in zip(keys, offsets, strict=True)]
+
+
+def _referenced_tiles(lattice: dict[str, Any], refs: list[tuple[int, ...]]) -> list[shapely.Polygon]:
+    """The outline of the tile of each reference into a periodic or explicit lattice."""
+    if lattice["type"] == "explicit":
+        return [shapely.Polygon(lattice["tiles"][t]["polygon"]) for (t,) in refs]
+    shapes = [shapely.Polygon(p["polygon"]) for p in lattice["prototiles"]]
+    return _translated(shapes, refs, np.asarray(lattice["basis"], dtype=float))
+
+
+def _on_map(polygons: list[shapely.Polygon], crs: str | None) -> NDArray[np.bool_]:
+    """Which tiles a lattice keeps: those inside the outline of the map of *crs*, as in a computed layout.
+
+    A lattice without any such tile is kept whole.
+    """
+    from .layouts.tiles import _beyond_the_map
+
+    keep = ~_beyond_the_map(polygons, crs)
+    return keep if keep.any() else ~keep
+
+
+def _periodic(lattice: dict[str, Any], refs: list[tuple[int, ...]], crs: str | None = None) -> _Lattice:
+    """The cells of a periodic lattice around the assigned tiles *refs*, or around cell (0, 0) without any.
+
+    With a projected *crs* the tiles beyond the outline of its map are left out.
+    """
     basis = np.asarray(lattice["basis"], dtype=float)
     prototiles = lattice["prototiles"]
     n_shapes = len(prototiles)
@@ -176,6 +207,9 @@ def _periodic(lattice: dict[str, Any], refs: list[tuple[int, ...]]) -> _Lattice:
         for i in range(int(low[0]), int(high[0]) + 1)
         for k in range(n_shapes)
     ]
+    shapes = [shapely.Polygon(p["polygon"]) for p in prototiles]
+    if crs is not None:
+        keys = list(itertools.compress(keys, _on_map(_translated(shapes, keys, basis), crs)))
     index: dict[tuple[int, ...], int] = {key: t for t, key in enumerate(keys)}
     pairs: set[tuple[int, int]] = set()
     corners: set[tuple[int, int]] = set()
@@ -190,7 +224,7 @@ def _periodic(lattice: dict[str, Any], refs: list[tuple[int, ...]]) -> _Lattice:
                     edge[t] = True
     return _Lattice(
         index=index,
-        shapes=[shapely.Polygon(p["polygon"]) for p in prototiles],
+        shapes=shapes,
         centers=np.array([p["center"] for p in prototiles], dtype=float),
         shape_of=np.array([key[2] for key in keys], dtype=np.intp),
         offsets=np.array([key[:2] for key in keys], dtype=float) @ basis,
@@ -200,15 +234,23 @@ def _periodic(lattice: dict[str, Any], refs: list[tuple[int, ...]]) -> _Lattice:
     )
 
 
-def _explicit(lattice: dict[str, Any]) -> _Lattice:
+def _explicit(lattice: dict[str, Any], crs: str | None = None) -> _Lattice:
+    """The tiles of an explicit lattice; with a projected *crs* without those beyond the outline of its map."""
     tiles = lattice["tiles"]
-    shapes = [shapely.Polygon(tile["polygon"]) for tile in tiles]
-    n = len(shapes)
-    if n > _MAX_TILES:
+    if len(tiles) > _MAX_TILES:
         raise ValueError(f"The lattice has more than {_MAX_TILES} tiles.")
+    shapes = [shapely.Polygon(tile["polygon"]) for tile in tiles]
+    kept = np.flatnonzero(_on_map(shapes, crs)).tolist()
+    position = {t: n for n, t in enumerate(kept)}
+    tiles, shapes = [tiles[t] for t in kept], [shapes[t] for t in kept]
+    n = len(shapes)
 
     def pairs(key: str) -> set[tuple[int, int]]:
-        return {(int(a), int(b)) for a, b in lattice.get(key, [])}
+        return {
+            (position[int(a)], position[int(b)])
+            for a, b in lattice.get(key, [])
+            if int(a) in position and int(b) in position
+        }
 
     edges = pairs("edges")
     # The rim: tiles that reach the outer boundary of all tiles together.
@@ -217,7 +259,7 @@ def _explicit(lattice: dict[str, Any]) -> _Lattice:
     outer = shapely.union_all([p.exterior for p in getattr(union, "geoms", [union])])
     rim = shapely.dwithin(np.asarray([s.exterior for s in shapes], dtype=object), outer, 2e-3 * size)
     return _Lattice(
-        index={(t,): t for t in range(n)},
+        index={(t,): n for t, n in position.items()},
         shapes=shapes,
         centers=np.array([tile["center"] for tile in tiles], dtype=float),
         shape_of=np.arange(n, dtype=np.intp),
@@ -297,8 +339,12 @@ class _PlaneTiles:
         from .tiling import TileTransform, TilingResult
 
         description = document["lattice"]
-        lattice = _explicit(description) if description["type"] == "explicit" else _periodic(description, refs)
         self.crs = document.get("crs")
+        lattice = (
+            _explicit(description, self.crs)
+            if description["type"] == "explicit"
+            else _periodic(description, refs, self.crs)
+        )
         self.allowed_all = description["type"] == "explicit"
         self.index = lattice.index
         self.polygons = lattice.polygons
@@ -499,6 +545,10 @@ def _layout_from_document(document: dict[str, Any]) -> tuple[TileLayoutResult, g
     document = _used_part(document)
     description = document["lattice"]
     entries = [(_reference(description, value), label) for value, label in document["assignment"]]
+    if description["type"] != "sphere":
+        # Before the lattice leaves out the tiles beyond the map: a document may not assign one.
+        used = _referenced_tiles(description, [ref for ref, _ in entries])  # type: ignore[misc]
+        _reject_off_map(document["assignment"], used, document.get("crs"))
     surface: _PlaneTiles | _SphereTiles = (
         _SphereTiles(document)
         if description["type"] == "sphere"
@@ -510,9 +560,6 @@ def _layout_from_document(document: dict[str, Any]) -> tuple[TileLayoutResult, g
     region_of = {label: g for g, label in enumerate(labels)}
     source = _source_table(document, surface.crs)
     n_regions = len(regions)
-    if isinstance(surface, _PlaneTiles):
-        used = [surface.polygons[surface.index[ref]] for ref, _ in entries]  # type: ignore[index]
-        _reject_off_map(document["assignment"], used, surface.crs)
 
     assignment = np.full(surface.n_tiles, -1, dtype=np.intp)
     for ref, label in entries:

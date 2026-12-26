@@ -10,6 +10,10 @@ mean. Arrays are indexed by vertex (``X[i]`` is the position of vertex i), by di
 import numpy as np
 from numba import njit
 
+# Features closer than CONTACT spacings are tied together in the smoothing metric (``saddle_matrix``). It is ten times
+# the smallest step that the line search of ``solver.solve`` tries: features further apart cannot stall it.
+CONTACT = 1e-3
+
 
 @njit(cache=True)
 def _dist(px, py, ax, ay, bx, by):
@@ -271,15 +275,19 @@ def floor_energy(X, ei, ej, coast_edge, er, F, C0, c):
 
 
 @njit(cache=True)
-def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
+def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig, pp, pa, pb, pd):
     """Entries of the saddle-point matrix [[sig kron(H, I2), J^T], [J, -1e-12 I]] over the free vertices (x and y
     interleaved). H is the smoothing metric and J the area Jacobian with rows scaled to unit length. Vertices that
-    are pinned against another feature are not free. Returns (rows, cols, values, size, free vertices,
+    are pinned against another feature are not free. (pp, pa, pb, pd) are the vertex-segment pairs and their
+    distances; vertex numbers from len(X) on are fixed. Returns (rows, cols, values, size, free vertices,
     constrained parts, row scales)."""
     # H, the smoothing metric, is a graph Laplacian on the edges (weight 1 / length squared, so short edges are stiff)
-    # plus a diagonal 1 / Av. A displacement that differs a lot between neighbors is expensive in this metric. J is
-    # the Jacobian of the part areas: moving vertex v changes the area of a part by half the vector between its
-    # neighbors in the ring, turned by 90 degrees (the derivative of the shoelace area).
+    # plus a diagonal 1 / Av. A displacement that differs a lot between neighbors is expensive in this metric.
+    # Features that almost touch without sharing an edge are neighbors in it as well: a vertex closer than CONTACT * h
+    # to a segment is tied to both its ends with a weight that grows as 1 / distance, so that it moves relative to them
+    # by about its distance, as the step test of ``unsafe`` requires. J is the Jacobian of the part areas: moving
+    # vertex v changes the area of a part by half the vector between its neighbors in the ring, turned by 90 degrees
+    # (the derivative of the shoelace area).
     n = len(X)
     m = len(ua)
     # squared length of every undirected edge (el2) and the length of the shortest edge at each vertex (lv)
@@ -337,7 +345,7 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
             act[arow[p]] = p
             rowscale[arow[p]] = 1.0 / nrm[p]
     # the matrix is returned as coordinate lists (rows, cols, vals); cap is an upper bound of the number of entries
-    cap = 2 * nf + 4 * m + 4 * ne + na
+    cap = 2 * nf + 4 * m + 16 * np.sum(pd < CONTACT * h) + 4 * ne + na
     rows = np.empty(cap, np.int64)
     cols = np.empty(cap, np.int64)
     vals = np.empty(cap)
@@ -370,6 +378,30 @@ def saddle_matrix(X, cv, h, ua, ub, Av, ei, eprev, ej, ep, Tp, n_parts, sig):
             cols[q] = 2 * i + c
             vals[q] = sig * diag[i]
             q += 1
+    # the ties of the pairs that almost touch: w * |d_i - d_e|^2 for the vertex i and each end e of the segment
+    for k in range(len(pp)):
+        if pd[k] >= CONTACT * h:
+            continue
+        w = sig * (h / max(pd[k], 1e-9 * h) - 1.0 / CONTACT) / h**2  # zero at the distance CONTACT * h
+        i = idx[pp[k]] if pp[k] < n else -1
+        for end in (pa[k], pb[k]):
+            j = idx[end] if end < n else -1
+            for c in range(2):
+                for v in (i, j):
+                    if v >= 0:
+                        rows[q] = 2 * v + c
+                        cols[q] = 2 * v + c
+                        vals[q] = w
+                        q += 1
+                if i >= 0 and j >= 0:
+                    rows[q] = 2 * i + c
+                    cols[q] = 2 * j + c
+                    vals[q] = -w
+                    q += 1
+                    rows[q] = 2 * j + c
+                    cols[q] = 2 * i + c
+                    vals[q] = -w
+                    q += 1
     # off-diagonal blocks: the scaled Jacobian J (rows after the 2 * nf unknowns) and its transpose
     o = 2 * nf
     for k in range(ne):

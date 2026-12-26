@@ -17,6 +17,10 @@ Steps of :func:`solve`:
 This is a projected gradient descent with a backtracking line search ("backtracking": try a step, halve it until it
 works). The step length is measured in mesh spacings ``h``: a typical vertex moves ``step_size * h``
 (``step_size`` is at most 0.45), and no vertex moves more than ``0.4 h``.
+
+Features that almost touch, such as two coasts a meter apart on a map with a spacing of 40 km, may move by less than
+their distance relative to each other in one step. The smoothing metric of ``Problem.prepare`` ties them together, so
+that the direction of the descent moves them together and the step length stays that of the rest of the map.
 """
 
 from __future__ import annotations
@@ -97,6 +101,10 @@ class _Safety:
         clearance, self.distance = K.clearance(self.positions, *self.pairs, h)
         return clearance[: len(X)]
 
+    def near(self) -> tuple:
+        """The pairs of the last call of :meth:`clearance`: (vertex, segment start, segment end, distance)."""
+        return (*self.pairs, self.distance)
+
     def _with_fixed(self, values: np.ndarray, fixed: np.ndarray) -> np.ndarray:
         """Values of the mesh vertices, followed by those of the obstacle vertices."""
         return np.vstack([values, fixed]) if len(fixed) else values
@@ -165,7 +173,7 @@ def _reach_areas(problem: Problem, safety: _Safety, X: np.ndarray, ramp: int = 2
     errors = [np.max(np.abs(problem.part_area(X) / problem.Tp - 1))]
     while errors[-1] > 1e-6 and len(errors) < 50 * ramp:
         # aim at a fraction of the remaining change of every part area, using the linearized area conditions
-        prepared = problem.prepare(X, safety.clearance(X))
+        prepared = problem.prepare(X, safety.clearance(X), safety.near())
         areas = problem.part_area(X)
         step = problem.project(X, areas + fraction * (problem.Tp - areas), prepared) - X
         accepted = False
@@ -232,7 +240,7 @@ def solve(
         clearance = safety.clearance(X)  # distance of each vertex to the nearest other boundary
         # the factorization of the constraint system is expensive and changes slowly: refresh it every few steps
         if prepared is None or it % refresh == 1:
-            prepared = problem.prepare(X, clearance)
+            prepared = problem.prepare(X, clearance, safety.near())
         # steepest descent direction in the smoothing metric with the areas held to first order
         direction = -problem.tangent(gradient, prepared)
         # most vertices move about step_size * h; the few with much larger directions are clamped

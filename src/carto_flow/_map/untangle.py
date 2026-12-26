@@ -4,7 +4,9 @@ A computation draws straight segments between the points of an edge, while the i
 path for longitude and latitude, the straight line of its own coordinates for a projected input. Where two segments of
 different edges cross and the two edges do not meet in the input, both edges are cut into more pieces on the line that
 is meant, until no such crossing is left. Edges of different regions whose meant lines cross get no points, since the
-regions overlap however many they get, and are reported. The map on the sphere and the conversion to a flat projection share this.
+regions overlap however many they get, and are reported. Points of the input within the tolerance of each other are one
+point, and two edges with the same ends one line: no number of points separates lines that differ by less than the
+coordinates resolve. The map on the sphere and the conversion to a flat projection share this.
 """
 
 from __future__ import annotations
@@ -14,8 +16,11 @@ from collections.abc import Callable
 import numpy as np
 import shapely
 from numpy.typing import NDArray
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
-from . import plane
+from ..geo_utils.crossings import SegmentGrid
 
 __all__ = ["REFINEMENTS", "untangle"]
 
@@ -33,7 +38,7 @@ def untangle(
     given: NDArray,
     geographic: bool,
     tolerance: float,
-    drawn: NDArray | None = None,
+    drawn: Callable[[], NDArray] | None = None,
     paths_cross: Callable[[NDArray], NDArray] | None = None,
 ) -> tuple[NDArray, NDArray]:
     """The number of pieces of every edge at which the segments of two edges cross only where the edges meet as given.
@@ -56,9 +61,10 @@ def untangle(
     geographic : bool
         *given* is in longitude and latitude, and every edge goes the short way around.
     tolerance : float
-        Distance in the units of *given* up to which edges touch.
-    drawn : numpy.ndarray, optional
-        Mask of the edges that are drawn as connected lines; others take no part.
+        Distance in the units of *given* up to which points are one point and edges touch.
+    drawn : callable, optional
+        ``drawn()`` gives the mask of the edges that are drawn as connected lines; others take no part. It is called only
+        if segments cross.
     paths_cross : callable, optional
         ``paths_cross(pairs)`` marks the ``(k, 2)`` pairs of edges that get no points: edges of different regions
         whose meant lines cross, so that the regions overlap however many points they get.
@@ -72,15 +78,17 @@ def untangle(
     """
     n = len(pieces)
     start_pieces = pieces
-    drawn = np.ones(n, dtype=bool) if drawn is None else drawn
     between: list[NDArray] = [np.empty((0, begin.shape[1]))] * n
-    changed: NDArray = np.arange(n)
-    exempt: dict[tuple[int, int], bool] = {}
-    hopeless: dict[tuple[int, int], bool] = {}
-    for refinement in range(REFINEMENTS + 1):
-        start, position = inner(changed, pieces[changed])
-        for k, e in enumerate(changed.tolist()):
-            between[e] = position[start[k] : start[k + 1]]
+
+    def cut(edges: NDArray) -> None:
+        edges = edges[pieces[edges] > 1]
+        if len(edges):
+            start, position = inner(edges, pieces[edges])
+            for k, e in enumerate(edges.tolist()):
+                between[e] = position[start[k] : start[k + 1]]
+
+    def crossing(changed: NDArray | None, used: NDArray | None) -> NDArray:
+        """Pairs of edges whose segments cross, with *changed* only those with one of these edges."""
         first = np.concatenate([[0], np.cumsum(pieces)])
         of_edge = np.repeat(np.arange(n), pieces)
         # a map without borders has no edges at all
@@ -94,9 +102,31 @@ def untangle(
         interior[first[1:] - 1] = False
         v[interior] = cuts
 
-        segments = np.flatnonzero(drawn[of_edge])
-        pairs = np.sort(of_edge[segments[_crossing_segments(u[segments], v[segments])]], axis=1)
-        pairs = np.unique(pairs[pairs[:, 0] != pairs[:, 1]], axis=0)
+        segments = np.arange(first[-1]) if used is None else np.flatnonzero(used[of_edge])
+        marked = None
+        if changed is not None:
+            moved = np.zeros(n, dtype=bool)
+            moved[changed] = True
+            marked = moved[of_edge[segments]]
+        pairs = np.sort(of_edge[segments[_crossing_segments(u[segments], v[segments], marked)]], axis=1)
+        return np.unique(pairs[pairs[:, 0] != pairs[:, 1]], axis=0)
+
+    cut(np.arange(n))
+    pairs = crossing(None, None)
+    if not len(pairs):  # nothing to do for input without crossings
+        return pieces, pairs
+    used = None if drawn is None else drawn()
+    begin, end = _one_point(begin, end, given, geographic, tolerance)
+    pairs = crossing(None, used)
+
+    changed: NDArray = np.zeros(0, dtype=np.int64)
+    exempt: dict[tuple[int, int], bool] = {}
+    hopeless: dict[tuple[int, int], bool] = {}
+    for refinement in range(REFINEMENTS + 1):
+        if refinement:
+            cut(changed)
+            # only edges that got points can cross where nothing had to be done before
+            pairs = crossing(changed, used)
         new = [pair for pair in map(tuple, pairs.tolist()) if pair not in exempt]
         if new:
             met = _meet(given[[i for i, _ in new]], given[[j for _, j in new]], geographic, tolerance)
@@ -118,6 +148,33 @@ def untangle(
     return pieces, np.concatenate([pairs, np.array(never, dtype=np.int64).reshape(-1, 2)])
 
 
+def _one_point(
+    begin: NDArray, end: NDArray, given: NDArray, geographic: bool, tolerance: float
+) -> tuple[NDArray, NDArray]:
+    """*begin* and *end* with one position for the ends that are within *tolerance* of each other in the input.
+
+    Edges that start at such ends would otherwise cross there, by the last digits of their coordinates. Ends that the
+    map draws apart, as on the two sides of its outline, keep their positions.
+    """
+    ends = given.reshape(-1, 2).copy()
+    if geographic:  # the two sides of longitude 180 are one place
+        ends[ends[:, 0] > 180.0 - tolerance, 0] -= 360.0
+    close = cKDTree(ends).query_pairs(tolerance, output_type="ndarray")
+    if not len(close):
+        return begin, end
+    graph = coo_matrix((np.ones(len(close)), (close[:, 0], close[:, 1])), shape=(len(ends), len(ends)))
+    _, label = connected_components(graph, directed=False)
+    _, first = np.unique(label, return_index=True)
+    drawn = np.stack([begin, end], axis=1).reshape(len(ends), -1)
+    other = drawn[first[label]]
+    # one point of the input differs by its last digits in the map; the two sides of an outline are far apart
+    size = np.abs(drawn[np.isfinite(drawn)]).max(initial=0.0)
+    with np.errstate(invalid="ignore"):
+        near = np.linalg.norm(drawn - other, axis=1) <= 1e-6 * size
+    out = np.where(near[:, None], other, drawn).reshape(len(given), 2, -1)
+    return out[:, 0], out[:, 1]
+
+
 def _meet(one: NDArray, other: NDArray, geographic: bool, tolerance: float) -> NDArray:
     """Whether the edges of two stacks ``(k, 2, 2)`` of straight lines cross or touch other than at a shared end."""
     one, other = one.copy(), other.copy()
@@ -135,6 +192,8 @@ def _meet(one: NDArray, other: NDArray, geographic: bool, tolerance: float) -> N
         same = (
             np.abs(one[:, :, None, :] - moved[:, None, :, :]).max(axis=3) <= tolerance
         )  # (k, end of one, end of other)
+        # both ends the same: one line
+        met |= same.any(axis=2).all(axis=1) & same.any(axis=1).all(axis=1)
         met |= shapely.dwithin(a, b, tolerance) & ~same.any(axis=(1, 2))
         for end in range(2):
             met |= ~same[:, end, :].any(axis=1) & shapely.dwithin(shapely.points(one[:, end]), b, tolerance)
@@ -142,11 +201,12 @@ def _meet(one: NDArray, other: NDArray, geographic: bool, tolerance: float) -> N
     return met
 
 
-def _crossing_segments(begin: NDArray, end: NDArray) -> NDArray:
+def _crossing_segments(begin: NDArray, end: NDArray, marked: NDArray | None = None) -> NDArray:
     """Pairs ``(k, 2)`` of the segments ``begin -> end`` that cross each other in the plane they are drawn in.
 
     Unit vectors are drawn by longitude and the sine of the latitude, each segment the short way around. Segments that
-    end on a pole, and segments without a finite position, are left out.
+    end on a pole, and segments without a finite position, are left out. With *marked*, only pairs with a marked
+    segment are searched.
     """
     if begin.shape[1] == 3:
         keep = np.flatnonzero((np.abs(begin[:, 2]) < 1.0 - _ON_POLE) & (np.abs(end[:, 2]) < 1.0 - _ON_POLE))
@@ -163,6 +223,15 @@ def _crossing_segments(begin: NDArray, end: NDArray) -> NDArray:
     else:
         keep = np.flatnonzero(np.isfinite(begin).all(axis=1) & np.isfinite(end).all(axis=1))
         u, v = begin[keep], end[keep]
-    n = len(u)
-    pairs = plane.crossing_edges(np.vstack([u, v]), np.arange(n), np.arange(n, 2 * n))
-    return keep[pairs]
+    if not len(u):
+        return np.zeros((0, 2), dtype=np.int64)
+    ends = np.empty((2 * len(u), 2))
+    ends[0::2], ends[1::2] = u, v
+    starts = np.arange(0, 2 * len(u), 2)
+    if marked is not None:
+        # segments that cross share a cell of the grid
+        near = np.flatnonzero(SegmentGrid(ends, starts=starts).neighborhood(marked[keep], margin=0))
+        keep, starts = keep[near], starts[near]
+        if not len(keep):
+            return np.zeros((0, 2), dtype=np.int64)
+    return keep[SegmentGrid(ends, starts=starts).crossing_pairs()]

@@ -270,11 +270,14 @@ def _points_where_crossing(
     if not len(rings):
         return geometries, None
     xy, ring = shapely.get_coordinates(rings, return_index=True)
-    unique, vertex = np.unique(xy, axis=0, return_inverse=True)
+    # sorted by x, then y; numbers sort much faster than rows
+    number, vertex = np.unique(xy[:, 0] + 1j * xy[:, 1], return_inverse=True)
+    unique = np.column_stack([number.real, number.imag])
     vertex = vertex.ravel()
     segment = np.flatnonzero(ring[1:] == ring[:-1])
     ends = np.sort(np.column_stack([vertex[segment], vertex[segment + 1]]), axis=1)
-    pairs, edge = np.unique(ends, axis=0, return_inverse=True)
+    key, edge = np.unique(ends[:, 0] * len(unique) + ends[:, 1], return_inverse=True)
+    pairs = np.column_stack(np.divmod(key, len(unique)))
     edge = edge.ravel()
     # every edge from its lower end, so that both sides of a border get the same points
     low, high = unique[pairs[:, 0]], unique[pairs[:, 1]]
@@ -283,14 +286,15 @@ def _points_where_crossing(
     def project(positions: NDArray) -> NDArray:
         return np.column_stack(transformer.transform(positions[:, 0], positions[:, 1]))
 
-    if source.is_geographic:
-        from_unit, to_unit = sphere.from_lonlat(low), sphere.from_lonlat(high)
+    def units(edges: NDArray) -> tuple[NDArray, NDArray]:
+        """Unit vectors of the ends of the *edges*."""
+        return sphere.from_lonlat(low[edges]), sphere.from_lonlat(high[edges])
 
     def between(edges: NDArray, t: NDArray) -> NDArray:
         """Positions in *source* at the fractions *t* of the *edges*."""
         if not source.is_geographic:
             return low[edges] + t[:, None] * (high[edges] - low[edges])
-        out = sphere.to_lonlat(sphere.interpolate(from_unit[edges], to_unit[edges], t))
+        out = sphere.to_lonlat(sphere.interpolate(*units(edges), t))
         out[:, 0] += 360.0 * np.round((low[edges, 0] - out[:, 0]) / 360.0)
         return out
 
@@ -305,17 +309,18 @@ def _points_where_crossing(
 
     projected = project(unique)
     begin, end = projected[pairs[:, 0]], projected[pairs[:, 1]]
-    drawn = pairs[:, 0] != pairs[:, 1]
-    if source.is_geographic:
-        # edges with no shortest path of their own: along a pole, and the long way around
-        drawn &= ~(
-            (np.abs(low) >= [np.inf, 90.0 - _CUT_TOLERANCE]).any(axis=1) & (np.abs(high[:, 1]) >= 90.0 - _CUT_TOLERANCE)
-        )
-        drawn &= np.abs(high[:, 0] - low[:, 0]) < 180.0
-    # an edge that the projection cuts apart is no line in it: its middle is far from the middle of its ends
-    middle = project(between(np.arange(len(pairs)), np.full(len(pairs), 0.5)))
-    with np.errstate(invalid="ignore"):
-        drawn &= np.linalg.norm(middle - 0.5 * (begin + end), axis=1) <= 0.25 * np.linalg.norm(end - begin, axis=1)
+
+    def drawn() -> NDArray:
+        out = pairs[:, 0] != pairs[:, 1]
+        if source.is_geographic:
+            # edges with no shortest path of their own: along a pole, and the long way around
+            on_pole = (np.abs(low[:, 1]) >= 90.0 - _CUT_TOLERANCE) & (np.abs(high[:, 1]) >= 90.0 - _CUT_TOLERANCE)
+            out &= ~on_pole & (np.abs(high[:, 0] - low[:, 0]) < 180.0)
+        # an edge that the projection cuts apart is no line in it: its middle is far from the middle of its ends
+        middle = project(between(np.arange(len(pairs)), np.full(len(pairs), 0.5)))
+        with np.errstate(invalid="ignore"):
+            off = np.linalg.norm(middle - 0.5 * (begin + end), axis=1)
+            return out & (off <= 0.25 * np.linalg.norm(end - begin, axis=1))
 
     tolerance = 1e-9 if source.is_geographic else 1e-6 / source.axis_info[0].unit_conversion_factor
 
@@ -325,7 +330,7 @@ def _points_where_crossing(
 
     def paths_cross(found: NDArray) -> NDArray:
         i, j = found[:, 0], found[:, 1]
-        crossed = sphere.arcs_cross(from_unit[i], to_unit[i], from_unit[j], to_unit[j])
+        crossed = sphere.arcs_cross(*units(i), *units(j))
         return crossed & ~_share_region(found, edge, row_of_segment)
 
     pieces, unresolved = untangle(

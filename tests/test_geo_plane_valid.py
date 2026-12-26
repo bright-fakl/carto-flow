@@ -120,3 +120,21 @@ def test_borders_without_shared_points_that_cross_are_reported():
     assert not one.intersects(other)
     with pytest.warns(UserWarning, match="borders that cross"):
         to_plane(frame, check=True)
+
+
+def test_borders_that_differ_in_the_last_digits_get_no_points():
+    """Edges from two points that are one point but for rounding would cross there however many points they get."""
+    one, other = (-138.34439351860763, 66.91772733117703), (-138.3443935187788, 66.91772733147343)
+    start, down, side = (
+        (-138.45992270402922, 67.1177689023813),
+        (-138.29557020223507, 66.83318858122458),
+        (-138.327252293, 66.922185941),
+    )
+    frame = _frame(
+        shapely.Polygon([start, one, (-138.6, 66.9)]),
+        shapely.Polygon([other, down, (-138.5, 66.8)]),
+        shapely.Polygon([other, one, side]),
+    )
+    assert read_to_plane(frame)[1].added.sum() == read_to_plane(_frame(frame.geometry.iloc[0]))[1].added.sum()
+    resolution = resolve_projection(frame, "ESRI:54034", unsupported=[], method="a test")
+    assert resolution.forward_marked(frame)[1] is None

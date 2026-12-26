@@ -18,6 +18,7 @@ Releases before 2.0.0 have no changelog entry; see the
   with `premorph=True`, as input to another cartogram. A flow cartogram marks the added points.
 - On the sphere, edges of one region that still cross with points about 100 m apart raise a `ValueError` that names the
   rows. Borders of neighbors without the same points that cross as shortest paths give a `UserWarning`.
+- Points of the input that differ only by rounding count as one point, and get no added points.
 
 ### Fixed (compaction, stalled runs are reported)
 

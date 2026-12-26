@@ -67,16 +67,21 @@ def owners(
 
 
 @njit(cache=True)
-def clip_cell(normals: NDArray) -> tuple[NDArray, NDArray]:
+def clip_cell(normals: NDArray) -> tuple[NDArray, NDArray, NDArray]:
     """The eight triangles of the sphere, each clipped by the half spaces of *normals*.
 
-    Returns the vertices of the pieces and their number per triangle; a triangle outside the cell has fewer than 3.
+    Returns the vertices of the pieces, their number per triangle, and for every vertex the plane of the edge that
+    follows it: the row of *normals*, or -1, -2 or -3 for the coordinate plane of x, y or z. A triangle outside the cell
+    has fewer than 3 vertices.
     """
     room = 3 + 2 * len(normals)
     pieces = np.zeros((8, room, 3))
+    planes = np.zeros((8, room), dtype=np.int64)
     counts = np.zeros(8, dtype=np.int64)
     polygon = np.empty((room, 3))
     clipped = np.empty((room, 3))
+    edge = np.empty(room, dtype=np.int64)
+    kept = np.empty(room, dtype=np.int64)
     side = np.empty(room)
     for octant in range(8):
         east = -0.5 * math.pi * (2 - octant // 2)
@@ -88,6 +93,7 @@ def clip_cell(normals: NDArray) -> tuple[NDArray, NDArray]:
         )
         polygon[2, 0], polygon[2, 1], polygon[2, 2] = 0.0, 0.0, -1.0 if octant % 2 == 0 else 1.0
         size = 3
+        edge[0], edge[1], edge[2] = -3, -1 if octant // 2 in (0, 2) else -2, -2 if octant // 2 in (0, 2) else -1
         for h in range(len(normals)):
             outside = False
             for k in range(size):
@@ -101,6 +107,7 @@ def clip_cell(normals: NDArray) -> tuple[NDArray, NDArray]:
                 da, db = side[k], side[following]
                 if da >= 0:
                     clipped[new] = polygon[k]
+                    kept[new] = edge[k]
                     new += 1
                 if (da >= 0) != (db >= 0):
                     f = da / (da - db)
@@ -109,14 +116,18 @@ def clip_cell(normals: NDArray) -> tuple[NDArray, NDArray]:
                     z = polygon[k, 2] + f * (polygon[following, 2] - polygon[k, 2])
                     length = math.sqrt(x * x + y * y + z * z)
                     clipped[new, 0], clipped[new, 1], clipped[new, 2] = x / length, y / length, z / length
+                    # leaving the half space, the next edge runs along its plane
+                    kept[new] = h if da >= 0 else edge[k]
                     new += 1
             polygon, clipped = clipped, polygon
+            edge, kept = kept, edge
             size = new
             if size < 3:
                 break
         counts[octant] = size
         pieces[octant, :size] = polygon[:size]
-    return pieces, counts
+        planes[octant, :size] = edge[:size]
+    return pieces, counts, planes
 
 
 @njit(cache=True)
@@ -139,13 +150,19 @@ def ring(vertices: NDArray, middle: float, step: float) -> NDArray:
     for k in range(n):
         a, b = vertices[k], vertices[(k + 1) % n]
         count = int(_angle(a, b) / step) + 1
+        # every edge is followed from its lower end, so that the two cells of a border get the same points
+        swap = (a[0], a[1], a[2]) > (b[0], b[1], b[2])
+        low, high = (b, a) if swap else (a, b)
         for i in range(count):
-            t = i / count
-            x = (1 - t) * a[0] + t * b[0]
-            y = (1 - t) * a[1] + t * b[1]
-            z = (1 - t) * a[2] + t * b[2]
-            length = math.sqrt(x * x + y * y + z * z)
-            x, y, z = x / length, y / length, z / length
+            if i == 0:
+                x, y, z = a[0], a[1], a[2]
+            else:
+                t = (count - i if swap else i) / count
+                x = (1 - t) * low[0] + t * high[0]
+                y = (1 - t) * low[1] + t * high[1]
+                z = (1 - t) * low[2] + t * high[2]
+                length = math.sqrt(x * x + y * y + z * z)
+                x, y, z = x / length, y / length, z / length
             value = math.degrees(math.atan2(y, x))
             lon[at] = middle + (value - middle + 180.0) % 360.0 - 180.0
             lat[at] = math.degrees(math.asin(min(1.0, max(-1.0, z))))
@@ -451,7 +468,7 @@ def cell_areas(
         for q in range(len(near)):
             normals[q] = points[i] - points[near[q]]
             unit[q] = normals[q] / math.sqrt(normals[q, 0] ** 2 + normals[q, 1] ** 2 + normals[q, 2] ** 2)
-        corners, counts = clip_cell(normals)
+        corners, counts, _ = clip_cell(normals)
         ref = np.zeros(3)
         for k in range(8):
             if counts[k] >= 3:

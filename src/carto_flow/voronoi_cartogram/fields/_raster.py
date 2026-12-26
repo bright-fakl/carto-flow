@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from shapely.errors import ShapelyError
 from shapely.geometry import Point
 
+from .._clip import clip_together
 from ._base import BaseField, _extract_exact_cells, _keep_polygonal, drop_sliver_holes
 from ._power import ClippedPowerDiagram, PowerFit, nonempty_offsets
 
@@ -646,6 +647,7 @@ class RasterField(BaseField):
         y_edges[1:] = y_coords + half_dy
 
         cell_polys = np.empty(G, dtype=object)
+        pixels = np.full(G, None, dtype=object)
         for i in range(G):
             mask = label_2d == i
             if not mask.any():
@@ -676,13 +678,13 @@ class RasterField(BaseField):
             if not polys:
                 cell_polys[i] = Point(self.points[i])
                 continue
-            poly = polys[0] if len(polys) == 1 else ops_unary_union(polys)
-            clipped = sh.intersection(poly, boundary)
-            # Clipping along the boundary can leave zero-area line/point parts,
-            # or collapse the cell to a bare Line/MultiLineString; keep only the
-            # polygonal parts so downstream code (shapely.boundary in
-            # find_bordering_pairs, coverage_simplify below) sees a Polygon.
-            clipped = _keep_polygonal(clipped)
+            pixels[i] = polys[0] if len(polys) == 1 else ops_unary_union(polys)
+
+        # All cells are clipped at once, so that neighbors share the points of their borders.
+        owned = np.array([p is not None for p in pixels])
+        together = clip_together(pixels[owned], np.arange(G)[owned], G, boundary)
+        for i in np.flatnonzero(owned):
+            poly, clipped = pixels[i], together[i]
             if clipped.area <= min_cell_area < poly.area:
                 # The clip lost a cell that owns pixels.  This should not happen
                 # now that the boundary is cleaned of degenerate rings (see
@@ -702,8 +704,7 @@ class RasterField(BaseField):
                 if fallback is not None:
                     warnings.warn(
                         f"raster cell extraction failed for seed {i} ({int(mask.sum())} pixel(s)): "
-                        f"clipping to the boundary collapsed the cell to a zero-area "
-                        f"{clipped.geom_type.lower()}; falling back to the {how}",
+                        f"clipping to the boundary left the cell without area; falling back to the {how}",
                         RuntimeWarning,
                         stacklevel=2,
                     )

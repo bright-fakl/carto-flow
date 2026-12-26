@@ -59,7 +59,8 @@ _FAR_PART_GAP = 3.0  # gap to the largest part, in tile steps, above which a par
 # The transport step builds dense matrices (one number for every pair of tile and group), whose
 # size grows with the square of the number of tiles; above this estimate the user gets a warning.
 _MEMORY_WARNING_BYTES = 2.0e9  # estimated size of the dense matrices above which the layout warns
-_MAX_LATTICE = 200_000  # lattice tiles above which the layout is rejected (a small tile_scale)
+# The tiles of the map window, above which the layout is rejected: about 2.5 GB with few regions.
+_MAX_LATTICE = 200_000
 
 
 @dataclass
@@ -241,6 +242,36 @@ def _on_the_map(tiling: TilingResult, crs: Any) -> TilingResult:
     )
 
 
+def _check_lattice_size(estimate: float, tile_scale: float) -> None:
+    """Reject a map window of more than ``_MAX_LATTICE`` tiles, before any tile is built.
+
+    *estimate* is the area of the window over the area of a tile. It is large for regions that are very small for the
+    extent of the map, and for a small *tile_scale*; the number of tiles falls in proportion to a larger *tile_scale*.
+    """
+    if estimate <= _MAX_LATTICE:
+        return
+    wanted = tile_scale * estimate / _MAX_LATTICE
+    digits = 1 - math.floor(math.log10(wanted))  # two significant digits, rounded up
+    wanted = math.ceil(wanted * 10.0**digits) / 10.0**digits
+    raise ValueError(
+        f"The tile lattice over the map would have about {estimate:.2g} tiles (at most {_MAX_LATTICE} are "
+        "supported): the tiles are very small for the extent of the map. "
+        f"Use a tile_scale of at least {wanted:g} (an option of TileLayout)."
+    )
+
+
+def _warn_single(n_regions: int, n_lattice: int) -> None:
+    """Warn if the matrices of the one-tile-per-region assignment are large: five numbers per region and tile."""
+    dense_bytes = 40.0 * n_regions * n_lattice
+    if dense_bytes > _MEMORY_WARNING_BYTES:
+        warnings.warn(
+            f"TileLayout builds dense matrices of about {dense_bytes / 1e9:.1f} GB "
+            f"({n_regions} regions, {n_lattice} lattice tiles); use a larger tile_scale or fewer regions to reduce it",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
 def _warn_dense(n_pieces: int, n_allowed: int, n_lattice: int) -> None:
     """Warn if the dense matrices of the transport are large: *n_allowed* usable tiles of *n_lattice* for *n_pieces*."""
     dense_bytes = 8.0 * (n_pieces * n_lattice + 3.0 * n_allowed**2)
@@ -413,7 +444,10 @@ class TileLayout(Layout):
     Time and memory grow with the number of regions times the number of
     lattice tiles, and with ``tile_count`` or ``group_by`` with the square of
     the number of usable tiles; the layout warns when those dense matrices are
-    estimated to exceed 2 GB. The result does not depend on the order of the
+    estimated to exceed 2 GB. The lattice covers the whole map, so regions that
+    are very small for the extent of the map need many tiles: more than about
+    200,000 (the area of the map window over the area of a tile) raise
+    ``ValueError``; a larger ``tile_scale`` gives fewer tiles. The result does not depend on the order of the
     input rows. The lattice window follows the geometries; with data in a
     projected coordinate system, only tiles within the area that the projection
     covers are used. The symbols of the
@@ -623,11 +657,7 @@ class TileLayout(Layout):
             minx, maxx = cx - width * grow / 2, cx + width * grow / 2
             miny, maxy = cy - height * grow / 2, cy + height * grow / 2
         estimate = (maxx - minx) * (maxy - miny) / tile_area
-        if opts.tile_scale < 1 and estimate > _MAX_LATTICE:
-            raise ValueError(
-                f"tile_scale={opts.tile_scale:g} gives a lattice of about {estimate:.2g} tiles "
-                f"(at most {_MAX_LATTICE} are supported); use a larger tile_scale"
-            )
+        _check_lattice_size(estimate, opts.tile_scale)
         tiling_result = tiling_obj.generate(bounds=(minx, miny, maxx, maxy), tile_size=tile_size)
         tiling_result = _on_the_map(tiling_result, source_gdf.crs)
         centers = np.asarray(tiling_result.centers, dtype=float)
@@ -689,6 +719,7 @@ class TileLayout(Layout):
         label: NDArray[np.intp]
         allowed: NDArray[np.intp]
         if plain:
+            _warn_single(n_pieces, n_lattice)
             # The default compactness of this case is 0, which uses the whole lattice. With 0 and "separate"
             # components the allocation would only label each tile with a land part, so it is skipped and
             # `usable` stays None: every region may take every tile.

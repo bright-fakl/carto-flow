@@ -9,6 +9,8 @@ from scipy.spatial import Voronoi
 from shapely.geometry import Point, Polygon
 from shapely.ops import nearest_points
 
+from .._clip import clip_together
+
 # ---------------------------------------------------------------------------
 # Boundary hygiene
 # ---------------------------------------------------------------------------
@@ -366,20 +368,11 @@ def _extract_exact_cells(points: np.ndarray, boundary) -> np.ndarray:
         except Exception:
             cell_polys[i] = Point(points[i])
 
-    # Clip to boundary
+    # Clip to boundary, all cells at once so that neighbors share the points of their borders
     clip_geom = boundary
-    boundary_area = clip_geom.area
-    oversized = sh.area(cell_polys) > boundary_area
-    if oversized.any():
-        cell_polys = cell_polys.copy()
-        bbox = clip_geom.envelope
-        cell_polys[oversized] = sh.intersection(cell_polys[oversized], bbox)
-    inside = sh.within(cell_polys, clip_geom)
-    clipped = cell_polys.copy()
-    need_clip = ~inside
-    if need_clip.any():
-        clipped[need_clip] = sh.intersection(cell_polys[need_clip], clip_geom)
-    clipped[:] = [_keep_polygonal(c) for c in clipped]
+    polygonal = sh.get_type_id(cell_polys) == sh.GeometryType.POLYGON
+    clipped = np.full(G, sh.Polygon(), dtype=object)
+    clipped[polygonal] = clip_together(cell_polys[polygonal], np.arange(G)[polygonal], G, clip_geom)[polygonal]
     bad = sh.is_empty(clipped) | (sh.area(clipped) == 0.0)
     if bad.any():
         radius = np.sqrt(float(clip_geom.area) / len(points)) * 0.5

@@ -16,6 +16,23 @@ Releases before 2.0.0 have no changelog entry; see the
   together refused them. Before, it warned only if not a single step was accepted and boundaries close together refused
   the last one, so a descent held by a very short border ended without a warning. The results are unchanged.
 
+### Fixed (tile layout memory for large lattices)
+
+- The memory of `TileLayout` with one tile per region no longer grows with the square of the number of lattice tiles.
+  A lattice of 25,000 tiles took 1.6 GB and one of 100,000 tiles 4.6 GB more for one table alone; they now peak at
+  about 0.6 GB and 1.2 GB with few regions. Results do not change. A warning reports matrices estimated above 2 GB, as
+  with `tile_count` and `group_by`.
+- Regions that are very small for the extent of the map no longer exhaust memory: a tile window of more than 200,000
+  tiles raises `ValueError` before the lattice is built, with the `tile_scale` that fits. Before, this limit applied
+  only to a `tile_scale` below 1.
+
+### Fixed (plots of cartograms without reference outlines)
+
+- `plot_displacement`, `plot_adjacency` with `use_original_positions=True` and `plot_comparison` raise a `ValueError`
+  that names the missing reference outlines for a cartogram loaded from a tilegram without them. Before, they raised
+  unrelated errors or drew nothing.
+- With outlines for only some regions, these plots leave out the others, also in another projection.
+
 ### Fixed (compaction, borders that cross or almost touch)
 
 - `compact_coverage` could return two neighbors that overlap, such as New Jersey and Delaware at `strength=1,
@@ -88,6 +105,22 @@ Releases before 2.0.0 have no changelog entry; see the
   a border differ in the last digits counted as coast, and a few countries of the world map were off by up to 0.03.
   Results with `coast_floor` above 0 can differ. Where neighbors overlap or leave gaps wider than the tolerance for
   joining them, that stretch counts as coast, as it does for the rest of the compaction.
+
+### Fixed (neighboring Voronoi cells share the points of their borders)
+
+- The cells of a Voronoi cartogram are clipped to the boundary all at once, not one by one, and on the sphere a corner
+  is computed the same way for every cell that has it. Neighbors share the points of their borders, so the cells form
+  a coverage: before, they differed by rounding, with all cells on the sphere and, in the plane, cells of
+  `ExactBackend` and of `RasterBackend` without weights or with `distance_mode="geodesic"`.
+- With `RasterBackend` without weights or with `distance_mode="geodesic"`, the smoothing of the cell borders no longer
+  makes neighbors overlap. Cells next to such a border differ from before, by up to 2.3 % of their area for the world
+  countries.
+
+### Fixed (Voronoi cartogram of a table of cells on the sphere)
+
+- A Voronoi cartogram with `projection="sphere"` accepts the cell table of another one (`to_geodataframe()`) instead
+  of raising `GEOSException`. Regions whose shared borders differ by rounding, as those of such a table did, are
+  accepted too: the union of the regions is taken at a precision of 1e-9 degrees (0.1 mm).
 
 ### Fixed (compaction, borders between neighbors)
 

@@ -138,6 +138,26 @@ cartogram = create_flow_cartogram(world, "pop_est")  # cartogram.projection == "
 
 See [Draw Cartograms on a Globe](globe-views.md) to show the results.
 
+## Long edges in longitude and latitude
+
+With a computation on the sphere, an edge of longitude and latitude input that is longer than 1 degree is read as the
+shortest path between its end points. A projected computation of longitude and latitude input reads edges as shortest
+paths too.
+
+GeoJSON data and hand-drawn or simplified maps often mean straight lines in longitude and latitude instead. A border
+drawn as one edge along the 49th parallel, from 123 to 95 degrees west, is read as passing north of the parallel, by
+almost 1 degree at its middle. Segment such data before the call:
+
+```python
+from carto_flow.geo_utils import densify_coverage
+
+gdf = densify_coverage(gdf, 0.25)  # degrees for longitude and latitude
+```
+
+The added points count as input points and stay in the output.
+[`densify_coverage`][carto_flow.geo_utils.densify_coverage] gives the two neighbors of a border the same points.
+`GeoSeries.segmentize` does not always do so, which can open slivers between them.
+
 ## Polygons at the antimeridian
 
 With `split=True` (the default), a polygon that crosses longitude 180 on the earth is cut there and becomes a `MultiPolygon` with

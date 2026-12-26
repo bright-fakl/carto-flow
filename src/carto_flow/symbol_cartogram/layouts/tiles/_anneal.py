@@ -82,12 +82,25 @@ class Terms(NamedTuple):
     coast: NDArray[np.float64]  # (n,) weight of a used tile there
     hole: NDArray[np.float64]  # (m,) penalty of the tile when it is unused and all its neighbors are used
     part: NDArray[np.int64]  # (n,) land mass of a region
-    touching: NDArray[np.bool_]  # (m, m) whether two tiles are neighbors
     members: NDArray[np.int64]  # (n,) regions ordered by land mass
     first: NDArray[np.int64]  # (parts + 1,) start of each land mass in members
     split: float  # weight of a piece of a land mass beyond the first
     right: float  # cosine of the angle up to which a direction is right
     wrong: float  # cosine of the angle from which a touching pair counts as lost
+
+
+@njit(cache=True, inline="always")
+def _touching(terms, a, b):
+    """Whether tile *b* is a neighbor of tile *a*.
+
+    A look at the neighbor list of *a*: a matrix of all pairs of tiles would grow with the square of their number.
+    """
+    for k in range(terms.nbr.shape[1]):
+        if terms.nbr[a, k] == b:
+            return True
+        if terms.nbr[a, k] < 0:
+            break
+    return False
 
 
 @njit(cache=True, inline="always")
@@ -102,7 +115,7 @@ def _lost(terms, a, b, tiles):
     """
     ta = tiles[a]
     tb = tiles[b]
-    if not terms.touching[ta, tb]:
+    if not _touching(terms, ta, tb):
         return 1.0
     # (dx, dy, dz): direction between the two tiles; (px, py, pz): direction between the two regions.
     dx = terms.centers[tb, 0] - terms.centers[ta, 0]
@@ -269,7 +282,7 @@ def _linked(terms, land, tile, also, occupant, around, stack):
         t = around[next_]
         next_ += 1
         for i in range(reached, found):
-            if terms.touching[t, around[i]]:
+            if _touching(terms, t, around[i]):
                 around[i], around[reached] = around[reached], around[i]
                 reached += 1
     return found if reached == found else -1
@@ -296,7 +309,7 @@ def _keeps_pieces(terms, land, pieces, left, taken, occupant, around, stack):
             b = occupant[v]
             attached = attached or (b >= 0 and terms.part[b] == land)
         return attached and _linked(terms, land, left, -1, occupant, around, stack) >= 0
-    also = left if terms.touching[taken, left] else -1
+    also = left if _touching(terms, taken, left) else -1
     return (
         _linked(terms, land, taken, also, occupant, around, stack) > 0
         and _linked(terms, land, left, -1, occupant, around, stack) > 0

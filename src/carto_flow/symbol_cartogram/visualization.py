@@ -73,6 +73,10 @@ def plot_comparison(
 
     from .plot_results import ComparisonPlotResult
 
+    geometry = original_gdf.geometry
+    if len(geometry) and (geometry.isna() | geometry.is_empty).all():
+        raise ValueError(f"original_gdf holds no shapes. {_NO_OUTLINES}")
+
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize)
 
     # Plot original — capture collections added by geopandas
@@ -141,6 +145,27 @@ def plot_comparison(
     )
 
 
+# Said where a plot needs the input and the cartogram holds none of it.
+_NO_OUTLINES = (
+    "A tilegram without reference outlines holds no shapes or positions of the regions. Use a tilegram with "
+    "'references', or apply the tilegram with apply_tilegram() to a cartogram of the input."
+)
+
+
+def _require_positions(xy: NDArray) -> None:
+    """Raise if there are points, and none of them is a position."""
+    if len(xy) and not np.isfinite(xy).all(axis=1).any():
+        raise ValueError(f"No original positions available. {_NO_OUTLINES}")
+
+
+def _centroids(geometries: Any) -> NDArray:
+    """Centroid of each geometry, shape ``(n, 2)``; NaN where there is none."""
+    import shapely
+
+    centers = shapely.centroid(np.asarray(geometries.values, dtype=object))
+    return np.column_stack([shapely.get_x(centers), shapely.get_y(centers)])
+
+
 # Largest step (degrees) of a link before it is projected, and the distance kept from the edge of the map.
 _LINK_STEP = 0.5
 _OFF_SEAM = 1e-7
@@ -155,7 +180,12 @@ def _view_positions(xy: NDArray, crs: Any, view: Any, sphere: bool) -> NDArray:
     if view is None:
         return xy
     if view != crs:
-        xy = shapely.get_coordinates(view_geometries(shapely.points(xy), crs, view))
+        xy = np.asarray(xy, dtype=float)
+        known = np.isfinite(xy).all(axis=1)  # a region without an outline has no position to convert
+        converted = np.full_like(xy, np.nan)
+        if known.any():
+            converted[known] = shapely.get_coordinates(view_geometries(shapely.points(xy[known]), crs, view))
+        xy = converted
     xy = np.where(np.isfinite(xy).all(axis=1)[:, None], xy, np.nan)
     if sphere and view.is_geographic:  # as the symbols, which are cut at longitude 180
         xy = np.column_stack([(xy[:, 0] + 180.0) % 360.0 - 180.0, xy[:, 1]])
@@ -183,6 +213,11 @@ def _view_segments(segments: list, crs: Any, view: Any, sphere: bool) -> list:
 
     if not segments or view is None or (view == crs and not sphere):
         return segments
+    # a link to a region without a position has no line
+    known = [bool(np.isfinite(segment).all()) for segment in segments]
+    if not all(known):
+        drawn_links = iter(_view_segments([x for x, k in zip(segments, known, strict=True) if k], crs, view, sphere))
+        return [next(drawn_links) if k else np.full((2, 2), np.nan) for k in known]
     geographic = crs.geodetic_crs
     lines = view_geometries(shapely.linestrings(np.asarray(segments)), crs, geographic)
     middle = _central_meridian(view)
@@ -299,13 +334,6 @@ def plot_displacement(
 
     view = result._view_target(kwargs.get("projection", "auto"))
 
-    if ax is None:
-        _, ax = plt.subplots(1, 1, figsize=(10, 8))
-
-    symbols_result = None
-    if show_symbols:
-        symbols_result = result.plot(ax=ax, **kwargs)
-
     # Get displacement vectors
     displacements = result.get_displacement_vectors()
 
@@ -315,13 +343,20 @@ def plot_displacement(
         if result.layout_result.source_indices is not None:
             origins = origins[result.layout_result.source_indices]
     elif result._source_gdf is not None:
+        source_geoms = result._source_gdf.geometry
         if result._valid_mask is not None:
-            source_geoms = result._source_gdf.loc[result._valid_mask].geometry
-        else:
-            source_geoms = result._source_gdf.geometry
-        origins = np.array([[g.centroid.x, g.centroid.y] for g in source_geoms])
+            source_geoms = source_geoms.loc[result._valid_mask]
+        origins = _centroids(source_geoms)
     else:
         raise ValueError("No original positions available for displacement plot")
+    _require_positions(origins)
+
+    if ax is None:
+        _, ax = plt.subplots(1, 1, figsize=(10, 8))
+
+    symbols_result = None
+    if show_symbols:
+        symbols_result = result.plot(ax=ax, **kwargs)
 
     origins, displacements = _view_arrows(result, origins, displacements, view)
 
@@ -446,14 +481,12 @@ def plot_adjacency(
     from matplotlib.collections import LineCollection
     from matplotlib.colors import Normalize
 
+    from ..geo_utils.view import view_frame
     from .plot_results import AdjacencyPlotResult
 
     st = resolve_style()
     if link_cmap is None:
         link_cmap = st.colormap("sequential") or "viridis"
-
-    if ax is None:
-        _, ax = plt.subplots(1, 1, figsize=(10, 8))
 
     # Resolve adjacency matrix
     adj = (
@@ -471,38 +504,24 @@ def plot_adjacency(
     crs = result.symbols.crs
     view = result._view_target(kwargs.get("projection", "auto"))
 
-    # Show underlay — capture original geometry collections
-    original_collections: list = []
-    if show_original and original_gdf is not None:
-        before = len(ax.collections)
-        _view_outlines(original_gdf, view).plot(
-            ax=ax, facecolor="none", edgecolor=st.rc.get("axes.edgecolor", "lightgray"), linewidth=0.5
-        )
-        original_collections = list(ax.collections[before:])
-
-    symbols_result = None
-    if show_symbols:
-        symbols_result = result.plot(ax=ax, **kwargs)
-
     # Get node positions
     if use_original_positions:
         # on the sphere the layout holds the middle of every region
         if original_gdf is not None and not sphere:
-            geoms = _view_outlines(original_gdf, crs).geometry
-            centers = np.array([[g.centroid.x, g.centroid.y] for g in geoms])
+            centers = _centroids(view_frame(original_gdf, crs).geometry)
         elif result.layout_result is not None:
             centers = result.layout_result.positions
         elif result._source_gdf is not None:
-            source = _view_outlines(result._source_gdf, crs)
-            source_geoms = (
-                source.loc[result._valid_mask].geometry if result._valid_mask is not None else source.geometry
-            )
-            centers = np.array([[g.centroid.x, g.centroid.y] for g in source_geoms])
+            source_geoms = view_frame(result._source_gdf, crs).geometry
+            if result._valid_mask is not None:
+                source_geoms = source_geoms.loc[result._valid_mask]
+            centers = _centroids(source_geoms)
         else:
             raise ValueError(
                 "No original positions available. Pass original_gdf or ensure the "
                 "result was created from a GeoDataFrame."
             )
+        _require_positions(centers)
     else:
         all_pos = np.column_stack([
             result.symbols["_symbol_x"].values,
@@ -523,6 +542,22 @@ def plot_adjacency(
         else:
             centers = all_pos
     n = len(centers)
+
+    if ax is None:
+        _, ax = plt.subplots(1, 1, figsize=(10, 8))
+
+    # Show underlay — capture original geometry collections
+    original_collections: list = []
+    if show_original and original_gdf is not None:
+        before = len(ax.collections)
+        _view_outlines(original_gdf, view).plot(
+            ax=ax, facecolor="none", edgecolor=st.rc.get("axes.edgecolor", "lightgray"), linewidth=0.5
+        )
+        original_collections = list(ax.collections[before:])
+
+    symbols_result = None
+    if show_symbols:
+        symbols_result = result.plot(ax=ax, **kwargs)
 
     # Collect edges
     segments = []

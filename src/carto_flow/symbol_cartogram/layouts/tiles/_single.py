@@ -257,9 +257,8 @@ def _best_of_runs(terms: Terms, start: NDArray[np.int64], reach: NDArray[np.bool
 def _lattice_terms(lattice: Lattice) -> dict:
     """Arrays and constants of the energy that follow from the lattice.
 
-    ``nbr`` lists the neighbor tiles of each tile (padded with -1), ``touching``
-    says for any two tiles whether they touch, and ``ahead`` is the table of
-    straight lines of the lattice. ``right`` and ``wrong`` are cosines of angles that judge
+    ``nbr`` lists the neighbor tiles of each tile (padded with -1) and ``ahead``
+    is the table of straight lines of the lattice. ``right`` and ``wrong`` are cosines of angles that judge
     the direction in which two regions touch: a touching pair costs nothing
     while the angle between the direction of its tiles and the direction of its
     centroids is below ``right`` and counts as lost from ``wrong``.
@@ -267,13 +266,10 @@ def _lattice_terms(lattice: Lattice) -> dict:
     nbrs = lattice.nbrs
     m, degree = len(lattice), max(len(x) for x in nbrs)
     nbr = np.full((m, degree), -1, dtype=np.int64)
-    touching = np.zeros((m, m), dtype=bool)
     for t, around in enumerate(nbrs):
         nbr[t, : len(around)] = around
-        touching[t, around] = True
     return {
         "nbr": nbr,
-        "touching": touching,
         "ahead": lattice.ahead,
         "centers": np.ascontiguousarray(lattice.centers, dtype=np.float64),
         "normals": np.ascontiguousarray(lattice.normals, dtype=np.float64),

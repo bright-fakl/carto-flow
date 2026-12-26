@@ -18,7 +18,13 @@ import pytest
 from shapely.geometry import box
 
 from carto_flow import create_symbol_cartogram, plot_globe
-from carto_flow.symbol_cartogram import SymbolCartogram, tilegram_schema
+from carto_flow.symbol_cartogram import (
+    SymbolCartogram,
+    plot_adjacency,
+    plot_comparison,
+    plot_displacement,
+    tilegram_schema,
+)
 
 
 def _belt():
@@ -41,6 +47,19 @@ def computed(request):
 @pytest.fixture(scope="module")
 def document(computed):
     return json.loads(json.dumps(computed.to_tilegram()))
+
+
+def _computed_in(projection):
+    """A layout of twelve regions that lie well inside the map of every projection used here."""
+    boxes = [box(10 * i, 10 * j, 10 * (i + 1), 10 * (j + 1)) for j in range(3) for i in range(4)]
+    gdf = gpd.GeoDataFrame(geometry=gpd.GeoSeries(boxes, crs="EPSG:4326").segmentize(1))
+    return create_symbol_cartogram(gdf, layout="tiles", projection=projection, show_progress=False)
+
+
+def _without_references(projection):
+    document = _computed_in(projection).to_tilegram()
+    document.pop("references")
+    return document
 
 
 def _counts(cartogram):
@@ -204,3 +223,45 @@ def test_the_sphere_example_of_the_format_page():
     result = SymbolCartogram.from_tilegram(document).layout_result
     assert result.projection == "sphere"
     assert result.regions_gdf.tile_count.tolist() == [2, 1]
+
+
+@pytest.mark.parametrize("projection", ["sphere", "EPSG:8857"])
+@pytest.mark.parametrize("show_symbols", [True, False])
+def test_plots_of_positions_need_reference_outlines(projection, show_symbols):
+    document = _without_references(projection)
+    loaded = SymbolCartogram.from_tilegram(document)
+    plt.close("all")
+    for plot in (
+        lambda: plot_displacement(loaded, show_symbols=show_symbols),
+        lambda: plot_adjacency(loaded, use_original_positions=True, show_symbols=show_symbols),
+        lambda: plot_adjacency(loaded, use_original_positions=True, original_gdf=loaded._source_gdf),
+        lambda: plot_comparison(loaded._source_gdf, loaded),
+    ):
+        with pytest.raises(ValueError, match="reference outlines"):
+            plot()
+    assert plt.get_fignums() == []  # nothing was drawn
+    assert np.isnan(loaded.get_displacement_vectors()).all()
+
+
+@pytest.mark.parametrize("projection", ["sphere", "EPSG:8857"])
+def test_applying_a_tilegram_without_references_keeps_the_positions(projection):
+    computed = _computed_in(projection)
+    document = computed.to_tilegram()
+    document.pop("references")
+    applied = computed.apply_tilegram(document)
+    plot_displacement(applied)
+    plot_adjacency(applied, use_original_positions=True)
+    plt.close("all")
+
+
+@pytest.mark.parametrize("projection", ["sphere", "EPSG:8857"])
+@pytest.mark.parametrize("view", ["auto", "EPSG:4326", "+proj=ortho +lon_0=10"])
+def test_plots_skip_regions_without_a_reference_outline(projection, view):
+    document = _computed_in(projection).to_tilegram()
+    shapes = document["references"][0]["shapes"]
+    document["references"][0]["shapes"] = shapes[: len(shapes) // 2]
+    loaded = SymbolCartogram.from_tilegram(document)
+    plot_displacement(loaded, projection=view)
+    plot_adjacency(loaded, use_original_positions=True, projection=view)
+    plot_adjacency(loaded, use_original_positions=True, original_gdf=loaded._source_gdf, projection=view)
+    plt.close("all")

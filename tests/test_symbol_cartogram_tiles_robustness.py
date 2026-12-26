@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import warnings
+
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -9,6 +12,7 @@ from shapely.geometry import MultiPolygon, box
 
 from carto_flow.data import load_us_census, load_world
 from carto_flow.symbol_cartogram import SquareTiling, TileLayout, create_symbol_cartogram
+from carto_flow.symbol_cartogram.layouts import tiles
 
 
 def _grid(nx: int, ny: int) -> list:
@@ -106,3 +110,38 @@ def test_warns_about_a_part_far_from_the_rest():
     squares[0] = MultiPolygon([squares[0], box(-30, 0, -29, 1)])
     with pytest.warns(UserWarning, match="part far from the largest"):
         create_symbol_cartogram(gpd.GeoDataFrame(geometry=squares), layout=TileLayout(), show_progress=False)
+
+
+def _spread_specks() -> gpd.GeoDataFrame:
+    """Regions of 0.3 degrees spread over the earth: tiles of their size need a lattice of 400,000."""
+    points = [(x, y) for x in (-150, -90, -30, 30, 90, 150) for y in (-50, 0, 50)]
+    boxes = [box(x, y, x + 0.3, y + 0.3) for x, y in points]
+    return gpd.GeoDataFrame({"n": [1] * len(boxes)}, geometry=boxes, crs="EPSG:4326")
+
+
+@pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:8857"])
+@pytest.mark.parametrize("kwargs", [{}, {"tile_count": "n"}], ids=["one", "count"])
+def test_a_lattice_too_large_for_the_extent_is_rejected(crs, kwargs):
+    gdf = _spread_specks().to_crs(crs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        with pytest.raises(ValueError, match="Use a tile_scale of at least"):
+            create_symbol_cartogram(gdf, layout=TileLayout(), show_progress=False, **kwargs)
+
+
+@pytest.mark.parametrize("limit", [300, 700, 3000])
+def test_the_suggested_tile_scale_fits_the_lattice_limit(monkeypatch, limit):
+    monkeypatch.setattr(tiles, "_MAX_LATTICE", limit)
+    gdf = _spread_specks().to_crs("EPSG:8857")
+    with pytest.raises(ValueError, match="at least") as error:
+        create_symbol_cartogram(gdf, layout=TileLayout(), show_progress=False)
+    scale = float(re.search(r"tile_scale of at least ([\d.e+]+)", str(error.value)).group(1))
+    result = create_symbol_cartogram(gdf, layout=TileLayout(tile_scale=scale), show_progress=False)
+    assert result.layout_result.metrics.algorithm.regions_correct == len(gdf)
+
+
+def test_large_single_tile_matrices_warn(monkeypatch):
+    monkeypatch.setattr(tiles, "_MEMORY_WARNING_BYTES", 1.0)
+    gdf = gpd.GeoDataFrame(geometry=_grid(3, 3))
+    with pytest.warns(UserWarning, match="dense matrices"):
+        create_symbol_cartogram(gdf, layout=TileLayout(), show_progress=False)

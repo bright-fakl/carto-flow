@@ -1114,7 +1114,8 @@ class SymbolCartogram:
         """Get displacement vectors from original centroid to symbol center.
 
         For a layout on the sphere (``projection="sphere"``) they are differences of longitude and latitude, the
-        short way around the earth, from the middle of the region.
+        short way around the earth, from the middle of the region. They are NaN for a region without an outline, as in
+        a cartogram loaded from a tilegram without reference outlines.
 
         Returns
         -------

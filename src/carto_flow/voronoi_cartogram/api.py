@@ -400,7 +400,7 @@ def create_voronoi_cartogram(
     ...     backend=RasterBackend(
     ...         resolution=300,
     ...         relaxation=0.0,
-    ...         boundary=ElasticBoundary(strength=0.3, step_scale=0.8),
+    ...         boundary=ElasticBoundary(strength=0.5),
     ...         distance_mode="geodesic",
     ...     ),
     ... )

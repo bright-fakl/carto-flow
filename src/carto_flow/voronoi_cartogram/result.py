@@ -661,13 +661,12 @@ class VoronoiCartogram:
         Keys
         ----
         area_pressure : (G,) float
-            Per-centroid fractional density excess at the last iteration:
-            ``density_i / target_density - 1``.  Positive = cell is smaller
-            than target (high pressure, boundary expands); negative = cell is
-            larger than target (low pressure, boundary contracts).
+            Per-region density excess of the carried input regions at the last
+            step: weight share over area share, minus 1.  Positive = the
+            region is denser than the mean (it grows); negative = it shrinks.
         rho : (ny, nx) float
-            Density field fed to the FFT velocity solver (``area_pressure + 1``
-            for active pixels, ``1.0`` for inactive pixels).
+            Density field fed to the FFT velocity solver: the carried density
+            inside the boundary, the initial mean density outside.
         vx : (ny, nx) float
             X-component of the normalized velocity field from the FFT solver.
         vy : (ny, nx) float

@@ -24,7 +24,7 @@ us_states = examples.load_us_census(population=True)
 result = vor.create_voronoi_cartogram(
     us_states,
     weights="Population",
-    backend=vor.RasterBackend(resolution=256, boundary=vor.ElasticBoundary(strength=0.02), adjacency_spring=0.2),
+    backend=vor.RasterBackend(resolution=256, boundary=vor.ElasticBoundary(), adjacency_spring=0.2),
     options=vor.VoronoiOptions(n_iter=100, show_progress=False),
 )
 

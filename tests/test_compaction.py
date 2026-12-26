@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import shapely
 import shapely.affinity
-from shapely.geometry import LineString, MultiPolygon, Polygon, box
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 
 from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
@@ -469,21 +469,46 @@ def test_a_tiny_part_on_the_coast_does_not_stop_the_compaction(speck):
     assert shapely.is_valid(result.geometry.values).all()
 
 
-@pytest.mark.parametrize("length", [1e-3, 0.1])
-def test_a_very_short_border_does_not_stall_the_descent(length):
+def regions_at_a_short_border(length):
+    """Three regions around a border of about ``length`` that all of them use."""
     a, b = (0, 0), (length, -0.4 * length)
-    source = gpd.GeoDataFrame(
+    return gpd.GeoDataFrame(
         geometry=[
             Polygon([a, b, (100, 0), (100, 100), (0, 100)]),
             Polygon([(-100, 0), (-100, 100), (0, 100), a, b]),
             Polygon([(-100, -100), (-100, 0), b, a, (100, 0), (100, -100)]),
         ]
     )
+
+
+@pytest.mark.parametrize("length", [1e-3, 0.1])
+def test_a_very_short_border_does_not_stall_the_descent(length):
+    source = regions_at_a_short_border(length)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # the three polygons overlap in the tiny triangle at the border
         result = compact_coverage(source, strength=0.3, projection=None).to_geodataframe()
     changed = shapely.area(shapely.symmetric_difference(source.geometry.values, result.geometry.values))
     assert changed.sum() / source.area.sum() > 0.03
+
+
+def test_warns_when_a_very_short_border_stalls_the_descent(monkeypatch):
+    # without tying features that almost touch together, the barrier of the short border refuses every step
+    monkeypatch.setattr(solver._Safety, "near", lambda self: (*(p[:0] for p in self.pairs), self.distance[:0]))
+    with pytest.warns(UserWarning, match=r"stopped early.*rows \[0, 1, 2\]"):
+        compact_coverage(regions_at_a_short_border(1e-4), strength=0.3, projection=None)
+
+
+@pytest.mark.parametrize("strength", [1e-3, 0.3, 1.0])
+@pytest.mark.parametrize(
+    "shape",
+    [Point(0, 0).buffer(10, 64), box(0, 0, 10, 10)],
+    ids=["disk", "square"],
+)
+def test_no_warning_when_there_is_nothing_left_to_gain(shape, strength):
+    # no step lowers the energy of a shape that is already at its optimum, and nothing holds the descent back
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        compact_coverage(gpd.GeoDataFrame(geometry=[shape]), strength=strength, projection=None)
 
 
 def test_warns_when_close_boundaries_block_every_step(monkeypatch):

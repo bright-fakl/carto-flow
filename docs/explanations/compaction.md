@@ -108,7 +108,7 @@ arc that runs close to another arc gets a finer spacing where the two would othe
 A crossing test does not notice a piece that passes over a whole feature, such as a chord across the
 mouth of a bay that holds a small island. An arc is therefore also divided further wherever a piece
 would get an outline that is not connected to it, or the coast of another landmass, onto its other
-side. The same holds when the arcs are divided again after a change of neighbors, and a change of
+side. Arcs whose pieces would cross get finer pieces or keep their vertices. The same holds when the arcs are divided again after a change of neighbors, and a change of
 neighbors that would move an outline to the other side is not made.
 
 ## The energy
@@ -253,6 +253,9 @@ Boundaries must not cross, or the result is not a valid map. A step is accepted 
 moves toward a nearby boundary segment by as much as their distance. Vertices that would break this
 are slowed down until the step is accepted. The test concerns relative displacement, so a narrow
 part can still move as a whole. A vertex that is almost touching another boundary is held in place.
+Other boundaries closer than 1/1000 of the mesh spacing, such as two coasts a fraction of a meter
+apart on a map of the world, are tied to each other, so that the direction of the descent moves them
+together.
 
 ## Changes of neighbors
 

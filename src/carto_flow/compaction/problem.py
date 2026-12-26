@@ -382,12 +382,13 @@ class Problem:
     # The descent direction and the area projection solve the same sparse saddle-point system
     #     [H  J^T] [dx]   [rhs]
     #     [J   0 ] [mu] = [c  ]
-    def prepare(self, X: np.ndarray, clearance: np.ndarray) -> tuple:
+    def prepare(self, X: np.ndarray, clearance: np.ndarray, pairs: tuple) -> tuple:
         """Factorize the saddle-point system at X.
 
         The matrix couples the vertex displacements (top left block H, a smoothing metric: neighboring vertices should
-        move alike) with the area constraints (J, one row per part). Vertices with very small clearance to another
-        feature are pinned (not free). The factorization is the expensive step and is reused for several solves.
+        move alike, and so should features that almost touch) with the area constraints (J, one row per part).
+        ``pairs`` holds the vertex-segment pairs (vertex, segment start, segment end, distance). Vertices that touch
+        another feature are pinned (not free). The factorization is the expensive step and is reused for several solves.
         Returns the factorization and the bookkeeping that :meth:`project` and :meth:`tangent` need.
         """
         sig = self.h**2  # scales H to order one
@@ -405,6 +406,7 @@ class Problem:
             self.Tp,
             self.mesh.n_parts,
             sig,
+            *pairs,
         )
         order = self._order
         if order is not None and np.array_equal(order[0], free) and np.array_equal(order[1], act):

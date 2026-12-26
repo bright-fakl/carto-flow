@@ -469,9 +469,28 @@ def test_a_tiny_part_on_the_coast_does_not_stop_the_compaction(speck):
     assert shapely.is_valid(result.geometry.values).all()
 
 
+@pytest.mark.parametrize("length", [1e-3, 0.1])
+def test_a_very_short_border_does_not_stall_the_descent(length):
+    a, b = (0, 0), (length, -0.4 * length)
+    source = gpd.GeoDataFrame(
+        geometry=[
+            Polygon([a, b, (100, 0), (100, 100), (0, 100)]),
+            Polygon([(-100, 0), (-100, 100), (0, 100), a, b]),
+            Polygon([(-100, -100), (-100, 0), b, a, (100, 0), (100, -100)]),
+        ]
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # the three polygons overlap in the tiny triangle at the border
+        result = compact_coverage(source, strength=0.3, projection=None).to_geodataframe()
+    changed = shapely.area(shapely.symmetric_difference(source.geometry.values, result.geometry.values))
+    assert changed.sum() / source.area.sum() > 0.03
+
+
 def test_warns_when_close_boundaries_block_every_step(monkeypatch):
-    # without the second crossing test for very small rings, the tiny triangle blocks the descent
+    # without the second crossing test for very small rings, and without tying features that almost touch together,
+    # the tiny triangle blocks the descent
     monkeypatch.setattr(solver, "SMALL_RING", 0.0)
+    monkeypatch.setattr(solver._Safety, "near", lambda self: (*(p[:0] for p in self.pairs), self.distance[:0]))
     with pytest.warns(UserWarning, match=r"stopped early.*rows \[0, 1\]"):
         compact_coverage(squares_below_a_wide_region(1.4), strength=0.8)
 

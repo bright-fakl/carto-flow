@@ -228,7 +228,7 @@ def _crossing_segments(begin: NDArray, end: NDArray, marked: NDArray | None = No
         return np.zeros((0, 2), dtype=np.int64)
     ends = np.empty((2 * len(u), 2))
     ends[0::2], ends[1::2] = u, v
-    starts = np.arange(0, 2 * len(u), 2)
+    starts: NDArray = np.arange(0, 2 * len(u), 2)
     if marked is not None:
         # segments that cross share a cell of the grid
         near = np.flatnonzero(SegmentGrid(ends, starts=starts).neighborhood(marked[keep], margin=0))

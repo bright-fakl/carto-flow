@@ -96,7 +96,7 @@ def _tiles_of(cartogram: SymbolCartogram) -> list:
 def test_minimal_document():
     doc = _squares([((0, 0), "x"), ((1, 0), "y"), ((2, 0), "y")], [{"id": "x"}, {"id": "y"}])
     jsonschema.validate(doc, tilegram_schema())
-    cartogram = SymbolCartogram.from_tilegram(doc)
+    cartogram = SymbolCartogram.from_tilegram(doc, spacing=0)
     result = cartogram.layout_result
     assert result.layout_type == "tilegram"
     assert cartogram.symbols["original_index"].tolist() == [0, 1, 1]
@@ -117,7 +117,7 @@ def test_properties_name_group_and_scale():
         {"id": "y", "properties": {"pop": 5, "extra": "e"}},
     ]
     doc = _squares([((0, 0), "x"), ((1, 0), "y")], regions, groups=[{"id": "north", "name": "North"}])
-    cartogram = SymbolCartogram.from_tilegram(doc)
+    cartogram = SymbolCartogram.from_tilegram(doc, spacing=0)
     data = cartogram._source_gdf
     assert data.loc["x", ["name", "group", "pop"]].tolist() == ["Ex", "north", 3]
     assert data.loc["y", "extra"] == "e"
@@ -148,7 +148,7 @@ def test_hole_and_split_region_without_window():
 
 
 def test_lattice_with_two_shapes():
-    cartogram = SymbolCartogram.from_tilegram(_octagons())
+    cartogram = SymbolCartogram.from_tilegram(_octagons(), spacing=0)
     areas = cartogram.symbols.geometry.area.tolist()
     assert areas == pytest.approx([4 - 2 * (1 - 1 / np.sqrt(2)) ** 2, 2 * (1 - 1 / np.sqrt(2)) ** 2])
     for symbol, tile in zip(cartogram.symbols.geometry, _tiles_of(cartogram), strict=True):
@@ -160,7 +160,7 @@ def test_lattice_with_two_shapes():
 def test_explicit_lattice():
     doc = _explicit()
     jsonschema.validate(doc, tilegram_schema())
-    cartogram = SymbolCartogram.from_tilegram(doc)
+    cartogram = SymbolCartogram.from_tilegram(doc, spacing=0)
     assert cartogram.symbols.geometry.area.tolist() == pytest.approx([4.0, 2.0, 4.0])
     for symbol, tile in zip(cartogram.symbols.geometry, _tiles_of(cartogram), strict=True):
         assert symbol.symmetric_difference(tile).area < 1e-9
@@ -184,7 +184,7 @@ def test_document_without_any_tile():
 def test_center_is_used_as_given():
     doc = _squares([((0, 0), "x")], [{"id": "x"}])
     doc["lattice"]["prototiles"][0]["center"] = [0.25, 0.75]
-    cartogram = SymbolCartogram.from_tilegram(doc)
+    cartogram = SymbolCartogram.from_tilegram(doc, spacing=0)
     assert cartogram.symbols[["_symbol_x", "_symbol_y"]].iloc[0].tolist() == [0.25, 0.75]
     assert cartogram.symbols.geometry.iloc[0].bounds == pytest.approx((0, 0, 1, 1))
 
@@ -315,8 +315,8 @@ def test_export_writes_columns_of_the_data():
 
 
 def test_apply_edited_document():
-    cartogram = SymbolCartogram.from_tilegram(_explicit()).restyle(scale=0.5)
-    cartogram._source_gdf = SymbolCartogram.from_tilegram(_explicit())._source_gdf.assign(mine=[1, 2])
+    cartogram = SymbolCartogram.from_tilegram(_explicit(), spacing=0).restyle(scale=0.5)
+    cartogram._source_gdf = SymbolCartogram.from_tilegram(_explicit(), spacing=0)._source_gdf.assign(mine=[1, 2])
     edited = cartogram.to_tilegram()
     edited["assignment"] = [[0, "a"], [1, "a"], [2, "b"]]
     edited["regions"].reverse()

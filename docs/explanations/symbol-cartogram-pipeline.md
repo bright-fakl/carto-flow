@@ -353,6 +353,17 @@ Source: [result.py](https://github.com/bright-fakl/carto-flow/blob/main/src/cart
 
 **`restyle(styling=None, **kwargs)`** creates a new `SymbolCartogram` with different styling without re-running the layout. Requires `layout_result` to be present.
 
+A tile cartogram (`layout="tiles"`, or loaded with `from_tilegram`) also takes new symbol sizes and a new gap. `size`, `size_scale`, `size_reference` and `size_clip` are those of `create_symbol_cartogram`, and `spacing` is that of `TileLayout`:
+
+```python
+cartogram = create_symbol_cartogram(gdf, "population", layout="tiles")
+resized = cartogram.restyle(size="gdp", size_scale="linear", spacing=0.2)
+```
+
+A given argument replaces the earlier setting and the others stay. The tiles of every region stay, and only the symbols are drawn again. In the other layouts the sizes decide the positions, so these arguments raise `ValueError`; `Styling` and `restyle(scale=...)` work on every cartogram.
+
+With `pre_scale=True`, or `point_shapes="disk"` for points, the sizes also shape the arrangement when the cartogram is created. After `restyle` the arrangement still reflects the settings of that time, and creating the cartogram again with the new settings may place the tiles differently.
+
 **`to_geodataframe(source_gdf=None, level="tile")`** exports the symbols as a GeoDataFrame.
 `level="tile"` (default) returns one row per symbol tile.
 `level="group"` requires `group_by` to have been set; returns one row per group with union geometry and a `tile_count` column.

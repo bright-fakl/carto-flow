@@ -208,6 +208,7 @@ def _crossing_segments(begin: NDArray, end: NDArray, marked: NDArray | None = No
     end on a pole, and segments without a finite position, are left out. With *marked*, only pairs with a marked
     segment are searched.
     """
+    keep: NDArray
     if begin.shape[1] == 3:
         keep = np.flatnonzero((np.abs(begin[:, 2]) < 1.0 - _ON_POLE) & (np.abs(end[:, 2]) < 1.0 - _ON_POLE))
         x0 = np.arctan2(begin[keep, 1], begin[keep, 0])

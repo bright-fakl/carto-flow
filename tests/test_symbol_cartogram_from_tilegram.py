@@ -6,15 +6,19 @@ import copy
 import json
 from pathlib import Path
 
+import geopandas as gpd
 import jsonschema
 import matplotlib
 import numpy as np
+import pyproj
 import pytest
+import shapely
 from shapely.geometry import box
 
 matplotlib.use("Agg")
 
-from carto_flow.symbol_cartogram import SymbolCartogram, tilegram_schema
+from carto_flow.geo_utils.sphere import _Inverse
+from carto_flow.symbol_cartogram import SymbolCartogram, TileLayout, create_symbol_cartogram, tilegram_schema
 
 SQUARE = [[0, 0], [1, 0], [1, 1], [0, 1]]
 NEAR = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]]
@@ -371,3 +375,68 @@ def test_example_of_the_format_page():
     result = SymbolCartogram.from_tilegram(document).layout_result
     assert result.counts.tolist() == [2, 2]
     assert result.regions_gdf.tile_count.tolist() == [3]
+
+
+def _on_equal_earth(polygons) -> bool:
+    return bool(_Inverse(pyproj.CRS("EPSG:8857")).covers(shapely.get_coordinates(polygons)).all())
+
+
+@pytest.mark.parametrize("tiling", ["hexagon", "square", "triangle"])
+def test_loaded_world_map_holds_no_tile_beyond_the_outline(tiling, tmp_path):
+    geoms = [shapely.segmentize(box(-180 + 30 * i, -10, -150 + 30 * i, 10), 1.0) for i in range(12)]
+    computed = create_symbol_cartogram(
+        gpd.GeoDataFrame(geometry=geoms, crs="EPSG:4326"),
+        layout=TileLayout(tiling=tiling, tile_scale=0.5),
+        projection="EPSG:8857",
+        show_progress=False,
+    )
+    document = computed.to_tilegram()
+
+    loaded = SymbolCartogram.from_tilegram(document)
+    loaded.save(tmp_path / "cartogram.json")
+
+    saved = SymbolCartogram.load(tmp_path / "cartogram.json")
+    for cartogram in (loaded, loaded.apply_tilegram(document), saved, saved.apply_tilegram(document)):
+        assert _on_equal_earth(cartogram.layout_result.tiling_result.polygons)
+        cartogram.layout_result.plot_tiling(cartogram, projection="EPSG:4326")
+        before, after = computed.layout_result.metrics.algorithm, cartogram.layout_result.metrics.algorithm
+        assert (after.n_pockets, after.n_holes, after.n_land_holes) == (
+            before.n_pockets,
+            before.n_holes,
+            before.n_land_holes,
+        )
+    assert loaded.to_tilegram()["lattice"] == document["lattice"]
+
+
+def test_loaded_explicit_lattice_leaves_out_unused_tiles_beyond_the_outline():
+    # Three squares in a row on the Equal Earth map; the last one reaches beyond it.
+    size = 1.0e6
+    lefts = [0.0, size, 30.0e6]
+    document = {
+        "format": "tilegram",
+        "version": "1.0",
+        "crs": "EPSG:8857",
+        "lattice": {
+            "type": "explicit",
+            "tiles": [
+                {
+                    "polygon": [[x, 0.0], [x + size, 0.0], [x + size, size], [x, size], [x, 0.0]],
+                    "center": [x + size / 2, size / 2],
+                }
+                for x in [lefts[2], lefts[0], lefts[1]]
+            ],
+            "edges": [[1, 2], [0, 2]],
+        },
+        "regions": [{"id": "a"}],
+        "assignment": [[2, "a"]],
+    }
+
+    cartogram = SymbolCartogram.from_tilegram(document)
+
+    result = cartogram.layout_result.tiling_result
+    assert result.n_tiles == 2
+    assert _on_equal_earth(result.polygons)
+    assert result.adjacency.toarray().tolist() == [[False, True], [True, False]]
+    assert cartogram.layout_result.tiles_gdf.total_bounds[0] == size
+    assert len(cartogram.to_tilegram()["lattice"]["tiles"]) == 3
+    assert cartogram.apply_tilegram(document).layout_result.tiling_result.n_tiles == 2

@@ -44,7 +44,7 @@ Other fields are ignored, and the data of the cartogram never changes. To change
 
 ## Load a document
 
-`SymbolCartogram.from_tilegram` builds a cartogram from a document alone, from a dictionary or a file. Only the required fields have to be present.
+`SymbolCartogram.from_tilegram` builds a cartogram from a document alone, from a dictionary or a file. Only the required fields have to be present. With a projected `crs`, the tiles of the cartogram are those inside the outline of its map, as in a computed layout; `to_tilegram` writes the lattice of the document unchanged.
 
 ```python
 cartogram = SymbolCartogram.from_tilegram("map.tilegram.json")

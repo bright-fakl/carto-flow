@@ -131,11 +131,12 @@ class TestRegularOptions:
         options = VoronoiOptions(n_iter=40)
         rigid = create_voronoi_cartogram(states, backend=RasterBackend(resolution=120), options=options)
         elastic = create_voronoi_cartogram(
-            states, backend=RasterBackend(resolution=120, boundary=ElasticBoundary(strength=0.05)), options=options
+            states, backend=RasterBackend(resolution=120, boundary=ElasticBoundary()), options=options
         )
         area = states.geometry.union_all().area
         assert rigid.to_geodataframe().geometry.union_all().area == pytest.approx(area, rel=5e-3)
-        assert abs(elastic.to_geodataframe().geometry.union_all().area / area - 1) > 0.01
+        changed = elastic.to_geodataframe().geometry.union_all()
+        assert changed.symmetric_difference(states.geometry.union_all()).area > 0.05 * area
 
     @pytest.mark.parametrize(("spec", "roundness"), [("bbox", 0.7), ("convex_hull", 0.8), ("circle", 0.95)])
     def test_boundary_spec_sets_the_outline(self, states, spec, roundness):

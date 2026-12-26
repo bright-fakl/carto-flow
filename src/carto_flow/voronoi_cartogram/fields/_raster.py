@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from shapely.errors import ShapelyError
 from shapely.geometry import Point
 
@@ -44,6 +45,42 @@ WEIGHTED_OFFSET_LEAK = 5.0
 CELL_SMOOTHING_TOLERANCE_PX = 3.0
 
 
+# Elastic boundary: the step of one iteration is ELASTIC_STEP times the
+# velocity, at most ELASTIC_STEP cell radii.
+ELASTIC_STEP = 0.1
+
+# Elastic boundary: the share of the initial area mismatch of the input regions
+# that the boundary removes at strength 1.  Removing more than this takes the
+# outline into the noise of the carried density.
+ELASTIC_SHARE_AT_FULL_STRENGTH = 0.85
+
+# Elastic boundary: the boundary stops after this many iterations without a
+# smaller area mismatch.
+ELASTIC_PATIENCE = 20
+
+# Elastic boundary: largest product of step and velocity gradient in one
+# substep.  Below 1 the map x -> x + u(x) is one-to-one.
+ELASTIC_MAX_STRAIN = 0.5
+
+
+def _refine_rings(rings: list[NDArray[np.float64]], spacing: float) -> list[NDArray[np.float64]]:
+    """Rings (open, (n, k)) with vertices added so that no edge is longer than *spacing*.
+
+    The first two columns are the coordinates; all columns are interpolated.
+    """
+    vertices = np.vstack(rings)
+    ends = np.cumsum([len(r) for r in rings])
+    starts = ends - [len(r) for r in rings]
+    following = np.arange(1, len(vertices) + 1)
+    following[ends - 1] = starts
+    edges = vertices[following] - vertices
+    pieces = np.maximum(np.ceil(np.hypot(edges[:, 0], edges[:, 1]) / spacing).astype(np.intp), 1)
+    start = np.repeat(np.arange(len(vertices)), pieces)
+    step = np.arange(pieces.sum()) - np.repeat(np.cumsum(pieces) - pieces, pieces)
+    refined = vertices[start] + (step / pieces[start])[:, None] * edges[start]
+    return np.split(refined, np.cumsum(np.add.reduceat(pieces, starts))[:-1])
+
+
 class RasterField(BaseField):
     """Raster nearest-neighbor Lloyd relaxation.
 
@@ -55,14 +92,14 @@ class RasterField(BaseField):
         Grid resolution (longest dimension).
     boundary_elasticity : float
         Elastic boundary deformation strength ``[0, 1]``.  ``0`` = rigid
-        hard-clip.  ``> 0`` = the boundary is deformed each iteration by an
-        FFT velocity field driven by cell-area pressure.  Setting
-        ``boundary_elasticity > 0`` with ``relaxation_factor=0`` and
-        ``relaxation_factor_min=0`` disables Lloyd relaxation entirely,
-        reproducing the pure FFT-flow algorithm.
+        hard-clip.  ``> 0`` = the boundary is deformed by an FFT velocity field
+        driven by the input density, until the share
+        ``ELASTIC_SHARE_AT_FULL_STRENGTH * boundary_elasticity`` of the area
+        mismatch of the input regions is removed (see
+        :meth:`_deform_boundary`).
     boundary_step_scale : float
-        Boundary advection speed as a fraction of ``boundary_elasticity``,
-        in ``(0, 1]``.
+        Boundary advection speed as a fraction of the generator advection
+        speed, in ``(0, 1]``.
     density_smooth : float or None
         Gaussian sigma for density field smoothing (requires
         ``boundary_elasticity > 0``).
@@ -80,11 +117,10 @@ class RasterField(BaseField):
         With ``weights`` and euclidean labeling, relative area tolerance of
         the exact power-diagram solve in :meth:`get_cells`.
     geometries : sequence of shapely Geometry or None
-        Input regions, one per generator.  With ``weights`` and
-        ``boundary_elasticity > 0`` the boundary is driven by the input
-        density (weight per region area), carried along by the boundary flow
-        (see :meth:`_deform_boundary`).  ``None`` falls back to the density
-        of multiplicatively weighted cells.
+        Input regions, one per generator.  Required with
+        ``boundary_elasticity > 0``: the boundary is driven by their density
+        (weight per region area, weight 1 without ``weights``), carried along
+        by the boundary flow (see :meth:`_deform_boundary`).
     debug_geodesic : bool
         When ``True`` and ``labeling="geodesic"``, emit warnings for
         misplaced BFS seeds (cross-water labeling diagnostics).
@@ -177,26 +213,11 @@ class RasterField(BaseField):
         if self._boundary_elasticity > 0.0:
             self._init_elastic_state(boundary)
         self._precompute_grid()
-        self._mass_xy: np.ndarray | None = None
-        if self._boundary_elasticity > 0.0 and self._power_weighted and geometries is not None:
+        if self._boundary_elasticity > 0.0:
+            if geometries is None:
+                raise ValueError("an elastic boundary needs the input geometries")
             self._init_mass_particles(geometries)
-
-    # -- dt helpers ---------------------------------------------------------
-
-    def _boundary_dt(self) -> float:
-        return self._boundary_elasticity * self._boundary_step_scale * self._cell_radius
-
-    def _centroid_dt(self) -> float:
-        """Co-advect centroids at the same rate as the boundary.
-
-        When ``boundary_elasticity > 0``, the elastic boundary deforms each
-        iteration via an FFT velocity field.  Without centroid co-advection the
-        boundary can pinch inward and split a cell's active-pixel territory into
-        disconnected components.  Moving centroids with the boundary keeps them
-        inside their territory; Lloyd then refines positions toward pixel
-        centroids as usual.
-        """
-        return self._boundary_elasticity * self._cell_radius
+            self._init_region_outlines(geometries)
 
     # -- Grid setup ---------------------------------------------------------
 
@@ -309,14 +330,64 @@ class RasterField(BaseField):
 
         mask = self._elastic_active_mask
         xy = np.column_stack([self._grid_pts_x[mask], self._grid_pts_y[mask]]).astype(np.float64)
-        weights = cast(np.ndarray, self._weights)
         geoms = np.asarray(list(geometries), dtype=object)
+        # Weights that the cells ignore do not drive the boundary either.
+        weights = cast(np.ndarray, self._weights) if self._power_weighted else np.ones(len(geoms))
         region_density = weights / np.maximum(sh.area(geoms), 1e-300)
         mass = np.full(len(xy), float(weights.sum()) / float(self.boundary.area))
         pi, gi = sh.STRtree(geoms).query(sh.points(xy), predicate="within")
         mass[pi] = region_density[gi]
         self._mass_xy = xy
         self._mass_density = mass
+        self._mass_weights = weights
+
+    def _init_region_outlines(self, geometries) -> None:
+        """Store the outlines of the input regions, which the boundary flow carries along.
+
+        The outlines are simplified to half a grid cell and keep vertices at
+        most one grid cell apart.  Their carried areas, relative to their
+        initial ones, scale the exact areas of the input regions.
+        """
+        import shapely as sh
+
+        geoms = np.asarray(list(geometries), dtype=object)
+        spacing = min(self._grid_dx, self._grid_dy)
+        parts, part_region = sh.get_parts(geoms, return_index=True)
+        parts = sh.segmentize(sh.simplify(parts, 0.5 * spacing, preserve_topology=True), spacing)
+        rings, ring_part = sh.get_rings(parts, return_index=True)
+        coords, ring = sh.get_coordinates(rings, return_index=True)
+        # Drop the closing point of every ring.
+        closing = np.r_[ring[1:] != ring[:-1], True]
+        self._outline_xy = coords[~closing]
+        ring = ring[~closing]
+        self._ring_start = np.searchsorted(ring, np.arange(len(rings)))
+        self._next_vertex = np.arange(1, len(ring) + 1)
+        self._next_vertex[np.r_[self._ring_start[1:], len(ring)] - 1] = self._ring_start
+        self._vertex_origin = self._ring_start[ring]
+        exterior = np.r_[True, ring_part[1:] != ring_part[:-1]]
+        self._ring_sign = np.where(exterior, 1.0, -1.0)
+        self._ring_region = part_region[ring_part]
+        self._region_areas = sh.area(geoms)
+        self._outline_areas = self._areas_of_outlines(self._outline_xy)
+        self._initial_mismatch = self._area_mismatch(self._outline_xy)
+        self._smallest_mismatch = self._initial_mismatch
+        self._iterations_without_progress = 0
+        self._elastic_done = False
+
+    def _areas_of_outlines(self, xy: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Area of each input region as enclosed by the outline vertices *xy*."""
+        x, y = (xy - xy[self._vertex_origin]).T
+        following = self._next_vertex
+        ring_area = 0.5 * np.abs(np.add.reduceat(x * y[following] - x[following] * y, self._ring_start))
+        areas = np.bincount(self._ring_region, weights=self._ring_sign * ring_area, minlength=len(self._region_areas))
+        return areas.astype(np.float64)
+
+    def _area_mismatch(self, xy: NDArray[np.float64]) -> float:
+        """Share of the map area that belongs to the wrong region, for the outline vertices *xy*."""
+        scale = self._areas_of_outlines(xy) / np.where(self._outline_areas > 0, self._outline_areas, 1.0)
+        areas = self._region_areas * scale
+        weights = self._mass_weights
+        return 0.5 * float(np.abs(areas / areas.sum() - weights / weights.sum()).sum())
 
     def _mass_density_grid(self) -> np.ndarray:
         """Histogram of the particle densities on the grid; the initial mean density outside the boundary.
@@ -329,12 +400,12 @@ class RasterField(BaseField):
         area, so a shrinking boundary is pushed back out and vice versa.
         """
         nx, ny = self._grid_nx, self._grid_ny
-        xy = cast(np.ndarray, self._mass_xy)
+        xy = self._mass_xy
         ix = np.clip(np.rint((xy[:, 0] - self._grid_x_coords[0]) / self._grid_dx).astype(np.intp), 0, nx - 1)
         iy = np.clip(np.rint((xy[:, 1] - self._grid_y_coords[0]) / self._grid_dy).astype(np.intp), 0, ny - 1)
         rho = np.bincount(iy * nx + ix, weights=self._mass_density, minlength=nx * ny)
         active = self._elastic_active_mask
-        total = float(cast(np.ndarray, self._weights).sum())
+        total = float(self._mass_weights.sum())
         inside_mass = float(rho[active].sum()) * self._pixel_area
         if inside_mass > 0.0:
             rho[active] *= total / inside_mass
@@ -347,101 +418,40 @@ class RasterField(BaseField):
     # -- Boundary deformation -----------------------------------------------
 
     def _deform_boundary(self) -> None:
-        """Deform boundary vertices (and optionally centroids) via FFT velocity.
+        """Deform the boundary, the generators and the carried densities via an FFT velocity field.
 
-        No-op when ``_boundary_dt() == 0`` and ``_centroid_dt() == 0``,
-        or when ``_elastic_verts`` is not initialized, or before the first
-        raster labeling step (``_last_labels_2d`` not set).
+        The velocity solves ``div v = rho / mean(rho) - 1``, where ``rho`` is
+        the density of the input regions carried along by the flow.  It grows
+        the regions that are denser than the mean and shrinks the others.  One
+        step is ``ELASTIC_STEP * v``, at most ``ELASTIC_STEP`` cell radii at each
+        point.
+
+        The boundary stops for good once the mismatch between the area shares
+        of the carried regions and their weight shares has fallen by the share
+        ``ELASTIC_SHARE_AT_FULL_STRENGTH * strength``; the last step is
+        shortened to end there.  It also stops after ``ELASTIC_PATIENCE``
+        iterations without a smaller mismatch.
+
+        No-op for a rigid boundary and when ``_elastic_verts`` is not
+        initialized.
         """
-        bdt = self._boundary_dt()
-        cdt = self._centroid_dt()
-        if bdt == 0.0 and cdt == 0.0:
-            return
-        if getattr(self, "_elastic_verts", None) is None:
-            return
-        if not hasattr(self, "_last_labels_2d"):
+        if self._boundary_elasticity == 0.0 or self._elastic_verts is None or self._elastic_done:
             return
 
         import shapely as sh
 
-        from carto_flow.flow_cartogram.displacement import displace_coords_numba
-
-        G = len(self.points)
-        mask = self._elastic_active_mask
-
-        # Re-compute true Voronoi areas (without power offsets) for density field.
-        # Weighted runs with input geometries are driven by the advected input
-        # density instead (the cell areas, which match the weights, are only
-        # reported in the debug state); without geometries, by multiplicatively
-        # weighted cells (distance^2 / w).
-        gx_active = self._grid_pts_x[mask]
-        gy_active = self._grid_pts_y[mask]
-        m_active = int(mask.sum())
-        if self._geodesic_voronoi:
-            from ..geodesic import geodesic_label_active
-
-            _result = geodesic_label_active(
-                self.points,
-                gx_active,
-                gy_active,
-                mask,
-                self._grid_nx,
-                self._grid_ny,
-                return_debug=self._debug_geodesic,
-                grid_x_coords=self._grid_x_coords,
-                grid_y_coords=self._grid_y_coords,
-            )
-            if self._debug_geodesic:
-                labels_true, _di = _result
-                self._debug_geodesic_last = _di
-                if _di["n_misplaced"] > 0:
-                    import warnings
-
-                    warnings.warn(
-                        f"geodesic labeling (_deform_boundary): "
-                        f"{_di['n_misplaced']} seed(s) placed in wrong "
-                        f"connected component (cross-water labeling likely)",
-                        stacklevel=3,
-                    )
-            else:
-                labels_true = _result
-        elif self._mass_xy is not None:
-            labels_true = self._last_labels_2d.ravel()[np.where(mask)[0]]
-        elif self._weights is not None:
-            pts32 = self.points.astype(np.float32)
-            w32 = self._weights.astype(np.float32)
-            chunk = 4096
-            labels_true = np.empty(m_active, dtype=np.intp)
-            for start in range(0, m_active, chunk):
-                end = min(start + chunk, m_active)
-                dx = gx_active[start:end, None] - pts32[None, :, 0]
-                dy = gy_active[start:end, None] - pts32[None, :, 1]
-                labels_true[start:end] = ((dx * dx + dy * dy) / w32[None, :]).argmin(axis=1)
+        target = (1.0 - ELASTIC_SHARE_AT_FULL_STRENGTH * self._boundary_elasticity) * self._initial_mismatch
+        mismatch = self._area_mismatch(self._outline_xy)
+        if mismatch < self._smallest_mismatch:
+            self._smallest_mismatch = mismatch
+            self._iterations_without_progress = 0
         else:
-            from scipy.spatial import cKDTree
+            self._iterations_without_progress += 1
+        if mismatch <= target or self._iterations_without_progress > ELASTIC_PATIENCE:
+            self._elastic_done = True
+            return
 
-            gf32_active = self._grid_pts_f32[mask]
-            _, labels_true = cKDTree(self.points).query(gf32_active, workers=-1)
-
-        counts_true = np.bincount(labels_true, minlength=G).astype(float)
-        areas = counts_true * self._pixel_area
-
-        total_area = float(self.boundary.area)
-        use_weights = self._weights is not None and not self._geodesic_voronoi
-        target_density = float(self._weights.sum()) / total_area if use_weights else G / total_area
-
-        min_area = self._pixel_area
-        density = self._weights / np.maximum(areas, min_area) if use_weights else 1.0 / np.maximum(areas, min_area)
-
-        full_labels_true = np.full(self._grid_nx * self._grid_ny, -1, dtype=np.intp)
-        active_idx = np.where(mask)[0]
-        full_labels_true[active_idx] = labels_true
-        labels_2d_true = full_labels_true.reshape(self._grid_ny, self._grid_nx)
-        rho_2d = np.full((self._grid_ny, self._grid_nx), target_density, dtype=np.float64)
-        valid_pix = labels_2d_true >= 0
-        rho_2d[valid_pix] = density[labels_2d_true[valid_pix]]
-        if self._mass_xy is not None:
-            rho_2d = self._mass_density_grid()
+        rho_2d = self._mass_density_grid()
 
         if self._density_smooth:
             from scipy.ndimage import gaussian_filter
@@ -450,84 +460,64 @@ class RasterField(BaseField):
             rho_2d = gaussian_filter(rho_2d, sigma=self._density_smooth)
             rho_2d *= mu / rho_2d.mean()
 
-        if getattr(self, "_vel_computer", None) is not None:
-            vx, vy = self._vel_computer.compute(rho_2d)
-        else:
-            from carto_flow.flow_cartogram.velocity import compute_velocity_anisotropic_rfft
+        pressure = rho_2d / rho_2d.mean() - 1.0
+        vx, vy = self._vel_computer.compute(pressure)
 
-            class _G:
-                dx = self._grid_dx
-                dy = self._grid_dy
+        speed = np.hypot(vx, vy)
+        vmax = float(speed.max())
+        if vmax <= 1e-12:
+            self._elastic_done = True
+            return
+        # Each point is limited on its own: the high density of one tiny region
+        # does not slow down the rest of the boundary.
+        scale = ELASTIC_STEP * np.minimum(1.0, self._cell_radius / np.maximum(speed, 1e-300))
+        ux, uy = vx * scale, vy * scale
+        vx, vy = vx / vmax, vy / vmax
 
-            vx, vy = compute_velocity_anisotropic_rfft(rho_2d, _G())  # type: ignore[arg-type]
+        step = self._boundary_step_scale
+        outlines = self._flow(self._outline_xy, step * ux, step * uy)
+        after = self._area_mismatch(outlines)
+        if after < target:
+            fraction = (mismatch - target) / (mismatch - after)
+            ux, uy = fraction * ux, fraction * uy
+            outlines = self._flow(self._outline_xy, step * ux, step * uy)
+            self._elastic_done = True
+        self._outline_xy = outlines
 
-        vmax = float(np.nanmax(np.sqrt(vx**2 + vy**2)))
-        if vmax > 1e-12:
-            vx = vx / vmax
-            vy = vy / vmax
+        # Advect the boundary, with vertices at most one grid cell apart so
+        # that the edges follow the flow.
+        spacing = min(self._grid_dx, self._grid_dy)
+        # The original position of every vertex is refined along with it.
+        refined = _refine_rings(
+            [
+                np.hstack([v, v0])
+                for v, v0 in zip(cast(list, self._elastic_current_verts), cast(list, self._elastic_verts), strict=True)
+            ],
+            spacing,
+        )
+        rings = [r[:, :2] for r in refined]
+        self._elastic_verts = [r[:, 2:] for r in refined]
+        moved = self._flow(np.vstack(rings), step * ux, step * uy)
+        _elastic_current_verts = np.split(moved, np.cumsum([len(v) for v in rings])[:-1])
+        self._elastic_current_verts = _elastic_current_verts
+        self._mass_xy = self._flow(self._mass_xy, step * ux, step * uy)
 
-        # Advect boundary vertices
-        _elastic_current_verts = cast(list, self._elastic_current_verts)
-        if bdt > 0.0:
-            # One call for all rings (the displacement is pointwise).
-            moved = displace_coords_numba(
-                np.vstack(_elastic_current_verts),
-                self._grid_x_coords,
-                self._grid_y_coords,
-                vx,
-                vy,
-                bdt,
-                self._grid_dx,
-                self._grid_dy,
-            )
-            splits = np.cumsum([len(v) for v in _elastic_current_verts])[:-1]
-            _elastic_current_verts[:] = np.split(moved, splits)
-            if self._mass_xy is not None:
-                self._mass_xy = displace_coords_numba(
-                    self._mass_xy,
-                    self._grid_x_coords,
-                    self._grid_y_coords,
-                    vx,
-                    vy,
-                    bdt,
-                    self._grid_dx,
-                    self._grid_dy,
-                )
-
-        # Advect centroids
-        if cdt > 0.0:
-            self.points = displace_coords_numba(
-                self.points,
-                self._grid_x_coords,
-                self._grid_y_coords,
-                vx,
-                vy,
-                cdt,
-                self._grid_dx,
-                self._grid_dy,
-            )
-            if self._anchors is not None:
-                self._anchors = displace_coords_numba(
-                    self._anchors,
-                    self._grid_x_coords,
-                    self._grid_y_coords,
-                    vx,
-                    vy,
-                    cdt,
-                    self._grid_dx,
-                    self._grid_dy,
-                )
+        # Advect the generators
+        self.points = self._flow(self.points, ux, uy)
+        if self._anchors is not None:
+            self._anchors = self._flow(self._anchors, ux, uy)
 
         # Debug state
-        orig_cat = np.vstack(cast(list, self._elastic_verts))
         cur_cat = np.vstack(_elastic_current_verts)
-        self._debug_area_pressure = density / target_density - 1.0
+        areas = self._region_areas * self._areas_of_outlines(self._outline_xy) / self._outline_areas
+        weights = self._mass_weights
+        self._debug_area_pressure = (weights / weights.sum()) / (areas / areas.sum()) - 1.0
         self._debug_rho = rho_2d.copy()
         self._debug_vx = vx.copy()
         self._debug_vy = vy.copy()
         self._debug_vertex_xy = cur_cat.copy()
-        self._debug_vertex_disp = np.linalg.norm(cur_cat - orig_cat, axis=1)
-        self._debug_vertex_disp_vec = cur_cat - orig_cat
+        self._debug_vertex_disp_vec = cur_cat - np.vstack(self._elastic_verts)
+        self._debug_vertex_disp = np.linalg.norm(self._debug_vertex_disp_vec, axis=1)
 
         self._current_boundary = drop_sliver_holes(self._rebuild_boundary(_elastic_current_verts))
         sh.prepare(self._current_boundary)
@@ -536,6 +526,28 @@ class RasterField(BaseField):
         # _apply_boundary_adhesion() snaps centroids to the current shape.
         if self._adhesion_strength > 0.0 and self._boundary_idx is not None:
             self._boundary_line = self._current_boundary.boundary
+
+    def _flow(self, xy: NDArray[np.float64], ux: NDArray[np.float64], uy: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Points *xy* displaced by the grid field ``(ux, uy)``, in substeps that keep the map one-to-one.
+
+        With substeps of at most ``ELASTIC_MAX_STRAIN`` times the inverse of
+        the field's Lipschitz constant, distinct points stay distinct, so the
+        flow does not fold the boundary over itself.
+        """
+        from carto_flow.flow_cartogram.displacement import displace_coords_numba
+
+        lipschitz = math.sqrt(
+            sum(
+                float(np.abs(np.diff(u, axis=axis)).max(initial=0.0) / h) ** 2
+                for u in (ux, uy)
+                for axis, h in ((1, self._grid_dx), (0, self._grid_dy))
+            )
+        )
+        n = max(1, math.ceil(lipschitz / ELASTIC_MAX_STRAIN))
+        xs, ys = self._grid_x_coords, self._grid_y_coords
+        for _ in range(n):
+            xy = displace_coords_numba(xy, xs, ys, ux, uy, 1.0 / n, self._grid_dx, self._grid_dy)
+        return xy
 
     def _rebuild_boundary(self, rings: list):
         """Boundary (Multi)Polygon from the displaced rings.
@@ -560,8 +572,16 @@ class RasterField(BaseField):
             return self._current_boundary
         if len(parts) == 1:
             return parts[0]
-        left, right = sh.STRtree(parts).query(parts, predicate="intersects")
-        overlapping = np.unique(np.concatenate([left[left != right], right[left != right]]))
+        # Pairs of parts with intersecting envelopes, the larger part first: the
+        # test prepares the first geometry, and preparing the small one instead
+        # would scan the large outline once for every small part inside it.
+        left, right = sh.STRtree(parts).query(parts)
+        areas = sh.area(parts)
+        first = (areas[left] > areas[right]) | ((areas[left] == areas[right]) & (left < right))
+        left, right = left[first], right[first]
+        sh.prepare(parts[np.unique(left)])
+        hit = sh.intersects(parts[left], parts[right])
+        overlapping = np.unique(np.concatenate([left[hit], right[hit]]))
         if len(overlapping) == 0:
             return sh.multipolygons(parts)
         merged = sh.get_parts(sh.union_all(parts[overlapping]))
@@ -931,12 +951,6 @@ class RasterField(BaseField):
             + relaxation_factor * (target - self.points)
             + self._topology_spring(topology_weight, intra_topology_weight)
         )
-
-        if self._boundary_elasticity > 0.0:
-            full_labels = np.full(self._grid_nx * self._grid_ny, -1, dtype=np.intp)
-            active_idx = np.where(self._elastic_active_mask)[0]
-            full_labels[active_idx] = labels
-            self._last_labels_2d = full_labels.reshape(self._grid_ny, self._grid_nx)
 
         self._last_counts = counts
         self._constrain_points()

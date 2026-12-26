@@ -143,6 +143,32 @@ class TestTilingResult:
         )
         assert result.n_tiles == 5
 
+    def test_select_keeps_every_per_tile_field_together(self):
+        result = HexagonTiling().generate(bounds=(0.0, 0.0, 10.0, 10.0), tile_size=2.0)
+        keep = np.array([4, 0, 2])
+
+        selected = result._select(keep)
+
+        assert selected.polygons == [result.polygons[i] for i in keep]
+        assert selected.transforms == [result.transforms[i] for i in keep]
+        np.testing.assert_array_equal(selected.tile_set.cell, result.tile_set.cell[keep])
+        np.testing.assert_array_equal(selected.tile_set.aspect, result.tile_set.aspect[keep])
+        for name in ("adjacency", "vertex_adjacency"):
+            expected = getattr(result, name).toarray()[np.ix_(keep, keep)]
+            np.testing.assert_array_equal(getattr(selected, name).toarray(), expected)
+        assert selected.tile_size == result.tile_size
+
+    def test_every_field_says_whether_it_is_per_tile(self):
+        assert all("take" in f.metadata for f in dataclasses.fields(TilingResult))
+
+    @pytest.mark.parametrize("name", ["transforms", "adjacency", "vertex_adjacency", "tile_set"])
+    def test_field_of_another_length_is_refused(self, name):
+        result = HexagonTiling().generate(bounds=(0.0, 0.0, 10.0, 10.0), tile_size=2.0)
+        shorter = getattr(result._select(np.arange(3)), name)
+
+        with pytest.raises(ValueError, match=name):
+            dataclasses.replace(result, **{name: shorter})
+
 
 # ---------------------------------------------------------------------------
 # SquareTiling

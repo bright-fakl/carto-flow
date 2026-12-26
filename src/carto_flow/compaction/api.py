@@ -92,9 +92,9 @@ def _warn_missed_areas(errors: np.ndarray, index: Any) -> None:
 def _warn_blocked(rows: Any) -> None:
     if len(rows):
         warnings.warn(
-            "The compaction stopped early: boundaries that lie very close together block every step, so the regions "
-            f"connected to them may have changed less than asked (at rows {list(rows[:10])!r}). Look for very small or "
-            "very thin parts there.",
+            "The compaction stopped early: boundaries that lie very close together, or a very short border, block "
+            "further steps, so the regions connected to them may have changed less than asked (at rows "
+            f"{list(rows[:10])!r}). Look for very short borders or very small or thin parts there.",
             UserWarning,
             stacklevel=3,
         )
@@ -266,8 +266,8 @@ def compact_coverage(
     UserWarning
         If the input is not a clean coverage or is in geographic coordinates, if ``target_areas`` changes the area of
         a region by more than a factor of 1.5, or if a region misses its target area by more than 1 %. Regions with the
-        value zero are left out of the last two checks. Also if the compaction stops early because boundaries that lie
-        very close together block every step.
+        value zero are left out of the last two checks. Also if the compaction stops early because a very short
+        border, or boundaries that lie very close together, block further steps.
 
     Notes
     -----

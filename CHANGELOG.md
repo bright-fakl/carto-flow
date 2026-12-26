@@ -20,6 +20,13 @@ Releases before 2.0.0 have no changelog entry; see the
 - On the sphere, edges that still cross with points about 100 m apart, as where their shortest paths cross far from
   their ends, raise a `ValueError` that names the rows.
 
+### Fixed (compaction, stalled runs are reported)
+
+- `compact_coverage` now warns that it stopped early whenever its last descent stalled: the steps became too small
+  before the descent could tell whether it had converged, and a very short border or boundaries that lie very close
+  together refused them. Before, it warned only if not a single step was accepted and boundaries close together refused
+  the last one, so a descent held by a very short border ended without a warning. The results are unchanged.
+
 ### Fixed (tile layout memory for large lattices)
 
 - The memory of `TileLayout` with one tile per region no longer grows with the square of the number of lattice tiles.
@@ -75,6 +82,14 @@ Releases before 2.0.0 have no changelog entry; see the
 - `TileLayout` with `projection="auto"` computes data that covers too much of the earth for one local projection on the
   sphere, not in the Equal Earth projection. A tiling other than the hexagon and `offset` raise for such data. Data that
   would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth projection, with a warning.
+
+### Fixed (tilegrams of a lattice trimmed to the map)
+
+- `to_tilegram` wrote wrong tile references for a tile layout on a map of the whole earth, where the tiles beyond the
+  outline of the map are left out, so that `from_tilegram` placed the tiles elsewhere. `color_by="aspect"` of the tile
+  set plot took the aspects of other tiles, and `apply_tilegram` raised `IndexError` for a tile outside the lattice.
+- `apply_tilegram` adds no tiles beyond the outline of the map, except those that the document assigns.
+- `TilingResult` raises `ValueError` if a per-tile field does not have one entry per polygon.
 
 ### Fixed (compaction over small islands and across outlines)
 

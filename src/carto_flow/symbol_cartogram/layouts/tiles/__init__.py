@@ -31,7 +31,6 @@ Vocabulary used in the code:
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import warnings
 from collections.abc import Callable
@@ -219,27 +218,25 @@ class TileLayoutOptions:
             raise ValueError(f"spacing must be between 0 and 1, got {self.spacing}")
 
 
-def _on_the_map(tiling: TilingResult, crs: Any) -> TilingResult:
+def _on_the_map(tiling: TilingResult, crs: Any, always: NDArray[np.intp] | None = None) -> TilingResult:
     """The lattice without the tiles that reach beyond the area that the projection *crs* covers.
 
     A map of the whole earth has an outline, and a lattice over the bounding box of the data reaches beyond it. A
-    point out there has no longitude and latitude. Other input is returned unchanged.
+    point out there has no longitude and latitude. Other input is returned unchanged. The tiles with the indices
+    *always* stay.
     """
-    if crs is None or not crs.is_projected:
+    import pyproj
+
+    if crs is None or not (crs := pyproj.CRS(crs)).is_projected:
         return tiling
     coordinates, tile = shapely.get_coordinates(np.asarray(tiling.polygons, dtype=object), return_index=True)
     covered = _Inverse(crs).covers(coordinates)
     if covered.all():
         return tiling
     keep = np.setdiff1d(np.arange(len(tiling.polygons)), tile[~covered])
-    vertex = tiling.vertex_adjacency
-    return dataclasses.replace(
-        tiling,
-        polygons=[tiling.polygons[i] for i in keep],
-        transforms=[tiling.transforms[i] for i in keep],
-        adjacency=tiling.adjacency[keep][:, keep],
-        vertex_adjacency=None if vertex is None else vertex[keep][:, keep],
-    )
+    if always is not None:
+        keep = np.union1d(keep, always)
+    return tiling._select(keep)
 
 
 def _check_lattice_size(estimate: float, tile_scale: float) -> None:

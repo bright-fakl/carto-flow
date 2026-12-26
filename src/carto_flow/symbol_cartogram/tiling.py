@@ -32,9 +32,9 @@ import copy
 import math
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import isotile as _isotile
 import numpy as np
@@ -91,6 +91,22 @@ class TileTransform:
     flipped: bool = False
 
 
+# How each field of a TilingResult follows a selection of tiles: a function of the value and the indices of the kept
+# tiles for a field with one entry per tile, None for a field that all tiles share.
+
+
+def _take_list(value: list, keep: NDArray[np.intp]) -> list:
+    return [value[i] for i in keep]
+
+
+def _take_matrix(value: csr_array, keep: NDArray[np.intp]) -> csr_array:
+    return value[keep][:, keep]
+
+
+def _take_tile_set(value: TileSet, keep: NDArray[np.intp]) -> TileSet:
+    return value.select(keep)
+
+
 @dataclass
 class TilingResult:
     """Output of tiling generation.
@@ -130,15 +146,37 @@ class TilingResult:
 
     """
 
-    polygons: list[Polygon]
-    transforms: list[TileTransform]
-    adjacency: csr_array
-    vertex_adjacency: csr_array | None
-    tile_size: float
-    inscribed_radius: float
-    canonical_tile: Polygon
-    n_base_vertices: int | None = None
-    tile_set: TileSet | None = None
+    polygons: list[Polygon] = field(metadata={"take": _take_list})
+    transforms: list[TileTransform] = field(metadata={"take": _take_list})
+    adjacency: csr_array = field(metadata={"take": _take_matrix})
+    vertex_adjacency: csr_array | None = field(metadata={"take": _take_matrix})
+    tile_size: float = field(metadata={"take": None})
+    inscribed_radius: float = field(metadata={"take": None})
+    canonical_tile: Polygon = field(metadata={"take": None})
+    n_base_vertices: int | None = field(default=None, metadata={"take": None})
+    tile_set: TileSet | None = field(default=None, metadata={"take": _take_tile_set})
+
+    def __post_init__(self) -> None:
+        n = len(self.polygons)
+        for f in fields(self):
+            value = getattr(self, f.name)
+            take = f.metadata["take"]
+            if take is None or value is None:
+                continue
+            expected: Any = (n, n) if take is _take_matrix else n
+            size = value.shape if take is _take_matrix else len(value)
+            if size != expected:
+                raise ValueError(f"TilingResult.{f.name} has size {size}, not {expected} as the {n} polygons need")
+
+    def _select(self, keep: NDArray[np.intp]) -> TilingResult:
+        """The tiles with the indices *keep*, in that order."""
+        changes: dict[str, Any] = {}
+        for f in fields(self):
+            value = getattr(self, f.name)
+            take = f.metadata["take"]
+            if take is not None and value is not None:
+                changes[f.name] = take(value, keep)
+        return replace(self, **changes)
 
     @property
     def centers(self) -> NDArray[np.floating]:

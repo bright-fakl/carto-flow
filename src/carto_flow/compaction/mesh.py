@@ -47,6 +47,7 @@ import shapely
 from .._map import Map, view
 from .._map.join import join
 from .obstacles import Obstacles
+from .sweep import Outlines, components
 
 WATER = -1
 """Phase of the space outside all regions."""
@@ -207,7 +208,8 @@ def resample_arcs(
     at the same parameters, and a new vertex is on the coast if an inner vertex of the old arc was (for an arc
     without inner vertices, if both ends were).
 
-    An arc whose new pieces would cross an obstacle gets twice as many; if they still do, it keeps its vertices.
+    An arc whose new pieces would cross an obstacle gets twice as many; if they still do, it keeps its vertices. A
+    piece that would pass over an outline not connected to the arc is divided further (:mod:`.sweep`).
 
     Returns the new mesh with its anchors and coast marks.
     """
@@ -219,6 +221,8 @@ def resample_arcs(
         key[(int(ids[-1]), int(ids[-2]))] = (i, -1)
     positions, anchors, marks = list(X), list(anchor), list(coast)
     divided = []  # vertex ids of every arc after resampling
+    label = components(arcs, len(X))
+    outlines = _outlines(X, np.unique(np.concatenate(arcs)), label, obstacles)
     for ids in arcs:
         P = X[ids]
         s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
@@ -236,6 +240,8 @@ def resample_arcs(
             if keep:
                 keep = not len(obstacles.hits(P[:-1], P[1:])) or len(P) >= (4 if ids[0] == ids[-1] else 3)
         t = s[1:-1] if keep else np.linspace(0, s[-1], pieces + 1)[1:-1]
+        if outlines.several and not keep:
+            t = outlines.refine(P, s, t, label[ids[0]])
         A = anchor[ids]
         on_coast = bool(coast[ids[1:-1]].any()) if len(ids) > 2 else bool(coast[ids[0]] and coast[ids[-1]])
         new = list(range(len(positions), len(positions) + len(t)))
@@ -292,6 +298,12 @@ def _crossing_arcs(X: np.ndarray, arcs: list) -> set:
     segments = shapely.linestrings(np.stack([X[A], X[B]], axis=1))
     i, j = shapely.STRtree(segments).query(segments, predicate="crosses")
     return set(zip(arc[i].tolist(), arc[j].tolist(), strict=True))
+
+
+def _outlines(X: np.ndarray, used: np.ndarray, label: np.ndarray, obstacles: Obstacles | None) -> Outlines:
+    """The points of a mesh (the vertices ``used`` of ``X``, with the label of their outline) and of the obstacles."""
+    fixed = obstacles.ends[::2] if obstacles is not None else np.empty((0, 2))
+    return Outlines(np.vstack([X[used], fixed]), np.concatenate([label[used], np.full(len(fixed), -1)]), used)
 
 
 def joined_rings(map_: Map, snap_rel: float = 1e-7) -> tuple[np.ndarray, list]:
@@ -356,6 +368,9 @@ def build_mesh(
         not meshed. The largest part of a region is always meshed.
     obstacles : Obstacles, optional
         Fixed land; arcs whose resampled chords would cross it are resampled more finely.
+
+    A chord that would pass over an outline not connected to its arc, or over an obstacle, is divided further, so that
+    the mesh keeps them on the side that they are on in the input (:mod:`.sweep`).
     """
     geometries = shapely.orient_polygons(view(map_))  # exterior counterclockwise, holes clockwise
     polygons = [(r, poly) for r, g in enumerate(geometries) for poly in shapely.get_parts(g)]  # per polygon of the map
@@ -426,6 +441,9 @@ def build_mesh(
     # pairs of arcs that already cross in the input, as where regions overlap: finer chords follow the input, so they
     # would cross as well
     crossed = _crossing_arcs(pos, arcs)
+    # the outlines that a resampled arc must not pass over: those not connected to it, and the obstacles
+    label = components(arcs, len(pos))
+    outlines = _outlines(pos, np.unique(np.concatenate(arcs)), label, obstacles)
     for _ in range(12):
         points = [pos[v] for v in node_ids]
         resampled, segment_arc = [], []
@@ -438,6 +456,8 @@ def build_mesh(
                 mid = _divide(P, max(arc_spacing[ai], 1e-12 * spacing))[1:-1]
             else:
                 t = np.linspace(0, length, n + 1)[1:-1]
+                if outlines.several:
+                    t = outlines.refine(P, s, t, label[a[0]])
                 mid = np.column_stack([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])])
             chain = [node_new[a[0]], *range(len(points), len(points) + len(mid)), node_new[a[-1]]]
             points.extend(mid)

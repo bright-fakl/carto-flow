@@ -703,6 +703,7 @@ def _apply_on_sphere(ctx: _Context, cartogram: SymbolCartogram, document: dict[s
 
 def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | Path) -> SymbolCartogram:
     """A new cartogram with the tiles of the document; see :meth:`SymbolCartogram.apply_tilegram`."""
+    from .layouts.tiles import _on_the_map
     from .layouts.tiles._assignment import neighbor_lists, tile_step
     from .layouts.tiles._output import _build_geodataframes, _build_transforms
     from .styling import Styling
@@ -732,6 +733,14 @@ def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | P
     index = {ref: t for t, ref in enumerate(window)}
     if any(ref not in index for ref, _ in entries):
         tiling = _extend_tiling(tiling, [ref for ref, _ in entries])  # type: ignore[misc]
+        extended = tiling.tile_set
+        assert extended is not None  # noqa: S101
+        # As the layout does, leave out the tiles beyond the area of the map: those of the cartogram and those that the
+        # document uses stay.
+        used = {ref for ref, _ in entries}
+        references = zip(extended.cell.tolist(), extended.aspect.tolist(), strict=True)
+        stay = [t for t, ((u, v), a) in enumerate(references) if t < len(window) or (u, v, a) in used]
+        tiling = _on_the_map(tiling, result.crs, always=np.asarray(stay, dtype=np.intp))
         extended = tiling.tile_set
         assert extended is not None  # noqa: S101
         index = {

@@ -32,7 +32,7 @@ result_fixed = vor.create_voronoi_cartogram(
 result_elastic = vor.create_voronoi_cartogram(
     us_states,
     weights="Population (Millions)",
-    backend=vor.RasterBackend(resolution=256, boundary=vor.ElasticBoundary(strength=0.05)),
+    backend=vor.RasterBackend(resolution=256, boundary=vor.ElasticBoundary()),
     options=opts,
 )
 
@@ -43,7 +43,7 @@ get_style().apply(fig)
 for ax, res, title in zip(
     axes,
     [result_fixed, result_elastic],
-    ["Fixed boundary", "ElasticBoundary(strength=0.05)"],
+    ["Fixed boundary", "ElasticBoundary()"],
     strict=False,
 ):
     res.plot("Population (Millions)", ax=ax)

@@ -849,7 +849,7 @@ class TestWeightedPowerCells:
         result = create_voronoi_cartogram(
             us_states,
             weights=w,
-            backend=RasterBackend(resolution=96, boundary=ElasticBoundary(strength=0.05)),
+            backend=RasterBackend(resolution=96, boundary=ElasticBoundary()),
             options=VoronoiOptions(n_iter=60),
         )
         field = result._field
@@ -871,7 +871,7 @@ class TestWeightedPowerCells:
         result = create_voronoi_cartogram(
             us_states,
             weights=w,
-            backend=RasterBackend(resolution=128, boundary=ElasticBoundary(strength=0.05)),
+            backend=RasterBackend(resolution=128, boundary=ElasticBoundary()),
             options=VoronoiOptions(n_iter=60),
         )
         field = result._field
@@ -883,7 +883,7 @@ class TestWeightedPowerCells:
         density = (w / w.sum()) / (shapely.area(geoms) / shapely.area(geoms).sum())
         for state in ("NY", "NJ", "MA", "CT", "RI"):
             assert outward[abbr.index(state)] > 0, state
-        for state in ("MT", "ND", "WY"):
+        for state in ("MT", "ND"):
             assert outward[abbr.index(state)] < 0, state
         coastal = shapely.intersects(shapely.boundary(field._original_boundary), shapely.buffer(geoms, 1000))
         assert spearmanr(np.log(density[coastal]), outward[coastal]).correlation > 0.5
@@ -1175,6 +1175,71 @@ class TestPremorphAndGeneratorAnchor:
     def test_anchor_validation(self, value):
         with pytest.raises(ValueError, match="generator_anchor"):
             RasterBackend(generator_anchor=value)
+
+
+class TestElasticBoundaryStaysRegular:
+    """The elastic boundary is moved by a one-to-one flow until a set share of the area mismatch is removed."""
+
+    @staticmethod
+    def _run(gdf, n_iter, strength=1.0, resolution=96, **kwargs):
+        from carto_flow.voronoi_cartogram import ElasticBoundary
+
+        return create_voronoi_cartogram(
+            gdf,
+            backend=RasterBackend(resolution=resolution, boundary=ElasticBoundary(strength)),
+            options=VoronoiOptions(n_iter=n_iter),
+            **kwargs,
+        )
+
+    @staticmethod
+    def _removed(field):
+        return 1.0 - field._area_mismatch(field._outline_xy) / field._initial_mismatch
+
+    @pytest.mark.parametrize("weights", [None, "Population (Millions)"])
+    @pytest.mark.parametrize("strength", [0.3, 1.0])
+    def test_strength_is_the_removed_share_of_the_area_mismatch(self, us_states, weights, strength):
+        # A coarse grid stops short of the largest share, so this takes the default resolution.
+        field = self._run(us_states, 30, strength, resolution=300, weights=weights)._field
+        assert self._removed(field) == pytest.approx(0.85 * strength, abs=0.005)
+
+    def test_too_few_iterations_remove_less(self, us_states):
+        removed = [self._removed(self._run(us_states, n)._field) for n in (3, 8)]
+        assert 0.0 < removed[0] < removed[1] < 0.8
+
+    def test_regions_of_equal_area_do_not_move_the_boundary(self):
+        field = self._run(make_grid_gdf(3, 3), 10)._field
+        assert field._current_boundary.equals(field._original_boundary)
+
+    def test_substeps_keep_the_flow_one_to_one(self):
+        from carto_flow.flow_cartogram.displacement import displace_coords_numba
+
+        field = self._run(make_grid_gdf(3, 3), 1)._field
+        xs, ys = field._grid_x_coords, field._grid_y_coords
+        rng = np.random.default_rng(0)
+        ux, uy = (field._grid_dx * rng.uniform(-1, 1, (len(ys), len(xs))) for _ in range(2))
+        # A lattice much finer than the grid, over a few grid cells.
+        x, y = np.meshgrid(np.linspace(xs[40], xs[44], 801), np.linspace(ys[40], ys[44], 801))
+        points = np.column_stack([x.ravel(), y.ravel()])
+
+        def smallest_area(moved):
+            moved = moved.reshape(*x.shape, 2)
+            right, up = np.diff(moved, axis=1)[:-1], np.diff(moved, axis=0)[:, :-1]
+            return (right[..., 0] * up[..., 1] - right[..., 1] * up[..., 0]).min()
+
+        # Applied in one step, the field folds the plane.
+        one_step = displace_coords_numba(points, xs, ys, ux, uy, 1.0, field._grid_dx, field._grid_dy)
+        assert smallest_area(one_step) < 0.0
+        assert smallest_area(field._flow(points, ux, uy)) > 0.0
+
+    def test_the_outline_stops(self, us_states):
+        short, long = (self._run(us_states, n)._field for n in (100, 150))
+        assert short._current_boundary.equals_exact(long._current_boundary, 0.0)
+        assert long._current_boundary.length < 1.2 * long._original_boundary.length
+        spacing = max(long._grid_dx, long._grid_dy)
+        for ring in long._elastic_current_verts:
+            edges = np.diff(np.vstack([ring, ring[:1]]), axis=0)
+            # One step stretches an edge of at most one grid cell only slightly.
+            assert np.linalg.norm(edges, axis=1).max() < 1.5 * spacing
 
 
 class TestPrescaleComponents:

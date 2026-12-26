@@ -145,18 +145,27 @@ class AdhesiveBoundary:
 class ElasticBoundary:
     """FFT-driven elastic boundary deformation (RasterBackend only).
 
-    Each iteration the outer boundary is deformed by a velocity field driven
-    by area pressure, allowing the outer shape to adapt to the data.
-    Without weights the pressure comes from the cell areas.  With weights it
-    comes from the input density (weight per input region area) carried
-    along by the boundary flow, so the boundary moves outward next to regions
-    whose weight share exceeds their area share and inward next to sparse
-    ones.
+    The outer boundary is deformed by a velocity field driven by the density
+    of the input regions, carried along by the flow: the weight per region
+    area, with weight 1 per region without ``weights``.  The boundary moves
+    outward next to regions whose weight share exceeds their area share and
+    inward next to the others.  Without weights it therefore deforms toward
+    regions of equal area, the common target of the cells.
+
+    The *mismatch* is the share of the map area that belongs to the wrong
+    region: half the sum over the carried regions of the absolute difference
+    between area share and weight share.  The boundary stops once the flow has
+    removed ``0.85 * strength`` of the mismatch of the input.
 
     Parameters
     ----------
     strength : float
-        Deformation strength in ``[0, 1]``.  ``0`` = rigid hard-clip; ``0.02`` to ``0.05`` gives a smooth outline.
+        How far the boundary goes, in ``[0, 1]``: the removed share of the
+        mismatch is ``0.85 * strength``.  ``0`` = rigid hard-clip.  The
+        boundary takes one step per iteration and needs more iterations the
+        larger ``strength`` is; with too few (``VoronoiOptions.n_iter``, or a
+        convergence tolerance that ends the run) it removes less.  It also
+        stops when the mismatch stops falling.
     step_scale : float
         Internal tuning setting (a non-default value is deprecated). Boundary advection speed as a
         fraction of the centroid advection speed, in ``(0, 1]``.  ``1.0`` = boundary and centroids
@@ -184,7 +193,7 @@ class ElasticBoundary:
         the snap target tracking the evolving boundary shape.
     """
 
-    strength: float = 0.3
+    strength: float = 1.0
     step_scale: float = 1.0
     density_smooth: float | None = None
     min_boundary_points: int | None = None
@@ -435,7 +444,7 @@ class RasterBackend:
     ...     gdf, backend=RasterBackend(resolution=300, distance_mode="geodesic")
     ... )
     >>> result = create_voronoi_cartogram(
-    ...     gdf, backend=RasterBackend(resolution=300, boundary=ElasticBoundary(0.3))
+    ...     gdf, backend=RasterBackend(resolution=300, boundary=ElasticBoundary())
     ... )
 
     Pure FFT-flow mode (no Lloyd relaxation):
@@ -444,7 +453,7 @@ class RasterBackend:
     ...     gdf,
     ...     backend=RasterBackend(
     ...         resolution=300,
-    ...         boundary=ElasticBoundary(strength=0.05),
+    ...         boundary=ElasticBoundary(strength=0.5),
     ...         distance_mode="geodesic",
     ...     ),
     ... )

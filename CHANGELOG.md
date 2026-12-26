@@ -16,6 +16,16 @@ Releases before 2.0.0 have no changelog entry; see the
   a polygon is now repaired there. One case is the cell table of a world Voronoi cartogram with `premorph=True`, as
   input to another cartogram.
 
+### Fixed (compaction, borders that cross or almost touch)
+
+- `compact_coverage` could return two neighbors that overlap, such as New Jersey and Delaware at `strength=1,
+  coast_weight=0`: when the borders were divided again after a change of neighbors, borders that share an outline were
+  not tested against each other.
+- Boundaries that almost touch, such as two coasts a fraction of a meter apart on a map of the world, or the ends of a
+  very short border, no longer stall the descent. Before, the compaction could end early without a warning, and the map
+  changed much less than it should.
+- Results of most maps differ slightly from before, as the compaction reacts to small differences.
+
 ### Changed (Voronoi elastic boundary: `strength` is the share of area mismatch removed)
 
 - `ElasticBoundary.strength` p now sets how far the boundary goes: it stops once it has removed the share 0.85 p of the

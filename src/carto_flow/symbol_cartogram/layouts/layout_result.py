@@ -6,6 +6,7 @@ of layout algorithms, and the Transform dataclass for per-geometry transforms.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,7 @@ from ...style import _mix, resolve_style, styled
 if TYPE_CHECKING:
     from ..symbols import Symbol
     from ..tiling import TilingResult
+    from .data_prep import Sizing
 
 
 @dataclass
@@ -380,8 +382,16 @@ class LayoutResult:
 
         if "tilegram" in data:
             from ..tilegram_import import _layout_from_document
+            from .data_prep import Sizing
 
-            return _layout_from_document(data["tilegram"])[0]
+            rebuilt = _layout_from_document(data["tilegram"])[0]
+            if "sizing" in data:
+                rebuilt._sizing = Sizing(**data["sizing"])
+                rebuilt.sizes = np.array(data["sizes"], dtype=float)
+                rebuilt.transforms = [
+                    dataclasses.replace(t, scale=s) for t, s in zip(rebuilt.transforms, data["scales"], strict=True)
+                ]
+            return rebuilt
 
         # Reconstruct canonical symbol
         symbol_data = data["canonical_symbol"]
@@ -464,6 +474,10 @@ class LayoutResult:
             source_indices=source_indices,
             group_ids=group_ids,
         )
+        if "sizing" in data and isinstance(result, TileLayoutResult):
+            from .data_prep import Sizing
+
+            result._sizing = Sizing(**data["sizing"])
         if "tile_symbols" in data and isinstance(result, TileLayoutResult):
             from ..symbols import _CenteredTileSymbol
 
@@ -733,6 +747,8 @@ class TileLayoutResult(TiledLayoutResult):
     # The sizing column and the group_by value of each group id, for the export of a tilegram document.
     _size_column: str | None = None
     _group_values: list | None = None
+    # How the symbols were sized, for restyle; None for a result built from a document that was not sized.
+    _sizing: Sizing | None = None
 
     def symbol_of(self, i: int) -> Symbol:
         return self.canonical_symbol if self.tile_symbols is None else self.tile_symbols[i]
@@ -740,8 +756,15 @@ class TileLayoutResult(TiledLayoutResult):
     def serialize(self) -> dict[str, Any]:
         # A result built from a document is rebuilt from it.
         if self.document is not None:
-            return {"layout_type": self.layout_type, "tilegram": self.document}
+            data: dict[str, Any] = {"layout_type": self.layout_type, "tilegram": self.document}
+            if self._sizing is not None:  # the document holds no sizes
+                data["sizing"] = dataclasses.asdict(self._sizing)
+                data["sizes"] = self.sizes.tolist()
+                data["scales"] = [t.scale for t in self.transforms]
+            return data
         data = super().serialize()
+        if self._sizing is not None:
+            data["sizing"] = dataclasses.asdict(self._sizing)
         if self.tile_symbols is not None:  # tiles that differ in shape, as on the sphere
             data["tile_symbols"] = [[list(c) for c in s.unit_polygon().exterior.coords] for s in self.tile_symbols]
         return data

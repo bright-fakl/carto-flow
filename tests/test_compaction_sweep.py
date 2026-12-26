@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 import shapely
-from shapely.geometry import MultiPolygon, box
+from shapely.geometry import LineString, MultiPolygon, box
 
 from carto_flow import compact_coverage
 from carto_flow._map import view
@@ -55,6 +55,19 @@ def test_a_chord_is_divided_where_it_would_pass_over_another_outline():
     assert not winding(bay.points, np.vstack([P, chain[::-1]])).any()
     # a point of the polyline's own outline does not divide it
     assert bay.refine(P, s, t, own=1) is t
+
+
+def test_resampling_after_a_topology_change_does_not_cross_outlines():
+    # a narrow bent inlet: equal pieces much longer than it is wide would cross its two shores
+    inlet = LineString([(10, 4), (6, 4.2), (4, 6), (4, 8)]).buffer(0.1, cap_style="flat", join_style="mitre")
+    land = shapely.segmentize(shapely.orient_polygons(box(0, 0, 10, 10).difference(inlet)), 0.25)
+    X = np.array(land.exterior.coords)[:-1]
+    mesh, _ = mesh_from_rings(X, [(0, 0, np.arange(len(X)))], 1, 1.5, [])
+
+    out, _, _ = resample_arcs(mesh, mesh.X.copy(), np.ones(len(mesh.X), bool))
+
+    assert len(out.X) < len(mesh.X)
+    assert shapely.Polygon(out.X[out.rings[0][2]]).is_valid
 
 
 def test_resampling_after_a_topology_change_keeps_an_island_in_its_bay():

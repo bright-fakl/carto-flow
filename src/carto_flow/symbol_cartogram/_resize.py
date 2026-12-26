@@ -150,5 +150,6 @@ def _resize(
     sizes, reference = _region_sizes(values, n_regions, sizing.size_scale, sizing.size_reference, sizing.size_clip)
     if sizing.per_tile:
         sizes = _per_tile_sizes(sizes, np.repeat(np.arange(n_regions), counts), counts, sizing.tile_size_expansion)
-    sizes = sizes * _reference_factor(sizes, reference, sizing.unit_radius, sizing.total_area)
+    if sizes.size:  # a document may assign no tile at all
+        sizes = sizes * _reference_factor(sizes, reference, sizing.unit_radius, sizing.total_area)
     return _resized(result, sizes, sizing, counts)

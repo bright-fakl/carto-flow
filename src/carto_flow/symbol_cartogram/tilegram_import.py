@@ -613,12 +613,15 @@ def _from_tilegram(
     size_scale: Literal["sqrt", "linear", "log"] = "sqrt",
     size_reference: Literal["max", "mean"] | float | None = None,
     size_clip: bool = True,
-    spacing: float = 0.0,
+    spacing: float | None = None,
     styling: Styling | None = None,
 ) -> SymbolCartogram:
     """The cartogram of a document; see :meth:`SymbolCartogram.from_tilegram`."""
+    from .layouts.tiles import TileLayoutOptions
     from .styling import Styling
 
+    if spacing is None:
+        spacing = TileLayoutOptions().spacing
     document = _load(source)
     _validate(document)
     result, data = _layout_from_document(document)

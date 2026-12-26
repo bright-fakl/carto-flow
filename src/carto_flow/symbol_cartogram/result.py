@@ -884,7 +884,7 @@ class SymbolCartogram:
         size_scale: Literal["sqrt", "linear", "log"] = "sqrt",
         size_reference: Literal["max", "mean"] | float | None = None,
         size_clip: bool = True,
-        spacing: float = 0.0,
+        spacing: float | None = None,
         styling: Styling | None = None,
     ) -> SymbolCartogram:
         """Build a cartogram from a tilegram document alone.
@@ -894,7 +894,7 @@ class SymbolCartogram:
         data. Its index holds the region ids as text; convert it to join other data, for example
         ``cartogram.to_geodataframe().index.astype(int)``, or compare on ``str(label)``.
 
-        Without ``size`` and ``spacing`` each symbol is its full tile. The input geometry of a region is taken from the first of ``references``
+        Each symbol is its tile with the gap of ``spacing``, all of one size without ``size``. The input geometry of a region is taken from the first of ``references``
         that holds shapes for regions; without it the geometry is None, the region has no displacement, and the
         metrics have no land holes. A reference by ``href`` is not read. A ``crs`` that cannot be parsed, or that
         is not geographic with a sphere lattice, is ignored with a warning. A sphere lattice gives a cartogram on
@@ -918,9 +918,9 @@ class SymbolCartogram:
             As in :func:`create_symbol_cartogram`; None is ``"max"``.
         size_clip : bool
             As in :func:`create_symbol_cartogram`.
-        spacing : float
-            Gap between the symbols, between 0 and 1, as in ``TileLayout(spacing=...)``. The default 0 leaves none;
-            that of ``TileLayout`` is 0.05.
+        spacing : float, optional
+            Gap between the symbols, between 0 and 1, as in ``TileLayout(spacing=...)``; None is its default, 0.05.
+            With 0 the symbols are the full tiles.
         styling : Styling, optional
             As in :func:`create_symbol_cartogram`.
 
@@ -943,7 +943,7 @@ class SymbolCartogram:
         --------
         >>> cartogram = SymbolCartogram.from_tilegram("states.tilegram.json")
         >>> _ = cartogram.plot("population")
-        >>> sized = SymbolCartogram.from_tilegram("states.tilegram.json", size="population", spacing=0.05)
+        >>> sized = SymbolCartogram.from_tilegram("states.tilegram.json", size="population", spacing=0.1)
         """
         from .tilegram_import import _from_tilegram
 

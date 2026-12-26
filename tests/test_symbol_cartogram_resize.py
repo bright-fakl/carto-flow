@@ -77,9 +77,29 @@ def test_styling_is_kept(gdf):
     assert len(resized.symbols.geometry.iloc[0].exterior.coords) == len(styled.symbols.geometry.iloc[0].exterior.coords)
 
 
-def test_from_tilegram_without_settings_fills_the_tiles(gdf):
-    loaded = SymbolCartogram.from_tilegram(_make(gdf).to_tilegram(properties="a"))
-    np.testing.assert_allclose([t.scale for t in loaded.layout_result.transforms], 1.0)
+def test_from_tilegram_has_the_gap_of_the_tile_layout(gdf):
+    computed = _make(gdf, None)
+    document = computed.to_tilegram()
+    _assert_same(SymbolCartogram.from_tilegram(document), computed)
+    full = SymbolCartogram.from_tilegram(document, spacing=0)
+    np.testing.assert_allclose([t.scale for t in full.layout_result.transforms], 1.0)
+    _assert_same(full.restyle(spacing=TileLayout()._options.spacing), computed)
+
+
+@pytest.mark.parametrize("spacing", [None, 0.0, 0.3])
+def test_apply_tilegram_keeps_the_gap_of_a_loaded_cartogram(gdf, spacing, tmp_path):
+    loaded = SymbolCartogram.from_tilegram(_make(gdf).to_tilegram(), spacing=spacing)
+    loaded.save(tmp_path / "c.json")
+    for cartogram in (loaded, SymbolCartogram.load(tmp_path / "c.json")):
+        _assert_same(cartogram.apply_tilegram(cartogram.to_tilegram()), loaded)
+
+
+def test_from_tilegram_without_an_assigned_tile(gdf):
+    document = _make(gdf).to_tilegram()
+    document["assignment"] = []
+    for region in document["regions"]:
+        del region["tiles"]
+    assert len(SymbolCartogram.from_tilegram(document).symbols) == 0
 
 
 @pytest.mark.parametrize("from_document", [False, True])

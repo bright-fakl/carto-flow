@@ -10,12 +10,15 @@ import geopandas as gpd
 import matplotlib
 import numpy as np
 import pandas as pd
+import pyproj
 import pytest
+import shapely
 from shapely import union_all
 from shapely.geometry import LinearRing, box
 
 matplotlib.use("Agg")
 
+from carto_flow.geo_utils.sphere import _Inverse
 from carto_flow.symbol_cartogram import (
     IsohedralTiling,
     SymbolCartogram,
@@ -632,3 +635,49 @@ def test_apply_rejects_a_changed_group():
     document = cartogram.to_tilegram()
     document["regions"][0]["group"] = document["groups"][-1]["id"]
     assert "group differs from the cartogram: 0" in _problems(cartogram, document)
+
+
+def _world() -> gpd.GeoDataFrame:
+    """Twelve boxes side by side around the equator: the lattice of their map reaches beyond the outline."""
+    geoms = [shapely.segmentize(box(-180 + 30 * i, -10, -150 + 30 * i, 10), 1.0) for i in range(12)]
+    return gpd.GeoDataFrame(geometry=geoms, crs="EPSG:4326")
+
+
+@pytest.mark.parametrize("tiling", ["hexagon", "square", "triangle"])
+def test_round_trip_of_a_lattice_trimmed_to_the_map(tiling):
+    cartogram = create_symbol_cartogram(
+        _world(), layout=TileLayout(tiling=tiling), projection="EPSG:8857", show_progress=False
+    )
+    result = cartogram.layout_result.tiling_result
+    assert len(result.tile_set) == result.n_tiles
+    centroids = shapely.get_coordinates(shapely.centroid(np.asarray(result.polygons, dtype=object)))
+    np.testing.assert_allclose(result.tile_set.centroids, centroids, atol=1e-3)
+
+    document = cartogram.to_tilegram()
+    loaded = SymbolCartogram.from_tilegram(document)
+    before, after = cartogram.layout_result.tiles_gdf, loaded.layout_result.tiles_gdf
+    np.testing.assert_allclose(after.bounds, before.bounds, atol=1e-3)
+    assert after.geometry_id.tolist() == before.geometry_id.tolist()
+    loaded.plot(projection="EPSG:4326")
+    _same_tiles(cartogram, cartogram.apply_tilegram(document))
+
+
+def test_apply_tilegram_outside_the_window_adds_no_tiles_beyond_the_map():
+    cartogram = create_symbol_cartogram(_world(), layout="tiles", projection="EPSG:8857", show_progress=False)
+    tiling = cartogram.layout_result.tiling_result
+    window = {tuple(reference) for reference in _window(cartogram)}
+    document = cartogram.to_tilegram()
+    i, j, k = document["assignment"][0][0]
+    outside = next([i + d, j, k] for d in range(1, 50) if (i + d, j, k) not in window)
+    document["assignment"][0][0] = outside
+
+    edited = cartogram.apply_tilegram(document)
+    extended = edited.layout_result.tiling_result
+
+    assert len(extended.tile_set) == extended.n_tiles
+    assert extended.polygons[: tiling.n_tiles] == tiling.polygons
+    assert sorted(map(str, edited.to_tilegram()["assignment"])) == sorted(map(str, document["assignment"]))
+    inverse = _Inverse(pyproj.CRS("EPSG:8857"))
+    used = set(edited.layout_result.assignments.tolist())
+    for t in range(tiling.n_tiles, extended.n_tiles):
+        assert t in used or inverse.covers(shapely.get_coordinates(extended.polygons[t])).all()

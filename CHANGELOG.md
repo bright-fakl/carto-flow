@@ -48,6 +48,14 @@ Releases before 2.0.0 have no changelog entry; see the
   sphere, not in the Equal Earth projection. A tiling other than the hexagon and `offset` raise for such data. Data that
   would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth projection, with a warning.
 
+### Fixed (tilegrams of a lattice trimmed to the map)
+
+- `to_tilegram` wrote wrong tile references for a tile layout on a map of the whole earth, where the tiles beyond the
+  outline of the map are left out, so that `from_tilegram` placed the tiles elsewhere. `color_by="aspect"` of the tile
+  set plot took the aspects of other tiles, and `apply_tilegram` raised `IndexError` for a tile outside the lattice.
+- `apply_tilegram` adds no tiles beyond the outline of the map, except those that the document assigns.
+- `TilingResult` raises `ValueError` if a per-tile field does not have one entry per polygon.
+
 ### Fixed (compaction over small islands and across outlines)
 
 - `compact_coverage` no longer moves a coast or a border over a small island, or over another outline that is not

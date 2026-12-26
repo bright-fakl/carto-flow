@@ -5,6 +5,7 @@ import pytest
 import shapely
 
 from carto_flow.geo_utils.plane import lonlat_to_plane, read_to_plane, to_plane
+from carto_flow.geo_utils.projection import resolve_projection
 from carto_flow.voronoi_cartogram import create_voronoi_cartogram
 
 
@@ -53,3 +54,14 @@ def test_voronoi_on_the_sphere_takes_it_as_input():
     regions = _frame(_thin(), shapely.box(1.0, -79.0, 3.0, -77.0))
     result = create_voronoi_cartogram(regions, projection="sphere")
     assert len(result.to_geodataframe()) == 2
+
+
+def test_a_flat_projection_gets_the_points_too():
+    thin = _thin()
+    other = shapely.Polygon([(0.0, -78.6), (0.2397, -78.44), (0.3597, -78.36), (0.6, -78.2), (0.0, -78.2)])
+    frame = _frame(thin, other)
+    assert not frame.to_crs("ESRI:54034").is_valid.all()  # the case that needs points
+    resolution = resolve_projection(frame, "ESRI:54034", unsupported=[], method="a test")
+    flat = resolution.forward(frame)
+    assert flat.is_valid.all()
+    assert shapely.is_empty(shapely.coverage_invalid_edges(flat.geometry.values)).all()

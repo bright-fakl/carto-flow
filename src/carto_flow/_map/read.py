@@ -235,10 +235,12 @@ def _untangle(
         begin[first[:-1]], end[first[1:] - 1] = points[a], points[b]
         interior = np.ones(first[-1], dtype=bool)
         interior[first[:-1]] = False
-        begin[interior] = np.vstack(inner)
+        # a map without borders has no edges at all
+        points_between = np.concatenate([np.empty((0, points.shape[1])), *inner])
+        begin[interior] = points_between
         interior = np.ones(first[-1], dtype=bool)
         interior[first[1:] - 1] = False
-        end[interior] = np.vstack(inner)
+        end[interior] = points_between
 
         pairs = of_edge[_crossing_segments(begin, end)]
         tangled: set[int] = set()

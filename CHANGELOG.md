@@ -15,8 +15,10 @@ Releases before 2.0.0 have no changelog entry; see the
   `projection="sphere"` where edges of a part only meters wide crossed in the plane of the sphere. More points are added
   on those edges, along the shortest paths, until they do not cross. One case is the cell table of a world Voronoi
   cartogram with `premorph=True`, as input to another cartogram.
-- Edges whose shortest paths cross each other, in a polygon that is valid with straight edges, raise a `ValueError`
-  that names the rows.
+- In a flat projection, points are added the same way where the edges of a valid polygon would cross as straight lines
+  of the projection.
+- On the sphere, edges that still cross with points about 100 m apart, as where their shortest paths cross far from
+  their ends, raise a `ValueError` that names the rows.
 
 ### Fixed (compaction, borders that cross or almost touch)
 

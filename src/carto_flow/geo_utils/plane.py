@@ -85,7 +85,7 @@ def read_to_plane(
         raise ValueError(
             f"invalid input: rows {rows[:10]!r} are valid as given, but their edges cross each other when read as "
             "shortest paths on the sphere. Add points along the edges as they are meant, for example with "
-            "shapely.segmentize."
+            "carto_flow.geo_utils.densify_coverage."
         )
     out = geometries.copy()
     # a region collapsed to a point has no rings to join and stays as it is, as does a row that is not a polygon

@@ -11,6 +11,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -71,7 +72,9 @@ class Resolution:
         """A GeoDataFrame or GeoSeries in the coordinates of the computation (unchanged on the sphere).
 
         Vertices are added along long edges, so that :meth:`backward` can convert vertex by vertex and a region keeps
-        its area on the earth.
+        its area on the earth. Where two edges of a polygon that is valid in *data* would cross as straight lines of the
+        projection, points are added on them first, along the shortest paths for longitude and latitude and along the
+        straight lines of a projected input.
         """
         if data is None or self.crs is None or not self.reprojected:
             return data
@@ -79,6 +82,17 @@ class Resolution:
             data = data.set_crs(self.input_crs)
         if data.geom_type.isin(["Point", "MultiPoint"]).all():
             return data.to_crs(self.crs)
+        out = self._forward_polygons(data)
+        given = np.asarray(data.geometry.values, dtype=object)
+        crossed = ~shapely.is_valid(out.geometry.values) & shapely.is_valid(given)
+        if not crossed.any():
+            return out
+        pointed = _points_where_crossing(given, np.flatnonzero(crossed), data.crs, self.crs)
+        return out if pointed is None else self._forward_polygons(_with_geometries(data, pointed))
+
+    def _forward_polygons(self, data: Any) -> Any:
+        """*data* in the coordinates of the computation, with points added along long edges."""
+        assert self.crs is not None  # noqa: S101
         out = _to_crs_joined(data, self.crs) if data.crs.is_geographic else data.to_crs(self.crs)
         geometries = np.asarray(out.geometry.values, dtype=object).copy()
         # a polygon collapsed to a point has no edges
@@ -216,6 +230,85 @@ def _map_sequences(geometry: Any, function: Any) -> Any:
     if geometry.geom_type in ("LineString", "LinearRing"):
         return type(geometry)(function(shapely.get_coordinates(geometry)))
     return type(geometry)([_map_sequences(part, function) for part in geometry.geoms])
+
+
+#: Doublings of the pieces of an edge that crosses another one, at most.
+_REFINEMENTS = 10
+
+
+def _points_where_crossing(geometries: NDArray, rows: NDArray, source: Any, target: Any) -> NDArray | None:
+    """*geometries* with points on the edges of *rows* that cross each other as straight lines in *target*.
+
+    Every polygon that has such an edge gets the same points, so neighbors keep sharing it. A row whose edges cross
+    with any number of points keeps its edges. None if no edge gets a point.
+    """
+    from .._map import plane, sphere
+
+    source = pyproj.CRS(source)
+    transformer = pyproj.Transformer.from_crs(source, target, always_xy=True)
+    pieces: dict[tuple, int] = {}
+
+    def cut(xy: NDArray) -> tuple[NDArray, list]:
+        """A closed ring with the pieces of its edges, and for every segment the edge it belongs to."""
+        out, edges = [], []
+        for a, b in zip(map(tuple, xy[:-1].tolist()), map(tuple, xy[1:].tolist()), strict=True):
+            key = (min(a, b), max(a, b))
+            count = pieces.get(key, 1)
+            out.append(np.array([a]))
+            if count > 1:
+                # from the same end in both directions, so that both sides of a border get the same points
+                low, high = np.array(key[0]), np.array(key[1])
+                t = np.arange(1, count) / count
+                if source.is_geographic:
+                    ends = sphere.from_lonlat(np.array(key))
+                    inner = sphere.to_lonlat(
+                        sphere.interpolate(np.tile(ends[0], (len(t), 1)), np.tile(ends[1], (len(t), 1)), t)
+                    )
+                    inner[:, 0] += 360.0 * np.round((low[0] - inner[:, 0]) / 360.0)
+                else:
+                    inner = low + t[:, None] * (high - low)
+                out.append(inner if a == key[0] else inner[::-1])
+            edges += [key] * count
+        return np.vstack([*out, xy[-1:]]), edges
+
+    for row in rows.tolist():
+        rings = [shapely.get_coordinates(ring) for ring in shapely.get_rings(shapely.get_parts(geometries[row]))]
+        changed: set = set()
+        for _ in range(_REFINEMENTS):
+            drawn = [cut(xy) for xy in rings]
+            begin = np.vstack([xy[:-1] for xy, _ in drawn])
+            end = np.vstack([xy[1:] for xy, _ in drawn])
+            edges = [edge for _, of_ring in drawn for edge in of_ring]
+            n = len(edges)
+            points = np.column_stack(transformer.transform(*np.vstack([begin, end]).T))
+            crossing = plane.crossing_edges(points, np.arange(n), np.arange(n, 2 * n))
+            tangled = {edges[i] for i in crossing.ravel().tolist()}
+            if not tangled:
+                break
+            changed |= tangled
+            for edge in tangled:
+                pieces[edge] = 2 * pieces.get(edge, 1)
+        else:
+            for edge in changed:
+                pieces.pop(edge, None)
+    if not pieces:
+        return None
+
+    def with_points(geometry: Any) -> Any:
+        parts = []
+        for polygon in shapely.get_parts(geometry):
+            exterior, *holes = [cut(shapely.get_coordinates(r))[0] for r in shapely.get_rings(polygon)]
+            parts.append(shapely.Polygon(exterior, holes))
+        return parts[0] if geometry.geom_type == "Polygon" else shapely.MultiPolygon(parts)
+
+    out = geometries.copy()
+    for i, geometry in enumerate(geometries):
+        if geometry is None or geometry.geom_type not in ("Polygon", "MultiPolygon") or geometry.is_empty:
+            continue
+        coordinates = shapely.get_coordinates(geometry).tolist()
+        if any((min(a, b), max(a, b)) in pieces for a, b in pairwise(map(tuple, coordinates))):
+            out[i] = with_points(geometry)
+    return out
 
 
 def _densify(geometries: NDArray, length: float) -> NDArray:

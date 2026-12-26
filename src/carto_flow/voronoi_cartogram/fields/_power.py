@@ -33,8 +33,8 @@ import shapely as sh
 from scipy.sparse import coo_matrix
 from scipy.spatial import ConvexHull, QhullError
 
+from .._clip import clip_together
 from .._dual import ascend, damped_solve
-from ._base import _keep_polygonal
 
 
 def nonempty_offsets(points: np.ndarray, offsets: np.ndarray, max_passes: int = 5, margin: float = 0.0) -> np.ndarray:
@@ -249,12 +249,7 @@ class ClippedPowerDiagram:
         return np.vstack(out)
 
     def _clip(self, raw: np.ndarray) -> np.ndarray:
-        inside = sh.contains_properly(self.boundary, raw)
-        cells = raw.copy()
-        need = np.where(~inside)[0]
-        if len(need):
-            cells[need] = [_keep_polygonal(c) for c in sh.intersection(raw[need], self.boundary)]
-        return cells
+        return clip_together(raw, np.arange(len(raw)), len(raw), self.boundary)
 
     # -- solve ------------------------------------------------------------
 

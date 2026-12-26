@@ -721,22 +721,22 @@ class TestSliverHoleBoundary:
 
         import shapely as sh
 
+        from carto_flow.voronoi_cartogram.fields import _raster
         from carto_flow.voronoi_cartogram.fields._raster import RasterField
 
         label_2d, points, x_coords, y_coords, dx, dy = self._grid()
         boundary = box(700000.0, 120000.0, 700000.0 + 4 * dx, 120000.0 + 4 * dy)
         field = RasterField(points, boundary, resolution=4)
 
-        real_intersection = sh.intersection
+        real_clip = _raster.clip_together
 
-        def collapsing_intersection(a, b, *args, **kwargs):
-            result = real_intersection(a, b, *args, **kwargs)
+        def collapsing_clip(*args, **kwargs):
+            cells = real_clip(*args, **kwargs)
             # Collapse only the staircase cell (the smaller of the two).
-            if getattr(result, "geom_type", "") == "Polygon" and result.area < 6 * dx * dy:
-                return sh.LineString([(700000.0, 120000.0), (710000.0, 130000.0)])
-            return result
+            cells[sh.area(cells) < 6 * dx * dy] = sh.Polygon()
+            return cells
 
-        monkeypatch.setattr(sh, "intersection", collapsing_intersection)
+        monkeypatch.setattr(_raster, "clip_together", collapsing_clip)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             cells = field._label_2d_to_cell_polys(
@@ -1207,3 +1207,16 @@ class TestPrescaleComponents:
     def test_areas_reach_their_weights_without_prescale(self, states_with_alaska_hawaii):
         _, err = self._run(states_with_alaska_hawaii, prescale=False)
         assert err.max() <= VoronoiOptions().area_error_tol
+
+
+@pytest.mark.parametrize("backend", [ExactBackend(), RasterBackend()], ids=["exact", "raster"])
+def test_neighboring_cells_share_the_points_of_their_borders(backend):
+    """Countries on an equal-area plane: a clip cell by cell leaves borders that do not match."""
+    import shapely
+
+    from carto_flow.data import load_world
+
+    world = load_world().to_crs("ESRI:54034")
+    result = create_voronoi_cartogram(world, backend=backend)
+    cells = np.asarray(result.to_geodataframe().geometry.values, dtype=object)
+    assert shapely.is_empty(shapely.coverage_invalid_edges(cells)).all()

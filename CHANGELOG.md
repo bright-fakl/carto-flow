@@ -43,11 +43,21 @@ Releases before 2.0.0 have no changelog entry; see the
   Results with `coast_floor` above 0 can differ. Where neighbors overlap or leave gaps wider than the tolerance for
   joining them, that stretch counts as coast, as it does for the rest of the compaction.
 
+### Fixed (neighboring Voronoi cells share the points of their borders)
+
+- The cells of a Voronoi cartogram are clipped to the boundary all at once, not one by one, and on the sphere a corner
+  is computed the same way for every cell that has it. Neighbors share the points of their borders, so the cells form
+  a coverage: before, they differed by rounding, with all cells on the sphere and, in the plane, cells of
+  `ExactBackend` and of `RasterBackend` without weights or with `distance_mode="geodesic"`.
+- With `RasterBackend` without weights or with `distance_mode="geodesic"`, the smoothing of the cell borders no longer
+  makes neighbors overlap. Cells next to such a border differ from before, by up to 2.3 % of their area for the world
+  countries.
+
 ### Fixed (Voronoi cartogram of a table of cells on the sphere)
 
 - A Voronoi cartogram with `projection="sphere"` accepts the cell table of another one (`to_geodataframe()`) instead
-  of raising `GEOSException`. The borders that two cells share differ by rounding; the union of the regions is now taken
-  at a precision of 1e-9 degrees (0.1 mm), which leaves no gaps of that size.
+  of raising `GEOSException`. Regions whose shared borders differ by rounding, as those of such a table did, are
+  accepted too: the union of the regions is taken at a precision of 1e-9 degrees (0.1 mm).
 
 ### Fixed (compaction, borders between neighbors)
 

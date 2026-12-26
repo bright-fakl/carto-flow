@@ -64,13 +64,35 @@ def test_voronoi_from_0_to_360_follows_the_weights(countries):
     assert share == pytest.approx(countries.pop_est / countries.pop_est.sum(), rel=0.02)
 
 
-@pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor")
-def test_the_cells_of_a_cartogram_are_input_to_another_as_a_table():
-    # the borders that two cells share differ by rounding, which leaves gaps of that size in the union of the cells
+@pytest.fixture(scope="module")
+def states():
     states = load_us_states()
-    states = states[~states["name"].isin(["Alaska", "Hawaii"])].reset_index(drop=True)
+    return states[~states["name"].isin(["Alaska", "Hawaii"])].reset_index(drop=True)
+
+
+@pytest.mark.parametrize("boundary", ["union", "bbox"])
+def test_neighboring_cells_share_the_points_of_their_borders(states, boundary):
+    result = create_voronoi_cartogram(states, projection="sphere", boundary=boundary)
+    cells = np.asarray(result.to_geodataframe().geometry.values, dtype=object)
+    assert shapely.is_empty(shapely.coverage_invalid_edges(cells)).all()
+    assert len(shapely.union_all(cells).interiors) == 0
+
+
+def test_the_cells_of_a_cartogram_are_input_to_another_as_a_table(states):
     cells = create_voronoi_cartogram(states, projection="sphere").to_geodataframe()
     result = create_voronoi_cartogram(cells, projection="sphere")
+    assert result.metrics["mean_area_error_pct"] < 1.0
+
+
+@pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor")
+def test_neighbors_that_differ_by_rounding_are_input(states):
+    # each region moved by less than a nanometer of its own, which leaves gaps of that size in the union of the regions
+    shifted = states.copy()
+    steps = np.random.default_rng(0).uniform(-1e-10, 1e-10, (len(states), 2))
+    shifted["geometry"] = [
+        shapely.transform(g, lambda c, d=d: c + d) for g, d in zip(states.geometry.values, steps, strict=True)
+    ]
+    result = create_voronoi_cartogram(shifted, projection="sphere")
     assert result.metrics["mean_area_error_pct"] < 1.0
 
 

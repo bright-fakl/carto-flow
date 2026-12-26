@@ -31,6 +31,7 @@ from ..geo_utils.plane import RADIUS, to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, point_polygon
 from . import _sphere_kernels as kernels
+from ._clip import clip_together
 from ._dual import ascend, damped_solve
 from .options import VoronoiOptions
 from .result import VoronoiCartogram
@@ -47,6 +48,8 @@ _RESULT_STEP = np.radians(0.1)
 _PRECISION = 1e-9
 #: Distance in meters within which the map of the cells joins points, apart by the rounding of the cell polygons.
 _SAME_POINT = 1e-3
+#: Largest difference of the components of a corner of a cell from the same corner computed from its planes.
+_SAME_CORNER = 1e-7
 #: Iterations of the area solve on the exact cell polygons.
 _EXACT_ITERATIONS = 200
 _CHUNK = 20_000
@@ -665,29 +668,63 @@ def _cells(
     With *drawn*, the points that the steps add between the corners of the cells are appended to it.
     """
     points = generators * np.exp(offsets / 2.0)[:, None]
-    parts = shapely.get_parts(land)
-    tree = STRtree(parts) if len(parts) > 1 else None
-    out = [_EMPTY] * len(generators)
+    pieces: list = []
+    owners: list[int] = []
     for i, neighbors in enumerate(_neighbors(points)):
         if neighbors is None:
             continue
         normals = points[i] - points[np.asarray(neighbors, dtype=np.int64)]
         # the sphere in eight triangles, each clipped by the half spaces of the cell
-        corners, counts = kernels.clip_cell(normals)
-        eighths = [(corners[k, : counts[k]], 90.0 * (k // 2) - 135.0) for k in np.flatnonzero(counts >= 3)]
+        corners, counts, planes = kernels.clip_cell(normals)
+        eighths = [
+            (
+                _shared_corners(corners[k, : counts[k]], planes[k, : counts[k]], points, i, neighbors),
+                90.0 * (k // 2) - 135.0,
+            )
+            for k in np.flatnonzero(counts >= 3)
+        ]
         rings = [kernels.ring(vertices, middle, step) for vertices, middle in eighths]
         if drawn is not None:
             for ring, (vertices, middle) in zip(rings, eighths, strict=True):
                 # a step longer than any edge leaves the corners
                 corner = set(map(tuple, kernels.ring(vertices, middle, 4.0)))
                 drawn.append(np.array([p for p in ring if tuple(p) not in corner]).reshape(-1, 2))
-        pieces = [shapely.make_valid(shapely.polygons(ring)) for ring in rings]
-        cell = shapely.union_all(pieces, grid_size=_PRECISION)
-        # the parts of the land that the cell can meet; the others only slow down the intersection
-        near_land = land if tree is None else shapely.multipolygons(parts[np.sort(tree.query(cell))])
-        # and only their part inside the box of the cell: the intersection costs in proportion to the vertices of the land
-        near_land = shapely.clip_by_rect(near_land, *cell.bounds)
-        out[i] = _polygons(shapely.intersection(cell, near_land))
+        for ring in rings:
+            piece = shapely.make_valid(shapely.polygons(ring))
+            parts = [p for p in shapely.get_parts(shapely.get_parts(piece)) if isinstance(p, Polygon)]
+            pieces += parts
+            owners += [i] * len(parts)
+    cells = clip_together(np.array(pieces, dtype=object), np.array(owners, dtype=np.int64), len(generators), land)
+    return [_polygons(cell) for cell in cells]
+
+
+def _shared_corners(vertices: NDArray, planes: NDArray, points: NDArray, i: int, neighbors: list) -> NDArray:
+    """The corners of a piece of cell *i*, each computed from the planes that meet there.
+
+    A corner is the same for every cell that has it: it is taken from the generators in ascending order, not from the
+    order in which the cell was clipped. A corner whose planes are nearly parallel stays as it is.
+    """
+    out = vertices.copy()
+    for k in range(len(vertices)):
+        meeting = (planes[k - 1], planes[k])
+        axes = [int(-1 - h) for h in meeting if h < 0]
+        others = sorted({i, *(int(neighbors[h]) for h in meeting if h >= 0)})
+        if len(others) == 3:
+            a, b, c = others
+            point = np.cross(points[a] - points[b], points[a] - points[c])
+        elif len(others) == 2 and len(axes) == 1:
+            a, b = others
+            point = np.cross(points[a] - points[b], np.eye(3)[axes[0]])
+        elif len(axes) == 2 and axes[0] != axes[1]:
+            point = np.eye(3)[3 - axes[0] - axes[1]]
+        else:
+            continue
+        length = np.linalg.norm(point)
+        if length == 0.0:
+            continue
+        point = point / (length if point @ vertices[k] >= 0 else -length)
+        if np.abs(point - vertices[k]).max() < _SAME_CORNER:
+            out[k] = point
     return out
 
 

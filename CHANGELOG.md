@@ -30,6 +30,10 @@ Releases before 2.0.0 have no changelog entry; see the
 - The solve for the cell areas on the sphere no longer stops while cells on an island still have to hand land over to
   other cells across water. Before, a run could end far from its targets, depending on details of the input such as the
   spacing of the points of the outlines (world countries: a mean error of 2410 % for one spacing, 0.002 % for another).
+- Two equal tiny regions on a small detached island reach their areas. The solve weighs the borders between cells by
+  their length on the land, and measured that length by points 0.5 degrees apart, so a border on an island shorter than
+  that could count as absent, and the regions ended up to 32 % off. The length is now that of every stretch of a border
+  between two coast lines. Other results on the sphere differ within the tolerance of the solve.
 
 ### Fixed (compaction, coast floor)
 

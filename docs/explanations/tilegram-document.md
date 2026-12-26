@@ -38,6 +38,8 @@ It raises `ValueError` when the document is invalid. It also raises it for a val
 - the regions, compared by `id`, or the group of a region;
 - the number of tiles of a region, in `tiles` or in the assignment.
 
+A map of the whole earth has an outline, and beyond it there is no longitude and latitude. With a projected `crs`, `apply_tilegram` and `from_tilegram` raise `ValueError` for a document that assigns a tile reaching beyond that outline, and name the tiles and regions.
+
 Other fields are ignored, and the data of the cartogram never changes. To change more than the assignment, load the document with `from_tilegram`.
 
 ## Load a document

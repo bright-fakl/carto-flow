@@ -30,6 +30,7 @@ from .tilegram import (
     _land_pieces,
     _lonlat_point,
     _region_problems,
+    _reject_off_map,
     _rings,
     _same_tiles,
     _sphere_source,
@@ -509,6 +510,9 @@ def _layout_from_document(document: dict[str, Any]) -> tuple[TileLayoutResult, g
     region_of = {label: g for g, label in enumerate(labels)}
     source = _source_table(document, surface.crs)
     n_regions = len(regions)
+    if isinstance(surface, _PlaneTiles):
+        used = [surface.polygons[surface.index[ref]] for ref, _ in entries]  # type: ignore[index]
+        _reject_off_map(document["assignment"], used, surface.crs)
 
     assignment = np.full(surface.n_tiles, -1, dtype=np.intp)
     for ref, label in entries:

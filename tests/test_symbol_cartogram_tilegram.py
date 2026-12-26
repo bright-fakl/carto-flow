@@ -662,22 +662,64 @@ def test_round_trip_of_a_lattice_trimmed_to_the_map(tiling):
     _same_tiles(cartogram, cartogram.apply_tilegram(document))
 
 
-def test_apply_tilegram_outside_the_window_adds_no_tiles_beyond_the_map():
-    cartogram = create_symbol_cartogram(_world(), layout="tiles", projection="EPSG:8857", show_progress=False)
+def _move_first_region(cartogram: SymbolCartogram, off_map: bool) -> tuple[dict, list[int]]:
+    """A document with the first tile moved along its row to outside the lattice, on or beyond the map."""
     tiling = cartogram.layout_result.tiling_result
+    iso = tiling.tile_set.tiling
+    basis = np.array([iso.translation_u, iso.translation_v])
     window = {tuple(reference) for reference in _window(cartogram)}
     document = cartogram.to_tilegram()
     i, j, k = document["assignment"][0][0]
-    outside = next([i + d, j, k] for d in range(1, 50) if (i + d, j, k) not in window)
-    document["assignment"][0][0] = outside
+    inverse = _Inverse(pyproj.CRS("EPSG:8857"))
+    t = _window(cartogram).index([i, j, k])
+    for d in range(1, 60):
+        shifted = shapely.get_coordinates(tiling.polygons[t]) + d * basis[0]
+        if (i + d, j, k) not in window and inverse.covers(shifted).all() != off_map:
+            document["assignment"][0][0] = [i + d, j, k]
+            return document, [i + d, j, k]
+    raise AssertionError(f"no such tile beside tile {t}")
+
+
+def test_apply_tilegram_outside_the_window_adds_no_tiles_beyond_the_map():
+    # Data in the western half of the map: the lattice does not reach the eastern half.
+    cartogram = create_symbol_cartogram(_world().iloc[:5], layout="tiles", projection="EPSG:8857", show_progress=False)
+    tiling = cartogram.layout_result.tiling_result
+    document, _ = _move_first_region(cartogram, off_map=False)
 
     edited = cartogram.apply_tilegram(document)
     extended = edited.layout_result.tiling_result
 
+    assert extended.n_tiles > tiling.n_tiles
     assert len(extended.tile_set) == extended.n_tiles
     assert extended.polygons[: tiling.n_tiles] == tiling.polygons
     assert sorted(map(str, edited.to_tilegram()["assignment"])) == sorted(map(str, document["assignment"]))
-    inverse = _Inverse(pyproj.CRS("EPSG:8857"))
-    used = set(edited.layout_result.assignments.tolist())
-    for t in range(tiling.n_tiles, extended.n_tiles):
-        assert t in used or inverse.covers(shapely.get_coordinates(extended.polygons[t])).all()
+    assert _Inverse(pyproj.CRS("EPSG:8857")).covers(shapely.get_coordinates(extended.polygons)).all()
+    SymbolCartogram.from_tilegram(edited.to_tilegram())
+
+
+@pytest.mark.parametrize("load", ["computed", "document"])
+def test_tile_beyond_the_map_is_rejected(load):
+    cartogram = create_symbol_cartogram(_world(), layout="tiles", projection="EPSG:8857", show_progress=False)
+    document, reference = _move_first_region(cartogram, off_map=True)
+    if load == "document":
+        cartogram = SymbolCartogram.from_tilegram(cartogram.to_tilegram())
+    message = rf"beyond the outline of the map.*\[{reference[0]}, {reference[1]}, {reference[2]}\] \(region '0'\)"
+
+    with pytest.raises(ValueError, match=message):
+        cartogram.apply_tilegram(document)
+    with pytest.raises(ValueError, match=message):
+        SymbolCartogram.from_tilegram(document)
+
+
+@pytest.mark.parametrize("crs", ["EPSG:8857", "ESRI:54009", "ESRI:54008", "EPSG:3575"])
+@pytest.mark.parametrize("tiling", ["hexagon", "square", "triangle"])
+def test_written_documents_hold_no_tile_beyond_the_map(crs, tiling):
+    geoms = [shapely.segmentize(box(-180 + 45 * i, 35, -135 + 45 * i, 80), 1.0) for i in range(8)]
+    data = gpd.GeoDataFrame(geometry=geoms, crs="EPSG:4326")
+    cartogram = create_symbol_cartogram(
+        data, layout=TileLayout(tiling=tiling, tile_scale=0.5), projection=crs, show_progress=False
+    )
+    document = cartogram.to_tilegram()
+
+    cartogram.apply_tilegram(document)
+    SymbolCartogram.from_tilegram(document).apply_tilegram(document)

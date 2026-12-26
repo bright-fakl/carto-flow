@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import decimal
+import itertools
 import json
 import math
 from collections.abc import Sequence
@@ -68,6 +69,24 @@ def _cannot_apply(problems: list[str]) -> ValueError:
     """The error for a valid document that changes more than ``apply_tilegram`` takes over."""
     lines = "\n".join(f"- {p}" for p in problems)
     return ValueError(f"apply_tilegram cannot apply this tilegram document:\n{lines}\n{_APPLY_ADVICE}")
+
+
+def _reject_off_map(assignment: list[Any], polygons: list[Any], crs: Any) -> None:
+    """``ValueError`` if a tile of *assignment* reaches beyond the outline of the map of the projection *crs*.
+
+    *polygons* holds the outline of the tile of each entry ``[reference, region]``.
+    """
+    from .layouts.tiles import _beyond_the_map
+
+    off = [
+        f"{reference} (region {region!r})"
+        for reference, region in itertools.compress(assignment, _beyond_the_map(polygons, crs))
+    ]
+    if off:
+        raise ValueError(
+            "The tilegram document assigns tiles that reach beyond the outline of the map of its projection, where "
+            f"there is no longitude and latitude: {_listed(off)}. Move these regions to tiles inside the map."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -492,6 +511,12 @@ def _land_pieces(unit_geom: list, unit_cap: NDArray[np.intp], step: float, spher
     return np.bincount(np.asarray(piece_unit, dtype=np.intp), minlength=len(unit_geom))
 
 
+def _reference_index(tile_set: TileSet) -> dict[tuple[int, ...], int]:
+    """The tile of each tile reference ``(i, j, k)`` of *tile_set*."""
+    cells = zip(tile_set.cell.tolist(), tile_set.aspect.tolist(), strict=True)
+    return {(int(u), int(v), int(a)): t for t, ((u, v), a) in enumerate(cells)}
+
+
 def _extend_tiling(tiling: TilingResult, references: list[tuple[int, ...]]) -> TilingResult:
     """*tiling* with the lattice tiles around *references* ``(i, j, k)`` added after its own tiles.
 
@@ -735,18 +760,15 @@ def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | P
         tiling = _extend_tiling(tiling, [ref for ref, _ in entries])  # type: ignore[misc]
         extended = tiling.tile_set
         assert extended is not None  # noqa: S101
-        # As the layout does, leave out the tiles beyond the area of the map: those of the cartogram and those that the
-        # document uses stay.
-        used = {ref for ref, _ in entries}
-        references = zip(extended.cell.tolist(), extended.aspect.tolist(), strict=True)
-        stay = [t for t, ((u, v), a) in enumerate(references) if t < len(window) or (u, v, a) in used]
-        tiling = _on_the_map(tiling, result.crs, always=np.asarray(stay, dtype=np.intp))
+        index = _reference_index(extended)
+        _reject_off_map(document["assignment"], [tiling.polygons[index[ref]] for ref, _ in entries], result.crs)  # type: ignore[index]
+        # As the layout does, leave out the added tiles beyond the outline of the map.
+        tiling = _on_the_map(tiling, result.crs, always=np.arange(len(window)))
         extended = tiling.tile_set
         assert extended is not None  # noqa: S101
-        index = {
-            (int(u), int(v), int(a)): t
-            for t, ((u, v), a) in enumerate(zip(extended.cell.tolist(), extended.aspect.tolist(), strict=True))
-        }
+        index = _reference_index(extended)
+    else:
+        _reject_off_map(document["assignment"], [tiling.polygons[index[ref]] for ref, _ in entries], result.crs)  # type: ignore[index]
     region_of = {label: g for g, label in enumerate(ctx.labels)}
     n_lattice = len(tiling.polygons)
     assignment = np.full(n_lattice, -1, dtype=np.intp)

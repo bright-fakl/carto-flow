@@ -818,8 +818,8 @@ class SymbolCartogram:
             regions, their tile counts or group membership, the tile outlines of the lattice (compared to a
             thousandth of a tile). Any tile of the lattice may be used: in the plane the tile set of the cartogram grows
             to cover it.
-            :meth:`from_tilegram` loads such a document as a new cartogram. Also raised for the cases of
-            :meth:`to_tilegram`.
+            :meth:`from_tilegram` loads such a document as a new cartogram. Also raised for a tile that reaches beyond
+            the outline of the map of a projected ``crs``, and for the cases of :meth:`to_tilegram`.
         TypeError
             If *document* is not a dictionary or a path.
 
@@ -866,7 +866,9 @@ class SymbolCartogram:
         Raises
         ------
         ValueError
-            If the document breaks a rule of the format; the message lists the problems found.
+            If the document breaks a rule of the format; the message lists the problems found. Also if it assigns a
+            tile that reaches beyond the outline of the map of its projected ``crs``; the message names the tiles and
+            regions.
         TypeError
             If *document* is not a dictionary or a path.
 

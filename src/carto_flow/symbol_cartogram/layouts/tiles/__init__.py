@@ -218,25 +218,34 @@ class TileLayoutOptions:
             raise ValueError(f"spacing must be between 0 and 1, got {self.spacing}")
 
 
+def _beyond_the_map(polygons: list, crs: Any) -> NDArray[np.bool_]:
+    """Which of *polygons* reach beyond the area that the projection *crs* covers.
+
+    A map of the whole earth has an outline, and a point beyond it has no longitude and latitude. No polygon does
+    without a projected *crs*.
+    """
+    beyond = np.zeros(len(polygons), dtype=bool)
+    if crs is None:
+        return beyond
+    import pyproj
+
+    crs = pyproj.CRS(crs)
+    if crs.is_projected:
+        coordinates, polygon = shapely.get_coordinates(np.asarray(polygons, dtype=object), return_index=True)
+        beyond[polygon[~_Inverse(crs).covers(coordinates)]] = True
+    return beyond
+
+
 def _on_the_map(tiling: TilingResult, crs: Any, always: NDArray[np.intp] | None = None) -> TilingResult:
     """The lattice without the tiles that reach beyond the area that the projection *crs* covers.
 
-    A map of the whole earth has an outline, and a lattice over the bounding box of the data reaches beyond it. A
-    point out there has no longitude and latitude. Other input is returned unchanged. The tiles with the indices
-    *always* stay.
+    A lattice over the bounding box of data on a map of the whole earth reaches beyond the outline of the map. Other
+    input is returned unchanged. The tiles with the indices *always* stay.
     """
-    import pyproj
-
-    if crs is None or not (crs := pyproj.CRS(crs)).is_projected:
-        return tiling
-    coordinates, tile = shapely.get_coordinates(np.asarray(tiling.polygons, dtype=object), return_index=True)
-    covered = _Inverse(crs).covers(coordinates)
-    if covered.all():
-        return tiling
-    keep = np.setdiff1d(np.arange(len(tiling.polygons)), tile[~covered])
+    beyond = _beyond_the_map(tiling.polygons, crs)
     if always is not None:
-        keep = np.union1d(keep, always)
-    return tiling._select(keep)
+        beyond[always] = False
+    return tiling._select(np.flatnonzero(~beyond)) if beyond.any() else tiling
 
 
 def _check_lattice_size(estimate: float, tile_scale: float) -> None:

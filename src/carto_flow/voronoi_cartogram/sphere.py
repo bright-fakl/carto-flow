@@ -42,6 +42,9 @@ _WGS84 = "EPSG:4326"
 _STEP = np.radians(0.5)
 #: The same for the cells of the result, so that the area of a polygon agrees with the area that the solve reports.
 _RESULT_STEP = np.radians(0.1)
+#: Precision, in degrees (0.1 mm on the earth), of the unions of polygons. Points that differ by rounding, as on the
+#: shared border of two cells, fall on one point, so a union has no gaps of rounding size.
+_PRECISION = 1e-9
 #: Distance in meters within which the map of the cells joins points, apart by the rounding of the cell polygons.
 _SAME_POINT = 1e-3
 #: Iterations of the area solve on the exact cell polygons.
@@ -145,7 +148,7 @@ def _sphere_voronoi(
     else:
         morph_result, morphed = premorph()
         regions = np.asarray(morphed, dtype=object)
-    union = shapely.union_all(regions)
+    union = shapely.union_all(regions, grid_size=_PRECISION)
     if isinstance(boundary, str):
         if boundary not in ("union", "bbox"):
             raise ValueError("projection='sphere' takes boundary='union', 'bbox' (the whole earth) or a polygon")
@@ -679,7 +682,7 @@ def _cells(
                 corner = set(map(tuple, kernels.ring(vertices, middle, 4.0)))
                 drawn.append(np.array([p for p in ring if tuple(p) not in corner]).reshape(-1, 2))
         pieces = [shapely.make_valid(shapely.polygons(ring)) for ring in rings]
-        cell = shapely.union_all(pieces, grid_size=1e-9)
+        cell = shapely.union_all(pieces, grid_size=_PRECISION)
         # the parts of the land that the cell can meet; the others only slow down the intersection
         near_land = land if tree is None else shapely.multipolygons(parts[np.sort(tree.query(cell))])
         # and only their part inside the box of the cell: the intersection costs in proportion to the vertices of the land

@@ -39,6 +39,12 @@ Releases before 2.0.0 have no changelog entry; see the
   Results with `coast_floor` above 0 can differ. Where neighbors overlap or leave gaps wider than the tolerance for
   joining them, that stretch counts as coast, as it does for the rest of the compaction.
 
+### Fixed (Voronoi cartogram of a table of cells on the sphere)
+
+- A Voronoi cartogram with `projection="sphere"` accepts the cell table of another one (`to_geodataframe()`) instead
+  of raising `GEOSException`. The borders that two cells share differ by rounding; the union of the regions is now taken
+  at a precision of 1e-9 degrees (0.1 mm), which leaves no gaps of that size.
+
 ### Fixed (compaction, borders between neighbors)
 
 - `compact_coverage` joins neighbors whose copies of a border differ by distance, where before it joined the points of

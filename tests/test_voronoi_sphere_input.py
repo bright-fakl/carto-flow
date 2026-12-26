@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import shapely
 
-from carto_flow.data import load_world
+from carto_flow.data import load_us_states, load_world
 from carto_flow.geo_utils import geodesic_area
 from carto_flow.geo_utils.sphere import wrap_longitudes
 from carto_flow.voronoi_cartogram import create_voronoi_cartogram
@@ -62,6 +62,16 @@ def test_voronoi_from_0_to_360_follows_the_weights(countries):
     assert cells.total_bounds[0] >= -180 and cells.total_bounds[2] <= 180
     share = geodesic_area(cells) / geodesic_area(cells).sum()
     assert share == pytest.approx(countries.pop_est / countries.pop_est.sum(), rel=0.02)
+
+
+@pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor")
+def test_the_cells_of_a_cartogram_are_input_to_another_as_a_table():
+    # the borders that two cells share differ by rounding, which leaves gaps of that size in the union of the cells
+    states = load_us_states()
+    states = states[~states["name"].isin(["Alaska", "Hawaii"])].reset_index(drop=True)
+    cells = create_voronoi_cartogram(states, projection="sphere").to_geodataframe()
+    result = create_voronoi_cartogram(cells, projection="sphere")
+    assert result.metrics["mean_area_error_pct"] < 1.0
 
 
 def _bands(weights):

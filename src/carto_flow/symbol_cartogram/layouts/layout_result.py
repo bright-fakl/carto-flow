@@ -601,9 +601,10 @@ class TiledLayoutResult(LayoutResult):
         if show_symbols and cartogram is not None:
             symbols_result = cartogram.plot(ax=ax, **kwargs)
 
-        west, south, east, north = shapely.total_bounds([p for _, p in drawn]) if limits is None else limits
-        ax.set_xlim(west, east)
-        ax.set_ylim(south, north)
+        if drawn or limits is not None:  # a loaded document may hold no tile
+            west, south, east, north = shapely.total_bounds([p for _, p in drawn]) if limits is None else limits
+            ax.set_xlim(west, east)
+            ax.set_ylim(south, north)
         ax.set_aspect("equal")
         ax.set_axis_off()
         ax.set_title("Tiling Grid")
@@ -622,6 +623,7 @@ def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
     import pyproj
 
     from ...geo_utils.view import _AllHidden, view_crs, view_geometries
+    from .tiles import _beyond_the_map
 
     polygons = result.tiling_result.polygons
     crs = result.crs if cartogram is None else cartogram.symbols.crs
@@ -632,11 +634,16 @@ def _plane_tiles(result: Any, cartogram: Any, projection: Any) -> Any:
     if view is None or view == crs:
         return polygons
     message = "No tile has a position in the requested projection."
+    # A tile of a loaded document beyond the outline of the map of its coordinate system has no position elsewhere.
+    inside = np.flatnonzero(~_beyond_the_map(polygons, crs))
+    if len(polygons) and not len(inside):
+        raise ValueError(message)
+    tiles = np.full(len(polygons), shapely.Polygon(), dtype=object)
     try:
-        tiles = view_geometries(polygons, crs, view)
+        tiles[inside] = view_geometries([polygons[i] for i in inside], crs, view)
     except _AllHidden as error:
         raise ValueError(message) from error
-    if not np.isfinite(shapely.bounds(tiles)).all(axis=1).any():
+    if len(polygons) and not np.isfinite(shapely.bounds(tiles)).all(axis=1).any():
         raise ValueError(message)
     return tiles
 

@@ -20,7 +20,7 @@ edited.plot("population")
 
 - `regions`: one per input row that has a value in the sizing column. The `id` is the index label of the row as text, so the index labels must be unique. `tiles` is the number of tiles of the region. `properties` holds the sizing column (`size`, else `tile_count`) and the columns given as `properties`. `name` is written from the column given as `name`.
 - `groups`: with `group_by`, one per value, with the value as `id` and `name`.
-- `lattice`: the periodic lattice of the tiles. For a layout on the sphere (`projection="sphere"`), a [sphere lattice](tilegram-format.md#sphere-lattice) with every tile of the grid, used or not; a tile is referred to by its index.
+- `lattice`: the periodic lattice of the tiles, with every tile of the layout in its [`canvas`](tilegram-format.md#canvas), used or not. For a layout on the sphere (`projection="sphere"`), a [sphere lattice](tilegram-format.md#sphere-lattice) with every tile of the grid, used or not; a tile is referred to by its index.
 - `relations`: the bordering pairs the layout used, with their weights.
 - `references`: the outlines of the input, simplified to 3 % of a tile width. For a layout on the sphere they are in longitude and latitude, cut at longitude 180, and `crs` is `EPSG:4326`.
 
@@ -30,7 +30,7 @@ A sphere document is larger than a flat one, as it lists every tile: the lattice
 
 ## What apply accepts
 
-`apply_tilegram` takes a changed assignment and nothing else. Any tile of the lattice may be used. In the plane the tile set of the cartogram grows to cover tiles outside it, up to 200,000 lattice tiles; on the sphere the lattice is the whole grid.
+`apply_tilegram` takes a changed assignment and nothing else. Any tile of the lattice may be used. In the plane the cartogram takes the tiles that are assigned outside its own, within 200,000 lattice tiles around the assigned ones; on the sphere the lattice is the whole grid.
 
 It raises `ValueError` when the document is invalid. It also raises it for a valid document that changes:
 
@@ -44,7 +44,11 @@ Other fields are ignored, and the data of the cartogram never changes. To change
 
 ## Load a document
 
-`SymbolCartogram.from_tilegram` builds a cartogram from a document alone, from a dictionary or a file. Only the required fields have to be present. With a projected `crs`, the tiles of the cartogram are those inside the outline of its map, as in a computed layout; `to_tilegram` writes the lattice of the document unchanged.
+`SymbolCartogram.from_tilegram` builds a cartogram from a document alone, from a dictionary or a file. Only the required fields have to be present.
+
+The tiles of the cartogram are those in the file. For a periodic lattice these are the tiles of its `canvas` and the assigned tiles, and without a canvas the assigned tiles only; for an explicit and a sphere lattice, the listed tiles. A plot of the tile grid in longitude and latitude leaves out a tile that reaches beyond the outline of the map of the `crs`.
+
+The pockets and holes of a periodic lattice are found on the canvas. Without one, or with a tile assigned outside it, they are found on the canvas and the places of the lattice around the assigned tiles, two cells beyond them; a place beyond the outline of the map is no tile. A tile assigned outside the canvas joins it.
 
 ```python
 cartogram = SymbolCartogram.from_tilegram("map.tilegram.json")
@@ -67,7 +71,7 @@ An applied or loaded cartogram has metrics of its tiles: `regions_correct`, `n_s
 A unit (a group, else a region) may be in as many separate pieces as the parts of its land that are large enough to receive a tile, as in the tile layout. A unit without an outline may be in one piece.
 
 - After `apply_tilegram`, units and settings are those of the computed layout, and the land is the input geometry.
-- After `from_tilegram`, every region and every contiguous group of two or more regions is counted, and the land is the outlines in the document. A document with more than 200,000 lattice tiles around its assigned tiles, or a sphere lattice of more tiles, is not loaded.
+- After `from_tilegram`, every region and every contiguous group of two or more regions is counted, and the land is the outlines in the document. A document is not loaded if its canvas or a sphere lattice has more than 200,000 tiles, or if, without a canvas that holds them, the lattice around its assigned tiles does.
 
 Source: [tilegram.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/tilegram.py),
 [tilegram_import.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/symbol_cartogram/tilegram_import.py).

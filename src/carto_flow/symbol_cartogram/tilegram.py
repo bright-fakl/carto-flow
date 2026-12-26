@@ -14,7 +14,7 @@ import decimal
 import itertools
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -194,6 +194,17 @@ def _rings(polygon: shapely.Polygon, digits: int | None = None) -> list[list[lis
     """The rings of a polygon as in GeoJSON: closed, the outer one counterclockwise, the holes clockwise."""
     polygon = orient(polygon, 1.0)
     return [_ring(ring.coords, digits) for ring in (polygon.exterior, *polygon.interiors)]
+
+
+def _canvas_runs(tiles: Iterable[tuple[int, ...]]) -> list[list[int]]:
+    """The tiles ``(i, j, k)`` as runs ``[j, k, first i, last i]`` of consecutive cells, sorted."""
+    runs: list[list[int]] = []
+    for j, k, i in sorted({(int(t[1]), int(t[2]), int(t[0])) for t in tiles}):
+        if runs and runs[-1][:2] == [j, k] and runs[-1][3] == i - 1:
+            runs[-1][3] = i
+        else:
+            runs.append([j, k, i, i])
+    return runs
 
 
 def _lattice(tile_set: TileSet) -> dict[str, Any]:
@@ -393,6 +404,10 @@ def _build_tilegram(
             cell, aspect = ctx.tile_set.cell, ctx.tile_set.aspect
             lattice = _lattice(ctx.tile_set)
             references = [[int(cell[t, 0]), int(cell[t, 1]), int(aspect[t])] for t in ctx.assignments.tolist()]
+            # Every tile of the layout, used or not.
+            lattice["canvas"] = _canvas_runs(
+                (i, j, k) for (i, j), k in zip(cell.tolist(), aspect.tolist(), strict=True)
+            )
             crs = ctx.result.crs
             geometries = list(ctx.source.geometry)
             tile_width = float(ctx.tiling.tile_size)
@@ -728,7 +743,7 @@ def _apply_on_sphere(ctx: _Context, cartogram: SymbolCartogram, document: dict[s
 
 def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | Path) -> SymbolCartogram:
     """A new cartogram with the tiles of the document; see :meth:`SymbolCartogram.apply_tilegram`."""
-    from .layouts.tiles import _on_the_map
+    from .layouts.tiles import _beyond_the_map
     from .layouts.tiles._assignment import neighbor_lists, tile_step
     from .layouts.tiles._output import _build_geodataframes, _build_transforms
     from .styling import Styling
@@ -756,24 +771,29 @@ def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | P
         raise _cannot_apply(problems)
     entries = [(_reference(lattice, value), label) for value, label in document["assignment"]]
     index = {ref: t for t, ref in enumerate(window)}
+    # The gaps are found on `around`: the tiles of the cartogram and, if the document assigns a tile outside them, the
+    # places of the lattice around the assigned tiles. The cartogram itself takes only the assigned tiles from those;
+    # `keep` are its tiles in `around`.
+    around, keep = tiling, np.arange(len(window))
     if any(ref not in index for ref, _ in entries):
-        tiling = _extend_tiling(tiling, [ref for ref, _ in entries])  # type: ignore[misc]
-        extended = tiling.tile_set
-        assert extended is not None  # noqa: S101
-        index = _reference_index(extended)
-        _reject_off_map(document["assignment"], [tiling.polygons[index[ref]] for ref, _ in entries], result.crs)  # type: ignore[index]
-        # As the layout does, leave out the added tiles beyond the outline of the map.
-        tiling = _on_the_map(tiling, result.crs, always=np.arange(len(window)))
-        extended = tiling.tile_set
-        assert extended is not None  # noqa: S101
-        index = _reference_index(extended)
+        extended = _extend_tiling(tiling, [ref for ref, _ in entries])  # type: ignore[misc]
+        index = _reference_index(extended.tile_set)  # type: ignore[arg-type]
+        used = [index[ref] for ref, _ in entries]  # type: ignore[index]
+        _reject_off_map(document["assignment"], [extended.polygons[t] for t in used], result.crs)
+        mine = np.concatenate([keep, np.asarray(sorted(t for t in used if t >= len(window)), dtype=np.intp)])
+        beyond = _beyond_the_map(extended.polygons, result.crs)
+        beyond[mine] = False  # as the layout does, a place beyond the outline of the map is no tile
+        inside = np.flatnonzero(~beyond)
+        around, tiling = extended._select(inside), extended._select(mine)
+        keep = np.searchsorted(inside, mine)
     else:
         _reject_off_map(document["assignment"], [tiling.polygons[index[ref]] for ref, _ in entries], result.crs)  # type: ignore[index]
     region_of = {label: g for g, label in enumerate(ctx.labels)}
     n_lattice = len(tiling.polygons)
     assignment = np.full(n_lattice, -1, dtype=np.intp)
+    position = _reference_index(tiling.tile_set)  # type: ignore[arg-type]
     for ref, label in entries:
-        assignment[index[ref]] = region_of[label]  # type: ignore[index]
+        assignment[position[ref]] = region_of[label]  # type: ignore[index]
 
     n_regions = len(ctx.labels)
     counts = ctx.counts
@@ -795,14 +815,16 @@ def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | P
     transforms, new_source = _build_transforms(assignment, output_tiles, tiling, scale, spacing=0.0, reference_size=1.0)
 
     # Metrics of the edited tiles.
+    on_around = np.full(len(around.polygons), -1, dtype=np.intp)
+    on_around[keep] = assignment
     n_split, n_stray, (n_pockets, n_holes, n_land_holes) = _measure(
-        assignment,
+        on_around,
         group_ids_G,
         list(ctx.source.geometry),
         counts,
-        neighbor_lists(tiling.adjacency),
-        tiling.polygons,
-        tile_step(tiling.centers),
+        neighbor_lists(around.adjacency),
+        around.polygons,
+        tile_step(around.centers),
     )
     old = result.metrics
     algorithm = dataclasses.replace(

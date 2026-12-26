@@ -279,6 +279,11 @@ class Problem:
             return False
         return not np.any(self.arc_lengths(X) < self.arc_min)
 
+    def barrier(self, X: np.ndarray) -> np.ndarray:
+        """The share of every arc in the barrier term of :meth:`energy`, as computed in ``_kernels.energy``."""
+        short = np.maximum(1.0 - self.arc_lengths(X) / np.maximum(2.0 * self.arc_min, 1e-300), 0.0)
+        return 10.0 * short**2 / self.mesh.n_regions
+
     def coast_offset(self, X: np.ndarray) -> np.ndarray:
         """Offset of each coast vertex from the nearest point of the original outline, so that vertices can slide
         along it.

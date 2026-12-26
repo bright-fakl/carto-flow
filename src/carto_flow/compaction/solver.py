@@ -14,6 +14,11 @@ Steps of :func:`solve`:
 3. Stop when the energy no longer falls, the vertices no longer move, or the iteration limit is reached. A border that
    tension shortens stops at the barrier of ``Problem.energy``; the engine decides afterwards whether to release it.
 
+The descent is *stalled* if the step size falls to its minimum before enough steps were accepted to apply the tests of
+step 3, and a feature refused the last step: boundaries too close to move past each other, or an arc too short to be
+shortened. A step size that falls to its minimum without such a feature means that there is nothing left to gain,
+for example on a map whose regions are already round.
+
 This is a projected gradient descent with a backtracking line search ("backtracking": try a step, halve it until it
 works). The step length is measured in mesh spacings ``h``: a typical vertex moves ``step_size * h``
 (``step_size`` is at most 0.45), and no vertex moves more than ``0.4 h``.
@@ -49,8 +54,8 @@ def small_vertices(problem: Problem, count: int) -> np.ndarray:
 class Solution:
     """Result of :func:`solve`: the vertex positions and the number of descent iterations used.
 
-    ``blocked`` is empty unless the descent could not take a single step because features lie too close together;
-    it then holds the vertices of the closest of them.
+    ``blocked`` is empty unless the descent stalled (see the module docstring); it then holds the vertices of the
+    feature that refused the last step.
     """
 
     X: np.ndarray
@@ -209,6 +214,26 @@ def _areas_held(problem: Problem, new: np.ndarray, old: np.ndarray) -> bool:
     return bool(np.all(after < np.maximum(1e-6, before + 1e-6)))
 
 
+def _short_arc_ends(problem: Problem, excess: np.ndarray) -> tuple:
+    """The end vertices of the arc with the largest positive value of ``excess``; empty if no value is positive."""
+    k = int(np.argmax(excess))
+    if not excess[k] > 0:
+        return ()
+    ids = problem.mesh.arcs[k]
+    return int(ids[0]), int(ids[-1])
+
+
+def _refusing_arcs(problem: Problem, new: np.ndarray, X: np.ndarray, rise: float) -> tuple:
+    """The ends of the arc that alone refused the step from ``X`` to ``new``, which raised the energy by ``rise``:
+    one that the step makes shorter than ``arc_min``, or one whose barrier accounts for the rise. Empty if the step
+    would be refused without any arc."""
+    too_short = problem.arc_min - problem.arc_lengths(new)
+    if np.any(too_short > 0):
+        return _short_arc_ends(problem, too_short)
+    barrier = problem.barrier(new) - problem.barrier(X)
+    return _short_arc_ends(problem, barrier) if 0 <= rise < np.sum(barrier) else ()
+
+
 def solve(
     problem: Problem,
     max_iterations: int = 2000,
@@ -235,6 +260,7 @@ def solve(
     prepared: tuple | None = None
     checkpoint: np.ndarray | None = None
     it = 0
+    refused: tuple = ()  # vertices of the feature that refused the last rejected step
     while it < max_iterations and step_size > 1e-4:
         it += 1
         clearance = safety.clearance(X)  # distance of each vertex to the nearest other boundary
@@ -262,6 +288,7 @@ def solve(
                 break
             step = safety.damp(step, result)
         # accept only if the energy fell, the polygons and arcs are valid, and no area got further from its target
+        refused = safety.closest(unsafe) if unsafe is not None else ()
         if new is not None:
             new_energy, new_gradient = problem.energy(new)
             if not (
@@ -270,6 +297,7 @@ def solve(
                 and problem.arcs_ok(new)
                 and _areas_held(problem, new, X)
             ):
+                refused = refused or _refusing_arcs(problem, new, X, new_energy - energy)
                 new = None
         if new is None:  # no acceptable step: try a smaller one
             step_size *= 0.5
@@ -286,6 +314,6 @@ def solve(
         # stop test 2: the energy has stopped falling
         if k > window and history[-window] - energy < energy_tol * (history[0] - energy):
             break
-    # not one step was accepted, and even the last, smallest one was held back by features close together
-    blocked = safety.closest(unsafe) if len(history) == 1 and step_size <= 1e-4 and unsafe is not None else ()
+    # stalled: the step size collapsed before the stop tests could apply, and a feature refused the last step
+    blocked = refused if step_size <= 1e-4 and len(history) <= window else ()
     return Solution(X, it, blocked)

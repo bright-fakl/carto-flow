@@ -9,6 +9,13 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction, stalled runs are reported)
+
+- `compact_coverage` now warns that it stopped early whenever its last descent stalled: the steps became too small
+  before the descent could tell whether it had converged, and a very short border or boundaries that lie very close
+  together refused them. Before, it warned only if not a single step was accepted and boundaries close together refused
+  the last one, so a descent held by a very short border ended without a warning. The results are unchanged.
+
 ### Fixed (tile layout memory for large lattices)
 
 - The memory of `TileLayout` with one tile per region no longer grows with the square of the number of lattice tiles.

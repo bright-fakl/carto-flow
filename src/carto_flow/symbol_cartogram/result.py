@@ -140,9 +140,15 @@ class SymbolCartogram:
     def restyle(
         self,
         styling: Styling | None = None,
+        *,
+        size: str | None = None,
+        size_scale: Literal["sqrt", "linear", "log"] | None = None,
+        size_reference: Literal["max", "mean"] | float | None = None,
+        size_clip: bool | None = None,
+        spacing: float | None = None,
         **kwargs,
     ) -> SymbolCartogram:
-        """Create a NEW cartogram with different styling.
+        """Create a NEW cartogram with different styling, symbol sizes or gap.
 
         Requires that the cartogram was created using the new API
         (with layout_result stored).
@@ -150,7 +156,19 @@ class SymbolCartogram:
         Parameters
         ----------
         styling : Styling or None
-            Pre-configured Styling object. If None, creates from kwargs.
+            Pre-configured Styling object. If None, creates from kwargs; with no kwargs but with one of the size or
+            gap arguments, the present styling is kept.
+        size : str, optional
+            Column of the data to size the symbols by, as in :func:`create_symbol_cartogram`. This argument and the
+            four below are for tile cartograms: ``layout="tiles"`` and :meth:`from_tilegram`.
+        size_scale : {"sqrt", "linear", "log"}, optional
+            As in :func:`create_symbol_cartogram`.
+        size_reference : {"max", "mean"} or float, optional
+            As in :func:`create_symbol_cartogram`.
+        size_clip : bool, optional
+            As in :func:`create_symbol_cartogram`.
+        spacing : float, optional
+            Gap between the symbols, between 0 and 1, as in ``TileLayout(spacing=...)``.
         **kwargs
             Convenience kwargs for simple cases (symbol, scale, etc.)
             Creates a temporary Styling object internally.
@@ -163,10 +181,21 @@ class SymbolCartogram:
         Raises
         ------
         ValueError
-            If layout_result is not available (legacy cartogram).
+            If layout_result is not available (legacy cartogram). For the size and gap arguments also if the layout is
+            not a tile layout, the column is missing or has a null value, or the cartogram lacks the data.
+
+        Notes
+        -----
+        A size or gap argument replaces the earlier setting and the others stay; an argument cannot be unset. The tiles
+        of every region stay. With ``pre_scale=True``, or ``point_shapes="disk"`` for points, the sizes also shaped
+        the arrangement when the cartogram was created: it still reflects the settings of that time, and creating the
+        cartogram again with other settings may place the tiles differently.
 
         Examples
         --------
+        >>> # Other sizes and a wider gap on the same tiles (tile cartograms)
+        >>> resized = tiles.restyle(size="population", spacing=0.1)  # doctest: +SKIP
+
         >>> # Restyle with different symbol
         >>> new_cartogram = cartogram.restyle(symbol="hexagon")
 
@@ -185,9 +214,23 @@ class SymbolCartogram:
 
         from .styling import Styling
 
+        layout_result = self.layout_result
+        settings: dict[str, Any] = {
+            "size": size,
+            "size_scale": size_scale,
+            "size_reference": size_reference,
+            "size_clip": size_clip,
+            "spacing": spacing,
+        }
+        if any(value is not None for value in settings.values()):
+            from ._resize import _resize
+
+            layout_result = _resize(layout_result, self._source_gdf, self._valid_mask, **settings)
+            if styling is None and not kwargs:
+                styling = self.styling
         if styling is None:
             styling = Styling(**kwargs)
-        new_cartogram = styling.apply(self.layout_result)
+        new_cartogram = styling.apply(layout_result)
         # Preserve source_gdf reference for attribute merging
         new_cartogram._source_gdf = self._source_gdf
         new_cartogram._valid_mask = self._valid_mask
@@ -834,7 +877,17 @@ class SymbolCartogram:
         return _apply_tilegram(self, document)
 
     @classmethod
-    def from_tilegram(cls, document: dict[str, Any] | str | Path) -> SymbolCartogram:
+    def from_tilegram(
+        cls,
+        document: dict[str, Any] | str | Path,
+        *,
+        size: str | None = None,
+        size_scale: Literal["sqrt", "linear", "log"] = "sqrt",
+        size_reference: Literal["max", "mean"] | float | None = None,
+        size_clip: bool = True,
+        spacing: float | None = None,
+        styling: Styling | None = None,
+    ) -> SymbolCartogram:
         """Build a cartogram from a tilegram document alone.
 
         The document may come from any producer; only ``format``, ``version``, ``lattice``, ``regions`` and
@@ -844,7 +897,8 @@ class SymbolCartogram:
 
         The tiles of the cartogram are those of the document: for a periodic lattice the tiles of its ``canvas`` and
         the assigned tiles, without a canvas the assigned tiles only; for an explicit and a sphere lattice all listed
-        tiles. Each symbol is its full tile. The input geometry of a region is taken from the first of ``references``
+        tiles. Each symbol is its tile with the gap of ``spacing``, all of one size without ``size``. The input
+        geometry of a region is taken from the first of ``references``
         that holds shapes for regions; without it the geometry is None, the region has no displacement, and the
         metrics have no land holes. A reference by ``href`` is not read. A ``crs`` that cannot be parsed, or that
         is not geographic with a sphere lattice, is ignored with a warning. A sphere lattice gives a cartogram on
@@ -859,6 +913,20 @@ class SymbolCartogram:
         ----------
         document : dict, str or Path
             A document of major version 1, with a periodic, explicit or sphere lattice, or the path of its file.
+        size : str, optional
+            Column of the data (a property of the regions) to size the symbols by, as in
+            :func:`create_symbol_cartogram`. Every region needs a value.
+        size_scale : {"sqrt", "linear", "log"}
+            As in :func:`create_symbol_cartogram`.
+        size_reference : {"max", "mean"} or float, optional
+            As in :func:`create_symbol_cartogram`; None is ``"max"``.
+        size_clip : bool
+            As in :func:`create_symbol_cartogram`.
+        spacing : float, optional
+            Gap between the symbols, between 0 and 1, as in ``TileLayout(spacing=...)``; None is its default, 0.05.
+            With 0 the symbols are the full tiles.
+        styling : Styling, optional
+            As in :func:`create_symbol_cartogram`.
 
         Returns
         -------
@@ -879,10 +947,19 @@ class SymbolCartogram:
         --------
         >>> cartogram = SymbolCartogram.from_tilegram("states.tilegram.json")
         >>> _ = cartogram.plot("population")
+        >>> sized = SymbolCartogram.from_tilegram("states.tilegram.json", size="population", spacing=0.1)
         """
         from .tilegram_import import _from_tilegram
 
-        return _from_tilegram(document)
+        return _from_tilegram(
+            document,
+            size=size,
+            size_scale=size_scale,
+            size_reference=size_reference,
+            size_clip=size_clip,
+            spacing=spacing,
+            styling=styling,
+        )
 
     def save(self, path: str | Path) -> None:
         """Save the symbol cartogram to a JSON file.

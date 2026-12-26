@@ -55,6 +55,8 @@ def tile_data_to_dict(result: TileLayoutResult) -> dict[str, Any]:
         data["counts"] = result.counts.tolist()
     if result.allowed_tile_indices is not None:
         data["allowed_tile_indices"] = result.allowed_tile_indices.tolist()
+    if result._grid is not None:
+        data["grid"] = list(result._grid)
     if result._size_column is not None:
         data["size_column"] = result._size_column
     if result._group_values is not None:
@@ -103,6 +105,9 @@ def restore_tile_data(result: TileLayoutResult, tiling: TilingResult | None, dat
         result.counts = np.asarray(data["counts"], dtype=np.intp)
     if "allowed_tile_indices" in data:
         result.allowed_tile_indices = np.asarray(data["allowed_tile_indices"], dtype=np.intp)
+    if "grid" in data:
+        m, n, rotation = data["grid"]
+        result._grid = (int(m), int(n), float(rotation))
     result._size_column = data.get("size_column")
     result._group_values = data.get("group_values")
     if "metrics" in data:

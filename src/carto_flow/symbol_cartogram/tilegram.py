@@ -22,18 +22,30 @@ import numpy as np
 import shapely
 from shapely.geometry.polygon import orient
 
-from ._tilegram_read import _TILEGRAM_VERSION, _listed, _load, _reference, _tile_polygons, _validate
+from ..geo_utils.plane import RADIUS
+from ._tilegram_read import (
+    _TILEGRAM_VERSION,
+    _listed,
+    _load,
+    _reference,
+    _tile_polygons,
+    _validate,
+    sphere_tile_vectors,
+)
 
 if TYPE_CHECKING:
     from isotile import TileSet
     from numpy.typing import NDArray
 
+    from .layouts._shapes import SphereShape
     from .layouts.layout_result import TileLayoutResult
+    from .layouts.tiles._sphere_grid import SphereGrid
     from .result import SymbolCartogram
     from .tiling import TilingResult
 
 _OUTLINE_TOLERANCE = 1e-3  # of a tile width: tile outlines that apply_tilegram takes to be the same
 _MAX_TILES = 200_000  # lattice tiles, the limit of the tile layout
+_DIGITS = 6  # decimals of the longitudes and latitudes of a sphere lattice
 _APPLY_ADVICE = (
     "apply_tilegram takes a changed assignment only; SymbolCartogram.from_tilegram loads a document as a new cartogram."
 )
@@ -68,8 +80,8 @@ class _Context:
     """What export and apply need from a cartogram."""
 
     result: TileLayoutResult
-    tiling: TilingResult
-    tile_set: TileSet  # of tiling
+    tiling: TilingResult | None  # None on the sphere
+    tile_set: TileSet | None  # of tiling
     counts: NDArray[np.intp]  # tiles of each region
     assignments: NDArray[np.intp]  # lattice tile of each used tile
     source: Any  # GeoDataFrame of the regions (valid rows)
@@ -86,15 +98,10 @@ def _context(cartogram: SymbolCartogram) -> _Context:
     result = cartogram.layout_result
     if not isinstance(result, TileLayoutResult) or result.layout_type != "tiles":
         raise ValueError("A tilegram needs a cartogram made with layout='tiles'.")
-    if result.projection == "sphere":
-        raise ValueError(
-            "A tilegram holds a lattice in a plane, and a layout on the sphere (projection='sphere') has none. "
-            "Compute the layout in a plane, with an equal-area coordinate system as projection."
-        )
     tiling = result.tiling_result
+    tile_set = None if tiling is None else tiling.tile_set
     if (
-        tiling is None
-        or tiling.tile_set is None
+        (result._grid if result.projection == "sphere" else tile_set) is None
         or result.counts is None
         or result.assignments is None
         or result.source_indices is None
@@ -119,7 +126,7 @@ def _context(cartogram: SymbolCartogram) -> _Context:
     return _Context(
         result,
         tiling,
-        tiling.tile_set,
+        tile_set,
         result.counts,
         result.assignments,
         source,
@@ -197,6 +204,46 @@ def _lattice(tile_set: TileSet) -> dict[str, Any]:
     }
 
 
+def _lonlat_point(vector: NDArray[np.float64]) -> list[float]:
+    """A unit vector as [longitude, latitude]: longitude in (-180, 180], 0 on a pole."""
+    x, y, z = vector.tolist()
+    lon = round(math.degrees(math.atan2(y, x)), _DIGITS)
+    lat = round(math.degrees(math.atan2(z, math.hypot(x, y))), _DIGITS)
+    if abs(lat) == 90:
+        lon = 0.0
+    elif lon == -180:
+        lon = 180.0
+    return [lon + 0.0, lat + 0.0]  # + 0.0 turns -0.0 into 0.0
+
+
+def _sphere_lattice(grid: SphereGrid) -> dict[str, Any]:
+    """Sphere lattice of the complete grid: centers, corners and edges. No two tiles share only a corner."""
+    return {
+        "type": "sphere",
+        "tiles": [
+            {"center": _lonlat_point(center), "corners": [_lonlat_point(c) for c in corners]}
+            for center, corners in zip(grid.centers, grid.corners, strict=True)
+        ],
+        "edges": [[t, u] for t, around in enumerate(grid.neighbors) for u in around if t < u],
+    }
+
+
+def _sphere_source(geometries: Sequence[Any], crs: Any) -> tuple[list[SphereShape | None], list[Any]]:
+    """The regions as shapes of the sphere and as polygons in longitude and latitude; None without a polygon."""
+    import geopandas as gpd
+
+    from .layouts._shapes import read_shapes
+
+    shapes: list[SphereShape | None] = [None] * len(geometries)
+    polygons: list[Any] = [None] * len(geometries)
+    found = [i for i, g in enumerate(geometries) if g is not None and g.geom_type.endswith("Polygon") and g.area > 0]
+    if found:
+        read, drawn = read_shapes(gpd.GeoDataFrame(geometry=[geometries[i] for i in found], crs=crs))
+        for i, shape, polygon in zip(found, read, drawn, strict=True):
+            shapes[i], polygons[i] = shape, polygon
+    return shapes, polygons
+
+
 def _json_value(value: Any) -> Any:
     """A table value as a JSON value: missing values are None, dates are ISO 8601 text."""
     if isinstance(value, np.datetime64):
@@ -248,12 +295,14 @@ def _relations(ctx: _Context) -> list[dict[str, Any]]:
     return out
 
 
-def _outlines(ctx: _Context) -> dict[str, Any]:
-    """The input outlines, simplified to 3 % of a tile width, as a reference layer."""
-    tile_size = float(ctx.tiling.tile_size)
+def _outlines(labels: list[str], geometries: Sequence[Any], tile_size: float) -> dict[str, Any]:
+    """The input outlines, simplified to 3 % of a tile width, as a reference layer.
+
+    *tile_size* is the width of a tile in the units of the coordinates of *geometries*.
+    """
     digits = max(0, math.ceil(-math.log10(tile_size)) + 4)
     shapes = []
-    for label, geometry in zip(ctx.labels, ctx.source.geometry, strict=False):
+    for label, geometry in zip(labels, geometries, strict=True):
         if geometry is None or geometry.is_empty:
             continue
         simple = shapely.simplify(shapely.make_valid(geometry), 0.03 * tile_size)
@@ -309,10 +358,27 @@ def _build_tilegram(
                 region["properties"] = {column: _json_value(row[column]) for column in columns}
             regions.append(region)
 
-        cell, aspect = ctx.tile_set.cell, ctx.tile_set.aspect
+        sphere = ctx.result.projection == "sphere"
+        if sphere:
+            from .layouts.tiles._sphere_grid import build_grid
+
+            assert ctx.result._grid is not None  # noqa: S101 (checked by _context)
+            grid = build_grid(*ctx.result._grid)
+            lattice = _sphere_lattice(grid)
+            references: list[Any] = ctx.assignments.tolist()
+            crs: str | None = "EPSG:4326"
+            geometries = _sphere_source(list(ctx.source.geometry), ctx.source.crs)[1]
+            tile_width = math.degrees(grid.step)
+        else:
+            assert ctx.tiling is not None and ctx.tile_set is not None  # noqa: S101 (checked by _context)
+            cell, aspect = ctx.tile_set.cell, ctx.tile_set.aspect
+            lattice = _lattice(ctx.tile_set)
+            references = [[int(cell[t, 0]), int(cell[t, 1]), int(aspect[t])] for t in ctx.assignments.tolist()]
+            crs = ctx.result.crs
+            geometries = list(ctx.source.geometry)
+            tile_width = float(ctx.tiling.tile_size)
         assignment = [
-            [[int(cell[t, 0]), int(cell[t, 1]), int(aspect[t])], ctx.labels[g]]
-            for t, g in zip(ctx.assignments.tolist(), ctx.source_indices.tolist(), strict=False)
+            [reference, ctx.labels[g]] for reference, g in zip(references, ctx.source_indices.tolist(), strict=True)
         ]
         document = {
             "format": "tilegram",
@@ -321,14 +387,14 @@ def _build_tilegram(
         }
         if title:
             document["title"] = title
-        if ctx.result.crs:
-            document["crs"] = ctx.result.crs
-        document["lattice"] = _lattice(ctx.tile_set)
+        if crs:
+            document["crs"] = crs
+        document["lattice"] = lattice
         document["regions"] = regions
         if ctx.groups:
             document["groups"] = ctx.groups
         document["relations"] = _relations(ctx)
-        document["references"] = [_outlines(ctx)]
+        document["references"] = [_outlines(ctx.labels, geometries, tile_width)]
         document["assignment"] = assignment
     if path is not None:
         with open(path, "w", encoding="utf-8") as f:
@@ -377,21 +443,52 @@ def _region_problems(
 def _same_tiles(
     lattice: dict[str, Any], expected: dict[str, Any], references: list[tuple[int, ...]], tile_size: float
 ) -> bool:
-    """Whether the two lattices have the same tile outlines at *references*, to a thousandth of a tile."""
+    """Whether the two lattices have the same tile outlines at *references*, to a thousandth of a tile.
+
+    The tiles of a sphere lattice are compared in the order of the lists, their centers and corners by the angle between
+    them; the corners may start anywhere and run in either direction. *tile_size* is in meters there.
+    """
     if lattice["type"] != expected["type"]:
         return False
-    key = "tiles" if lattice["type"] == "explicit" else "prototiles"
+    key = "prototiles" if lattice["type"] == "periodic" else "tiles"
     if len(lattice[key]) != len(expected[key]):
         return False
+    if lattice["type"] == "sphere":
+        return _same_sphere_tiles(lattice, expected, _OUTLINE_TOLERANCE * tile_size / RADIUS)
     ours, theirs = _tile_polygons(expected, references), _tile_polygons(lattice, references)
     return bool(np.all(shapely.hausdorff_distance(ours, theirs) <= _OUTLINE_TOLERANCE * tile_size))
 
 
-def _land_pieces(unit_geom: list, unit_cap: NDArray[np.intp], step: float) -> NDArray[np.intp]:
-    """Pieces each unit may occupy: the parts of its land that receive tiles, as the tile layout counts them."""
+def _same_sphere_tiles(lattice: dict[str, Any], expected: dict[str, Any], angle: float) -> bool:
+    """Whether two sphere lattices of equal length have the same tiles, to *angle* radians."""
+    chord = 2.0 * math.sin(angle / 2.0)
+    centers, corners = sphere_tile_vectors(lattice)
+    other_centers, other_corners = sphere_tile_vectors(expected)
+    if np.linalg.norm(centers - other_centers, axis=1).max() > chord:
+        return False
+    for a, b in zip(corners, other_corners, strict=True):
+        if len(a) != len(b):
+            return False
+        turns = (np.roll(c, k, axis=0) for c in (a, a[::-1]) for k in range(len(a)))
+        if not any(np.linalg.norm(turn - b, axis=1).max() <= chord for turn in turns):
+            return False
+    return True
+
+
+def _land_pieces(unit_geom: list, unit_cap: NDArray[np.intp], step: float, sphere: bool = False) -> NDArray[np.intp]:
+    """Pieces each unit may occupy: the parts of its land that receive tiles, as the tile layout counts them.
+
+    With *sphere* the units are shapes of the sphere and *step* is in radians.
+    """
     from .layouts.tiles import _split_into_pieces
 
-    _, _, piece_unit = _split_into_pieces(unit_geom, unit_cap, np.arange(len(unit_geom)), step)
+    join: tuple = ()
+    if sphere:
+        from .layouts._shapes import SphereShape
+        from .layouts.tiles._on_sphere import _close_parts
+
+        join = (_close_parts(step), SphereShape.union)
+    _, _, piece_unit = _split_into_pieces(unit_geom, unit_cap, np.arange(len(unit_geom)), step, *join)
     return np.bincount(np.asarray(piece_unit, dtype=np.intp), minlength=len(unit_geom))
 
 
@@ -446,6 +543,28 @@ def _extend_tiling(tiling: TilingResult, references: list[tuple[int, ...]]) -> T
     )
 
 
+def _units(group_ids_G: NDArray[np.intp] | None, counts: NDArray[np.intp]) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    """The unit (a group, else a region) of every region, and the tiles of each unit."""
+    unit_of_geom = (
+        np.unique(group_ids_G, return_inverse=True)[1].astype(np.intp)
+        if group_ids_G is not None
+        else np.arange(len(counts), dtype=np.intp)
+    )
+    return unit_of_geom, np.bincount(unit_of_geom, weights=counts).astype(np.intp)
+
+
+def _split_tiles(
+    assignment: NDArray[np.intp], unit_of_geom: NDArray[np.intp], n_pieces: NDArray[np.intp], nbrs: list
+) -> tuple[int, int]:
+    """Split units and stray tiles of an assignment, as the tile layout counts them."""
+    from .layouts.tiles._metrics import split_units
+
+    taken = np.flatnonzero(assignment >= 0)
+    unit_of_tile = np.full(len(assignment), -1, dtype=np.intp)
+    unit_of_tile[taken] = unit_of_geom[assignment[taken]]
+    return split_units(unit_of_tile, n_pieces, nbrs)
+
+
 def _measure(
     assignment: NDArray[np.intp],
     group_ids_G: NDArray[np.intp] | None,
@@ -459,25 +578,127 @@ def _measure(
 
     A unit (a group, else a region) may occupy as many connected pieces as it has land parts.
     """
-    from .layouts.tiles._metrics import occupancy_metrics, split_units
+    from .layouts.tiles._metrics import occupancy_metrics
 
-    n_regions = len(counts)
     shapes = [shapely.make_valid(g) for g in geometries]
-    unit_of_geom = (
-        np.unique(group_ids_G, return_inverse=True)[1].astype(np.intp)
-        if group_ids_G is not None
-        else np.arange(n_regions, dtype=np.intp)
-    )
-    n_units = int(unit_of_geom.max()) + 1
-    unit_cap = np.bincount(unit_of_geom, weights=counts, minlength=n_units).astype(np.intp)
-    unit_geom = [shapely.union_all([shapes[i] for i in np.flatnonzero(unit_of_geom == u)]) for u in range(n_units)]
-    n_pieces = _land_pieces(unit_geom, unit_cap, step)
-    taken = np.flatnonzero(assignment >= 0)
-    unit_of_tile = np.full(len(assignment), -1, dtype=np.intp)
-    unit_of_tile[taken] = unit_of_geom[assignment[taken]]
-    n_split, n_stray = split_units(unit_of_tile, n_pieces, nbrs)
+    unit_of_geom, unit_cap = _units(group_ids_G, counts)
+    unit_geom = [
+        shapely.union_all([shapes[i] for i in np.flatnonzero(unit_of_geom == u)]) for u in range(len(unit_cap))
+    ]
+    n_split, n_stray = _split_tiles(assignment, unit_of_geom, _land_pieces(unit_geom, unit_cap, step), nbrs)
     occupancy = occupancy_metrics(assignment >= 0, nbrs, polygons, shapely.union_all(shapes))
     return n_split, n_stray, occupancy
+
+
+def _apply_on_sphere(ctx: _Context, cartogram: SymbolCartogram, document: dict[str, Any]) -> SymbolCartogram:
+    """:meth:`SymbolCartogram.apply_tilegram` of a valid document for a layout computed on the sphere."""
+    from .layouts._shapes import SphereShape
+    from .layouts._sphere import plane_positions
+    from .layouts.layout_result import Transform
+    from .layouts.tiles._assignment import neighbor_lists
+    from .layouts.tiles._on_sphere import (
+        _neighbors_matrix,
+        _occupancy,
+        draw_tiles,
+        land_cover,
+        tile_tables,
+    )
+    from .layouts.tiles._sphere_grid import build_grid
+    from .styling import Styling
+
+    result = ctx.result
+    assert result._grid is not None  # noqa: S101 (checked by _context)
+    grid = build_grid(*result._grid)
+    old = result.metrics
+    lattice = document["lattice"]
+    problems = []
+    if not _same_tiles(lattice, _sphere_lattice(grid), [], float(old.algorithm.tile_size)):
+        problems.append("the lattice differs from the lattice of the cartogram (grid or rotation)")
+    problems += _region_problems(document, ctx.labels, ctx.group_of, ctx.counts)
+    if problems:
+        raise _cannot_apply(problems)
+
+    n_regions, counts = len(ctx.labels), ctx.counts
+    region_of_label = {label: g for g, label in enumerate(ctx.labels)}
+    assignment = np.full(len(grid.centers), -1, dtype=np.intp)
+    for t, label in document["assignment"]:
+        assignment[int(t)] = region_of_label[label]
+    taken = np.flatnonzero(assignment >= 0)
+    output_tiles = taken[np.argsort(assignment[taken], kind="stable")]
+    region_of = assignment[output_tiles]
+
+    # The group of each region (group_by only) and the size of its symbol as a share of its tile.
+    source_indices = ctx.source_indices
+    group_ids_G = None
+    if ctx.groups and result.group_ids is not None:
+        group_ids_G = np.full(n_regions, -1, dtype=np.intp)
+        group_ids_G[source_indices] = result.group_ids
+    # The tiles are drawn again for their sizes: a saved result holds their shapes only.
+    old_tiles = ctx.assignments.tolist()
+    drawn = draw_tiles(grid.centers[old_tiles], [grid.corners[t] for t in old_tiles])[0]
+    spread = np.zeros(n_regions)
+    spread[source_indices] = [
+        t.scale * result.base_size / symbol.radius for t, symbol in zip(result.transforms, drawn, strict=True)
+    ]
+
+    shapes, outlines = draw_tiles(grid.centers[output_tiles], [grid.corners[t] for t in output_tiles.tolist()])
+    transforms = [
+        Transform(position=(float(x), float(y)), scale=float(spread[g] * symbol.radius / result.base_size))
+        for (x, y), g, symbol in zip(
+            plane_positions(grid.centers[output_tiles]), region_of.tolist(), shapes, strict=True
+        )
+    ]
+    tiles_gdf, regions_gdf = tile_tables(outlines, region_of, counts, group_ids_G, ctx.source.index)
+
+    # Metrics of the edited tiles.
+    nbrs = neighbor_lists(_neighbors_matrix(grid))
+    regions = _sphere_source(list(ctx.source.geometry), ctx.source.crs)[0]
+    unit_of_geom, unit_cap = _units(group_ids_G, counts)
+    unit_geom = [
+        SphereShape.union([g for i in np.flatnonzero(unit_of_geom == u) if (g := regions[i]) is not None])
+        for u in range(len(unit_cap))
+    ]
+    located = [u for u, g in enumerate(unit_geom) if not g.is_empty]
+    n_pieces = np.ones(len(unit_cap), dtype=np.intp)
+    land_share = np.zeros(len(assignment))
+    if located:
+        step = old.algorithm.tile_size / RADIUS
+        n_pieces[located] = _land_pieces([unit_geom[u] for u in located], unit_cap[located], step, sphere=True)
+        land = [g for g in regions if g is not None]
+        land_share = land_cover(grid, land, np.zeros(len(land), dtype=np.intp))[0]
+    n_split, n_stray = _split_tiles(assignment, unit_of_geom, n_pieces, nbrs)
+    n_pockets, n_holes, n_land_holes = _occupancy(assignment >= 0, nbrs, land_share)
+    algorithm = dataclasses.replace(
+        old.algorithm,
+        regions_correct=int(np.sum(np.bincount(region_of, minlength=n_regions) == counts)),
+        n_split_groups=n_split,
+        n_stray_tiles=n_stray,
+        n_pockets=n_pockets,
+        n_holes=n_holes,
+        n_land_holes=n_land_holes,
+    )
+
+    if result.group_ids is None:
+        group_ids = None
+    elif group_ids_G is not None:
+        group_ids = group_ids_G[region_of]
+    else:
+        group_ids = region_of.copy()
+    layout = dataclasses.replace(
+        result,
+        transforms=transforms,
+        tile_symbols=list(shapes),
+        assignments=output_tiles.astype(np.intp),
+        tiles_gdf=tiles_gdf,
+        regions_gdf=regions_gdf,
+        metrics=dataclasses.replace(old, converged=n_split == 0, algorithm=algorithm),
+        source_indices=region_of,
+        group_ids=group_ids,
+    )
+    edited = (cartogram.styling or Styling()).apply(layout)
+    edited._source_gdf = cartogram._source_gdf
+    edited._valid_mask = cartogram._valid_mask
+    return edited
 
 
 def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | Path) -> SymbolCartogram:
@@ -494,6 +715,9 @@ def _apply_tilegram(cartogram: SymbolCartogram, source: dict[str, Any] | str | P
         return _apply_to_document_cartogram(cartogram, document)
     ctx = _context(cartogram)
     result, tiling = ctx.result, ctx.tiling
+    if result.projection == "sphere":
+        return _apply_on_sphere(ctx, cartogram, document)
+    assert tiling is not None and ctx.tile_set is not None  # noqa: S101 (checked by _context)
 
     cells, aspects = ctx.tile_set.cell.tolist(), ctx.tile_set.aspect.tolist()
     window: list[tuple[int, ...]] = [(int(u), int(v), int(a)) for (u, v), a in zip(cells, aspects, strict=True)]

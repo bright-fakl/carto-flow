@@ -343,6 +343,12 @@ Data in an equal-area projection, and data without a coordinate system, is compu
 `"auto"` chose where that is not the coordinates as given; passing `projection=` avoids it. For data of the whole earth,
 an option that the sphere method does not support, such as a ladder of grids, raises an error.
 
+`TileLayout` with `projection="auto"` computes data that covers too much of the earth for one local projection on the
+sphere, with hexagon tiles of a grid of the whole earth, not in the Equal Earth projection. Tile outlines are in longitude
+and latitude. A tiling other than the hexagon, or `offset`, raises for such data: pass `projection="EPSG:8857"` for the
+flat layout. Small regions spread over the earth, which would need more than the 6,000 tiles of the largest grid, are
+computed in the Equal Earth projection, with a warning. See [Tiles on the sphere](how-to/globe-views.md#tiles-on-the-sphere).
+
 ```python
 from carto_flow.flow_cartogram import create_flow_cartogram
 

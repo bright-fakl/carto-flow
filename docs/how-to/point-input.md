@@ -66,8 +66,8 @@ straight lines and areas on the earth:
 
 One point with the whole earth as the boundary raises `ValueError`. With the whole earth as the boundary the symbols
 cover it, so symbols of similar sizes overlap and a `UserWarning` reports the pairs; `size_reference="max"` or a
-boundary of a smaller area gives smaller symbols. The tiles layout places points on the sphere only when asked with
-`projection="sphere"`; see [Tiles on the sphere](globe-views.md#tiles-on-the-sphere).
+boundary of a smaller area gives smaller symbols. For the tiles layout on the sphere see
+[Tiles on the sphere](globe-views.md#tiles-on-the-sphere).
 
 ## Sparse points over several landmasses
 

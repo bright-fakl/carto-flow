@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:tilegram:schema:1",
   "title": "Tilegram document, version 1",
-  "description": "A tile map: a lattice of tiles, the regions placed on it and the tiles each region holds. Coordinates are in the units of 'crs', x east and y north. A reader ignores fields it does not know; an editor writes them back unchanged.",
+  "description": "A tile map: a lattice of tiles, the regions placed on it and the tiles each region holds. Coordinates are in the units of 'crs', x east and y north; those of a sphere lattice and of its references are longitude and latitude in degrees. A reader ignores fields it does not know; an editor writes them back unchanged.",
   "type": "object",
   "required": [
     "format",
@@ -39,7 +39,7 @@
         "string",
         "null"
       ],
-      "description": "Coordinate system of the plane: WKT or an authority code such as EPSG:5070. Absent or null: a plain plane."
+      "description": "Coordinate system: WKT or an authority code such as EPSG:5070. Absent or null: a plain plane, and longitude and latitude on WGS 84 for a sphere lattice."
     },
     "lattice": {
       "oneOf": [
@@ -48,6 +48,9 @@
         },
         {
           "$ref": "#/$defs/explicitLattice"
+        },
+        {
+          "$ref": "#/$defs/sphereLattice"
         }
       ]
     },
@@ -138,7 +141,7 @@
       "description": "Writers close the ring (first point repeated at the end) and orient outer rings counterclockwise and holes clockwise (RFC 7946). Readers accept any start, either direction, open or closed."
     },
     "tileRef": {
-      "description": "A tile of a periodic lattice is [i, j, k]: cell (i, j), prototile k. A tile of an explicit lattice is its index in 'tiles'. Whole numbers may be written as 7 or 7.0.",
+      "description": "A tile of a periodic lattice is [i, j, k]: cell (i, j), prototile k. A tile of an explicit or a sphere lattice is its index in 'tiles'. Whole numbers may be written as 7 or 7.0.",
       "anyOf": [
         {
           "$ref": "#/$defs/periodicRef"
@@ -156,6 +159,70 @@
       },
       "minItems": 3,
       "maxItems": 3
+    },
+    "lonLat": {
+      "type": "array",
+      "description": "[longitude, latitude] in degrees.",
+      "prefixItems": [
+        {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        }
+      ],
+      "items": false,
+      "minItems": 2
+    },
+    "sphereLattice": {
+      "type": "object",
+      "required": [
+        "type",
+        "tiles",
+        "edges"
+      ],
+      "properties": {
+        "type": {
+          "const": "sphere"
+        },
+        "tiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "center",
+              "corners"
+            ],
+            "properties": {
+              "center": {
+                "$ref": "#/$defs/lonLat"
+              },
+              "corners": {
+                "type": "array",
+                "description": "Corners of the tile, joined by great circle arcs, the last to the first; the first is not repeated. Writers order them counterclockwise seen from outside the sphere; readers accept either direction.",
+                "items": {
+                  "$ref": "#/$defs/lonLat"
+                },
+                "minItems": 3
+              },
+              "id": {
+                "type": "string",
+                "description": "For display only."
+              }
+            }
+          }
+        },
+        "edges": {
+          "$ref": "#/$defs/explicitLattice/properties/edges"
+        },
+        "corner_edges": {
+          "$ref": "#/$defs/explicitLattice/properties/corner_edges"
+        }
+      }
     },
     "periodicLattice": {
       "type": "object",
@@ -344,7 +411,7 @@
       "required": [
         "id"
       ],
-      "description": "A background layer in the coordinates of the lattice, to compare the tiles with. It holds 'shapes', 'href' or both.",
+      "description": "A background layer in the coordinates of the lattice (longitude and latitude for a sphere lattice), to compare the tiles with. It holds 'shapes', 'href' or both.",
       "properties": {
         "id": {
           "type": "string"

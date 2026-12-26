@@ -513,12 +513,6 @@ def test_plot_tiling_draws_every_tile_of_the_grid(belt, tmp_path):
         plt.close("all")
 
 
-def test_the_tilegram_raises_for_a_result_on_the_sphere(belt_result):
-    with pytest.raises(ValueError, match=r"tilegram.*plane.*sphere"):
-        belt_result.to_tilegram()
-    plt.close("all")
-
-
 # ---------------------------------------------------------------------------
 # More than one tile per region, groups and compactness
 # ---------------------------------------------------------------------------
@@ -906,8 +900,7 @@ def test_save_and_load_keep_the_tiles_and_the_shapes_of_the_symbols(belt_result,
     assert after.regions_gdf.geometry.geom_equals_exact(before.regions_gdf.geometry, 1e-9).all()
     for old, new in zip(belt_result.symbols.geometry, loaded.restyle().symbols.geometry, strict=True):
         assert old.equals_exact(new, 1e-6)
-    with pytest.raises(ValueError, match="sphere"):
-        loaded.to_tilegram()
+    assert loaded.to_tilegram() == belt_result.to_tilegram()
 
 
 def test_landmarks_are_placed_in_the_tiles(belt):
@@ -929,7 +922,7 @@ def test_layouts_declare_whether_auto_chooses_the_sphere():
     assert Layout.sphere_on_auto is True
     assert PackingLayout.sphere_on_auto is True
     assert CentroidLayout.sphere_on_auto is True
-    assert TileLayout.sphere_on_auto is False
+    assert TileLayout.sphere_on_auto is True
     assert TileLayout.supports_sphere
 
 
@@ -953,13 +946,27 @@ def test_data_that_a_local_projection_covers_does_not_depend_on_it():
         assert not resolve_projection(local, auto_sphere=False).sphere
 
 
-def test_auto_keeps_the_tiles_of_the_world_planar_and_the_other_layouts_on_the_sphere(world):
-    with pytest.warns(UserWarning, match="only with projection='sphere'"):
+def test_auto_computes_the_tiles_of_the_world_on_the_sphere(world):
+    with pytest.warns(UserWarning, match="projection='auto': computing on the sphere"):
         tiles = create_symbol_cartogram(world, "pop_est", layout="tiles", show_progress=False)
+    assert tiles.projection == "sphere"
+
+
+def test_auto_falls_back_to_equal_earth_when_the_grid_would_be_too_large():
+    """Small regions spread over the earth need more tiles than the largest grid has."""
+    spread = _regions([(0, 0, 2, 2), (100, 10, 102, 12), (-100, -20, -98, -18), (170, 40, 172, 42)])
+    with pytest.warns(
+        UserWarning, match=r"Equal Earth.*not on the sphere: the grid of the sphere would need \d+ tiles"
+    ):
+        tiles = create_symbol_cartogram(spread, "value", layout="tiles", show_progress=False)
     assert tiles.projection.to_epsg() == 8857
-    assert tiles.layout_result.projection is None
-    centroid = create_symbol_cartogram(world, "pop_est", layout="centroid", show_progress=False)
-    assert centroid.projection == "sphere"
+    with pytest.raises(ValueError, match="at most 6000"):
+        create_symbol_cartogram(spread, "value", layout="tiles", projection="sphere", show_progress=False)
+
+
+def test_auto_raises_for_an_option_that_the_sphere_does_not_support(world):
+    with pytest.raises(ValueError, match=r"projection='auto' computes this data on the sphere.*offset"):
+        create_symbol_cartogram(world, "pop_est", layout=TileLayout(offset=(0.5, 0.0)), show_progress=False)
 
 
 def test_the_call_reads_the_attribute_and_not_the_name_of_a_layout(world):

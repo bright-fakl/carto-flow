@@ -208,8 +208,8 @@ def resample_arcs(
     at the same parameters, and a new vertex is on the coast if an inner vertex of the old arc was (for an arc
     without inner vertices, if both ends were).
 
-    An arc whose new pieces would cross an obstacle gets twice as many; if they still do, it keeps its vertices. A
-    piece that would pass over an outline not connected to the arc is divided further (:mod:`.sweep`).
+    Arcs whose new pieces would cross another arc or an obstacle get twice as many; if they still do, they keep their
+    vertices. A piece that would pass over an outline not connected to the arc is divided further (:mod:`.sweep`).
 
     Returns the new mesh with its anchors and coast marks.
     """
@@ -219,36 +219,57 @@ def resample_arcs(
     for i, ids in enumerate(arcs):
         key[(int(ids[0]), int(ids[1]))] = (i, 1)
         key[(int(ids[-1]), int(ids[-2]))] = (i, -1)
-    positions, anchors, marks = list(X), list(anchor), list(coast)
-    divided = []  # vertex ids of every arc after resampling
     label = components(arcs, len(X))
     outlines = _outlines(X, np.unique(np.concatenate(arcs)), label, obstacles)
-    for ids in arcs:
-        P = X[ids]
-        s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
-        pieces = max(int(np.ceil(s[-1] / h)), 3 if ids[0] == ids[-1] else 2)
-        keep = False
+    lengths = [np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(X[ids], axis=0), axis=1))]) for ids in arcs]
+    # how finely each arc is divided: 0 into pieces of the spacing, 1 into twice as many, 2 not at all
+    level = np.zeros(len(arcs), int)
+    # pairs of arcs that cross as they are: finer pieces follow them, so they would cross as well
+    crossed = _crossing_arcs(X, arcs)
+    places: list = [None] * len(arcs)  # positions of the inner vertices along every arc
+    changed = list(range(len(arcs)))
+    while True:
+        for i in changed:
+            ids, s = arcs[i], lengths[i]
+            pieces = max(int(np.ceil(s[-1] / h)), 3 if ids[0] == ids[-1] else 2) * (2 if level[i] else 1)
+            if level[i] == 2:
+                places[i] = s[1:-1]
+                continue
+            t = np.linspace(0, s[-1], pieces + 1)[1:-1]
+            places[i] = outlines.refine(X[ids], s, t, label[ids[0]]) if outlines.several else t
+        # the pieces must cross neither each other nor an obstacle
+        points, chains = list(X), []
+        for i, ids in enumerate(arcs):
+            s, P, t = lengths[i], X[ids], places[i]
+            inner = range(len(points), len(points) + len(t))
+            points.extend(np.column_stack([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])]))
+            chains.append(np.array([ids[0], *inner, ids[-1]]))
+        Y = np.asarray(points)
+        bad = {i for pair in _crossing_arcs(Y, chains) - crossed for i in pair}
         if obstacles is not None:
-            for _ in range(2):
-                u = np.linspace(0, s[-1], pieces + 1)
-                Q = np.column_stack([np.interp(u, s, P[:, 0]), np.interp(u, s, P[:, 1])])
-                keep = len(obstacles.hits(Q[:-1], Q[1:])) > 0
-                if not keep:
-                    break
-                pieces *= 2
-            # the old vertices, unless there are too few of them for a ring and they cross as well
-            if keep:
-                keep = not len(obstacles.hits(P[:-1], P[1:])) or len(P) >= (4 if ids[0] == ids[-1] else 3)
-        t = s[1:-1] if keep else np.linspace(0, s[-1], pieces + 1)[1:-1]
-        if outlines.several and not keep:
-            t = outlines.refine(P, s, t, label[ids[0]])
-        A = anchor[ids]
+            bad |= {i for i, c in enumerate(chains) if len(obstacles.hits(Y[c[:-1]], Y[c[1:]]))}
+        changed = []
+        for i in sorted(bad):
+            ids, P = arcs[i], X[arcs[i]]
+            if level[i] == 2:
+                continue
+            # an arc keeps its vertices only if they are enough for a ring, or do not cross an obstacle either
+            enough = len(P) >= (4 if ids[0] == ids[-1] else 3)
+            if level[i] == 1 and not enough and obstacles is not None and len(obstacles.hits(P[:-1], P[1:])):
+                continue
+            level[i] += 1
+            changed.append(i)
+        if not changed:
+            break
+
+    # the new vertices are numbered as in Y, arc by arc
+    anchors, marks = list(anchor), list(coast)
+    for i, ids in enumerate(arcs):
+        s, t, A = lengths[i], places[i], anchor[ids]
         on_coast = bool(coast[ids[1:-1]].any()) if len(ids) > 2 else bool(coast[ids[0]] and coast[ids[-1]])
-        new = list(range(len(positions), len(positions) + len(t)))
-        positions.extend(np.column_stack([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])]))
         anchors.extend(np.column_stack([np.interp(t, s, A[:, 0]), np.interp(t, s, A[:, 1])]))
         marks.extend([on_coast] * len(t))
-        divided.append([int(ids[0]), *new, int(ids[-1])])
+    divided = [chain.tolist() for chain in chains]  # vertex ids of every arc after resampling
     loop_of = {int(v): i for i, ids in enumerate(arcs) if ids[0] == ids[-1] for v in ids}
     junctions = {int(v) for ids in arcs if ids[0] != ids[-1] for v in (ids[0], ids[-1])}
     rings = []
@@ -273,7 +294,7 @@ def resample_arcs(
             out.extend((divided[i] if direction == 1 else divided[i][::-1])[:-1])
             k += len(arcs[i]) - 1
         rings.append((region, part, np.array(out)))
-    new_mesh, used = mesh_from_rings(np.asarray(positions), rings, mesh.n_regions, h, mesh.islands)
+    new_mesh, used = mesh_from_rings(Y, rings, mesh.n_regions, h, mesh.islands)
     return new_mesh, np.asarray(anchors)[used], np.asarray(marks)[used]
 
 

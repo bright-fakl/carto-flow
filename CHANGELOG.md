@@ -9,6 +9,16 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction, borders that cross or almost touch)
+
+- `compact_coverage` could return two neighbors that overlap, such as New Jersey and Delaware at `strength=1,
+  coast_weight=0`: when the borders were divided again after a change of neighbors, borders that share an outline were
+  not tested against each other.
+- Boundaries that almost touch, such as two coasts a fraction of a meter apart on a map of the world, or the ends of a
+  very short border, no longer stall the descent. Before, the compaction could end early without a warning, and the map
+  changed much less than it should.
+- Results of most maps differ slightly from before, as the compaction reacts to small differences.
+
 ### Fixed (compaction over small islands and across outlines)
 
 - `compact_coverage` no longer moves a coast or a border over a small island, or over another outline that is not

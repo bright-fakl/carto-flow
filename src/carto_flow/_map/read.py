@@ -223,7 +223,7 @@ def _untangle(
             regions[e].add(r)
     given = pieces
     valid: dict[int, bool] = {}
-    changed = np.arange(len(a))
+    changed: NDArray = np.arange(len(a))
     inner: list[NDArray] = [np.empty((0, points.shape[1]))] * len(a)
     for refinement in range(_REFINEMENTS + 1):
         start, _, _, position = between(changed, pieces[changed])

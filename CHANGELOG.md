@@ -88,7 +88,9 @@ Releases before 2.0.0 have no changelog entry; see the
 - `to_tilegram` wrote wrong tile references for a tile layout on a map of the whole earth, where the tiles beyond the
   outline of the map are left out, so that `from_tilegram` placed the tiles elsewhere. `color_by="aspect"` of the tile
   set plot took the aspects of other tiles, and `apply_tilegram` raised `IndexError` for a tile outside the lattice.
-- `apply_tilegram` adds no tiles beyond the outline of the map, except those that the document assigns.
+- `apply_tilegram` adds no tiles beyond the outline of the map.
+- `apply_tilegram` and `from_tilegram` raise `ValueError` for a document that assigns a tile beyond the outline of the
+  map of its projected `crs`, and name the tiles and regions.
 - `TilingResult` raises `ValueError` if a per-tile field does not have one entry per polygon.
 
 ### Fixed (compaction over small islands and across outlines)

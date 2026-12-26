@@ -288,23 +288,32 @@ components already have their sizes, and the Voronoi run does not pre-scale.
 By default the outer boundary is **fixed**: generators are constrained inside
 it and the boundary polygon does not change.
 
-**`ElasticBoundary(strength)`**: the boundary
-vertices themselves are advected by an FFT-derived velocity field proportional
-to the area pressure at each cell. The outer hull flexes to accommodate large
-area changes at the periphery. Available on `RasterBackend` only.
-Without weights the pressure comes from the plain Voronoi cell areas. With
-weights it comes from the input density: every pixel of the initial boundary
+**`ElasticBoundary(strength)`**: the boundary vertices are advected by an
+FFT-derived velocity field, so the outline flexes to accommodate large area
+changes. Available on `RasterBackend` only.
+The field is driven by the input density: every pixel of the initial boundary
 carries the density of the input region it lies in (weight divided by region
-area), and these values move with the same flow as the boundary. The boundary
-therefore moves outward next to regions whose weight share exceeds their area
-share (for population, the dense northeastern states) and inward next to
-sparse ones, until the carried density evens out. Inside the boundary the
-carried density is scaled to hold the total weight, and outside it keeps the
-initial mean, so the boundary changes shape but keeps its initial area. The
-cells inside still match the weights exactly.
-`strength` is the deformation strength in [0, 1]; 0.02 to 0.05 gives a smooth
-outline. Simple shapes (e.g. `"bbox"`) are densified automatically before the
-deformation starts.
+area, with weight 1 per region without weights), and these values move with the
+same flow as the boundary. The boundary therefore moves outward next to regions
+whose weight share exceeds their area share (for population, the dense
+northeastern states) and inward next to the others. Without weights it deforms
+toward regions of equal area, the common target of the cells. Inside the
+boundary the carried density is scaled to hold the total weight, and outside it
+keeps the initial mean, so the boundary changes shape but keeps its initial
+area. The cells inside still match the weights exactly.
+
+The outlines of the input regions move with the flow too. Their areas give the
+*mismatch*, the share of the map area that belongs to the wrong region:
+
+$$D = \tfrac12 \sum_i \left| \frac{a_i}{\sum_j a_j} - \frac{w_i}{\sum_j w_j} \right|$$
+
+with `a_i` the area of carried region `i` and `w_i` its weight. The boundary
+stops once `D` has fallen by the share `0.85 * strength` of its value on the
+input, or when it stops falling. A boundary takes one step per iteration and
+needs more iterations the larger `strength` is; a run with too few of them
+removes less. Once the boundary has stopped, the remaining iterations only
+relax the generators. It gets vertices at most one grid cell apart, and the
+flow is applied in substeps small enough to keep it one-to-one.
 
 ---
 

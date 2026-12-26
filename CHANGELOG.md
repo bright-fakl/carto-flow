@@ -9,6 +9,22 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (Voronoi elastic boundary: `strength` is the share of area mismatch removed)
+
+- `ElasticBoundary.strength` p now sets how far the boundary goes: it stops once it has removed the share 0.85 p of the
+  area mismatch of the input regions (the share of the map area that belongs to the wrong region). Before, it set the
+  size of one step, and the outline kept moving with every iteration.
+- The default `strength` is 1.0 (before 0.3), which keeps a weighted run about as far deformed as the old default. Smaller
+  values deform much less than the same values did before.
+- Without weights the boundary is driven by the input regions, with weight 1 each, and no longer by the areas of the
+  Voronoi cells: it deforms toward regions of equal area. Results with an elastic boundary differ from before.
+
+### Fixed (spikes of the Voronoi elastic boundary)
+
+- `ElasticBoundary`: the outline no longer grows long spikes, and long runs no longer raise `GEOSException`. The boundary
+  takes small steps and keeps vertices at most one grid cell apart, and the flow is applied in substeps that keep it
+  one-to-one.
+
 ### Added (tilegrams of tile layouts on the sphere)
 
 - The tilegram format has a third lattice type, `"sphere"`: every tile with its center and corners in longitude and

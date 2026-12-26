@@ -90,7 +90,7 @@ result = vor.create_voronoi_cartogram(
     gdf, weights="value",
     backend=vor.RasterBackend(
         resolution=400,
-        boundary=vor.ElasticBoundary(strength=0.3),
+        boundary=vor.ElasticBoundary(),
     ),
 )
 ```

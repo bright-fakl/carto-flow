@@ -9,6 +9,19 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Added (tilegrams of tile layouts on the sphere)
+
+- The tilegram format has a third lattice type, `"sphere"`: every tile with its center and corners in longitude and
+  latitude, and the pairs that share an edge. The document holds no flat layout. The version stays `"1.0"`.
+- `to_tilegram`, `apply_tilegram` and `from_tilegram` work for tile layouts on the sphere. A cartogram saved with
+  `save()` keeps its grid, so that it can be exported after `load()`.
+
+### Changed (`projection="auto"` of the tile layout)
+
+- `TileLayout` with `projection="auto"` computes data that covers too much of the earth for one local projection on the
+  sphere, not in the Equal Earth projection. A tiling other than the hexagon and `offset` raise for such data. Data that
+  would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth projection, with a warning.
+
 ### Fixed (compaction over small islands and across outlines)
 
 - `compact_coverage` no longer moves a coast or a border over a small island, or over another outline that is not
@@ -352,8 +365,7 @@ The breaking changes below make the next release 3.0.0. The
   one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,
   of nearly equal area and with edges along great circles. `tile_scale` sets the tile count in steps, `rotation` turns
   the grid about the polar axis, neighbors across longitude 180 count, and `tiles_gdf` and `regions_gdf` are in longitude
-  and latitude. `offset` and a tiling other than the hexagon raise `ValueError` on the sphere, and so does
-  `to_tilegram` of the result.
+  and latitude. `offset` and a tiling other than the hexagon raise `ValueError` on the sphere.
 - **`plot_tiling` for the tile layout on the sphere.** It draws every tile of the grid, used or not, in Equal Earth with
   the symbols on top, or in the coordinates of its `projection` argument, also for a saved and loaded result.
 - **`tile_count`, `group_by` and `compactness` for the tile layout on the sphere.** More than one tile per region and
@@ -371,9 +383,9 @@ The breaking changes below make the next release 3.0.0. The
   warning says so and the input regions are used. A morph that stops before the areas reach their targets (on the
   plane as well) warns and names `MorphOptions(n_iter=...)`; the result is unchanged. `TileMetrics.pre_morphed` is set. `pre_morph` raises `ValueError` for point input, on the plane too (the points have no area to
   deform). Results without `pre_morph` and on the plane are unchanged.
-- **`Layout.sphere_on_auto` and `resolve_projection(auto_sphere=)`.** A layout with `sphere_on_auto = False`, as `TileLayout`
-  has, is computed on the sphere only with `projection="sphere"`; `"auto"` uses the Equal Earth projection for data of
-  the whole earth, as before. The default is `True`.
+- **`Layout.sphere_on_auto` and `resolve_projection(auto_sphere=)`.** A layout with `sphere_on_auto = False` is computed
+  on the sphere only with `projection="sphere"`; `"auto"` uses the Equal Earth projection for data of the whole earth.
+  The default is `True`.
 - **`split` and `partition_geometries` cut at any angle.** `direction` also takes a number: the direction in degrees,
   counterclockwise from the x axis, in which the parts follow each other. 0 is `"vertical"` and 90 `"horizontal"`.
 - **`split` can arrange the parts like given points, and cut slices.** `positions=`, one point per part, orders a treemap

@@ -16,6 +16,7 @@ from numpy.typing import NDArray
 
 from .densify import segmentize_exact_array
 from .sphere import DEFAULT_DENSIFY, _convert, to_lonlat
+from .validity import repair_polygons
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -53,7 +54,9 @@ def to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") -> gpd.
     Longitude and latitude edges are shortest paths, and those longer than 1 degree get points along them. Projected
     input gets a point every 25 km along its straight edges. Polygons that are cut at longitude 180 or along a pole line
     are joined, and a ring around a pole is closed along it. A ring keeps a continuous ``x``, so a polygon can reach
-    beyond the edges of the plane. *option* is how the error messages name the request.
+    beyond the edges of the plane. A polygon that is valid in *gdf* is valid in the plane: where the shortest paths cross
+    a part of it that is narrower than their distance from the straight edges, it is repaired there. *option* is how the
+    error messages name the request.
     """
     return read_to_plane(gdf, option)[0]
 
@@ -90,11 +93,23 @@ def read_to_plane(gdf: gpd.GeoDataFrame, option: str = "projection='sphere'") ->
         first = xy[rings.layout.ring_offsets[:-1], 0]
         polygons = cylinder.polygons(rings, cylinder.unroll(xy, rings.layout.ring_offsets, first), first)
         out[whole] = np.asarray(polygons, dtype=object)[~collapsed[polygonal]]
+        crossed = np.flatnonzero(whole)[~shapely.is_valid(out[whole])]
+        crossed = crossed[shapely.is_valid(geometries[crossed])]
+        for i in crossed:
+            out[i] = _repair_parts(out[i])
 
     result = gdf.copy()
     name = gdf.geometry.name
     result[name] = type(gdf.geometry)(out, index=gdf.index, crs=gdf.crs)
     return result.set_crs(plane_crs(), allow_override=True), map_ if polygonal.all() else None
+
+
+def _repair_parts(geometry: Any) -> Any:
+    """*geometry* with its invalid polygons repaired; the other polygons stay, however small they are."""
+    parts = shapely.get_parts(repair_polygons(list(shapely.get_parts(geometry))))
+    repaired = parts[0] if len(parts) == 1 else shapely.multipolygons(parts)
+    # parts that cross each other
+    return repaired if repaired.is_valid else repair_polygons([repaired])[0]
 
 
 @functools.lru_cache(maxsize=1)

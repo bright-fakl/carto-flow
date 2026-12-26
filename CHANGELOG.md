@@ -9,6 +9,13 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (thin polygons near a pole on the sphere)
+
+- A polygon that is valid in longitude and latitude is no longer rejected as self-intersecting with
+  `projection="sphere"`. Reading it into the plane of the sphere could cross a part of it that is only meters wide; such
+  a polygon is now repaired there. One case is the cell table of a world Voronoi cartogram with `premorph=True`, as
+  input to another cartogram.
+
 ### Changed (Voronoi elastic boundary: `strength` is the share of area mismatch removed)
 
 - `ElasticBoundary.strength` p now sets how far the boundary goes: it stops once it has removed the share 0.85 p of the

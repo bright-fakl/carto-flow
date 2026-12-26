@@ -489,22 +489,20 @@ def cell_areas(
             ])
             angles, on_land = _crossings(a, tangent, normal, span[q], rings, land)
             # the arc is on the land between a crossing and the next, alternately
-            if derivative:
-                parts = int(span[q] / STEP) + 1
-                crossed = 0
-                for s in range(parts):
-                    angle = (s + 0.5) / parts * span[q]
-                    while crossed < len(angles) and angles[crossed] < angle:
-                        crossed += 1
-                    if on_land != (crossed % 2 == 1):
-                        point = math.cos(angle) * a + math.sin(angle) * tangent
-                        _add_boundary(jacobian, i, near[plane[q]], generators, point, span[q] / parts)
-            last = a
+            start_angle, last = 0.0, a
             for k in range(len(angles) + 1):
-                current = b if k == len(angles) else math.cos(angles[k]) * a + math.sin(angles[k]) * tangent
+                end_angle = span[q] if k == len(angles) else angles[k]
+                current = b if k == len(angles) else math.cos(end_angle) * a + math.sin(end_angle) * tangent
                 if on_land:
                     total += _arc_area(ref, last, current, ellipsoid)
+                    if derivative:
+                        length = end_angle - start_angle
+                        parts = int(length / STEP) + 1
+                        for s in range(parts):
+                            angle = start_angle + (s + 0.5) / parts * length
+                            point = math.cos(angle) * a + math.sin(angle) * tangent
+                            _add_boundary(jacobian, i, near[plane[q]], generators, point, length / parts)
                 on_land = not on_land
-                last = current
+                start_angle, last = end_angle, current
         area[i] = total
     return area, jacobian

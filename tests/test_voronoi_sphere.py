@@ -322,6 +322,26 @@ def test_the_derivative_of_the_areas_is_a_laplacian_and_the_hessian_of_the_dual(
         np.testing.assert_allclose((up - down) / (2 * step), jacobian[:, j], atol=0.03 * scale)
 
 
+@pytest.mark.parametrize("ellipsoid", [False, True])
+def test_the_derivative_of_the_areas_covers_every_stretch_of_land(ellipsoid):
+    from carto_flow.voronoi_cartogram import sphere
+
+    # islands much smaller than the step along a cell edge: the boundaries on the land are short stretches of an edge
+    lon, lat = np.meshgrid(np.arange(-10.0, 10.0), np.arange(-10.0, 10.0))
+    prepared = sphere._Land(shapely.multipolygons(shapely.box(lon, lat, lon + 0.3, lat + 0.3).ravel()))
+    rng = np.random.default_rng(0)
+    generators = _unit_vectors(rng.uniform(-10, 10, 12), rng.uniform(-10, 10, 12))
+    w = 1e-3 * rng.standard_normal(12)
+    _, jacobian = prepared.areas(generators, 2.0 * w, ellipsoid)
+    step = 1e-7
+    numeric = np.empty_like(jacobian)
+    for j in range(len(w)):
+        e = step * (np.arange(len(w)) == j)
+        up, down = (prepared.areas(generators, 2.0 * (w + s), ellipsoid, False)[0] for s in (e, -e))
+        numeric[:, j] = (up - down) / (2 * step)
+    np.testing.assert_allclose(jacobian, numeric, atol=0.01 * np.abs(numeric).max())
+
+
 def test_fit_cell_finds_the_offset_of_a_cell_that_has_just_appeared_or_has_none():
     from carto_flow.voronoi_cartogram.sphere import _W_LIMIT, _fit_cell
 
@@ -551,14 +571,18 @@ def test_the_pruned_owner_search_on_a_dense_cover_of_the_earth():
 
 
 @pytest.mark.parametrize("spacing", [None, 2.0, 0.2])
-def test_tiny_cells_on_a_detached_island_reach_their_areas(spacing):
+@pytest.mark.parametrize(("lon", "weights"), [(60, [1e-6, 3e-6]), (70, [1e-4, 1e-4])])
+def test_tiny_cells_on_a_detached_island_reach_their_areas(lon, weights, spacing):
     # the two tiny cells start on an island that is far larger than their targets: a cell from the other land has to
     # take most of it across the water, while the error of the solve does not change
     geometries = [box(0, 0, 20, 20), box(20, 0, 40, 20), box(0, 20, 20, 40), box(20, 20, 40, 40)]
-    geometries += [box(60, -50, 62, -48), box(62, -50, 64, -48)]
+    west, east = (box(lon, -50, lon + 2, -48), box(lon + 2, -50, lon + 4, -48))
+    if lon == 70:
+        west, east = (box(70, -50, 71, -48), box(71, -50, 72, -48))
+    geometries += [west, east]
     if spacing is not None:
         geometries = list(shapely.segmentize(geometries, spacing))
-    frame = gpd.GeoDataFrame({"value": [1, 2, 3, 4, 1e-6, 3e-6]}, geometry=geometries, crs="EPSG:4326")
+    frame = gpd.GeoDataFrame({"value": [1, 2, 3, 4, *weights]}, geometry=geometries, crs="EPSG:4326")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         result = create_voronoi_cartogram(frame, weights="value", projection="sphere")

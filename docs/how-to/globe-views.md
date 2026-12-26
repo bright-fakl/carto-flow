@@ -179,9 +179,9 @@ whole earth: for data that covers a small part of it, pass a finer one, as in `p
 ## Symbols on the sphere
 
 `projection="sphere"`, which the default `"auto"` chooses for data of the whole earth, places the symbols on the
-sphere, for the packing layout (the default) and the centroid layout (the tile layout also has a sphere mode, which
-`"auto"` does not choose; see [Tiles on the sphere](#tiles-on-the-sphere)). Overlaps are removed with great-circle distances, so regions on both sides of longitude 180 and across a pole
-are neighbors. Each symbol is drawn in the equal-area projection centered on it, so it keeps its shape and area at
+sphere, for the packing layout (the default), the centroid layout and the tile layout
+([below](#tiles-on-the-sphere)). Overlaps are removed with great-circle distances, so regions on both sides of
+longitude 180 and across a pole are neighbors. Each symbol is drawn in the equal-area projection centered on it, so it keeps its shape and area at
 every latitude.
 
 ```python
@@ -236,11 +236,11 @@ Symbols sized for the whole earth cover a large part of it. With similar sizes t
 
 ## Tiles on the sphere
 
-The tile layout gives every region one tile of a hexagon grid of the whole earth when asked for with
-`projection="sphere"`. `"auto"` computes the tiles of the whole earth in the Equal Earth projection, as before.
+The tile layout gives every region one tile of a hexagon grid of the whole earth, with `projection="sphere"` and with
+the default `"auto"` for data of the whole earth.
 
 ```python
-tiles = create_symbol_cartogram(load_world(), "pop_est", layout="tiles", projection="sphere")
+tiles = create_symbol_cartogram(load_world(), "pop_est", layout="tiles")
 
 plot_globe(tiles, "pop_est", view=(90, 25))
 ```
@@ -252,9 +252,10 @@ plot_globe(tiles, "pop_est", view=(90, 25))
 - `tile_scale` sets the size of the tiles as in the plane. The grid has the fewest tiles that is at least one per region
   and at least the number of tiles of that area that the earth holds, so the tile count changes in steps and a tile can
   be smaller than `tile_scale` asks for. The grid covers the whole earth and the tile size follows the mean area of
-  the regions, so regions that cover only a small part of the earth need a grid of more than 6,000 tiles and raise a `ValueError`. For regions in one
-  part of the earth use `projection="auto"`, which computes the tiles in a local equal-area projection, or pass a larger
-  `tile_scale`: fewer, larger tiles, with more space between regions.
+  the regions, so regions that cover only a small part of the earth need a grid of more than 6,000 tiles. With
+  `projection="sphere"` they raise a `ValueError`. With `"auto"`, regions in one part of the earth are computed in a local
+  equal-area projection, and small regions spread over the earth in the Equal Earth projection, with a warning. A larger
+  `tile_scale` gives fewer, larger tiles, with more space between regions.
 - `rotation` turns the grid about the polar axis. The grid has no other orientation: pentagons, whose tiles have five
   neighbors, are at fixed places.
 - Regions are assigned to tiles as in the plane, from great-circle distances, with neighbors across longitude 180, and
@@ -263,7 +264,10 @@ plot_globe(tiles, "pop_est", view=(90, 25))
   and latitude and split at longitude 180. Each symbol is drawn in the equal-area projection centered on its tile.
 - `tile_count`, `group_by`, `compactness`, `components`, `pre_morph` and point input work as in the plane, where
   `pre_morph` raises for points as well. `offset`, a tiling other than the hexagon and `pre_scale` raise a
-  `ValueError`, and so does `to_tilegram` of the result.
+  `ValueError`, also with `"auto"` for data of the whole earth; pass `projection="EPSG:8857"` for a flat layout with
+  them.
+- `to_tilegram` writes a [sphere lattice](../explanations/tilegram-format.md#sphere-lattice) with every tile of the grid;
+  `apply_tilegram` and `from_tilegram` read it.
 - `plot_tiling` draws every tile of the grid, used or not, in Equal Earth, with the symbols on top. It takes the
   `projection` argument of `plot()`.
 

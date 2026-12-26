@@ -14,6 +14,9 @@ from typing import Any
 
 import numpy as np
 import shapely
+from numpy.typing import NDArray
+
+from ..geo_utils.sphere import _unit_vectors
 
 _TILEGRAM_VERSION = "1.0"  # version that carto-flow writes ("major.minor")
 _MAX_PROBLEMS = 10  # problems listed in the error message of an invalid document
@@ -164,6 +167,77 @@ def _check_periodic(lattice: dict[str, Any], problems: list[str]) -> None:
                     )
 
 
+def _is_lonlat(value: Any) -> bool:
+    return _is_point(value) and -180 <= value[0] <= 180 and -90 <= value[1] <= 90
+
+
+def sphere_tile_vectors(lattice: dict[str, Any]) -> tuple[NDArray[np.float64], list[NDArray[np.float64]]]:
+    """The centers and corners of the tiles of a sphere lattice as unit vectors."""
+
+    def vectors(points: Any) -> NDArray[np.float64]:
+        lon, lat = np.asarray(points, dtype=float).T
+        return _unit_vectors(lon, lat)
+
+    tiles = lattice["tiles"]
+    return vectors([t["center"] for t in tiles]), [vectors(t["corners"]) for t in tiles]
+
+
+def gnomonic(center: NDArray[np.float64], corners: NDArray[np.float64]) -> NDArray[np.float64] | None:
+    """The *corners* in the gnomonic projection centered on *center*, where great circles are straight lines.
+
+    None if a corner is 90 degrees or more from the center. x points east and y north of the center (at a pole, in
+    fixed perpendicular directions), so that a ring counterclockwise seen from outside the sphere has a positive area.
+    """
+    cosine = corners @ center
+    if np.any(cosine <= _ZERO):
+        return None
+    east = np.cross([0.0, 0.0, 1.0], center)
+    if np.linalg.norm(east) < _ZERO:
+        east = np.cross([0.0, 1.0, 0.0], center)
+    east /= np.linalg.norm(east)
+    flat = corners / cosine[:, None]
+    return np.column_stack([flat @ east, flat @ np.cross(center, east)])
+
+
+def _check_pairs(lattice: dict[str, Any], problems: list[str]) -> None:
+    n = len(lattice["tiles"])
+    for key in ("edges", "corner_edges"):
+        if any(not (0 <= a < n and 0 <= b < n) or a == b for a, b in lattice.get(key, [])):
+            problems.append(f"'{key}' must hold pairs of two different tiles of the lattice")
+
+
+def _check_sphere(lattice: dict[str, Any], problems: list[str]) -> None:
+    if not _fields(
+        lattice,
+        "the lattice",
+        problems,
+        {"tiles": lambda v: isinstance(v, list) and len(v) > 0, "edges": _is_pairs},
+        {"corner_edges": _is_pairs},
+    ):
+        return
+    ok = [
+        _fields(
+            tile,
+            f"tile {t}",
+            problems,
+            {
+                "center": _is_lonlat,
+                "corners": lambda v: isinstance(v, list | tuple) and len(v) >= 3 and all(map(_is_lonlat, v)),
+            },
+            {"id": _is_text},
+        )
+        for t, tile in enumerate(lattice["tiles"])
+    ]
+    if all(ok):
+        for t, (center, corners) in enumerate(zip(*sphere_tile_vectors(lattice), strict=True)):
+            ring = gnomonic(center, corners)
+            if ring is None:
+                problems.append(f"tile {t} has a corner 90 degrees or more from its center")
+            elif not (_has_area(ring) and shapely.Polygon(ring).contains(shapely.Point(0.0, 0.0))):
+                problems.append(f"the outline of tile {t} crosses itself, has no area or does not contain the center")
+    _check_pairs(lattice, problems)
+
+
 def _check_explicit(lattice: dict[str, Any], problems: list[str]) -> None:
     if not _fields(
         lattice,
@@ -173,17 +247,14 @@ def _check_explicit(lattice: dict[str, Any], problems: list[str]) -> None:
         {"corner_edges": _is_pairs},
     ):
         return
-    n = len(lattice["tiles"])
     for t, tile in enumerate(lattice["tiles"]):
         _fields(tile, f"tile {t}", problems, {"polygon": _is_tile, "center": _is_point}, {"id": _is_text})
-    for key in ("edges", "corner_edges"):
-        if any(not (0 <= a < n and 0 <= b < n) or a == b for a, b in lattice.get(key, [])):
-            problems.append(f"'{key}' must hold pairs of two different tiles of the lattice")
+    _check_pairs(lattice, problems)
 
 
 def _reference(lattice: dict[str, Any], value: Any) -> tuple[int, ...] | None:
     """A tile reference as ``(i, j, k)`` or ``(tile,)``; None if it is not a tile of the lattice."""
-    if lattice["type"] == "explicit":
+    if lattice["type"] != "periodic":
         if _is_whole(value) and 0 <= value < len(lattice["tiles"]):
             return (int(value),)
         return None
@@ -283,8 +354,10 @@ def _validate(document: Any) -> None:
         _check_periodic(lattice, problems)
     elif lattice.get("type") == "explicit":
         _check_explicit(lattice, problems)
+    elif lattice.get("type") == "sphere":
+        _check_sphere(lattice, problems)
     else:
-        problems.append("the lattice 'type' must be 'periodic' or 'explicit'")
+        problems.append("the lattice 'type' must be 'periodic', 'explicit' or 'sphere'")
     if problems:
         raise _invalid(problems)
 
@@ -338,7 +411,7 @@ def _validate(document: Any) -> None:
 
 def _check_assignment(document: dict[str, Any], regions: set[str], problems: list[str]) -> None:
     lattice = document["lattice"]
-    expected = "[tile, region id]" if lattice["type"] == "explicit" else "[[i, j, k], region id]"
+    expected = "[[i, j, k], region id]" if lattice["type"] == "periodic" else "[tile, region id]"
     seen: dict[tuple[int, ...], str] = {}
     unknown: set[str] = set()
     outside: list[str] = []

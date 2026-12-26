@@ -441,9 +441,9 @@ class TileLayout(Layout):
     for every layout. They build the adjacency matrix stored on the result and
     used by ``pre_scale``; they do not change where this layout places symbols.
 
-    On the sphere (``projection="sphere"``; ``"auto"`` never chooses it for this
-    layout and computes the tiles in the Equal Earth projection) the tiles are
-    tiles of a hexagon grid of the whole earth. The grid has
+    On the sphere (``projection="sphere"``, and ``"auto"`` for data that covers
+    too much of the earth for one local projection) the tiles are tiles of a
+    hexagon grid of the whole earth. The grid has
     ``10 * (m * m + m * n + n * n) + 2`` tiles for whole numbers ``m >= n >= 0``:
     12 pentagons, with one on each pole, and hexagons, with edges along great
     circles and nearly equal areas. ``tile_scale`` sets the number of tiles and
@@ -462,8 +462,11 @@ class TileLayout(Layout):
     ``compactness`` with one tile per region, and for point input, is 0. Each
     symbol is drawn in the equal-area projection centered on its tile, and
     ``tiles_gdf`` and ``regions_gdf`` are in longitude and latitude.
-    ``offset`` and a tiling other than the hexagon raise ``ValueError``, and
-    so do ``plot_tiling`` and ``to_tilegram`` of the result. ``pre_morph``
+    ``offset`` and a tiling other than the hexagon raise ``ValueError``. The
+    grid has at most 6,000 tiles: regions that need more raise ``ValueError``
+    with ``"sphere"``, and are computed in the Equal Earth projection, with a
+    warning, with ``"auto"``. ``to_tilegram`` of the result writes a sphere
+    lattice with every tile of the grid. ``pre_morph``
     deforms the regions by a flow cartogram on the sphere
     (``projection="sphere"`` of the flow cartogram), with each region's area
     in proportion to its tile count, before the assignment.
@@ -486,7 +489,6 @@ class TileLayout(Layout):
 
     supports_group_by = True
     supports_sphere = True
-    sphere_on_auto: ClassVar[bool] = False
     default_size_reference: ClassVar[Literal["max", "mean"]] = "max"
     # The regions of the layout are polygons: for point input, cells or disks.
     needs_point_polygons: ClassVar[bool] = True

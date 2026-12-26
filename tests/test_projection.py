@@ -283,11 +283,10 @@ def test_symbols_of_the_world_use_the_sphere_or_the_fallback():
     assert result.projection == "sphere"
     assert np.abs(result.plot().ax.get_xlim()).max() > 1.5e7
     plt.close("all")
-    with pytest.warns(UserWarning, match="only with projection='sphere'"):
-        tiles = create_symbol_cartogram(world, "pop_est", layout="tiles", show_progress=False)
+    tiles = create_symbol_cartogram(world, "pop_est", layout="tiles", show_progress=False)
+    assert tiles.projection == "sphere"
     with pytest.warns(UserWarning, match="has no method for the sphere"):
         create_symbol_cartogram(world, "pop_est", layout="flow_density", show_progress=False)
-    assert tiles.projection.to_epsg() == 8857
     assert tiles.to_geodataframe().crs == world.crs  # every tile has a longitude and latitude
 
 

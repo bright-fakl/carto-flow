@@ -19,6 +19,7 @@ centered on it, and the result is converted to longitude and latitude.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import warnings
 from collections.abc import Sequence
@@ -49,6 +50,7 @@ from ._assignment import (
     warn_defects,
 )
 from ._links import arrange_in_groups, link_strengths
+from ._output import _tile_shares
 from ._premorph import morph_pieces
 from ._single import _COAST_SAMPLES, _group_islands, _Problem, solve_problem
 from ._sphere_grid import SphereGrid, build_grid, grid_indices
@@ -673,8 +675,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
     )
     symbol_sizes = np.zeros(n_geoms)
     symbol_sizes[data.source_indices if data.source_indices is not None else slice(None)] = data.sizes
-    spread = symbol_sizes / coverage_radius if float(np.max(data.sizes)) > 0 else np.ones(n_geoms)
-    spread = spread / (1.0 + options.spacing)
+    spread = _tile_shares(symbol_sizes, coverage_radius, options.spacing)
     positions, data, _ = _sphere.to_result_coordinates(grid.centers[output_tiles], data, None)
     transforms = [
         Transform(position=(float(x), float(y)), scale=float(spread[g] * radius[i] / base_size))
@@ -731,6 +732,9 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         tile_symbols=list(shapes),
         _grid=(m, k, float(options.rotation)),
         _size_column=data._size_column,
+        _sizing=None
+        if data._sizing is None
+        else dataclasses.replace(data._sizing, coverage_radius=coverage_radius, spacing=options.spacing),
         _group_values=data._group_values,
         valid_mask=data.valid_mask,
         source_indices=source_indices,

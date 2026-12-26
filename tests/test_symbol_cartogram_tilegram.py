@@ -559,7 +559,7 @@ def test_load_triangle_file_without_symbol_polygon(tmp_path, tiling):
 @pytest.mark.parametrize(("kind", "tiling", "options"), CASES)
 def test_from_tilegram_gives_the_tiles_and_metrics_of_the_computed_one(kind, tiling, options):
     cartogram = _make(kind, tiling, **options)
-    loaded = SymbolCartogram.from_tilegram(json.loads(json.dumps(cartogram.to_tilegram())))
+    loaded = SymbolCartogram.from_tilegram(json.loads(json.dumps(cartogram.to_tilegram())), spacing=0)
     computed, built = cartogram.layout_result.metrics.algorithm, loaded.layout_result.metrics.algorithm
     for name in ("regions_correct", "n_split_groups", "n_stray_tiles", "n_pockets", "n_holes", "n_land_holes"):
         assert getattr(built, name) == getattr(computed, name)

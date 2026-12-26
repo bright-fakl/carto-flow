@@ -81,6 +81,17 @@ def _build_geodataframes(
     return tiles_gdf, regions_gdf
 
 
+def _tile_shares(symbol_sizes: np.ndarray, coverage_radius: float, spacing: float) -> np.ndarray:
+    """The share of its tile that the symbol of each region takes, as a ratio of radii.
+
+    A symbol of radius *coverage_radius* fills its tile, less the gap of *spacing*. Without a positive size every
+    symbol does.
+    """
+    positive = len(symbol_sizes) > 0 and float(np.max(symbol_sizes)) > 0
+    shares = symbol_sizes / coverage_radius if positive else np.ones(len(symbol_sizes))
+    return shares / (1.0 + spacing)
+
+
 def _build_transforms(
     assignment: np.ndarray,
     valid_tile_indices: list[int],

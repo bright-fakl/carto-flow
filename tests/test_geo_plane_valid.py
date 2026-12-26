@@ -3,7 +3,9 @@
 import geopandas as gpd
 import pytest
 import shapely
+from scipy.spatial import cKDTree
 
+from carto_flow.flow_cartogram import CartogramWorkflow
 from carto_flow.geo_utils.plane import lonlat_to_plane, read_to_plane, to_plane
 from carto_flow.geo_utils.projection import resolve_projection
 from carto_flow.voronoi_cartogram import create_voronoi_cartogram
@@ -65,3 +67,56 @@ def test_a_flat_projection_gets_the_points_too():
     flat = resolution.forward(frame)
     assert flat.is_valid.all()
     assert shapely.is_empty(shapely.coverage_invalid_edges(flat.geometry.values)).all()
+
+
+def _two_regions():
+    """Two regions about 20 m apart whose edges cross only as straight segments of an equal-area cylindrical plane."""
+    one = shapely.Polygon([(0.0, -78.6), (0.3, -78.4), (0.6, -78.2), (0.6, -78.6)])
+    other = shapely.Polygon([(0.0, -78.5998), (0.2397, -78.44), (0.3597, -78.36), (0.6, -78.1998), (0.0, -78.0)])
+    return one, other
+
+
+def test_two_regions_keep_their_arrangement():
+    upper, lower = _two_regions()
+    frame = _frame(upper, lower)
+    assert not upper.intersects(lower)
+    drawn = [shapely.transform(g, lonlat_to_plane) for g in (upper, lower)]
+    assert drawn[0].intersects(drawn[1])  # the case that needs points
+    plane = to_plane(frame, check=True).geometry
+    assert plane.is_valid.all()
+    assert not plane.iloc[0].intersects(plane.iloc[1])
+
+    resolution = resolve_projection(frame, "ESRI:54034", unsupported=[], method="a test")
+    flat, marks = resolution.forward_marked(frame)
+    assert not flat.geometry.iloc[0].intersects(flat.geometry.iloc[1])
+    assert marks is not None and len(marks.points)
+    coordinates = shapely.get_coordinates(flat.geometry.values)
+    assert cKDTree(coordinates).query(marks.points)[0].max() < 1e-6
+
+
+def test_input_that_overlaps_gets_no_points():
+    overlapping = _frame(shapely.box(0.0, 0.0, 0.5, 0.5), shapely.box(0.25, 0.25, 0.75, 0.75))
+    assert read_to_plane(overlapping)[1].added.sum() == 0
+    resolution = resolve_projection(overlapping, "ESRI:54034", unsupported=[], method="a test")
+    assert resolution.forward_marked(overlapping)[1] is None
+
+
+def test_flat_flow_marks_the_added_points():
+    upper, lower = _two_regions()
+    frame = _frame(upper, lower)
+    frame["value"] = [2.0, 1.0]
+    workflow = CartogramWorkflow(frame, "value", projection="ESRI:54034")
+    start = workflow.last.best._state
+    assert start is not None and (start.added_from >= 0).sum() > 0
+
+
+def test_borders_without_shared_points_that_cross_are_reported():
+    def line(x):
+        return round(-78.6 + x * 2 / 3, 7)
+
+    one = shapely.Polygon([(0.0, line(0.0)), (0.3, line(0.3)), (0.6, line(0.6)), (0.6, -78.6)])
+    other = shapely.Polygon([(0.05, line(0.05) + 5e-5), (0.55, line(0.55) + 5e-5), (0.0, -78.0)])
+    frame = _frame(one, other)
+    assert not one.intersects(other)
+    with pytest.warns(UserWarning, match="borders that cross"):
+        to_plane(frame, check=True)

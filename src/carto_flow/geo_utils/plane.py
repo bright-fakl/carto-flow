@@ -7,6 +7,7 @@ areas are the areas on the earth. A region around a pole is closed along the pol
 from __future__ import annotations
 
 import functools
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -83,9 +84,18 @@ def read_to_plane(
     if check and map_ is not None and len(map_.tangled):
         rows = gdf.index[polygonal][map_.tangled].tolist()
         raise ValueError(
-            f"invalid input: rows {rows[:10]!r} are valid as given, but their edges cross each other when read as "
-            "shortest paths on the sphere. Add points along the edges as they are meant, for example with "
+            f"invalid input: rows {rows[:10]!r} have edges that do not meet as given but cross each other when read "
+            "as shortest paths on the sphere. Add points along the edges as they are meant, for example with "
             "carto_flow.geo_utils.densify_coverage."
+        )
+    if check and map_ is not None and len(map_.overlapping):
+        rows = gdf.index[polygonal][map_.overlapping].tolist()
+        warnings.warn(
+            f"rows {rows[:10]!r}{' and others' if len(rows) > 10 else ''} have borders that cross each other when read "
+            "as shortest paths on the sphere, although they do not meet as given, so that these regions overlap "
+            "slightly. Neighbors need the same points on a shared border.",
+            UserWarning,
+            stacklevel=3,
         )
     out = geometries.copy()
     # a region collapsed to a point has no rings to join and stays as it is, as does a row that is not a polygon

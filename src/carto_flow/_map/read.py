@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -16,6 +15,7 @@ from scipy.spatial import cKDTree
 from . import plane, sphere
 from .layout import Layout
 from .map import Map
+from .untangle import untangle
 
 if TYPE_CHECKING:
     import geopandas as gpd
@@ -33,8 +33,6 @@ _SPACING = 25_000.0
 _ON_CUT = 1e-9
 # Distance of unit vectors that are the same point, apart by the rounding of a conversion.
 _SAME = 1e-12
-#: Halvings of the pieces of an edge that crosses another one, at most: from 25 km to 25 m, from 1 degree to 100 m.
-_REFINEMENTS = 10
 
 
 def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
@@ -56,9 +54,11 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
         degree; every 25 km where longitude and latitude are computed in a projection, along the shortest path; and
         every 25 km where another projection is computed on the sphere or in a different projection, along the straight
         line of the input. A map is drawn with straight segments between its points, on the sphere in the
-        equal-area cylindrical plane. Where two edges of a region that is valid in *gdf* would cross there, more points
-        are added on them, on the same paths, until they do not. Edges that still cross after that, as where their paths
-        cross each other, keep the points they had, and the region is listed in :attr:`Map.tangled`.
+        equal-area cylindrical plane. Where two edges, of one region or of two, would cross there although they do not
+        meet in *gdf*, more points are added on them, on the same paths, until they do not (see
+        :func:`~carto_flow._map.untangle.untangle`). Edges that still cross after that, as where their paths cross each
+        other, keep the points they had: a region with two such edges is listed in :attr:`Map.tangled`, regions whose
+        edges cross edges of other regions in :attr:`Map.overlapping`.
 
     Raises
     ------
@@ -140,6 +140,7 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
         points = _project(file_xy, source, target)
 
     tangled: NDArray = np.zeros(0, dtype=np.int64)
+    overlapping: NDArray = np.zeros(0, dtype=np.int64)
     if source is not None and on_earth:
         a, b, edge_of = _split_edges(ring_vertices, ring_offsets)
         if geographic:
@@ -170,9 +171,36 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
                 )
             return start, edge, t, position
 
-        pieces, tangled = _untangle(
-            pieces, between, points, a, b, edge_of, ring_offsets, ring_polygon, polygon_region, geometries
+        def inner(edges: NDArray, pieces: NDArray) -> tuple[NDArray, NDArray]:
+            start, _, _, position = between(edges, pieces)
+            return start, position
+
+        # the edges as the input gives them: straight lines in its coordinates
+        if geographic:
+            given, tolerance = np.stack([file_xy[a], file_xy[b]], axis=1), 1e-9
+        else:
+            given, tolerance = np.stack([line_a, line_b], axis=1), 1e-6 / source.axis_info[0].unit_conversion_factor
+
+        ring = np.repeat(np.arange(len(ring_offsets) - 1), np.diff(ring_offsets))
+        region = polygon_region[ring_polygon[ring]]
+
+        def paths_cross(pairs: NDArray) -> NDArray:
+            i, j = pairs[:, 0], pairs[:, 1]
+            crossed = sphere.arcs_cross(ends[a[i]], ends[b[i]], ends[a[j]], ends[b[j]])
+            return crossed & ~_share_region(pairs, edge_of, region)
+
+        pieces, unresolved = untangle(
+            pieces,
+            inner,
+            points[a],
+            points[b],
+            given,
+            geographic,
+            tolerance,
+            paths_cross=paths_cross if geographic else None,
         )
+        if len(unresolved):
+            tangled, overlapping = _crossing_regions(unresolved, edge_of, region)
         start, edge, t, position = between(np.arange(len(a)), pieces)
         points = np.vstack([points, position])
         added_from = np.concatenate([added_from, a[edge]])
@@ -195,98 +223,35 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
         added_at=added_at,
         everywhere=everywhere,
         tangled=tangled,
+        overlapping=overlapping,
     )
 
 
-def _untangle(
-    pieces: NDArray,
-    between: Callable[[NDArray, NDArray], tuple[NDArray, NDArray, NDArray, NDArray]],
-    points: NDArray,
-    a: NDArray,
-    b: NDArray,
-    edge_of: NDArray,
-    offsets: NDArray,
-    ring_polygon: NDArray,
-    polygon_region: NDArray,
-    geometries: NDArray,
-) -> tuple[NDArray, NDArray]:
-    """The number of pieces of every edge at which no two edges of a valid region cross as straight segments, and the
-    regions whose edges cross with any number of them, which keep the pieces given.
-
-    *between* gives the points that cut edges into pieces, and *points* the ends of the edges ``a -> b``. Both are on
-    the sphere (unit vectors), where the segments are those of the equal-area cylindrical plane, or in the plane.
-    """
-    region = polygon_region[ring_polygon[np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))]]
-    regions: list[set[int]] = [set() for _ in range(len(a))]
-    for e, r in zip(edge_of.tolist(), region.tolist(), strict=True):
-        if e >= 0:
-            regions[e].add(r)
-    given = pieces
-    valid: dict[int, bool] = {}
-    changed: NDArray = np.arange(len(a))
-    inner: list[NDArray] = [np.empty((0, points.shape[1]))] * len(a)
-    for refinement in range(_REFINEMENTS + 1):
-        start, _, _, position = between(changed, pieces[changed])
-        for k, e in enumerate(changed.tolist()):
-            inner[e] = position[start[k] : start[k + 1]]
-        first = np.concatenate([[0], np.cumsum(pieces)])
-        of_edge = np.repeat(np.arange(len(a)), pieces)
-        begin, end = np.empty((first[-1], points.shape[1])), np.empty((first[-1], points.shape[1]))
-        begin[first[:-1]], end[first[1:] - 1] = points[a], points[b]
-        interior = np.ones(first[-1], dtype=bool)
-        interior[first[:-1]] = False
-        # a map without borders has no edges at all
-        points_between = np.concatenate([np.empty((0, points.shape[1])), *inner])
-        begin[interior] = points_between
-        interior = np.ones(first[-1], dtype=bool)
-        interior[first[1:] - 1] = False
-        end[interior] = points_between
-
-        pairs = of_edge[_crossing_segments(begin, end)]
-        tangled: set[int] = set()
-        crossed: set[int] = set()
-        for one, other in pairs.tolist():
-            for r in regions[one] & regions[other]:
-                if r not in valid:
-                    valid[r] = bool(shapely.is_valid(geometries[r]))
-                if valid[r]:
-                    tangled.update((one, other))
-                    crossed.add(r)
-        if not tangled:
-            return pieces, np.zeros(0, dtype=np.int64)
-        changed = np.array(sorted(tangled))
-        if refinement < _REFINEMENTS:
-            pieces = pieces.copy()
-            pieces[changed] *= 2
-    # no number of points resolves these edges: they stay as they were
-    pieces = pieces.copy()
-    pieces[changed] = given[changed]
-    return pieces, np.array(sorted(crossed), dtype=np.int64)
+def _regions_of_edges(pairs: NDArray, edge_of: NDArray, region: NDArray) -> dict[int, set[int]]:
+    """The regions of every edge of the *pairs*, from the edge and region of every vertex of the rings."""
+    of_edge: dict[int, set[int]] = {}
+    for i in np.flatnonzero(np.isin(edge_of, pairs)).tolist():
+        of_edge.setdefault(int(edge_of[i]), set()).add(int(region[i]))
+    return of_edge
 
 
-def _crossing_segments(begin: NDArray, end: NDArray) -> NDArray:
-    """Pairs ``(k, 2)`` of the segments ``begin -> end`` that cross each other in the plane they are drawn in.
+def _share_region(pairs: NDArray, edge_of: NDArray, region: NDArray) -> NDArray:
+    """Whether the two edges of every pair are edges of one region."""
+    of_edge = _regions_of_edges(pairs, edge_of, region)
+    return np.array([bool(of_edge[one] & of_edge[two]) for one, two in pairs.tolist()], dtype=bool)
 
-    Unit vectors are drawn by longitude and the sine of the latitude, each segment the short way around. Segments that
-    end on a pole are left out.
-    """
-    if begin.shape[1] == 3:
-        keep = np.flatnonzero((np.abs(begin[:, 2]) < 1.0 - _SAME) & (np.abs(end[:, 2]) < 1.0 - _SAME))
-        x0 = np.arctan2(begin[keep, 1], begin[keep, 0])
-        x1 = np.arctan2(end[keep, 1], end[keep, 0])
-        turn = 2.0 * np.pi
-        x1 = x1 + turn * np.round((x0 - x1) / turn)
-        u, v = np.column_stack([x0, begin[keep, 2]]), np.column_stack([x1, end[keep, 2]])
-        # a segment across longitude 180 is drawn on both sides of it
-        over = np.flatnonzero(np.abs(x1) > np.pi)
-        shift = np.column_stack([-turn * np.sign(x1[over]), np.zeros(len(over))])
-        u, v = np.vstack([u, u[over] + shift]), np.vstack([v, v[over] + shift])
-        keep = np.concatenate([keep, keep[over]])
-    else:
-        keep, u, v = np.arange(len(begin)), begin, end
-    n = len(u)
-    pairs = plane.crossing_edges(np.vstack([u, v]), np.arange(n), np.arange(n, 2 * n))
-    return keep[pairs]
+
+def _crossing_regions(pairs: NDArray, edge_of: NDArray, region: NDArray) -> tuple[NDArray, NDArray]:
+    """The regions that have both edges of one of the *pairs*, and those whose edges cross edges of other regions."""
+    of_edge = _regions_of_edges(pairs, edge_of, region)
+    own: set[int] = set()
+    other: set[int] = set()
+    for one, two in pairs.tolist():
+        both = of_edge[one] & of_edge[two]
+        own |= both
+        if not both:
+            other |= of_edge[one] | of_edge[two]
+    return np.array(sorted(own), dtype=np.int64), np.array(sorted(other), dtype=np.int64)
 
 
 def read_polygons(geometries: Any) -> Map:

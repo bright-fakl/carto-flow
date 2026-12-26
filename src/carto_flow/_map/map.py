@@ -49,7 +49,10 @@ class Map:
     layout : Layout or None
         The order of the vertices of the input, for a map read from polygons in the plane.
     tangled : numpy.ndarray
-        Regions that are valid as given but whose edges cross in the map (see :func:`~carto_flow._map.read.read`).
+        Regions with two edges that cross in the map although they do not meet as given (see
+        :func:`~carto_flow._map.read.read`).
+    overlapping : numpy.ndarray
+        Regions with an edge that crosses an edge of another region in the same way.
     """
 
     surface: ModuleType
@@ -65,6 +68,7 @@ class Map:
     everywhere: NDArray[np.bool_]
     layout: Layout | None = None
     tangled: NDArray[np.int64] = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    overlapping: NDArray[np.int64] = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
 
     @property
     def added(self) -> NDArray[np.bool_]:

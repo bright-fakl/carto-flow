@@ -144,10 +144,11 @@ With a computation on the sphere, an edge of longitude and latitude input that i
 shortest path between its end points. A projected computation of longitude and latitude input reads edges as shortest
 paths too.
 
-The computation draws straight segments between the points it reads. Where two edges of a polygon that is valid in
-the input would cross as such segments, as in a part only meters wide near a pole, points are added along the shortest
-paths until they do not. If edges still cross with points about 100 m apart, as where two shortest paths cross far from
-their ends, a computation on the sphere raises a `ValueError` that names the rows.
+The computation draws straight segments between the points it reads. Where two edges, of one polygon or of two, would
+cross as such segments although they do not meet in the input, as in a part only meters wide near a pole, points are
+added along the lines that the edges mean until they do not. A computation on the sphere raises a `ValueError` for the
+rows where the edges of one region still cross with points about 100 m apart. Borders of neighbors that do not have the
+same points can cross as shortest paths; these give a `UserWarning`.
 
 GeoJSON data and hand-drawn or simplified maps often mean straight lines in longitude and latitude instead. A border
 drawn as one edge along the 49th parallel, from 123 to 95 degrees west, is read as passing north of the parallel, by

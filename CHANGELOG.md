@@ -18,7 +18,8 @@ Releases before 2.0.0 have no changelog entry; see the
   and changes slightly; so do results in a projection that is centered this way, as `projection="auto"` can choose.
 - The same applies to the other places that take a point inside a shape: colors by position, the fill of groups in
   grouped cartograms, the planar Voronoi generator of a region whose centroid lies outside it, landmarks, and the
-  position of a region of value zero. Colors by position and these points change somewhat.
+  position of a region of value zero. Colors by position and these points change somewhat. A planar Voronoi cartogram
+  of data with a region whose centroid lies outside it, such as a world map, can change in all its cells.
 
 ### Fixed (Voronoi on the sphere reads long edges as shortest paths)
 

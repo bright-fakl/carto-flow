@@ -12,7 +12,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from ..geo_utils.sphere import _Inverse
+from ..geo_utils.sphere import EndlessEdges, _Inverse
 from . import plane, sphere
 from .layout import Layout
 from .map import Map
@@ -151,6 +151,8 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
             point = np.flatnonzero(used)
             line_a, line_b = lines[:, np.searchsorted(keys, point[a] * len(used) + point[b])]
             length = plane.length(line_a, line_b) * source.axis_info[0].unit_conversion_factor
+            endless = EndlessEdges(line_a, line_b, _Inverse(source))
+            length[endless.rows] = endless.length
         pieces = sphere.pieces(length, spacing)
 
         def between(edges: NDArray, pieces: NDArray) -> tuple[NDArray, NDArray, NDArray, NDArray]:
@@ -164,6 +166,10 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
                 if not on_sphere:
                     position = _project(sphere.to_lonlat(position), source.geodetic_crs, target)
             else:
+                # on an edge toward infinity the points are spaced on the earth, not in the plane
+                far = np.isin(edge_of_input, endless.rows)
+                if far.any():
+                    t[far] = endless.at(np.searchsorted(endless.rows, edge_of_input[far]), t[far])
                 position = plane.interpolate(line_a[edge_of_input], line_b[edge_of_input], t)
                 position = (
                     sphere.from_lonlat(_lonlat(position, source)) if on_sphere else _project(position, source, target)

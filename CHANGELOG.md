@@ -9,6 +9,15 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (input that reaches a pole at infinity)
+
+- `to_lonlat` and the methods on the sphere handle projected input that reaches a pole that the projection puts very
+  far out, such as the world in a north polar stereographic projection. Before, they raised "negative dimensions are not
+  allowed" or, for Mercator input, reported vertices outside the area that the projection covers. On an edge longer
+  than 500,000 km in the plane, points are spaced by their distance on the earth. Other input is converted as before.
+  A pole at infinity without coordinates, as in Mercator or Lambert conformal conic where the projection returns
+  infinite values, is still rejected.
+
 ### Fixed (conic input that reaches a pole)
 
 - `to_lonlat` adds no points to an edge between two vertices on the same pole where the projection draws the pole as

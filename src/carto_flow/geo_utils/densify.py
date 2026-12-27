@@ -9,8 +9,12 @@ from shapely.geometry import LinearRing, LineString, MultiLineString, MultiPolyg
 #: Which of the edges ``a[i] -> b[i]`` get no vertices, however long they are.
 Whole = Callable[[np.ndarray, np.ndarray], np.ndarray] | None
 
+#: For the edges ``a[i] -> b[i]`` that are not cut into equal parts, the fractions of the edge at which vertices are
+#: added instead, by ``i``.
+Own = Callable[[np.ndarray, np.ndarray], dict[int, np.ndarray]] | None
 
-def _densify_coords(coords: np.ndarray, max_segment_length: float, whole: Whole = None) -> np.ndarray:
+
+def _densify_coords(coords: np.ndarray, max_segment_length: float, whole: Whole = None, own: Own = None) -> np.ndarray:
     """Insert vertices along a coordinate sequence, independent of direction.
 
     Each segment is split into ``ceil(length / max_segment_length)`` equal
@@ -29,6 +33,9 @@ def _densify_coords(coords: np.ndarray, max_segment_length: float, whole: Whole 
     whole :
         Tells which edges stay as they are. It is asked about the edges longer
         than the maximum only, in their canonical orientation.
+    own :
+        Gives the edges that are not cut into equal parts, and their own
+        fractions; asked like ``whole``, and after it.
 
     Returns
     -------
@@ -55,6 +62,14 @@ def _densify_coords(coords: np.ndarray, max_segment_length: float, whole: Whole 
         if len(long):
             n_parts[long[whole(a[long], b[long])]] = 1
 
+    shares: dict[int, np.ndarray] = {}
+    if own is not None:
+        long = np.flatnonzero(n_parts > 1)
+        if len(long):
+            shares = {int(long[i]): t for i, t in own(a[long], b[long]).items()}
+            for i, t in shares.items():
+                n_parts[i] = len(t) + 1
+
     if not np.any(n_parts > 1):
         return coords
 
@@ -69,6 +84,10 @@ def _densify_coords(coords: np.ndarray, max_segment_length: float, whole: Whole 
     k_canonical = np.where(swap[seg_index], n_parts[seg_index] - k, k)
     t_canonical = k_canonical / n_parts[seg_index]
 
+    for i, t in shares.items():
+        from_start = np.concatenate([[1.0], t[::-1]]) if swap[i] else np.concatenate([[0.0], t])
+        t_canonical[offsets[i] : offsets[i] + n_parts[i]] = from_start
+
     points = a[seg_index] + (b[seg_index] - a[seg_index]) * t_canonical[:, None]
     # Keep original vertices exactly: t == 0 rounds to the segment start, but
     # the canonical form may evaluate it as ``a + (b - a) * 1.0``.
@@ -77,7 +96,7 @@ def _densify_coords(coords: np.ndarray, max_segment_length: float, whole: Whole 
     return np.vstack([points, coords[-1]])
 
 
-def _segmentize_exact(geom, max_segment_length: float, whole: Whole = None):
+def _segmentize_exact(geom, max_segment_length: float, whole: Whole = None, own: Own = None):
     """Direction-independent replacement for ``shapely.segmentize``.
 
     Supports (Multi)Polygon, (Multi)LineString and LinearRing; any other
@@ -89,24 +108,24 @@ def _segmentize_exact(geom, max_segment_length: float, whole: Whole = None):
     gtype = geom.geom_type
 
     if gtype == "Polygon":
-        shell = _densify_coords(np.asarray(geom.exterior.coords), max_segment_length, whole)
-        holes = [_densify_coords(np.asarray(r.coords), max_segment_length, whole) for r in geom.interiors]
+        shell = _densify_coords(np.asarray(geom.exterior.coords), max_segment_length, whole, own)
+        holes = [_densify_coords(np.asarray(r.coords), max_segment_length, whole, own) for r in geom.interiors]
         return Polygon(shell, holes)
     if gtype == "LinearRing":
-        return LinearRing(_densify_coords(np.asarray(geom.coords), max_segment_length, whole))
+        return LinearRing(_densify_coords(np.asarray(geom.coords), max_segment_length, whole, own))
     if gtype == "LineString":
-        return LineString(_densify_coords(np.asarray(geom.coords), max_segment_length, whole))
+        return LineString(_densify_coords(np.asarray(geom.coords), max_segment_length, whole, own))
     if gtype == "MultiPolygon":
-        return MultiPolygon([_segmentize_exact(p, max_segment_length, whole) for p in geom.geoms])
+        return MultiPolygon([_segmentize_exact(p, max_segment_length, whole, own) for p in geom.geoms])
     if gtype == "MultiLineString":
-        return MultiLineString([_segmentize_exact(p, max_segment_length, whole) for p in geom.geoms])
+        return MultiLineString([_segmentize_exact(p, max_segment_length, whole, own) for p in geom.geoms])
     if gtype == "GeometryCollection":
         return shapely.geometry.GeometryCollection([
-            _segmentize_exact(p, max_segment_length, whole) for p in geom.geoms
+            _segmentize_exact(p, max_segment_length, whole, own) for p in geom.geoms
         ])
     return geom
 
 
-def segmentize_exact_array(geoms, max_segment_length: float, whole: Whole = None) -> np.ndarray:
+def segmentize_exact_array(geoms, max_segment_length: float, whole: Whole = None, own: Own = None) -> np.ndarray:
     """Apply :func:`_segmentize_exact` to an array of geometries."""
-    return np.array([_segmentize_exact(g, max_segment_length, whole) for g in geoms], dtype=object)
+    return np.array([_segmentize_exact(g, max_segment_length, whole, own) for g in geoms], dtype=object)

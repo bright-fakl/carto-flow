@@ -342,6 +342,15 @@ original outline. Without weights the morph equalizes the region areas. A
 valid polygons are repaired with `make_valid`, keeping only the polygonal
 parts. The boundary stays rigid unless the backend has an `ElasticBoundary`.
 
+**Cells and region shapes.** A cell takes its region's area and, approximately,
+its position, not its outline. It is built from one generator and is convex
+before it is clipped to the boundary, so it does not follow a region that is
+thin, bent or in several parts, such as a peninsula or a chain of islands. The
+pre-morph can make regions thinner than they are in the input, and part of such a
+morphed region then belongs to the cells of its neighbors. A higher
+`generator_anchor` keeps cells closer to the morphed positions but does not make
+them follow thin shapes. Where outlines matter, use the flow cartogram.
+
 On the sphere (`projection="sphere"`) the flow cartogram runs on the sphere, and
 `SphereBackend.generator_anchor` is the anchor described below; `boundary="bbox"`
 (the whole earth) and a polygon are not changed by the morph.

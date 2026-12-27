@@ -31,6 +31,10 @@ The results are in the coordinate system of the input, and the `projection` attr
 of `partition_geometries` and `generate_dot_density`, `attrs["projection"]`) records what was used: a coordinate
 system, `"sphere"` or `None`.
 
+A result computed on the sphere and returned in a projection has points added along edges whose straight segment in the
+projection is far from the shortest path, as near the far pole of a conic projection. A region around the point
+opposite the center of an azimuthal projection, away from the poles, has no polygon there and gives a warning.
+
 ```python
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import create_flow_cartogram

@@ -9,6 +9,10 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (isotile 0.1.1 is required)
+
+- The requirement is `isotile>=0.1.1`, which uses less memory and time to generate the tiles of large regions.
+
 ### Changed (loaded tilegrams have a gap between the symbols)
 
 - `SymbolCartogram.from_tilegram` draws the symbols with the gap of `TileLayout`, `spacing=0.05`, as a computed

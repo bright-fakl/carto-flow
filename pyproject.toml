@@ -18,7 +18,7 @@ classifiers = [
 ]
 dependencies = [
     "geopandas>=1.0.1",
-    "isotile>=0.1.0",
+    "isotile>=0.1.1",
     "joblib>=1.5.2",
     "matplotlib>=3.9.4",
     "numba>=0.60.0",

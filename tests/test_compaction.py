@@ -619,3 +619,12 @@ def test_rings_that_touch_in_one_point_keep_their_arcs_when_divided_again():
     again, _, _ = resample_arcs(mesh, mesh.X.copy(), mesh.outline.copy())
     areas = [Polygon(again.X[ids]).area for *_, ids in again.rings]
     np.testing.assert_allclose(areas, [S**2, S**2 / 4], rtol=0.01)
+
+
+def test_only_the_arcs_with_split_pieces_are_divided_again():
+    region = inlet_region()
+    mesh = build_mesh(read_polygons([region, box(2 * S, 0, 3 * S, S)]))
+    assert mesh.split is not None
+    again, _, _ = resample_arcs(mesh, mesh.X.copy(), mesh.outline.copy(), only=mesh.split)
+    # the coast of the square has no split piece and keeps its vertices
+    np.testing.assert_array_equal(again.X[again.rings[1][2]], mesh.X[mesh.rings[1][2]])

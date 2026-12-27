@@ -14,7 +14,7 @@ Releases before 2.0.0 have no changelog entry; see the
 - `compact_coverage` needs far less memory and time on detailed coastlines. Where two pieces of the resampled mesh
   would cross, as at the sides of a narrow inlet, only these pieces are split, not the whole border or coast.
 - The search for features that lie close to each other holds fewer candidates at a time, with the same results.
-- Where pieces were split, the borders and coasts are divided evenly again before the next of the five steps.
+- A border or coast with split pieces is divided evenly again before the next of the five steps.
 - Results change for maps with such places: the mesh has fewer points there, and the shape can differ visibly on a
   detailed coast.
 - A region could lose most of its area where two outlines touch in one point and the borders were divided again

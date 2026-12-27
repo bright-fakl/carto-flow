@@ -22,7 +22,7 @@ Steps of :func:`compact`:
    new vertices are anchored where they are created.
 6. A step ends when no change is pending, after the second round of the step in which no change could be applied, or
    after ``MAX_ROUNDS`` rounds; in the last case one more descent follows. If pieces of the mesh were split because
-   they would cross, the next step starts by dividing the arcs evenly again.
+   they would cross, the next step starts by dividing these arcs evenly again.
 7. Build the output polygons (``islands.assemble``).
 
 Safeguards against loops: a release that would undo an earlier one (the same two regions would meet again) is refused
@@ -245,9 +245,9 @@ def compact(
         step_rounds = idle = 0
         finished = False
         # Split pieces (see ``mesh._uncross``) are needed for the outline that they were made for. The descent of the
-        # last step has smoothed it, and uneven pieces stay crumpled, so divide the arcs evenly again.
-        if mesh.split and t > 1 / STEPS:
-            mesh, anchor, coast = resample_arcs(mesh, anchor, coast, obstacles)
+        # last step has smoothed it, and uneven pieces stay crumpled, so divide these arcs evenly again.
+        if mesh.split is not None and t > 1 / STEPS:
+            mesh, anchor, coast = resample_arcs(mesh, anchor, coast, obstacles, only=mesh.split)
         # a round: descent, then changes of neighbors; ends when nothing changes any more
         while step_rounds < MAX_ROUNDS:
             step_rounds += 1

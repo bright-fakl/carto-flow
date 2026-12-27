@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -54,6 +55,8 @@ WATER = -1
 
 # how often a chord that crosses is halved before it takes over the vertices of its stretch
 _HALVINGS = 12
+# a ring keeps about this many vertices: the arcs of a small ring are divided more finely than the spacing
+_MIN_RING_VERTICES = 24
 
 
 @dataclass
@@ -77,8 +80,9 @@ class Mesh:
         Target distance between neighboring vertices on an arc.
     islands : list
         ``(region, polygon)`` of the detached parts that are kept out of the mesh.
-    split : bool
-        Whether pieces were split because they would cross (:func:`_uncross`), so that the arcs are not evenly divided.
+    split : ndarray of bool, or None
+        Vertices inside the arcs that have pieces that were split because they would cross (:func:`_uncross`), so that
+        these arcs are not evenly divided. None if there is none.
     """
 
     X: np.ndarray  # (n, 2) vertex positions
@@ -90,7 +94,7 @@ class Mesh:
     outline: np.ndarray  # bool (n,): vertex on an edge that belongs to one ring only
     spacing: float  # target distance between vertices
     islands: list = field(default_factory=list)  # (region, polygon): small detached parts, not meshed
-    split: bool = False  # pieces were split where they would cross
+    split: np.ndarray | None = None  # (n,) vertices inside arcs with pieces split where they would cross
 
 
 def signed_area(P: np.ndarray) -> float:
@@ -204,12 +208,18 @@ def mesh_from_rings(
 
 
 def resample_arcs(
-    mesh: Mesh, anchor: np.ndarray, coast: np.ndarray, obstacles: Obstacles | None = None
+    mesh: Mesh,
+    anchor: np.ndarray,
+    coast: np.ndarray,
+    obstacles: Obstacles | None = None,
+    only: np.ndarray | None = None,
 ) -> tuple[Mesh, np.ndarray, np.ndarray]:
     """The mesh with every arc divided into equal pieces of about the mesh spacing; junctions stay.
 
-    The engine calls it after a topology change, which leaves short and long edges near the changed arcs, and between
-    two continuation steps if the mesh has split pieces (``mesh.split``). Each arc of
+    The engine calls it after a topology change, which leaves short and long edges near the changed arcs. It also calls
+    it between two continuation steps with ``only=mesh.split``: then only the arcs with such an inner vertex are divided
+    again, the others keep their vertices, and the arcs of small rings are divided as finely as in :func:`build_mesh`,
+    so that a ring keeps its shape. Each arc of
     length L gets ``ceil(L / spacing)`` pieces (at least 2, at least 3 for a closed loop); the new vertices are placed
     at equal distances along the old polyline. Their anchors are interpolated along the anchors of the old vertices
     at the same parameters, and a new vertex is on the coast if an inner vertex of the old arc was (for an arc
@@ -231,9 +241,21 @@ def resample_arcs(
     lengths = [np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(X[ids], axis=0), axis=1))]) for ids in arcs]
     places: list = []  # positions of the inner vertices along every arc
     inner: list = []  # and the points there
+    spacing = np.full(len(arcs), h)
+    if only is not None:
+        edge = {(min(a, b), max(a, b)): i for i, ids in enumerate(arcs) for a, b in pairwise(ids.tolist())}
+        for *_, ids in mesh.rings:
+            perimeter = np.linalg.norm(X[np.roll(ids, -1)] - X[ids], axis=1).sum()
+            for a, b in zip(ids.tolist(), np.roll(ids, -1).tolist(), strict=True):
+                i = edge[(min(a, b), max(a, b))]
+                spacing[i] = min(spacing[i], perimeter / _MIN_RING_VERTICES)
     for i, ids in enumerate(arcs):
         s = lengths[i]
-        pieces = max(int(np.ceil(s[-1] / h)), 3 if ids[0] == ids[-1] else 2)
+        if only is not None and not only[ids[1:-1]].any():
+            places.append(s[1:-1])
+            inner.append(X[ids[1:-1]])
+            continue
+        pieces = max(int(np.ceil(s[-1] / spacing[i])), 3 if ids[0] == ids[-1] else 2)
         t = np.linspace(0, s[-1], pieces + 1)[1:-1]
         if outlines.several:
             t = outlines.refine(X[ids], s, t, label[ids[0]])
@@ -271,7 +293,7 @@ def resample_arcs(
             k += len(arcs[i]) - 1
         rings.append((region, part, np.array(out)))
     new_mesh, used = mesh_from_rings(Y, rings, mesh.n_regions, h, mesh.islands)
-    new_mesh.split = split
+    new_mesh.split = _split_vertices(len(Y), chains, split, used)
     return new_mesh, np.asarray(anchors)[used], np.asarray(marks)[used]
 
 
@@ -295,6 +317,16 @@ def _divide(P: np.ndarray, spacing: float) -> tuple[np.ndarray, np.ndarray]:
 def _at(P: np.ndarray, s: np.ndarray, t: np.ndarray) -> np.ndarray:
     """The points at the positions t along the polyline P, whose vertices are at the positions s."""
     return np.column_stack([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])])
+
+
+def _split_vertices(n: int, chains: list, split: set, used: np.ndarray | None = None) -> np.ndarray | None:
+    """Mask of the vertices inside the chains ``split``, of the vertices ``used`` of n; None if there is none."""
+    if not split:
+        return None
+    mask = np.zeros(n, bool)
+    for i in split:
+        mask[chains[i][1:-1]] = True
+    return mask if used is None else mask[used]
 
 
 def _crossing_segments(A: np.ndarray, B: np.ndarray) -> tuple:
@@ -322,7 +354,7 @@ def _uncross(
     outlines: Outlines,
     label: np.ndarray,
     obstacles: Obstacles | None,
-) -> bool:
+) -> set:
     """Split the chords of the resampled arcs that cross each other or an obstacle; other chords stay.
 
     Arc ``i`` is the polyline ``X[arcs[i]]`` with its vertices at the positions ``lengths[i]``; ``places[i]`` holds the
@@ -331,13 +363,14 @@ def _uncross(
     A chord that crosses is split at the middle of its stretch of the polyline, and both halves are tested again. After
     ``_HALVINGS`` rounds it takes over all vertices of its stretch instead, which makes it follow the polyline. A chord
     without a vertex of the polyline between its ends already does and is left as it is. Pairs of arcs in ``crossed``
-    cross as polylines and are not split for each other. Returns whether a chord was split.
+    cross as polylines and are not split for each other. Returns the arcs that had a chord split.
     """
     # arcs that cross an obstacle as polylines: a finer resampling cannot help them
     stuck: set = set()
     if obstacles is not None:
         stuck = {i for i, ids in enumerate(arcs) if len(obstacles.hits(X[ids][:-1], X[ids][1:]))}
     halvings = 0
+    done: set = set()
     while True:
         chains = [np.vstack([X[ids[:1]], mid, X[ids[-1:]]]) for ids, mid in zip(arcs, inner, strict=True)]
         A = np.concatenate([chain[:-1] for chain in chains])
@@ -370,8 +403,9 @@ def _uncross(
             points = _at(P, s, t)
             points[np.searchsorted(t, places[a])] = inner[a]  # the old points stay as they are
             places[a], inner[a], changed = t, points, True
+            done.add(a)
         if not changed:
-            return halvings > 0
+            return done
         halvings += 1
 
 
@@ -421,7 +455,7 @@ def coast_share(map_: Map) -> np.ndarray:
 def build_mesh(
     map_: Map,
     spacing_rel: float = 1 / 20,
-    min_ring_vertices: int = 24,
+    min_ring_vertices: int = _MIN_RING_VERTICES,
     snap_rel: float = 1e-7,
     island_rel: float = 0.01,
     obstacles: Obstacles | None = None,
@@ -548,7 +582,7 @@ def build_mesh(
             loop.extend(a[:-1])
         new_rings.append((r, p, np.array(loop)))
     mesh = _assemble(X, new_rings, len(geometries), len(keep), resampled, float(spacing), islands)
-    mesh.split = split
+    mesh.split = _split_vertices(len(X), resampled, split)
     return mesh
 
 

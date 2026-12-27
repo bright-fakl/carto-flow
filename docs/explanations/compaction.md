@@ -105,7 +105,7 @@ mean area of 10,000 km² the square root is 100 km, the spacing is 5 km, and a b
 13 vertices. The vertex count of the output therefore depends on the length of the boundaries, not on the input: detailed coastlines get fewer vertices, coarse straight borders get more. Detail finer than the spacing is lost. Very small rings get a finer spacing. A piece
 that would cross another one, as at the two sides of a narrow inlet, is split into shorter ones; the other pieces
 keep the spacing. The split pieces serve the input outline: after the first step of the continuation has smoothed it,
-the arcs are divided evenly again.
+these arcs are divided evenly again.
 
 A crossing test does not notice a piece that passes over a whole feature, such as a chord across the
 mouth of a bay that holds a small island. An arc is therefore also divided further wherever a piece

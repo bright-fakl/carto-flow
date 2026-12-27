@@ -37,11 +37,20 @@ DEFAULT_DENSIFY = 25_000.0
 # Longitudes this close to the antimeridian (degrees) are moved onto it, to avoid slivers when splitting.
 _SEAM_SNAP = 1e-9
 # A vertex closer than this to a pole, in degrees of latitude, is on it.
-_POLE_TOLERANCE = 1e-9
+_POLE_TOLERANCE = 1e-5
+# The share of the edge where the inverse does not give the pole itself: it is off within meters of the pole.
+_INEXACT_POLE_PROBE = 1e-2
 # Share of an edge from a pole vertex at which its longitude is read, and the longitude difference in degrees below
 # which the longitude of the vertex itself is kept.
 _POLE_PROBE = 1e-4
 _POLE_SNAP = 1e-2
+# The inverse of a projection is not exact next to a pole and on longitude 180: a vertex there can come back a little
+# beside it (the pole as latitude -89.999993 in Equal Earth). A vertex this close in degrees (11 m of latitude) is on
+# the pole or on longitude 180 if the position of that is this close to the vertex in meters in the projection. The
+# distance is larger for a pole, whose position is off by centimeters in oblique projections.
+_CUT_DEGREES = 1e-4
+_POLE_DISTANCE = 0.5
+_SEAM_DISTANCE = 1e-3
 
 # Data that reaches farther than this from its center (degrees) gets no azimuthal projection centered on it.
 _LARGEST_LAEA = 150.0
@@ -479,7 +488,8 @@ class _Inverse:
                 off[off] = ~self._returns(xy[off], lon[off] + nudge, lat[off])
         # A vertex on the outline that rounding put just outside it, by less than 1 m: move it inwards.
         step = self._tolerance
-        for shift in ((-step, 0.0), (step, 0.0), (0.0, -step), (0.0, step)):
+        axes = ((-step, 0.0), (step, 0.0), (0.0, -step), (0.0, step))
+        for shift in (*axes, (-step, -step), (step, -step), (-step, step), (step, step)):
             rows = np.flatnonzero(off)
             if not len(rows):
                 break
@@ -488,7 +498,38 @@ class _Inverse:
             ok = np.isfinite(x) & np.isfinite(y)
             ok[ok] = self._returns(moved[ok], x[ok], y[ok])
             lon[rows[ok]], lat[rows[ok]], off[rows[ok]] = x[ok], y[ok], False
-        return np.column_stack([lon, lat]), ~off
+        return self._on_cuts(xy, np.column_stack([lon, lat])), ~off
+
+    def lonlat_as_read(self, xy: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Longitude and latitude of the points as the reading of a map takes them.
+
+        Every point that the inverse of the projection converts is taken as it comes; for the others, on the outline of
+        the map, the point just inside it is taken. Points without a position are not finite.
+        """
+        # pyproj converts a single point through a scalar
+        x, y = self._inverse.transform(*np.resize(xy, (max(len(xy), 2), 2)).T)
+        lonlat = np.column_stack([x, y])[: len(xy)]
+        bad = np.flatnonzero(~np.isfinite(lonlat).all(axis=1))
+        if len(bad):
+            found, covered = self._solve(xy[bad])
+            lonlat[bad[covered]] = found[covered]
+        return self._on_cuts(xy, lonlat)
+
+    def _on_cuts(self, xy: NDArray[np.float64], lonlat: NDArray[np.float64]) -> NDArray[np.float64]:
+        """*lonlat* with the points that are on a pole or on longitude 180 put exactly there."""
+        for column, limit, distance in ((1, 90.0, _POLE_DISTANCE), (0, 180.0, _SEAM_DISTANCE)):
+            with np.errstate(invalid="ignore"):
+                beside = np.abs(np.abs(lonlat[:, column]) - limit)
+                rows = np.flatnonzero((beside > 0) & (beside <= _CUT_DEGREES))
+            if not len(rows):
+                continue
+            on = lonlat[rows].copy()
+            on[:, column] = np.copysign(limit, on[:, column])
+            x, y = self._forward.transform(*np.resize(on, (max(len(on), 2), 2)).T)
+            off = np.hypot(x[: len(rows)] - xy[rows, 0], y[: len(rows)] - xy[rows, 1])
+            here = off <= distance * self._tolerance
+            lonlat[rows[here]] = on[here]
+        return lonlat
 
     def _returns(self, xy: NDArray, lon: NDArray, lat: NDArray) -> NDArray[np.bool_]:
         x, y = self._forward.transform(lon, lat)
@@ -603,7 +644,13 @@ def _lonlat_ring(
         return lonlat, None
     n = len(xy) - 1
     on_pole = np.abs(lonlat[:n, 1]) > 90.0 - _POLE_TOLERANCE
-    if not on_pole.any() or on_pole.all():
+    if not on_pole.any():
+        return lonlat, None
+    # an inverse can put the pole beside itself, by centimeters in an oblique projection; as it gives them
+    given = lonlat.copy()
+    at_pole = np.abs(lonlat[:, 1]) > 90.0 - _POLE_TOLERANCE
+    lonlat[at_pole, 1] = np.copysign(90.0, lonlat[at_pole, 1])
+    if on_pole.all():
         return lonlat, None
 
     # Runs of consecutive vertices on a pole, with the longitude that all of them have.
@@ -620,10 +667,10 @@ def _lonlat_ring(
 
     # The points of the edges next to each run that are close to the pole. A single point comes back from pyproj as a
     # scalar, so there are always two.
-    points = np.array(
-        [xy[run[0]] + _POLE_PROBE * (xy[(run[0] - 1) % n] - xy[run[0]]) for run in runs]
-        + [xy[run[-1]] + _POLE_PROBE * (xy[(run[-1] + 1) % n] - xy[run[-1]]) for run in runs]
-    )
+    vertex = np.array([run[0] for run in runs] + [run[-1] for run in runs])
+    neighbor = np.array([(run[0] - 1) % n for run in runs] + [(run[-1] + 1) % n for run in runs])
+    share = np.where(np.abs(given[vertex, 1]) == 90.0, _POLE_PROBE, _INEXACT_POLE_PROBE)
+    points = xy[vertex] + share[:, None] * (xy[neighbor] - xy[vertex])
     probed = inverse(np.tile(points, (2, 1)))[: len(points), 0]
     arrive, leave = probed[: len(runs)], probed[len(runs) :]
 

@@ -12,6 +12,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from ..geo_utils.sphere import _Inverse
 from . import plane, sphere
 from .layout import Layout
 from .map import Map
@@ -374,9 +375,7 @@ def _lonlat(xy: NDArray, source: pyproj.CRS) -> NDArray:
     if source.is_geographic:
         lonlat = np.array(xy, dtype=float)
     else:
-        inverse = pyproj.Transformer.from_crs(source, source.geodetic_crs, always_xy=True)
-        # pyproj converts a single point through a scalar
-        lonlat = np.column_stack(inverse.transform(*np.resize(xy, (max(len(xy), 2), 2)).T))[: len(xy)]
+        lonlat = _Inverse(source).lonlat_as_read(xy)
         if not np.isfinite(lonlat).all():
             raise ValueError("the input has vertices outside the area that its projection covers")
     outside = np.abs(lonlat[:, 0]) > 180.0

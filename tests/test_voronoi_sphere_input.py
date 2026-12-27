@@ -231,3 +231,59 @@ def test_stall_iterations_must_be_a_positive_whole_number(stall):
 
     with pytest.raises(ValueError, match="stall_iterations"):
         SphereBackend(stall_iterations=stall)
+
+
+def _top(geometry, lon):
+    """The northernmost latitude of *geometry* at the longitude *lon*."""
+    return shapely.intersection(geometry, shapely.box(lon - 1e-6, -90, lon + 1e-6, 90)).bounds[3]
+
+
+def _two_boxes():
+    boxes = [shapely.box(-130, 30, -100, 49), shapely.box(-100, 30, -70, 49)]
+    return gpd.GeoDataFrame({"v": [1.0, 1.0]}, geometry=boxes, crs=4326)
+
+
+def test_a_long_edge_is_the_shortest_path_in_the_land_and_the_areas():
+    result = create_voronoi_cartogram(_two_boxes(), weights="v", projection="sphere")
+    land = shapely.union_all(np.asarray(result.cells, dtype=object))
+    # the middle of the 30 degrees of the top edge at 49 degrees north passes north of the parallel
+    assert _top(land, -115) == pytest.approx(49.98, abs=0.01)
+    assert _top(result._source_gdf.geometry.iloc[0], -115) == pytest.approx(49.98, abs=0.01)
+    share = geodesic_area(result.to_geodataframe())
+    assert share[0] == pytest.approx(share[1], rel=1e-3)
+
+
+def test_a_boundary_is_read_as_the_regions_are():
+    regions = shapely.segmentize(_two_boxes().geometry.values, 1.0)
+    result = create_voronoi_cartogram(
+        _two_boxes().set_geometry(regions),
+        projection="sphere",
+        boundary=shapely.box(-130, 30, -70, 49),
+    )
+    assert _top(shapely.union_all(np.asarray(result.cells, dtype=object)), -100) == pytest.approx(53.0, abs=0.1)
+
+
+def test_rows_without_long_edges_stay_as_given():
+    from carto_flow.voronoi_cartogram.sphere import _as_read
+
+    boxes = [shapely.box(-130, 30, -100, 49), shapely.box(0.1, 0.1, 0.7, 0.7)]
+    gdf = gpd.GeoDataFrame(geometry=boxes, crs=4326)
+    read = _as_read(gdf)
+    assert shapely.get_num_coordinates(read.geometry.iloc[0]) > 5
+    assert read.geometry.iloc[1].equals_exact(boxes[1], 0)
+    assert _as_read(gdf.iloc[[1]]).geometry.iloc[0] is gdf.geometry.iloc[1]
+
+
+def test_a_boundary_edge_without_a_shortest_path_is_an_error():
+    with pytest.raises(ValueError, match=r"invalid boundary: .*more than 180 degrees"):
+        create_voronoi_cartogram(_two_boxes(), projection="sphere", boundary=shapely.box(-180, -60, 180, 80))
+
+
+def test_long_edges_of_input_from_0_to_360_are_the_shortest_paths():
+    boxes = [shapely.box(330, 30, 360, 49), shapely.box(0, 30, 30, 49)]
+    both = gpd.GeoDataFrame({"v": [1.0]}, geometry=[shapely.multipolygons(boxes)], crs=4326)
+    result = create_voronoi_cartogram(both, projection="sphere", validate=False)
+    cell = result.cells[0]
+    assert cell.is_valid
+    assert cell.bounds[0] >= -180 and cell.bounds[2] <= 180
+    assert _top(cell, 15) == pytest.approx(49.98, abs=0.01)

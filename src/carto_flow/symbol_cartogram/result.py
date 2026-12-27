@@ -613,7 +613,7 @@ class SymbolCartogram:
         resolution = Resolution(self.projection == "sphere", frame.crs, pyproj.CRS(self.layout_result.input_crs))
         if resolution.sphere and pyproj.CRS(self.layout_result.input_crs).is_geographic:  # longitude and latitude
             return frame
-        return frame.set_geometry(resolution.backward(frame.geometry), crs=resolution.input_crs)
+        return frame.set_geometry(resolution.backward(frame.geometry, coverage=False), crs=resolution.input_crs)
 
     def _view_target(self, projection: Any) -> Any:
         """The coordinate system of the axes for a ``projection`` argument, or None without a coordinate system."""

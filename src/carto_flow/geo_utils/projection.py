@@ -9,7 +9,7 @@ input (:meth:`~Resolution.backward`).
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,13 +48,12 @@ _SLIVER_SHARE = 0.01
 _SHORTEST_PIECE = 1.0
 #: Straight segments longer than this (meters) are tested at three places instead of in the middle only.
 _LONG_SEGMENT = 100_000.0
+#: Edges tested against the straight segments at a time.
+_BLOCK = 32_768
 #: A pole without coordinates in a projection is taken this far from it (degrees), if that is within the second
 #: distance of the origin (meters): the point opposite the center of an azimuthal projection, which is a circle there.
 _BESIDE_POLE = 1e-6
 _WIDEST_MAP = 5e7
-#: A polygon that is not valid in the coordinate system of the input is repaired if its area changes by less than this
-#: share.
-_REPAIRED_AREA = 0.01
 
 
 @dataclass(frozen=True, eq=False)
@@ -139,12 +138,13 @@ class Resolution:
         geometries[edges] = _densify(geometries[edges], DEFAULT_DENSIFY / unit)
         return _with_geometries(out, geometries)
 
-    def backward(self, data: Any) -> Any:
+    def backward(self, data: Any, *, coverage: bool = True) -> Any:
         """A GeoDataFrame or GeoSeries in the coordinates of the computation, in the coordinate system of the input.
 
         Polygons are split at longitude 180 where the input system is longitude and latitude. Into a projection, points
-        are added along the shortest paths of edges whose straight segments in it are far from the path, or
-        would cross although the paths do not, and along edges on a pole that the projection draws as a curve.
+        are added along the shortest paths of edges whose straight segments in it are far from the edge, both
+        as a shortest path and as a straight line in longitude and latitude, or would cross although the paths do not, and along edges on a pole that the projection draws as a curve. With
+        *coverage* False, for shapes that may overlap, as symbols do, no points are added for crossing edges.
 
         Raises
         ------
@@ -157,39 +157,36 @@ class Resolution:
         if self.sphere:  # the sphere methods return longitude and latitude
             if self.input_crs.is_geographic:
                 return data
-            given_data = data
             if not data.geom_type.isin(["Point", "MultiPoint"]).all():
                 _warn_around_antipode(data, self.input_crs)
                 data = _following_paths(data, self.input_crs)
-                given = np.asarray(data.geometry.values, dtype=object)
-                pointed, marks = _points_where_crossing(given, data.crs, self.input_crs, data.index, computed=True)
-                if marks is not None:
-                    data = _with_geometries(data, pointed)
-            return _placed(given_data, data.to_crs(self.input_crs))
+                if coverage:
+                    given = np.asarray(data.geometry.values, dtype=object)
+                    pointed, marks = _points_where_crossing(given, data.crs, self.input_crs, data.index, computed=True)
+                    if marks is not None:
+                        data = _with_geometries(data, pointed)
+            return _with_coordinates(data.to_crs(self.input_crs))
         if not self.reprojected:
             return data
         if data.geom_type.isin(["Point", "MultiPoint"]).all():
             return data.to_crs(self.input_crs)
         try:
-            lonlat = given_data = to_lonlat(data, densify=None)
+            lonlat = to_lonlat(data, densify=None)
             if not self.input_crs.is_geographic:
                 _warn_around_antipode(lonlat, self.input_crs)
                 lonlat = _following_paths(lonlat, self.input_crs)
-            return _placed(given_data, lonlat.to_crs(self.input_crs))
+            return _with_coordinates(lonlat.to_crs(self.input_crs))
         except _OutsideProjection as error:
             raise ValueError(f"{error}. {_NO_POSITION}") from None
 
 
-def _placed(lonlat: Any, result: Any) -> Any:
-    """*result*, the conversion of *lonlat* to the coordinate system of the input, with its polygons valid.
-
-    A polygon that is valid in longitude and latitude can have edges close to each other that cross as shortest paths or
-    as straight lines elsewhere. It is repaired if that changes its area by less than 1 %.
+def _with_coordinates(result: Any) -> Any:
+    """*result*, a conversion to the coordinate system of the input, if all of its geometries have coordinates there.
 
     Raises
     ------
     ValueError
-        If a vertex has no coordinates there.
+        If a vertex has none.
     """
     geometries = np.asarray(result.geometry.values, dtype=object)
     present = ~(shapely.is_missing(geometries) | shapely.is_empty(geometries))
@@ -200,19 +197,7 @@ def _placed(lonlat: Any, result: Any) -> Any:
             f"rows {rows[:10]!r} of the result reach a point of the earth that has no coordinates in "
             f"{result.crs.name!r}. {_NO_POSITION}"
         )
-    broken = np.flatnonzero(present & np.isin(shapely.get_type_id(geometries), (3, 6)) & ~shapely.is_valid(geometries))
-    if not len(broken):
-        return result
-    given = np.asarray(lonlat.geometry.values, dtype=object)
-    broken = broken[shapely.is_valid(given[broken])]
-    out = geometries.copy()
-    for i in broken.tolist():
-        parts = shapely.get_parts(shapely.make_valid(geometries[i], method="structure", keep_collapsed=False))
-        polygons = parts[shapely.get_type_id(parts) == 3]
-        area = shapely.area(shapely.get_parts(geometries[i])).sum()
-        if len(polygons) and abs(shapely.area(polygons).sum() - area) <= _REPAIRED_AREA * area:
-            out[i] = polygons[0] if len(polygons) == 1 else shapely.MultiPolygon(polygons.tolist())
-    return _with_geometries(result, out)
+    return result
 
 
 def _warn_around_antipode(data: Any, target: pyproj.CRS) -> None:
@@ -645,7 +630,8 @@ def _along_curved_poles(geometries: NDArray, forward: pyproj.Transformer, target
 
 
 def _along_shortest_paths(geometries: NDArray, forward: pyproj.Transformer, target: pyproj.CRS) -> NDArray:
-    """*geometries* with points on the shortest paths of the edges whose straight segments in *target* leave them.
+    """*geometries* with points on the shortest paths of the edges whose straight segments in *target* leave them, and
+    leave the straight lines of the edges in longitude and latitude.
 
     The points of an edge are computed from the same end in both directions, so that two regions that share the edge
     get the same coordinates. Edges along a pole and edges that span 180 degrees of longitude or more have no shortest
@@ -665,9 +651,6 @@ def _along_shortest_paths(geometries: NDArray, forward: pyproj.Transformer, targ
     on_pole = (np.abs(low[:, 1]) >= 90.0 - _CUT_TOLERANCE) & (np.abs(high[:, 1]) >= 90.0 - _CUT_TOLERANCE)
     edges = np.flatnonzero((low != high).any(axis=1) & ~on_pole & (np.abs(high[:, 0] - low[:, 0]) < 180.0))
     low, high = low[edges], high[edges]
-    start, end = sphere.from_lonlat(low), sphere.from_lonlat(high)
-    length = sphere.length(start, end)
-    west, east = np.minimum(low[:, 0], high[:, 0]), np.maximum(low[:, 0], high[:, 0])
     meters = target.axis_info[0].unit_conversion_factor
     projection = pyproj.Proj(target)
 
@@ -676,9 +659,9 @@ def _along_shortest_paths(geometries: NDArray, forward: pyproj.Transformer, targ
             : len(positions)
         ]
 
-    def leaves(q: NDArray, at: NDArray, a: NDArray, b: NDArray, earth: NDArray) -> NDArray:
+    def leaves(q: NDArray, at: NDArray, a: NDArray, b: NDArray, earth: Callable[[NDArray], NDArray]) -> NDArray:
         """Whether the points *q* of the paths, at the positions *at*, are too far from the straight segments from *a*
-        to *b* for edges of the length *earth* in meters.
+        to *b*. *earth* gives the lengths in meters of the edges of some of them.
         """
         d = b - a
         squared = np.einsum("ij,ij->i", d, d)
@@ -691,8 +674,45 @@ def _along_shortest_paths(geometries: NDArray, forward: pyproj.Transformer, targ
             lon, lat = np.resize(at[rows], (max(len(rows), 2), 2)).T
             scale = np.abs(projection.get_factors(lon, lat).areal_scale)[: len(rows)]
             area = 0.5 * np.sqrt(squared[rows]) * meters * off[rows]
-            out[rows] = area > _SLIVER_SHARE * scale * earth[rows] ** 2
+            out[rows] = area > _SLIVER_SHARE * scale * earth(rows) ** 2
         return out
+
+    # A straight segment that stays close to the edge as a straight line in longitude and latitude, as exported
+    # polygons have it, draws the edge; the others get points on their shortest paths.
+    vertices = project(xy)
+    first = segment[edges] + backwards[edges]
+    first_end, last_end = vertices[first], vertices[2 * segment[edges] + 1 - first]
+    del a, b, on_pole, vertices, first
+
+    def lengths(rows: NDArray) -> NDArray:
+        return sphere.length(sphere.from_lonlat(low[rows]), sphere.from_lonlat(high[rows]))
+
+    def screen(rows: NDArray, share: float) -> NDArray:
+        out = np.zeros(len(rows), dtype=bool)
+        for k in range(0, len(rows), _BLOCK):  # in blocks, to bound the memory of the arrays in between
+            block = rows[k : k + _BLOCK]
+            at = low[block] + share * (high[block] - low[block])
+            q = project(at)
+            with np.errstate(invalid="ignore"):
+                out[k : k + _BLOCK] = leaves(q, at, first_end[block], last_end[block], lambda few: lengths(block[few]))  # noqa: B023
+        return out
+
+    far = screen(np.arange(len(edges)), 0.5)
+    with np.errstate(invalid="ignore"):
+        wide = np.flatnonzero(~far & (np.linalg.norm(last_end - first_end, axis=1) * meters > _LONG_SEGMENT))
+    for share in (0.25, 0.75):
+        if len(wide):
+            far[wide] |= screen(wide, share)
+
+    # only these edges need their shortest paths
+    kept = np.flatnonzero(far)
+    if not len(kept):
+        return geometries
+    low, high, edges = low[kept], high[kept], edges[kept]
+    first_end, last_end = first_end[kept], last_end[kept]
+    start, end = sphere.from_lonlat(low), sphere.from_lonlat(high)
+    length = sphere.length(start, end)
+    west, east = np.minimum(low[:, 0], high[:, 0]), np.maximum(low[:, 0], high[:, 0])
 
     def path(edge: NDArray, t: NDArray) -> NDArray:
         out = sphere.to_lonlat(sphere.interpolate(start[edge], end[edge], t))
@@ -702,9 +722,9 @@ def _along_shortest_paths(geometries: NDArray, forward: pyproj.Transformer, targ
 
     # the pieces still to test: their edge, their two fractions of it and the positions of these in the projection
     edge = np.arange(len(edges))
-    t0: NDArray = np.zeros(len(edges))
-    t1: NDArray = np.ones(len(edges))
-    p0, p1 = project(low), project(high)
+    t0: NDArray = np.zeros(len(edge))
+    t1: NDArray = np.ones(len(edge))
+    p0, p1 = first_end, last_end
     of_point: list[NDArray] = []
     at_point: list[NDArray] = []
     while len(edge):
@@ -713,14 +733,14 @@ def _along_shortest_paths(geometries: NDArray, forward: pyproj.Transformer, targ
         at = path(edge, middle)
         pm = project(at)
         with np.errstate(invalid="ignore"):
-            split = leaves(pm, at, p0, p1, earth)
+            split = leaves(pm, at, p0, p1, earth.__getitem__)
             wide = np.flatnonzero(~split & (np.linalg.norm(p1 - p0, axis=1) * meters > _LONG_SEGMENT))
         for share in (0.25, 0.75):
             if len(wide):
                 at = path(edge[wide], t0[wide] + share * (t1[wide] - t0[wide]))
                 q = project(at)
                 with np.errstate(invalid="ignore"):
-                    split[wide] |= leaves(q, at, p0[wide], p1[wide], earth[wide])
+                    split[wide] |= leaves(q, at, p0[wide], p1[wide], earth[wide].__getitem__)
         split &= earth > _SHORTEST_PIECE
         k = np.flatnonzero(split)
         of_point.append(edge[k])

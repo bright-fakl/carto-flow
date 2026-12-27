@@ -67,6 +67,13 @@ def test_result_away_from_stretched_places_gets_no_points():
     assert shapely.equals_exact(out.iloc[0], series.to_crs("EPSG:5070").iloc[0], tolerance=0)
 
 
+@pytest.mark.parametrize("crs", ["EPSG:8857", "+proj=cea"])
+def test_edges_drawn_as_straight_lines_in_longitude_and_latitude_get_no_points(crs):
+    """A segment that draws the edge as exported polygons have it stays, although the shortest path leaves it."""
+    _, out = _converted(shapely.box(-60, -88, 60, -80), crs)
+    assert shapely.get_num_coordinates(out.iloc[0]) == 5
+
+
 def test_region_around_the_antipode_warns():
     series = gpd.GeoSeries([_around(120, -42, 400_000)], crs=4326)
     with pytest.warns(UserWarning, match="opposite the center"):

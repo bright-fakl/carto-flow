@@ -9,6 +9,16 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (results near the far pole of a projection)
+
+- Results on the sphere returned in the projection of the input follow their edges where the projection stretches a
+  place of the earth, such as the far pole of a conic projection or the point opposite the center of an azimuthal one.
+  Points are added on edges whose straight segment in the projection is far from the edge. Before, regions there had
+  areas wrong by large factors. A vertex on a pole takes the longitudes of its neighbors. Results of planar
+  computations returned in another projection are converted the same way. Other results gain at most a few points.
+- A result with no coordinates in the projection raises a `ValueError`, and one that lies around the point opposite the
+  center of an azimuthal projection gives a `UserWarning`.
+
 ### Fixed (conic input that reaches a pole)
 
 - `to_lonlat` adds no points to an edge between two vertices on the same pole where the projection draws the pole as

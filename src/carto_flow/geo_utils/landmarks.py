@@ -16,6 +16,7 @@ import numpy as np
 import shapely
 
 from .disk_map import inside_region, through_disk
+from .interior import interior_point
 
 MAX_TURN = np.radians(10)  # largest rotation of the outline that a match may imply
 _STARTS = 360
@@ -64,7 +65,7 @@ def _move(points: np.ndarray, owners: np.ndarray, regions: Sequence[Any], cells:
             out[index] = shapely.get_coordinates(cell)[0]
             continue
         if not regions[k].area > 0:  # a region collapsed to a point has no outline to follow
-            out[index] = shapely.get_coordinates(cell.representative_point())[0]
+            out[index] = shapely.get_coordinates(interior_point(cell))[0]
             continue
         region = _main_outline(regions[k])
         target = _main_outline(cell)
@@ -115,8 +116,8 @@ def _paired_parts(regions: Sequence[Any], cells: Sequence[Any]) -> tuple[list[An
 
 def _moved_inside(part: Any, cell: Any) -> Any:
     """``part`` moved toward the middle of ``cell``, as little as needed for the cell to contain it, if it can."""
-    start = np.array(part.representative_point().coords[0])
-    way = np.array(cell.representative_point().coords[0]) - start
+    start = np.array(interior_point(part).coords[0])
+    way = np.array(interior_point(cell).coords[0]) - start
 
     def at(t: float) -> Any:
         return shapely.transform(part, lambda c: c + t * way)
@@ -138,13 +139,13 @@ def place_landmarks(
     ``landmarks`` are points, polygons or multipolygons; the result is an array of geometries in the same order.
 
     A point belongs to the region that contains it, and a part of a polygon to the region that contains the part's
-    representative point. What lies outside all regions stays where it is, or with ``nearest``, for landmarks that are
+    interior point. What lies outside all regions stays where it is, or with ``nearest``, for landmarks that are
     already known to belong to these regions, goes with the region closest to it. A point on a part other than the largest one
     of its region is placed like the nearest point of the largest part. A polygon on the largest part is moved vertex
     by vertex; a polygon on another part keeps its shape, is scaled like its region, moves with its representative
     point, far enough inward to lie in the cell where it fits. A landmark of a region whose cell is a point goes to that point.
-    A region collapsed to a point with a cell of positive area sends its point landmarks to the representative point of the
-    cell; a polygon keeps its size, moves there with its representative point and is clipped to the cell.
+    A region collapsed to a point with a cell of positive area sends its point landmarks to the interior point of the
+    cell; a polygon keeps its size, moves there with its interior point and is clipped to the cell.
 
     A region with several main parts (at least 2 % of its area each), such as a mainland and a large island, is
     mapped part by part when its cell has as many main parts: the k-th largest part of the region goes to the k-th
@@ -168,13 +169,13 @@ def place_landmarks(
         out[is_point] = shapely.points(_move(xy, owners, regions, cells))
 
     # Polygon parts: the points to move are all vertices of a part on the main part of its region, and the
-    # representative point of any other part
+    # interior point of any other part
     jobs: list[tuple[int, Any, int, bool]] = []  # landmark, part, region, whether the part moves vertex by vertex
     queries: list[np.ndarray] = []
     query_owner: list[np.ndarray] = []
     for n in np.flatnonzero(~is_point):
         for part in shapely.get_parts(geometries[n]):
-            anchor = part.representative_point()
+            anchor = interior_point(part)
             k = owner_of(anchor)
             by_vertex = k >= 0 and regions[k].area > 0 and _main_outline(regions[k]).intersects(anchor)
             if by_vertex:

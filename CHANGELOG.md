@@ -9,6 +9,18 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (points taken from a shape no longer depend on its vertices)
+
+- The Voronoi cartogram with `projection="sphere"` starts each generator at the area centroid of its region on the
+  sphere, or at a point inside the largest part where the centroid lies outside the region. Before, the start depended
+  on where the vertices were. This changes most sphere results.
+- The center of a globe view, of `animate_globe` and of `equal_area_crs(data=...)` is the area centroid on the sphere,
+  and changes slightly; so do results in a projection that is centered this way, as `projection="auto"` can choose.
+- The same applies to the other places that take a point inside a shape: colors by position, the fill of groups in
+  grouped cartograms, the planar Voronoi generator of a region whose centroid lies outside it, landmarks, and the
+  position of a region of value zero. Colors by position and these points change somewhat. A planar Voronoi cartogram
+  of data with a region whose centroid lies outside it, such as a world map, can change in all its cells.
+
 ### Added (square tiles on the sphere)
 
 - `TileLayout(tiling="square")` works with `projection="sphere"`: the tiles of a cube sphere, `6 * k * k` four-sided

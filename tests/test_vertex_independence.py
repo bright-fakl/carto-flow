@@ -6,6 +6,7 @@ import pytest
 import shapely
 from shapely.geometry import MultiPolygon, Polygon, box
 
+from carto_flow._map import SPHERE, read
 from carto_flow.colors import position_colors
 from carto_flow.geo_utils import sphere
 from carto_flow.geo_utils.interior import central_points, interior_point
@@ -95,3 +96,15 @@ def test_voronoi_cells_do_not_depend_on_vertices(projection):
 
 def test_colors_do_not_depend_on_vertices():
     assert list(position_colors(_frame(False))) == list(position_colors(_frame(True)))
+
+
+@pytest.mark.parametrize("degrees", [0.5, 0.999, 1.0, 1.001, 1.004, 1.01, 3.0])
+@pytest.mark.parametrize("latitude", [0.0, 45.0, 85.0])
+def test_centroids_follow_the_edges_as_they_are_read(degrees, latitude):
+    # only the edges along the meridians can be longer than 1 degree
+    frame = gpd.GeoDataFrame(geometry=[box(10, latitude, 10.5, latitude + degrees)], crs="EPSG:4326")
+    edge = np.array([(10.0, latitude), (10.0, latitude + degrees)])
+
+    straight = len(sphere._along_edges(edge)[0]) > 2
+
+    assert straight != read(frame, SPHERE).added.any()

@@ -118,7 +118,7 @@ def view(
     out = np.empty(map_.n_regions, dtype=object)
     if map_.surface is plane:
         for g, own in enumerate(rings):
-            out[g] = _assemble([points[v] for v in own if len(v) > 2], None)
+            out[g] = _assemble([points[v] for v in own if len(v) > 2], None, shapely.make_valid)
             if out[g] is None:
                 out[g] = _collapsed(points[own[0][0]]) if own else shapely.Polygon()
         return out
@@ -146,7 +146,7 @@ def view(
         # without a ring through the edge of the map, the region holds that edge if its rings are holes
         surround = not fragments and areas[g] > 0 and (map_.everywhere[g] or sum(map(_signed, whole)) < 0)
         frame = np.array([corner for _, corner in _CORNERS]) if surround else None
-        geometry = _assemble(closed, frame)
+        geometry = _assemble(closed, frame, _inside)
         if geometry is None:
             geometry = _collapsed(lonlat[own[0][0]]) if own else shapely.Polygon()
         # parts that the computation laid over each other cover their union
@@ -340,7 +340,7 @@ def _inside(polygons: Any) -> Any:
     return shapely.make_valid(polygons, method="structure", keep_collapsed=False)
 
 
-def _assemble(rings: list[NDArray], frame: NDArray | None) -> Any:
+def _assemble(rings: list[NDArray], frame: NDArray | None, make_valid: Any) -> Any:
     """A geometry of rings, counter-clockwise ones as outlines and clockwise ones as holes of the smallest outline
     around them; None without an area.
     """
@@ -352,11 +352,11 @@ def _assemble(rings: list[NDArray], frame: NDArray | None) -> Any:
         outlines.append(frame)
     if not outlines:
         return None
-    shells = _inside(np.array([shapely.Polygon(r) for r in outlines], dtype=object))
+    shells = make_valid(np.array([shapely.Polygon(r) for r in outlines], dtype=object))
     size = shapely.area(shells)
     inside: list[list[NDArray]] = [[] for _ in outlines]
     for hole in holes:
-        probe = shapely.point_on_surface(_inside(shapely.Polygon(hole)))
+        probe = shapely.point_on_surface(make_valid(shapely.Polygon(hole)))
         around = np.flatnonzero(shapely.intersects(shells, probe))
         if len(around):
             inside[int(around[np.argmin(size[around])])].append(hole)
@@ -364,9 +364,9 @@ def _assemble(rings: list[NDArray], frame: NDArray | None) -> Any:
     for outline, own in zip(outlines, inside, strict=True):
         polygon = shapely.Polygon(outline, own)
         if not polygon.is_valid:
-            polygon = _inside(shapely.Polygon(outline))
+            polygon = make_valid(shapely.Polygon(outline))
             if own:
-                cut = shapely.union_all(_inside(np.array([shapely.Polygon(h) for h in own], dtype=object)))
+                cut = shapely.union_all(make_valid(np.array([shapely.Polygon(h) for h in own], dtype=object)))
                 polygon = shapely.difference(polygon, cut)
         parts += [q for q in shapely.get_parts(polygon) if isinstance(q, shapely.Polygon) and not q.is_empty]
     if not parts:

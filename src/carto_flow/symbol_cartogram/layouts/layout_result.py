@@ -749,8 +749,8 @@ class TileLayoutResult(TiledLayoutResult):
     allowed_tile_indices: NDArray[np.intp] | None = None
     tile_symbols: list[Symbol] | None = None
     document: dict[str, Any] | None = None
-    # The indices and rotation of the grid of a computed layout on the sphere.
-    _grid: tuple[int, int, float] | None = None
+    # The indices, rotation and tile shape of the grid of a computed layout on the sphere.
+    _grid: tuple[int, int, float, str] | None = None
     # The sizing column and the group_by value of each group id, for the export of a tilegram document.
     _size_column: str | None = None
     _group_values: list | None = None

@@ -333,7 +333,7 @@ def test_near_regions_are_found_over_the_sphere():
     ("layout", "name"),
     [
         (TileLayout(offset=(0.5, 0.0)), "offset"),
-        (TileLayout(tiling="square"), "tiling"),
+        (TileLayout(tiling="triangle"), "tiling"),
     ],
 )
 def test_options_without_a_sphere_method_raise(belt, layout, name):
@@ -1018,3 +1018,157 @@ def test_plot_tiling_takes_any_orthographic_projection(belt_result):
     flat = belt_result.plot_tiling(show_symbols=False)
     assert not flat.ax.patches
     plt.close("all")
+
+
+# ---------------------------------------------------------------------------
+# Square tiles: the cube sphere
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("k", [1, 2, 3, 8])
+def test_square_grid_has_four_edge_neighbors_and_three_tiles_at_the_corners_of_the_cube(k):
+    grid = build_grid(k, tiling="square")
+    assert len(grid.centers) == tile_count(k, tiling="square") == 6 * k * k
+    assert set(_degrees(grid)) == {4}
+    for t, (around, corner) in enumerate(zip(grid.neighbors, grid.corner_neighbors, strict=True)):
+        assert not set(around) & set(corner)
+        assert all(t in grid.neighbors[u] for u in around)
+        assert all(t in grid.corner_neighbors[u] for u in corner)
+        assert len(grid.corners[t]) == 4
+    # at a corner of the cube three tiles meet, which all share edges: one corner contact less per such corner
+    contacts = np.array([len(c) for c in grid.corner_neighbors])
+    if k > 1:
+        assert np.bincount(contacts, minlength=5)[3:].tolist() == [24, 6 * k * k - 24]
+
+
+@pytest.mark.parametrize("k", [3, 8, 16])
+def test_square_tiles_have_nearly_equal_areas(k):
+    grid = build_grid(k, tiling="square")
+    relative = grid.areas / grid.areas.mean()
+    assert grid.areas.sum() == pytest.approx(4 * np.pi)
+    assert relative.min() > 0.96 and relative.max() < 1.01
+
+
+@pytest.mark.parametrize("rotation", [0.0, 25.0])
+def test_the_poles_are_in_the_middle_of_two_faces_of_the_cube(rotation):
+    odd, even = build_grid(3, rotation=rotation, tiling="square"), build_grid(4, rotation=rotation, tiling="square")
+    for pole in (np.array([0.0, 0.0, 1.0]), np.array([0.0, 0.0, -1.0])):
+        assert np.max(odd.centers @ pole) == pytest.approx(1.0)  # the center of a tile
+        assert sum(bool(np.isclose(c @ pole, 1.0).any()) for c in even.corners) == 4  # a corner of four
+
+
+def test_grid_indices_of_squares_are_the_smallest_grid_with_enough_tiles():
+    assert [grid_indices(n, "square")[0] for n in (1, 6, 7, 24, 25, 600, 601)] == [1, 1, 2, 2, 3, 10, 11]
+    assert _sphere_grid.max_minimum(6000, "square") == 6 * 31**2
+    assert _sphere_grid.max_minimum(6000, "hexagon") == 6000
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+@pytest.mark.parametrize("rotation", [0.0, 37.0])
+def test_square_tiles_in_longitude_and_latitude_cover_the_earth_once(k, rotation):
+    grid = build_grid(k, rotation=rotation, tiling="square")
+    _, outlines = _on_sphere.draw_tiles(grid.centers, grid.corners)
+    tiles = gpd.GeoSeries(outlines, crs="EPSG:4326")
+    assert tiles.is_valid.all()
+    assert float(np.sum(geodesic_area(tiles))) == pytest.approx(5.10066e14, rel=2e-3)
+    covered = shapely.union_all(outlines)
+    assert covered.area == pytest.approx(sum(t.area for t in outlines), rel=1e-6)
+    assert box(-180, -90, 180, 90).difference(covered).area < 8.0  # slivers between edges drawn apart, in deg²
+
+
+def test_a_corner_on_a_pole_gets_the_longitudes_of_its_edges():
+    grid = build_grid(2, tiling="square")
+    _, outlines = _on_sphere.draw_tiles(grid.centers, grid.corners)
+    for pole in (90.0, -90.0):
+        on_pole = [shapely.get_coordinates(o) for o in outlines]
+        lon = sorted({round(float(x), 6) for c in on_pole for x, y in c if abs(y - pole) < 1e-9})
+        assert set(lon) <= {-180.0, -90.0, 0.0, 90.0, 180.0}
+        assert len(lon) >= 4
+
+
+def _squares(gdf, size="value", tiling="square", **kwargs):
+    layout = kwargs.pop("layout", TileLayout(tiling=tiling))
+    return _tiles(gdf, size, layout=layout, **kwargs)
+
+
+@pytest.fixture(scope="module")
+def square_world_result(world):
+    return create_symbol_cartogram(world, "pop_est", layout=TileLayout(tiling="square"), show_progress=False)
+
+
+def test_auto_computes_square_tiles_of_the_whole_earth_on_the_sphere(square_world_result, world):
+    layout = square_world_result.layout_result
+    assert layout.projection == "sphere"
+    assert layout.metrics.algorithm.tiling == "square"
+    assert layout.metrics.algorithm.n_tiles == 6 * layout._grid[0] ** 2
+    assert layout.metrics.algorithm.regions_correct == len(world)
+    assert type(layout.canonical_symbol).__name__ == "SquareSymbol"
+    assert layout.tiles_gdf.is_valid.all()
+
+
+def test_plain_squares_are_drawn_north_up(belt):
+    result = _squares(belt)
+    symbols = result.restyle(symbol="square").symbols.geometry
+    for symbol in symbols:
+        x, y = np.asarray(symbol.minimum_rotated_rectangle.exterior.coords)[:4].T
+        edge = math.degrees(math.atan2(y[1] - y[0], x[1] - x[0])) % 90.0
+        assert min(edge, 90.0 - edge) < 1.0
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "options"),
+    [
+        ({"tile_count": "n"}, {}),
+        ({"group_by": "side"}, {}),
+        ({}, {"components": "connected", "compactness": 0.5}),
+        ({}, {"components": "spaced", "compactness": 0.5}),
+    ],
+)
+def test_square_tiles_with_counts_groups_and_components(belt, kwargs, options):
+    gdf = _sized_belt(belt).assign(side=["a"] * 6 + ["b"] * 6)
+    result = _squares(gdf, layout=TileLayout(tiling="square", **options), **kwargs).layout_result
+    assert result.metrics.algorithm.regions_correct == len(gdf)
+    assert result.metrics.algorithm.n_split_groups == 0
+
+
+def test_square_tiles_with_pre_morph(belt):
+    layout = _morph_layout(tiling="square")
+    result = _squares(_sized_belt(belt), layout=layout, tile_count="n").layout_result
+    assert result.metrics.algorithm.pre_morphed
+    assert result.metrics.algorithm.regions_correct == len(belt)
+
+
+@pytest.mark.parametrize("shape", ["cell", "disk"])
+def test_square_tiles_of_point_input(shape):
+    points = gpd.GeoDataFrame({"v": [1.0, 2.0]}, geometry=[Point(0, 0), Point(10, 10)], crs="EPSG:4326")
+    result = create_symbol_cartogram(
+        points,
+        "v",
+        layout=TileLayout(tiling="square"),
+        projection="sphere",
+        boundary=box(-20, -20, 20, 20),
+        point_shapes=shape,
+        show_progress=False,
+    )
+    assert len(result.symbols) == 2
+
+
+def test_square_tiles_keep_their_grid_through_a_saved_file(belt, tmp_path):
+    result = _squares(belt, layout=TileLayout(tiling="square", rotation=10.0))
+    result.save(tmp_path / "squares.json")
+    loaded = SymbolCartogram.load(tmp_path / "squares.json")
+    assert loaded.layout_result._grid == result.layout_result._grid
+    assert loaded.layout_result._grid[2:] == (10.0, "square")
+    assert loaded.to_tilegram() == result.to_tilegram()
+    assert loaded.restyle(spacing=0.2).symbols.geometry.is_valid.all()
+
+
+def test_square_tiles_raise_beyond_the_largest_grid():
+    # 5900 tiles fit the limit of 6000, but the grid that holds them has 6144
+    data = _regions([(0, 0, 10, 10)])
+    with pytest.raises(ValueError, match="need 6144 tiles"):
+        _on_sphere.choose_grid(_data_of(data), 4 * math.pi * RADIUS**2 / (5900 * _shapes(data)[0].area), 1, "square")
+
+
+def _data_of(regions):
+    return type("Data", (), {"shapes": _shapes(regions)})()

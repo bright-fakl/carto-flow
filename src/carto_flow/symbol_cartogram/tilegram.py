@@ -247,8 +247,8 @@ def _lonlat_point(vector: NDArray[np.float64]) -> list[float]:
 
 
 def _sphere_lattice(grid: SphereGrid) -> dict[str, Any]:
-    """Sphere lattice of the complete grid: centers, corners and edges. No two tiles share only a corner."""
-    return {
+    """Sphere lattice of the complete grid: centers, corners, edges and, where there are any, corner contacts."""
+    lattice = {
         "type": "sphere",
         "tiles": [
             {"center": _lonlat_point(center), "corners": [_lonlat_point(c) for c in corners]}
@@ -256,6 +256,10 @@ def _sphere_lattice(grid: SphereGrid) -> dict[str, Any]:
         ],
         "edges": [[t, u] for t, around in enumerate(grid.neighbors) for u in around if t < u],
     }
+    corner_edges = [[t, u] for t, around in enumerate(grid.corner_neighbors) for u in around if t < u]
+    if corner_edges:
+        lattice["corner_edges"] = corner_edges
+    return lattice
 
 
 def _sphere_source(geometries: Sequence[Any], crs: Any) -> tuple[list[SphereShape | None], list[Any]]:

@@ -56,7 +56,8 @@ def tile_data_to_dict(result: TileLayoutResult) -> dict[str, Any]:
     if result.allowed_tile_indices is not None:
         data["allowed_tile_indices"] = result.allowed_tile_indices.tolist()
     if result._grid is not None:
-        data["grid"] = list(result._grid)
+        m, n, rotation, shape_name = result._grid
+        data["grid"] = [m, n, rotation] if shape_name == "hexagon" else [m, n, rotation, shape_name]
     if result._size_column is not None:
         data["size_column"] = result._size_column
     if result._group_values is not None:
@@ -106,8 +107,8 @@ def restore_tile_data(result: TileLayoutResult, tiling: TilingResult | None, dat
     if "allowed_tile_indices" in data:
         result.allowed_tile_indices = np.asarray(data["allowed_tile_indices"], dtype=np.intp)
     if "grid" in data:
-        m, n, rotation = data["grid"]
-        result._grid = (int(m), int(n), float(rotation))
+        m, n, rotation, *named = data["grid"]
+        result._grid = (int(m), int(n), float(rotation), str(named[0]) if named else "hexagon")
     result._size_column = data.get("size_column")
     result._group_values = data.get("group_values")
     if "metrics" in data:

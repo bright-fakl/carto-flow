@@ -9,6 +9,18 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (conic input that reaches a pole)
+
+- `to_lonlat` adds no points to an edge between two vertices on the same pole where the projection draws the pole as
+  an arc, as conic projections do; the edge runs along the pole. Before, the points followed the straight line between
+  the vertices, which left a sliver outside the polygon at the pole for every such edge: the world in `+proj=aea` had
+  360 of them in Antarctica, and `compact_coverage(..., projection="sphere")` ran out of memory on it.
+- Results on the sphere returned in a conic projection follow the pole where an outline runs along it. Before, a
+  straight line joined the ends, across the whole map for a region around the pole, and `area_error_pct` of the
+  compaction raised an error for such a result.
+- Methods on the sphere that take such input include these slivers in the region, so areas and results of Antarctica
+  in a conic projection change (area about 0.07 % larger). Other input is converted as before.
+
 ### Fixed (projected input with polygons at a pole or at longitude 180)
 
 - Projected input with a vertex on a pole is read as on the pole. `projection="sphere"` rejected the world in Equal

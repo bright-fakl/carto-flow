@@ -97,8 +97,9 @@ The errors are those of the cartogram itself plus the error of the conversion, w
 
 A computation with `projection=None` in a chosen projection can be converted with
 [`to_lonlat`][carto_flow.geo_utils.to_lonlat]. It adds vertices along each edge in the plane before the conversion
-(`densify`, 25 km by default), because a straight edge in a projection is a curve on the earth. Do not add vertices in
-longitude and latitude instead: an edge that crosses the antimeridian would go the long way around the earth.
+(`densify`, 25 km by default), because a straight edge in a projection is a curve on the earth. An edge between two
+vertices on the same pole runs along the pole, also where the projection draws the pole as an arc. Do not add vertices
+in longitude and latitude instead: an edge that crosses the antimeridian would go the long way around the earth.
 
 ## Continue from a result
 

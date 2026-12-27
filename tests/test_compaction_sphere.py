@@ -165,3 +165,18 @@ def test_conic_input_around_a_pole_has_no_slivers_at_the_pole():
     np.testing.assert_allclose(
         result.target_areas, geodesic_area(gpd.GeoDataFrame(geometry=[sector], crs=4326)), rtol=2e-3
     )
+
+
+def test_conic_input_that_surrounds_a_pole_is_returned_along_the_pole():
+    """The compacted region is closed along the pole, which a conic projection draws as an arc."""
+    lon = np.arange(-180.0, 181.0)
+    cap = Polygon([*((x, -72.0) for x in lon), *((x, -90.0) for x in lon[::-1])])
+    projected = gpd.GeoDataFrame(geometry=[cap], crs="EPSG:4326").to_crs("+proj=aea +lat_1=20 +lat_2=60")
+
+    result = compact_coverage(projected, projection="sphere")
+
+    assert result.to_geodataframe().geometry.is_valid.all()
+    assert np.nanmax(np.abs(result.area_error_pct)) < 0.5
+    np.testing.assert_allclose(
+        result.target_areas, geodesic_area(gpd.GeoDataFrame(geometry=[cap], crs=4326)), rtol=2e-3
+    )

@@ -300,7 +300,8 @@ def create_voronoi_cartogram(
         generators start at the morphed centroids and *boundary* is built
         from the morphed regions (``"union"``: their union, which stays rigid
         unless the backend has an :class:`ElasticBoundary`).  Without weights
-        the morph equalizes the region areas.  Invalid morphed rings are
+        the morph equalizes the region areas.  Cells take the area and approximate
+        position of the morphed regions, not their outlines.  Invalid morphed rings are
         repaired with ``make_valid``, keeping only polygonal parts.  ``True``
         uses ``MorphOptions.preset_balanced()`` with ``n_iter=400`` and no
         progress output; a ``MorphOptions`` is used as given.  With

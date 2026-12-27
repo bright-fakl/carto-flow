@@ -35,9 +35,10 @@ def morph_pieces(
     a count of zero and stays a point.
     """
     from ....flow_cartogram import create_flow_cartogram
-    from ....flow_cartogram.options import MorphOptions, MorphStatus
+    from ....flow_cartogram.options import LadderSpec, MorphOptions, MorphStatus
+    from ....flow_cartogram.resolution import MAX_RESOLUTION
 
-    options = morph_options or MorphOptions(n_iter=100, show_progress=show_progress)
+    options = morph_options or MorphOptions(show_progress=show_progress)
     if show_progress:
         print("[tiles] pre-morph")
     flat = np.array([g.area == 0 for g in pieces])
@@ -70,7 +71,14 @@ def morph_pieces(
         detail = (
             "" if errors is None else f" (mean error {errors.mean_error_pct:.2g} %, max {errors.max_error_pct:.3g} %)"
         )
-        advice = "more iterations may help: morph_options=MorphOptions(n_iter=...)"
+        remedies = []
+        grid = cartogram.grid
+        ladder = isinstance(options.grid_spec, LadderSpec)
+        if not sphere and not ladder and grid is not None and max(grid.sx, grid.sy) < MAX_RESOLUTION:
+            remedies.append('MorphOptions(grid="auto")')
+        if cartogram.status != MorphStatus.STALLED or not remedies:  # a stalled run does not use more iterations
+            remedies.append("MorphOptions(n_iter=...)")
+        advice = f"morph_options={' or '.join(remedies)} may bring the areas closer"
         warnings.warn(
             f"pre_morph stopped before the areas reached their targets{detail}, so the tile layout takes its targets "
             f"from shapes that are off; {advice}",

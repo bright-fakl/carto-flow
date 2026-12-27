@@ -9,6 +9,15 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (warnings of the flow cartogram, tile pre-morph)
+
+- The warning for a stalled morph names `MorphOptions(grid="auto")` when the run used a single grid coarser than 2048
+  cells in the plane. So does the warning about regions below a grid cell when no grid up to 2048 cells resolves them.
+  Runs on the sphere and ladders of grids are not given this advice.
+- `TileLayout(pre_morph=True)` without `morph_options` runs the pre-morph with `MorphOptions()`, which allows 500
+  iterations instead of 100. A pre-morph that reached 100 iterations far from its targets now continues, so the layout
+  can differ. A pre-morph that converged within 100 iterations is unchanged.
+
 ### Fixed (results near the far pole of a projection)
 
 - Results on the sphere returned in the projection of the input follow their edges where the projection stretches a

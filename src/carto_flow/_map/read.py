@@ -26,8 +26,6 @@ __all__ = ["SPHERE", "read", "read_polygons"]
 #: Compute on the sphere.
 SPHERE = "sphere"
 
-# Longest edge in meters of longitude and latitude input computed on the sphere, without added points.
-_SPHERE_SPACING = float(np.radians(1.0) * sphere.RADIUS)
 # Spacing in meters of the points that carry the shape of an edge into other coordinates.
 _SPACING = 25_000.0
 # Degrees within which a longitude is 180 or a latitude is a pole.
@@ -159,7 +157,7 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     if source is not None and on_earth:
         a, b, edge_of = _split_edges(ring_vertices, ring_offsets)
         if geographic:
-            spacing = _SPHERE_SPACING if on_sphere else _SPACING
+            spacing = sphere.SPACING if on_sphere else _SPACING
             ends = sphere.from_lonlat(file_xy)
             length = sphere.length(ends[a], ends[b])
         else:
@@ -167,7 +165,7 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
             point = np.flatnonzero(used)
             line_a, line_b = lines[:, np.searchsorted(keys, point[a] * len(used) + point[b])]
             length = plane.length(line_a, line_b) * source.axis_info[0].unit_conversion_factor
-        pieces = np.maximum(np.ceil(length / spacing - 1e-9), 1).astype(np.int64)
+        pieces = sphere.pieces(length, spacing)
 
         def between(edges: NDArray, pieces: NDArray) -> tuple[NDArray, NDArray, NDArray, NDArray]:
             """The points that cut each of the *edges* into *pieces*: their start per edge, edge, fraction, position."""

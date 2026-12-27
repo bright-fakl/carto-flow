@@ -50,7 +50,7 @@ def position_colors(data: Any, by: Any = None, corners: Sequence[Any] = _CORNERS
     """
     Give every region a color that says where it is.
 
-    The color of a region is blended from four corner colors according to where a point inside the region lies
+    The color of a region is blended from four corner colors according to where the area centroid of the region lies
     between the westernmost and easternmost, and the southernmost and northernmost, of these points. Nearby
     regions get nearly the same color. Stored as a column of the input before a cartogram is made of it, the
     colors stay with their rows and show in the cartogram where each region went.
@@ -88,7 +88,7 @@ def position_colors(data: Any, by: Any = None, corners: Sequence[Any] = _CORNERS
     if empty.any():
         raise ValueError(f"data has no geometry at positions {np.flatnonzero(empty).tolist()[:10]}")
 
-    xy = shapely.get_coordinates(shapely.point_on_surface(geometries))
+    xy = shapely.get_coordinates(shapely.centroid(geometries))
     if by is None:
         position = _within_extent(xy) if len(xy) else xy
     else:

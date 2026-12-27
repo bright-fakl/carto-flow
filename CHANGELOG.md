@@ -9,6 +9,17 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (Voronoi on the sphere reads long edges as shortest paths)
+
+- The Voronoi cartogram with `projection="sphere"` reads a longitude and latitude edge longer than 1 degree as the
+  shortest path between its end points, as the other methods do. Before, it was a straight line in longitude and
+  latitude. This holds for the regions and for a boundary polygon, and so changes the land that the cells cover, their
+  areas and the starting positions of the generators. Results for input without such edges, and for projected input,
+  are unchanged.
+- A boundary polygon with an edge that spans more than 180 degrees of longitude, such as
+  `box(-180, -60, 180, 80)`, raises a `ValueError`. Add points along the edge first, for example with
+  `shapely.segmentize`.
+
 ### Fixed (thin polygons near a pole on the sphere)
 
 - Edges of a map no longer cross where they do not meet in the input, on the sphere and in a flat projection: where the

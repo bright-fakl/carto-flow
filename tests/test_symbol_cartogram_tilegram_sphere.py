@@ -20,6 +20,7 @@ from shapely.geometry import box
 from carto_flow import create_symbol_cartogram, plot_globe
 from carto_flow.symbol_cartogram import (
     SymbolCartogram,
+    TileLayout,
     plot_adjacency,
     plot_comparison,
     plot_displacement,
@@ -265,3 +266,29 @@ def test_plots_skip_regions_without_a_reference_outline(projection, view):
     plot_adjacency(loaded, use_original_positions=True, projection=view)
     plot_adjacency(loaded, use_original_positions=True, original_gdf=loaded._source_gdf, projection=view)
     plt.close("all")
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"tile_count": "n"}, {"group_by": "side"}], ids=["one", "count", "group"])
+def test_square_tiles_are_a_sphere_lattice_with_corner_edges(kwargs):
+    computed = create_symbol_cartogram(
+        _belt(), "value", layout=TileLayout(tiling="square"), projection="sphere", show_progress=False, **kwargs
+    )
+    document = json.loads(json.dumps(computed.to_tilegram()))
+    jsonschema.validate(document, tilegram_schema())
+    lattice = document["lattice"]
+    assert lattice["type"] == "sphere"
+    assert {len(tile["corners"]) for tile in lattice["tiles"]} == {4}
+    k = computed.layout_result._grid[0]
+    assert len(lattice["edges"]) == 12 * k * k
+    assert len(lattice["corner_edges"]) == 12 * k * k - 12
+    assert not {tuple(e) for e in lattice["edges"]} & {tuple(e) for e in lattice["corner_edges"]}
+
+    loaded = SymbolCartogram.from_tilegram(document)
+    assert type(loaded.layout_result.canonical_symbol).__name__ == "SquareSymbol"
+    assert loaded.to_tilegram()["lattice"] == lattice
+    assert _counts(loaded) == _counts(computed)
+    _same_symbols(computed.apply_tilegram(document), computed)
+
+
+def test_hexagon_tiles_have_no_corner_edges(document):
+    assert "corner_edges" not in document["lattice"]

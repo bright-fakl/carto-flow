@@ -176,7 +176,7 @@ def create_symbol_cartogram(
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
         coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing, the centroid and the
         tiles layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. The tiles layout gives every region tiles of a hexagon grid of the earth; with
+        projection centered on it. The tiles layout gives every region tiles of a hexagon or square grid of the earth; with
         ``"auto"``, data that would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth
         projection, with a warning. ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
         the weighted mean direction of the symbols. If the symbols have no such direction, ``compactness`` has no effect,
@@ -184,7 +184,7 @@ def create_symbol_cartogram(
         only for a number above 0. ``shape="square"`` and ``"rectangle"`` symbols are north-up in the
         projection centered on each of them; their overlaps are found in a flat approximation per pair, so that very
         large symbols can overlap slightly. ``save_history`` with the centroid layout and ``pre_scale``
-        and ``offset`` and tilings other than the hexagon of the tiles layout raise with ``"sphere"``, and with
+        and ``offset`` and tilings other than the hexagon and square of the tiles layout raise with ``"sphere"``, and with
         ``"auto"`` for data computed on the sphere. The other layouts raise with
         ``"sphere"``; with ``"auto"`` they use the Equal Earth projection, with a warning. ``to_geodataframe`` returns
         the coordinate system of the input;
@@ -461,7 +461,7 @@ def create_layout(
         degrees to an equal-area projection centered on it; and uses the sphere for larger data. None computes on the
         coordinates as given. ``"sphere"`` places the symbols on the whole earth, for the packing, the centroid and the
         tiles layout: overlaps are removed with great-circle distances and each symbol is drawn in the equal-area
-        projection centered on it. The tiles layout gives every region tiles of a hexagon grid of the earth; with
+        projection centered on it. The tiles layout gives every region tiles of a hexagon or square grid of the earth; with
         ``"auto"``, data that would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth
         projection, with a warning. ``compactness`` and ``expansion`` of ``PackingLayout`` act along great circles from
         the weighted mean direction of the symbols. If the symbols have no such direction, ``compactness`` has no effect,
@@ -469,7 +469,7 @@ def create_layout(
         only for a number above 0. ``shape="square"`` and ``"rectangle"`` symbols are north-up in the
         projection centered on each of them; their overlaps are found in a flat approximation per pair, so that very
         large symbols can overlap slightly. ``save_history`` with the centroid layout and ``pre_scale``
-        and ``offset`` and tilings other than the hexagon of the tiles layout raise with ``"sphere"``, and with
+        and ``offset`` and tilings other than the hexagon and square of the tiles layout raise with ``"sphere"``, and with
         ``"auto"`` for data computed on the sphere. The other layouts raise with
         ``"sphere"``; with ``"auto"`` they use the Equal Earth projection, with a warning. ``to_geodataframe`` returns
         the coordinate system of the input;

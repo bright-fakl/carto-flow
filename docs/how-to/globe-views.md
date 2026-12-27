@@ -236,8 +236,8 @@ Symbols sized for the whole earth cover a large part of it. With similar sizes t
 
 ## Tiles on the sphere
 
-The tile layout gives every region one tile of a hexagon grid of the whole earth, with `projection="sphere"` and with
-the default `"auto"` for data of the whole earth.
+The tile layout gives every region one tile of a grid of the whole earth, with `projection="sphere"` and with the
+default `"auto"` for data of the whole earth. `tiling` is `"hexagon"` (default) or `"square"`.
 
 ```python
 tiles = create_symbol_cartogram(load_world(), "pop_est", layout="tiles")
@@ -245,25 +245,30 @@ tiles = create_symbol_cartogram(load_world(), "pop_est", layout="tiles")
 plot_globe(tiles, "pop_est", view=(90, 25))
 ```
 
-- The grid is the dual of a subdivision of the icosahedron. It has `10 * (m * m + m * n + n * n) + 2` tiles for whole
-  numbers `m >= n >= 0`: 12 pentagons, with one centered on each pole, and hexagons. The tiles cover the earth with edges
-  along great circles. The areas are not exactly equal: the largest tile has up to 105 percent of the mean area and the
-  smallest 70 to 100 percent, less for larger grids.
+- The hexagon grid is the dual of a subdivision of the icosahedron. It has `10 * (m * m + m * n + n * n) + 2` tiles for
+  whole numbers `m >= n >= 0`: 12 pentagons, with one centered on each pole, and hexagons. The tiles cover the earth with
+  edges along great circles. The areas are not exactly equal: the largest tile has up to 105 percent of the mean area
+  and the smallest 70 to 100 percent, less for larger grids.
+- The square grid is a cube sphere with `6 * k * k` tiles for a whole number `k`: the faces of a cube, each cut into `k`
+  by `k` four-sided tiles, with a pole in the middle of two of them. The tiles have 95 to 101 percent of the mean area.
+  Neighbors share an edge, as on a flat map. At the 8 corners of the cube, at latitudes 35 north and south and
+  longitudes 45 and 135 east and west, three tiles meet instead of four. Tiles are not all upright: around the poles
+  they are turned by up to 45 degrees. `tiles.restyle(symbol="square")` draws squares that are north-up.
 - `tile_scale` sets the size of the tiles as in the plane. The grid has the fewest tiles that is at least one per region
   and at least the number of tiles of that area that the earth holds, so the tile count changes in steps and a tile can
   be smaller than `tile_scale` asks for. The grid covers the whole earth and the tile size follows the mean area of
-  the regions, so regions that cover only a small part of the earth need a grid of more than 6,000 tiles. With
-  `projection="sphere"` they raise a `ValueError`. With `"auto"`, regions in one part of the earth are computed in a local
-  equal-area projection, and small regions spread over the earth in the Equal Earth projection, with a warning. A larger
-  `tile_scale` gives fewer, larger tiles, with more space between regions.
-- `rotation` turns the grid about the polar axis. The grid has no other orientation: pentagons, whose tiles have five
-  neighbors, are at fixed places.
-- Regions are assigned to tiles as in the plane, from great-circle distances, with neighbors across longitude 180, and
-  without the coast term and the push along straight lines of the lattice.
+  the regions, so regions that cover only a small part of the earth need a grid of more than 6,000 tiles (5,766 square
+  tiles). With `projection="sphere"` they raise a `ValueError`. With `"auto"`, regions in one part of the earth are
+  computed in a local equal-area projection, and small regions spread over the earth in the Equal Earth projection, with a
+  warning. A larger `tile_scale` gives fewer, larger tiles, with more space between regions.
+- `rotation` turns the grid about the polar axis. The grid has no other orientation: the pentagons of the hexagon grid
+  and the corners of the cube keep their latitudes.
+- Regions are assigned to tiles as in the plane, from great-circle distances, with neighbors across longitude 180 and
+  the coast term, but without the push along straight lines of the lattice.
 - `layout_result.tiles_gdf` holds the used tiles and `layout_result.regions_gdf` the tile of every region, in longitude
   and latitude and split at longitude 180. Each symbol is drawn in the equal-area projection centered on its tile.
 - `tile_count`, `group_by`, `compactness`, `components`, `pre_morph` and point input work as in the plane, where
-  `pre_morph` raises for points as well. `offset`, a tiling other than the hexagon and `pre_scale` raise a
+  `pre_morph` raises for points as well. `offset`, a tiling other than the hexagon and square and `pre_scale` raise a
   `ValueError`, also with `"auto"` for data of the whole earth; pass `projection="EPSG:8857"` for a flat layout with
   them.
 - `to_tilegram` writes a [sphere lattice](../explanations/tilegram-format.md#sphere-lattice) with every tile of the grid;

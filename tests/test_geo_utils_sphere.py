@@ -98,6 +98,34 @@ def test_input_types():
     assert geodesic_area([Point(0, 0), None]).tolist() == [0.0, 0.0]
 
 
+def _southern_sector() -> Polygon:
+    """Longitudes -60 to 60 south of latitude -70, with a vertex every degree along the parallel and the pole."""
+    lon = np.arange(-60.0, 61.0)
+    return Polygon([*((x, -70.0) for x in lon), *((x, -90.0) for x in lon[::-1])])
+
+
+@pytest.mark.parametrize("projection", ["aea +lat_1=20 +lat_2=60", "eqdc +lat_1=20 +lat_2=60"])
+def test_to_lonlat_keeps_an_edge_along_a_curved_pole_on_the_pole(projection):
+    """A conic projection draws the pole as an arc; the straight line between two of its points is not taken."""
+    frame = gpd.GeoDataFrame(geometry=[_southern_sector()], crs=SPHERE).to_crs(sphere_crs(projection))
+
+    out = to_lonlat(frame)
+
+    lon, lat = shapely.get_coordinates(out.geometry.values).T
+    inside = (np.abs(lon) < 59.5) & (lat < -75.0)
+    np.testing.assert_allclose(lat[inside], -90.0, rtol=0, atol=1e-5)
+    assert out.geometry.is_valid.all()
+
+
+def test_to_lonlat_adds_points_on_a_straight_pole_line():
+    sector = Polygon([(-60, -70), (60, -70), (60, -90), (-60, -90)])
+    frame = gpd.GeoDataFrame(geometry=[sector], crs=SPHERE).to_crs(sphere_crs("cea"))
+
+    lon, lat = shapely.get_coordinates(to_lonlat(frame).geometry.values).T
+
+    assert ((lat == -90.0) & (np.abs(lon) < 59.0)).sum() > 100
+
+
 def test_to_lonlat_errors():
     with pytest.raises(ValueError, match="pass crs"):
         to_lonlat(box(0, 0, 1, 1))

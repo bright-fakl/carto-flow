@@ -9,6 +9,16 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Added (square tiles on the sphere)
+
+- `TileLayout(tiling="square")` works with `projection="sphere"`: the tiles of a cube sphere, `6 * k * k` four-sided
+  tiles with nearly equal areas (95 to 101 percent of the mean), with a pole in the middle of two faces of the cube.
+  Neighbors are tiles that share an edge. `to_tilegram` writes them as a sphere lattice with the corner contacts in
+  `corner_edges`.
+- With `projection="auto"`, square tiles follow the same rule as hexagons: data that covers too much of the earth for one
+  local projection is computed on the sphere, not in the Equal Earth projection. Pass `projection="EPSG:8857"` for the
+  flat layout.
+
 ### Fixed (thin polygons near a pole on the sphere)
 
 - Edges of a map no longer cross where they do not meet in the input, on the sphere and in a flat projection: where the
@@ -97,7 +107,7 @@ Releases before 2.0.0 have no changelog entry; see the
 ### Changed (`projection="auto"` of the tile layout)
 
 - `TileLayout` with `projection="auto"` computes data that covers too much of the earth for one local projection on the
-  sphere, not in the Equal Earth projection. A tiling other than the hexagon and `offset` raise for such data. Data that
+  sphere, not in the Equal Earth projection. A tiling other than the hexagon and square, or `offset`, raises for such data. Data that
   would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth projection, with a warning.
 
 ### Changed (a loaded tilegram shows the tiles of the file)
@@ -480,7 +490,7 @@ The breaking changes below make the next release 3.0.0. The
   one tile of a hexagon grid of the earth: `10 * (m * m + m * n + n * n) + 2` tiles with 12 pentagons, one on each pole,
   of nearly equal area and with edges along great circles. `tile_scale` sets the tile count in steps, `rotation` turns
   the grid about the polar axis, neighbors across longitude 180 count, and `tiles_gdf` and `regions_gdf` are in longitude
-  and latitude. `offset` and a tiling other than the hexagon raise `ValueError` on the sphere.
+  and latitude. `offset` and a tiling other than the hexagon and square raise `ValueError` on the sphere.
 - **`plot_tiling` for the tile layout on the sphere.** It draws every tile of the grid, used or not, in Equal Earth with
   the symbols on top, or in the coordinates of its `projection` argument, also for a saved and loaded result.
 - **`tile_count`, `group_by` and `compactness` for the tile layout on the sphere.** More than one tile per region and

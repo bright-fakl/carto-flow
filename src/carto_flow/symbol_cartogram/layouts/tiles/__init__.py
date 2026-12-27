@@ -482,13 +482,19 @@ class TileLayout(Layout):
 
     On the sphere (``projection="sphere"``, and ``"auto"`` for data that covers
     too much of the earth for one local projection) the tiles are tiles of a
-    hexagon grid of the whole earth. The grid has
+    grid of the whole earth, with edges along great circles and nearly equal
+    areas. ``tiling="hexagon"`` gives a grid of
     ``10 * (m * m + m * n + n * n) + 2`` tiles for whole numbers ``m >= n >= 0``:
-    12 pentagons, with one on each pole, and hexagons, with edges along great
-    circles and nearly equal areas. ``tile_scale`` sets the number of tiles and
-    ``rotation`` turns the grid about the polar axis: the two pentagons on the
-    poles stay in place, the other ten move in longitude, and the grid
-    repeats every 72 degrees. The assignment is as in the plane, with
+    12 pentagons, with one on each pole, and hexagons. ``tiling="square"``
+    gives a cube sphere of ``6 * k * k`` four-sided tiles for a whole number
+    ``k``: the faces of a cube, each cut into ``k`` by ``k`` tiles, with a pole
+    in the middle of two of them. Neighbors are tiles that share an edge. Four
+    tiles meet at each corner of a tile, except at the 8 corners of the cube,
+    at latitudes 35 north and south, where three do; tiles are turned against
+    north by up to 45 degrees around the poles. ``tile_scale`` sets the number
+    of tiles and ``rotation`` turns the grid about the polar axis: what is on
+    the poles stays in place, and the hexagon grid repeats every 72 degrees,
+    the square grid every 90. The assignment is as in the plane, with
     great-circle distances, neighbors across longitude 180, and the coast term
     with a direction at each tile; only the push of regions along straight
     lines of the lattice is left out, since the sphere has no direction that
@@ -499,16 +505,17 @@ class TileLayout(Layout):
     parts, such as an island group, gets tiles near each part, and the parts
     of a region that lie across longitude 180 count as one. The default
     ``compactness`` with one tile per region, and for point input, is 0. Each
-    symbol is drawn in the equal-area projection centered on its tile, and
-    ``tiles_gdf`` and ``regions_gdf`` are in longitude and latitude.
-    ``offset`` and a tiling other than the hexagon raise ``ValueError``. The
-    grid has at most 6,000 tiles: regions that need more raise ``ValueError``
-    with ``"sphere"``, and are computed in the Equal Earth projection, with a
-    warning, with ``"auto"``. ``to_tilegram`` of the result writes a sphere
-    lattice with every tile of the grid. ``pre_morph``
-    deforms the regions by a flow cartogram on the sphere
-    (``projection="sphere"`` of the flow cartogram), with each region's area
-    in proportion to its tile count, before the assignment.
+    symbol is the shape of its tile, drawn in the equal-area projection
+    centered on it (``restyle(symbol="square")`` draws squares that are
+    north-up), and ``tiles_gdf`` and ``regions_gdf`` are in longitude and
+    latitude. ``offset`` and a tiling other than the hexagon and square raise
+    ``ValueError``. The grid has at most 6,000 tiles (5,766 of squares):
+    regions that need more raise ``ValueError`` with ``"sphere"``, and are
+    computed in the Equal Earth projection, with a warning, with ``"auto"``.
+    ``to_tilegram`` of the result writes a sphere lattice with every tile of
+    the grid. ``pre_morph`` deforms the regions by a flow cartogram on the
+    sphere (``projection="sphere"`` of the flow cartogram), with each region's
+    area in proportion to its tile count, before the assignment.
 
     Tiles for the population of European countries, in units of 20 million
     people, on the sphere:

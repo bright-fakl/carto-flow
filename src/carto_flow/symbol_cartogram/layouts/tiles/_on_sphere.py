@@ -1,4 +1,4 @@
-"""The tile layout on the sphere (``projection="sphere"``): tiles of a hexagon grid of the sphere.
+"""The tile layout on the sphere (``projection="sphere"``): tiles of a hexagon or square grid of the sphere.
 
 The tile solver (``_single.py``, ``_anneal.py``, ``_assignment.py``) works on a lattice description and needs nothing
 else of the surface the tiles lie on. This module supplies the lattice (:mod:`._sphere_grid`) and the input of the
@@ -53,7 +53,14 @@ from ._links import arrange_in_groups, link_strengths
 from ._output import _tile_shares
 from ._premorph import morph_pieces
 from ._single import _COAST_SAMPLES, _group_islands, _Problem, solve_problem
-from ._sphere_grid import SphereGrid, build_grid, grid_indices
+from ._sphere_grid import (
+    TILINGS,
+    SphereGrid,
+    build_grid,
+    grid_indices,
+    max_minimum,
+    tile_count,
+)
 
 if TYPE_CHECKING:
     from ..data_prep import LayoutData
@@ -63,6 +70,7 @@ _WGS84 = pyproj.CRS.from_epsg(4326)
 _EARTH_BOUNDS = (-180.0, -90.0, 180.0, 90.0)
 _MAX_TILES = 6000  # most tiles of the grid; the solver holds a matrix of the touching tiles
 _EDGE_ARC = 0.02  # longest arc, in radians, between two points of the outline of a tile
+_ON_POLE = 1e-9  # a corner is on a pole if its unit vector is this close to the polar axis
 _MERGE_PRECISION = 1e-3  # grid in degrees (about 100 m) on which the tiles of a region are joined: shared edges meet
 _COAST_SPACING = 0.02  # spacing of the outline points that the coast samples are compared with, in tile steps
 _COAST_ALONGSIDE = 0.05  # arc in tile steps within which another region runs alongside (as in the plane)
@@ -71,13 +79,19 @@ _BOUNDARY_ARC = 0.1  # spacing of the points of a region outline, as a share of 
 
 def unsupported_options(options: Any) -> list[str]:
     """Names of the options and arguments of the tile layout that it does not support on the sphere."""
-    from ...tiling import resolve_tiling
-
     given = [
         ("offset", tuple(float(v) for v in options.offset) != (0.0, 0.0)),
-        ("a tiling other than 'hexagon'", type(resolve_tiling(options.tiling)) is not type(resolve_tiling("hexagon"))),
+        ("a tiling other than 'hexagon' or 'square'", grid_tiling(options.tiling) is None),
     ]
     return [name for name, used in given if used]
+
+
+def grid_tiling(tiling: Any) -> str | None:
+    """The shape of the sphere grid for the tiling option of the layout, or None if the sphere has no such grid."""
+    from ...tiling import resolve_tiling
+
+    kind = type(resolve_tiling(tiling))
+    return next((name for name in TILINGS if type(resolve_tiling(name)) is kind), None)
 
 
 class SphereGridTooSmall(ValueError):
@@ -91,7 +105,7 @@ class SphereGridTooSmall(ValueError):
         self.reason = f"the grid of the sphere would need {wanted} tiles, and at most {_MAX_TILES} are supported"
 
 
-def choose_grid(data: LayoutData, tile_scale: float, n: int) -> tuple[int, int]:
+def choose_grid(data: LayoutData, tile_scale: float, n: int, tiling: str = "hexagon") -> tuple[int, int]:
     """Indices of the grid: the smallest with at least as many tiles as the earth holds of ``tile_scale`` tile areas.
 
     A tile has ``tile_scale`` times the mean area of a needed tile (the area of the input divided by the *n* tiles
@@ -101,7 +115,9 @@ def choose_grid(data: LayoutData, tile_scale: float, n: int) -> tuple[int, int]:
     if not area > 0:
         raise ValueError("the regions have no area")
     wanted = max(n, math.ceil(4.0 * math.pi * RADIUS**2 * n / (tile_scale * area)))
-    if wanted > _MAX_TILES:
+    indices = grid_indices(wanted, tiling)
+    if wanted > max_minimum(_MAX_TILES, tiling):
+        wanted = wanted if wanted > _MAX_TILES else tile_count(*indices, tiling)
         raise SphereGridTooSmall(
             f"projection='sphere': the grid covers the whole earth and its tile size follows the mean area of the "
             f"regions, so regions that cover only a small part of the earth need {wanted} tiles, and at most "
@@ -112,7 +128,7 @@ def choose_grid(data: LayoutData, tile_scale: float, n: int) -> tuple[int, int]:
             "its to_geodataframe() instead.",
             wanted,
         )
-    return grid_indices(wanted)
+    return indices
 
 
 # ---------------------------------------------------------------------------
@@ -291,8 +307,15 @@ def _local_tile(lon: float, lat: float, corners: NDArray) -> shapely.Polygon:
     return shapely.Polygon(np.column_stack([x, y]))
 
 
-def _tile_lonlat(lon: float, lat: float, local: shapely.Polygon) -> Any:
-    """The tile in longitude and latitude, split at longitude 180, with a tile around a pole closed along it."""
+def _tile_lonlat(lon: float, lat: float, local: shapely.Polygon, corners: NDArray) -> Any:
+    """The tile in longitude and latitude, split at longitude 180, with a tile around a pole closed along it.
+
+    *local* is the tile of :func:`_local_tile` and *corners* its corners. A tile with a corner on a pole is converted
+    from the gnomonic projection instead, in which its edges are straight: near a pole, the equal-area projection is
+    not exact enough to tell the longitude of an edge that ends there.
+    """
+    if (np.hypot(corners[:, 0], corners[:, 1]) < _ON_POLE).any():
+        return _polar_tile_lonlat(_unit(np.array([[lon, lat]]))[0], corners)
     projection = _laea(lon, lat)
 
     def unproject(xy: NDArray) -> NDArray:
@@ -300,6 +323,20 @@ def _tile_lonlat(lon: float, lat: float, local: shapely.Polygon) -> Any:
         return np.column_stack(projection(x, y, inverse=True))[: len(xy)]
 
     return _convert(shapely.segmentize(local, DEFAULT_DENSIFY), unproject, split=True)
+
+
+def _polar_tile_lonlat(center: NDArray, corners: NDArray) -> Any:
+    """A tile with a corner on a pole in longitude and latitude, by way of the gnomonic projection at its *center*."""
+    east = np.cross([0.0, 0.0, 1.0], center)
+    east /= np.linalg.norm(east)
+    north = np.cross(center, east)
+    flat = corners / (corners @ center)[:, None]
+    plane = shapely.Polygon(np.column_stack([flat @ east, flat @ north]))
+
+    def unproject(xy: NDArray) -> NDArray:
+        return _lonlat(center + xy[:, :1] * east + xy[:, 1:] * north)
+
+    return _convert(shapely.segmentize(plane, DEFAULT_DENSIFY / RADIUS), unproject, split=True)
 
 
 def _result_tiles(result: TileLayoutResult) -> tuple[NDArray, list]:
@@ -324,7 +361,7 @@ def grid_tiles(result: TileLayoutResult) -> list:
     """Every tile of *result*, used or not, in longitude and latitude, in the order of the grid or lattice."""
     centers, corners = _result_tiles(result)
     return [
-        _tile_lonlat(lon, lat, _local_tile(lon, lat, c))
+        _tile_lonlat(lon, lat, _local_tile(lon, lat, c), c)
         for (lon, lat), c in zip(_lonlat(centers), corners, strict=True)
     ]
 
@@ -341,7 +378,7 @@ def draw_tiles(centers: NDArray, corners: list) -> tuple[list, list]:
     for (lon, lat), c in zip(_lonlat(centers), corners, strict=True):
         local = _local_tile(lon, lat, c)
         shapes.append(_CenteredTileSymbol(local, (0.0, 0.0)))
-        outlines.append(_tile_lonlat(lon, lat, local))
+        outlines.append(_tile_lonlat(lon, lat, local, c))
     return shapes, outlines
 
 
@@ -526,8 +563,8 @@ def _occupancy(used: NDArray[np.bool_], nbrs: list[list[int]], land_share: NDArr
 
 
 def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True) -> TileLayoutResult:
-    """The tile layout of *data* on the sphere: tiles of the hexagon grid for the regions or groups, as a result."""
-    from ...symbols import HexagonSymbol
+    """The tile layout of *data* on the sphere: tiles of a grid of the sphere for the regions or groups, as a result."""
+    from ...tiling import resolve_tiling
     from .. import _sphere
     from ..layout_result import TileLayoutResult
     from . import TileMetrics, _canonical_order, _split_into_pieces, _warn_dense
@@ -568,8 +605,10 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
     unit_geom = [SphereShape.union([regions[i] for i in np.flatnonzero(unit_of_geom == u)]) for u in range(n_units)]
 
     # --- 2. Grid ------------------------------------------------------------------------------
-    m, k = choose_grid(data, options.tile_scale, n)
-    grid = build_grid(m, k, options.rotation)
+    tiling = grid_tiling(options.tiling)
+    assert tiling is not None  # noqa: S101 (other tilings are unsupported options)
+    m, k = choose_grid(data, options.tile_scale, n, tiling)
+    grid = build_grid(m, k, options.rotation, tiling)
     lattice = grid.lattice()
     step = grid.step
     n_tiles = len(grid.centers)
@@ -692,7 +731,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         iterations=1,
         final_overlaps=0,
         algorithm=TileMetrics(
-            tiling="hexagon",
+            tiling=tiling,
             tile_size=float(step * RADIUS),
             n_tiles=n_tiles,
             n_allowed=len(allowed),
@@ -714,7 +753,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
     elif data.source_indices is not None:
         group_ids = source_indices.copy()
     return TileLayoutResult(
-        canonical_symbol=HexagonSymbol(),
+        canonical_symbol=resolve_tiling(tiling).canonical_symbol(),
         transforms=transforms,
         base_size=base_size,
         positions=np.asarray(data.geometry_positions),
@@ -730,7 +769,7 @@ def compute_on_sphere(options: Any, data: LayoutData, show_progress: bool = True
         counts=counts,
         allowed_tile_indices=allowed,
         tile_symbols=list(shapes),
-        _grid=(m, k, float(options.rotation)),
+        _grid=(m, k, float(options.rotation), tiling),
         _size_column=data._size_column,
         _sizing=None
         if data._sizing is None

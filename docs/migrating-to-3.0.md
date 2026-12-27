@@ -26,6 +26,10 @@ layout. Arrays of tile indices, assignments and positions saved from 2.x code do
 The `packing`, `centroid` and `flow_density` layouts are not affected by the tile layout. They are affected by the neighbor
 test (see [Neighbors](#neighbors)).
 
+Points taken from a shape depend on the shape only, not on where its vertices are. Most Voronoi results on the sphere
+differ from those of 2.x, as does a planar Voronoi cartogram of data with a region whose centroid lies outside it, such
+as a world map. Colors by position and the center of a globe view or of `equal_area_crs(data=...)` change slightly.
+
 ## From the grid layout to the tile layout
 
 The key `"grid"`, the class `GridBasedLayout` and the options class `GridBasedLayoutOptions` are replaced by `"tiles"`,

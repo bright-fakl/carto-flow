@@ -39,6 +39,8 @@ DEFAULT_DENSIFY = 25_000.0
 _SEAM_SNAP = 1e-9
 # A vertex closer than this to a pole, in degrees of latitude, is on it.
 _POLE_TOLERANCE = 1e-9
+# The inverse of a projection is not exact next to a pole: a vertex on it can come back this far off, in degrees (1 m).
+_POLE_INVERSE = 1e-5
 # Share of an edge from a pole vertex at which its longitude is read, and the longitude difference in degrees below
 # which the longitude of the vertex itself is kept.
 _POLE_PROBE = 1e-4
@@ -236,7 +238,9 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
     """Convert projected geometries to longitude and latitude, keeping their areas.
 
     A straight edge in a projection is a curve on the earth. Vertices are added along the edges in the plane before
-    the conversion, so that the converted polygon covers the same part of the earth.
+    the conversion, so that the converted polygon covers the same part of the earth. An edge between two vertices on
+    the same pole gets none where the projection draws the pole as a curve, as a conic projection does: it runs along
+    the pole.
 
     Parameters
     ----------
@@ -278,7 +282,8 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
         # A polygon collapsed to a point (a region of value zero) has no edges to add vertices to.
         edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
         geometries = geometries.copy()
-        geometries[edges] = segmentize_exact_array(geometries[edges], densify / crs.axis_info[0].unit_conversion_factor)
+        longest = densify / crs.axis_info[0].unit_conversion_factor
+        geometries[edges] = segmentize_exact_array(geometries[edges], longest, inverse.along_pole)
     # GeoDataFrame and GeoSeries rows are named by their index label, other input by position.
     labels = list(source.index) if hasattr(source, "crs") else list(range(len(geometries)))
     result = np.empty(len(geometries), dtype=object)
@@ -533,6 +538,24 @@ class _Inverse:
         if not covered.all():
             raise _OutsideDomain
         return lonlat
+
+    def along_pole(self, a: NDArray[np.float64], b: NDArray[np.float64]) -> NDArray[np.bool_]:
+        """Which edges ``a[i] -> b[i]`` join two points of one pole of a projection that draws it as a curve.
+
+        The straight line between them leaves the pole: its middle is not on it. The two points are less than 180
+        degrees of longitude apart, so that the way along the pole is clear.
+        """
+        ends = np.concatenate([a, b])
+        lonlat = self._solve(ends)[0]
+        lon, lat = lonlat.reshape(2, len(a), 2).transpose(2, 0, 1)
+        with np.errstate(invalid="ignore"):
+            on = (np.abs(lat) > 90.0 - _POLE_INVERSE).all(axis=0) & (lat[0] * lat[1] > 0)
+            on &= np.abs((lon[1] - lon[0] + 180.0) % 360.0 - 180.0) < 180.0 - _SEAM_SNAP
+        rows = np.flatnonzero(on)
+        if len(rows):
+            middle, covered = self._solve(0.5 * (a[rows] + b[rows]))
+            on[rows] = covered & (np.abs(middle[:, 1]) <= 90.0 - _POLE_INVERSE)
+        return on
 
     def covers(self, xy: NDArray[np.float64]) -> NDArray[np.bool_]:
         """Which points (N, 2) lie in the area that the projection covers."""

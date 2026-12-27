@@ -9,6 +9,7 @@ from scipy.spatial import Voronoi
 from shapely.geometry import Point, Polygon
 from shapely.ops import nearest_points
 
+from ...geo_utils.interior import interior_point
 from .._clip import clip_together
 
 # ---------------------------------------------------------------------------
@@ -122,7 +123,7 @@ class BaseField:
             self._weights = w / w.mean()
         else:
             self._weights = None
-        self.interior_pt = boundary.representative_point()
+        self.interior_pt = interior_point(boundary)
         sh.prepare(boundary)
         # Topology spring
         if adj_pairs:
@@ -182,7 +183,7 @@ class BaseField:
             if _parts is not None:
                 # Use the representative point of the sub-polygon that owns the
                 # snapped edge, so the nudge points inward for that component.
-                ref = min(_parts, key=lambda g: nearest.distance(g)).representative_point()
+                ref = interior_point(min(_parts, key=lambda g: nearest.distance(g)))
             else:
                 ref = self.interior_pt
             inward = np.array([ref.x - nx, ref.y - ny])

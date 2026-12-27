@@ -28,7 +28,7 @@ from shapely.geometry.polygon import orient
 from .._map import SPHERE, Map, read, sphere, view
 from .._map.join import join
 from ..geo_utils.plane import RADIUS, read_to_plane
-from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
+from ..geo_utils.sphere import _central_points_inside, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, collections_to_polygons, point_polygon
 from . import _sphere_kernels as kernels
 from ._clip import clip_together
@@ -67,6 +67,9 @@ class SphereBackend:
     ``group_by`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology`` and ``simplify_tol`` are
     not supported; ``prescale_components`` is supported with ``premorph``, whose morph then scales the components.
     ``options.tol`` is a distance in meters.
+
+    The generator of a region starts at its area centroid on the sphere, or, where that lies outside the region, at a
+    point inside its largest part.
 
     Edges of the input and of a boundary polygon in longitude and latitude that are longer than 1 degree are the
     shortest paths between their end points, as for the other methods on the sphere (see
@@ -171,7 +174,7 @@ def _sphere_voronoi(
     samples = _samples(land, backend.resolution)
     blocks = kernels.sample_blocks(samples)
 
-    start = np.array([_central_point(regions[i : i + 1]) for i in range(n)])
+    start = _central_points_inside(regions)
     present = np.flatnonzero(values > 0)  # a region with weight 0 has no cell
     target = values[present] / values.sum()
     generators = _unit_vectors(start[present, 0], start[present, 1])
@@ -221,8 +224,8 @@ def _sphere_voronoi(
     else:
         converged = options.tol is None and options.area_cv_tol is None
 
-    # a point of every region's largest part, where a region without a cell starts over
-    home = _unit_vectors(*np.array([_point_of(regions[i]) for i in present]).T)
+    # where a region without a cell starts over
+    home = _unit_vectors(*start[present].T)
     tolerance = options.area_error_tol
     prepared = _Land(land)
     offsets, share, group = _solve_exact(
@@ -265,7 +268,6 @@ def _sphere_voronoi(
     positions = start.copy()
     # a region of weight 0 is a polygon collapsed to a point inside it
     for i in np.flatnonzero(values == 0):
-        positions[i] = _point_of(regions[i])
         out[i] = point_polygon(Point(positions[i]))
     positions[present, 0] = np.degrees(np.arctan2(generators[:, 1], generators[:, 0]))
     positions[present, 1] = np.degrees(np.arcsin(np.clip(generators[:, 2], -1, 1)))
@@ -416,14 +418,6 @@ def _neighbors(points: NDArray) -> list:
                     out[i].update(int(j) for j in simplex if j != i)
             return [sorted(near) if near else None for near in out]  # None: not on the hull, so no cell
     return [[j for j in range(n) if j != i] for i in range(n)]
-
-
-def _point_of(region: Any) -> tuple[float, float]:
-    parts = shapely.get_parts(region)
-    point = shapely.point_on_surface(
-        parts[np.argmax(shapely.area(parts) * np.cos(np.radians(shapely.get_y(shapely.centroid(parts)))))]
-    )
-    return point.x, point.y
 
 
 def _solve_exact(

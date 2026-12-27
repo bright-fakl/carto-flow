@@ -457,9 +457,7 @@ def test_the_kernel_area_agrees_with_geodesic_area_of_the_delivered_cells(world)
     # edges of the land are straight in longitude and latitude: geodesic_area follows them with vertices of the polygon
     land = shapely.segmentize(shapely.union_all(world.geometry.values), 0.5)
     regions = world[world.pop_est > 0].geometry.values
-    generators = sphere._unit_vectors(
-        *np.array([sphere._central_point(regions[i : i + 1]) for i in range(len(regions))]).T
-    )
+    generators = sphere._unit_vectors(*sphere._central_points_inside(regions).T)
     generators = sphere._normalize(generators + 1e-6 * np.random.default_rng(0).standard_normal(generators.shape))
     prepared = sphere._Land(land)
     areas, _ = prepared.areas(generators, np.zeros(len(generators)), True, False)

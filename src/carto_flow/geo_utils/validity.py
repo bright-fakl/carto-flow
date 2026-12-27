@@ -12,6 +12,7 @@ import shapely
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 
+from .interior import interior_point
 from .sphere import area_distortion
 
 __all__ = ["GeometryIssue", "GeometryReport", "invalid_indices", "repair_polygons", "validate_geometries"]
@@ -42,7 +43,7 @@ def collapsed_indices(geometries: Sequence[Any] | np.ndarray) -> np.ndarray:
 
 def point_polygon(geometry: Any) -> Polygon:
     """A polygon collapsed to a point inside ``geometry``: the output form of a region of value zero."""
-    point = geometry.representative_point()
+    point = interior_point(geometry)
     return Polygon([(point.x, point.y)] * 4)
 
 

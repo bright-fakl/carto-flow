@@ -12,6 +12,7 @@ import pandas as pd
 import shapely
 
 from ..geo_utils.coverage import as_coverage
+from ..geo_utils.interior import central_points
 from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometries
 from ..geo_utils.landmarks import place_landmarks
 from ..geo_utils.projection import resolve_projection
@@ -310,7 +311,7 @@ def subdivide(
         elif method == "voronoi":
             from ..voronoi_cartogram import create_voronoi_cartogram
 
-            inside = shapely.get_coordinates(shapely.point_on_surface(old_geometry[rows]))
+            inside = central_points(old_geometry[rows])
             seeds = shapely.buffer(shapely.points(inside), 1e-6 * np.sqrt(shape.area), quad_segs=1)
             frame = gpd.GeoDataFrame(geometry=gpd.GeoSeries(seeds, crs=shapes.crs))
             fill = create_voronoi_cartogram(
@@ -323,7 +324,7 @@ def subdivide(
             fractions = np.full(len(rows), 1 / len(rows)) if weights is None else weights / weights.sum()
             arguments = {"strategy": "treemap", **options}
             if by_position:
-                arguments["positions"] = shapely.get_coordinates(shapely.point_on_surface(old_geometry[rows]))
+                arguments["positions"] = central_points(old_geometry[rows])
             new[rows] = split(shape, list(fractions), **arguments)
 
     new = as_coverage(new)

@@ -285,7 +285,7 @@ def plot_globe(
         color. ``None`` takes the fill of the style.
     view : (longitude, latitude), geometry, GeoSeries or GeoDataFrame, optional
         The point of the earth at the center of the view, or geometries to center the view on, such as one country
-        of a world map: their center on the sphere, weighted by the size of their parts. Geometries without a
+        of a world map: their area centroid on the sphere. Geometries without a
         coordinate system are taken as longitude and latitude. ``ValueError`` is raised for no geometry and for
         geometries without a center, as those that cover more than half of the earth. Defaults to the middle of the
         data, or to the view of ``ax`` if it already holds a globe.

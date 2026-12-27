@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
+from .interior import interior_point
 from .landmark_sets import check_sets
 
 if TYPE_CHECKING:
@@ -104,7 +105,7 @@ def explode_geodataframe(
         immediately); increase for speed when the layout is well-behaved.
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points or polygons in the coordinate system of ``gdf``, such as cities or subdivisions. Each
-        landmark moves with the region that contains its representative point; one outside every region stays where
+        landmark moves with the region that contains a point inside it; one outside every region stays where
         it is. With ``landmarks``, the moved sets are returned as a dict with the same names, after the result (and after the proxies, if requested).
     return_proxies : bool
         If True, return a tuple ``(result, proxies_gdf)`` where ``proxies_gdf``
@@ -347,7 +348,7 @@ def explode_geodataframe(
 
 
 def _carry(landmarks: gpd.GeoDataFrame, regions: list, dx: Any, dy: Any) -> gpd.GeoDataFrame:
-    """``landmarks`` translated with the region that contains the representative point of each."""
+    """``landmarks`` translated with the region that contains a point inside each."""
     from shapely.affinity import translate
     from shapely.strtree import STRtree
 
@@ -355,7 +356,7 @@ def _carry(landmarks: gpd.GeoDataFrame, regions: list, dx: Any, dy: Any) -> gpd.
     tree = STRtree([regions[i] for i in solid])
     moved = []
     for geometry in landmarks.geometry:
-        hits = tree.query(geometry.representative_point(), predicate="intersects")
+        hits = tree.query(interior_point(geometry), predicate="intersects")
         if len(hits):
             row = solid[int(hits.min())]
             geometry = translate(geometry, float(dx[row]), float(dy[row]))

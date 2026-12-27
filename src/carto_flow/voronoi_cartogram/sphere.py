@@ -54,11 +54,11 @@ _SAME_CORNER = 1e-7
 _EXACT_ITERATIONS = 200
 #: Relative error of the cell areas in each iteration of the relaxation.
 _LOOP_TOLERANCE = 1e-4
-#: Margin by which a generator lies inside its cell when the cells are given back their land, as a part of the way to
-#: the middle between two generators. Small cells stay small, from where Newton's method reaches their targets quickly;
-#: values from 0.01 to 0.2 take about the same time, and 0.5 takes twice as long for weights that differ by orders of
-#: magnitude.
-_DEPTH = 0.1
+#: Margins by which a generator lies inside its cell when the cells are given back their land, as parts of the way to the
+#: middle between two generators, tried in turn. With the small one the cells stay small, from where Newton's method
+#: reaches their targets quickly; values from 0.01 to 0.2 take about the same time, and 0.5 takes twice as long for
+#: weights that differ by orders of magnitude. A generator over the sea can need the large one to reach land.
+_DEPTHS = (0.1, 0.5)
 #: Halvings of a Newton step, and increases of its damping, before the solve falls back on fitting single cells.
 _HALVINGS = 10
 _NEWTON_TRIES = 4
@@ -497,15 +497,20 @@ def _solve_exact(
     current: list[Any] = [state]
     empty = np.flatnonzero(state[0] == 0.0)
     if len(empty) and w.any():
-        # offsets of an earlier position of the generators: each generator gets back into its own cell
-        w = _own_cells(generators, w)
-        state = evaluate(w)
-        current[0] = state
-        empty = np.flatnonzero(state[0] == 0.0)
-        if len(empty):
-            w = fit(w, empty, state[1].diagonal())
+        # offsets of an earlier position of the generators: each generator gets back into its own cell, deeper where the
+        # cell it had there holds no land
+        stale = w
+        for depth in _DEPTHS:
+            w = _own_cells(generators, stale, depth)
             state = evaluate(w)
+            current[0] = state
             empty = np.flatnonzero(state[0] == 0.0)
+            if len(empty):
+                w = fit(w, empty, state[1].diagonal())
+                state = evaluate(w)
+                empty = np.flatnonzero(state[0] == 0.0)
+            if not len(empty):
+                break
     if len(empty):
         # plain Voronoi cells, from which no step may remove a cell: every generator is on the land and in its cell
         lon = np.degrees(np.arctan2(generators[:, 1], generators[:, 0]))
@@ -615,10 +620,10 @@ def _follow(offsets: NDArray, middles: NDArray, before: NDArray, after: NDArray,
     return out
 
 
-def _own_cells(generators: NDArray, w: NDArray) -> NDArray:
+def _own_cells(generators: NDArray, w: NDArray, depth: float) -> NDArray:
     """*w* raised until every generator lies inside its own cell, as ``nonempty_offsets`` does in the plane."""
     for _ in range(20):
-        raised = kernels.own_cells(generators, w, _DEPTH)
+        raised = kernels.own_cells(generators, w, depth)
         if np.array_equal(raised, w):
             break
         w = raised

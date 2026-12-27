@@ -141,7 +141,7 @@ See [Draw Cartograms on a Globe](globe-views.md) to show the results.
 ## Long edges in longitude and latitude
 
 With a computation on the sphere, an edge of longitude and latitude input that is longer than 1 degree is read as the
-shortest path between its end points. A projected computation of longitude and latitude input reads an edge as a straight
+shortest path between its end points; this includes the edges of a boundary polygon given to the Voronoi cartogram. A projected computation of longitude and latitude input reads an edge as a straight
 line in its projection. In the equal-area projection that `projection="auto"` chooses for regional data, this is close to
 the shortest path, so segment such data there too.
 

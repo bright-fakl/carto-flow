@@ -124,7 +124,9 @@ class Resolution:
     def backward(self, data: Any) -> Any:
         """A GeoDataFrame or GeoSeries in the coordinates of the computation, in the coordinate system of the input.
 
-        Polygons are split at longitude 180 where the input system is longitude and latitude.
+        Polygons are split at longitude 180 where the input system is longitude and latitude. From the sphere to a
+        projection, points are added along the shortest paths of edges whose straight segments in the projection would
+        cross although the shortest paths do not.
 
         Raises
         ------
@@ -135,7 +137,14 @@ class Resolution:
         if data is None or self.input_crs is None:
             return data
         if self.sphere:  # the sphere methods return longitude and latitude
-            return data if self.input_crs.is_geographic else data.to_crs(self.input_crs)
+            if self.input_crs.is_geographic:
+                return data
+            if not data.geom_type.isin(["Point", "MultiPoint"]).all():
+                given = np.asarray(data.geometry.values, dtype=object)
+                pointed, marks = _points_where_crossing(given, data.crs, self.input_crs, data.index, computed=True)
+                if marks is not None:
+                    data = _with_geometries(data, pointed)
+            return data.to_crs(self.input_crs)
         if not self.reprojected:
             return data
         if data.geom_type.isin(["Point", "MultiPoint"]).all():
@@ -252,13 +261,17 @@ def _map_sequences(geometry: Any, function: Any) -> Any:
 
 
 def _points_where_crossing(
-    geometries: NDArray, source: Any, target: Any, index: Any
+    geometries: NDArray, source: Any, target: Any, index: Any, computed: bool = False
 ) -> tuple[NDArray, AddedPoints | None]:
     """*geometries* with points on the edges whose straight segments in *target* cross where the edges do not.
 
     All edges of all polygons are tested against each other (see :func:`~carto_flow._map.untangle.untangle`), and every
     polygon that has an edge gets its points. Where edges cross with any number of points, a ``UserWarning`` names the
-    rows. Returns the geometries, unchanged where nothing is added, and the added points in *target*.
+    rows.
+
+    With *computed*, *geometries* is a result of the sphere: its edges mean shortest paths, whatever their straight
+    lines in longitude and latitude do, and where the paths cross, the computation laid regions over each other, which
+    is not reported. Returns the geometries, unchanged where nothing is added, and the added points in *target*.
     """
     from .._map import sphere
     from .._map.read import _share_region
@@ -331,7 +344,7 @@ def _points_where_crossing(
     def paths_cross(found: NDArray) -> NDArray:
         i, j = found[:, 0], found[:, 1]
         crossed = sphere.arcs_cross(*units(i), *units(j))
-        return crossed & ~_share_region(found, edge, row_of_segment)
+        return crossed if computed else crossed & ~_share_region(found, edge, row_of_segment)
 
     pieces, unresolved = untangle(
         np.ones(len(pairs), dtype=np.int64),
@@ -343,8 +356,9 @@ def _points_where_crossing(
         tolerance,
         drawn,
         paths_cross if source.is_geographic else None,
+        given_meet=not computed,
     )
-    if len(unresolved):
+    if len(unresolved) and not computed:
         crossed = index[np.unique(row_of_segment[np.isin(edge, unresolved)])].tolist()
         warnings.warn(
             f"rows {crossed[:10]!r}{' and others' if len(crossed) > 10 else ''} have edges that cross in the "

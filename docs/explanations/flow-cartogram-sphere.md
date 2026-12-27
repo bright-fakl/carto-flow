@@ -53,13 +53,15 @@ The band starts at longitude 180 if no ring of the region crosses it.
 
 A result keeps the points and borders of the computation. The next step of a workflow, animations and saved files use them, and polygons are built when they are asked for. All states of a run, and all runs on one input, have the same points; `validity="repair-crossings"` adds points to them.
 
-`to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input. An edge of the cartogram is the shortest path between its two points, and an edge of an exported polygon is a straight line in longitude and latitude. The export has the points of the computation and those of the cuts at longitude 180 and at the poles. `line_tolerance` (meters) adds points where the straight line is farther than this from the shortest path:
+`to_geodataframe`, `to_geojson` and `get_geometry` return the coordinate system of the input. An edge of the cartogram is the shortest path between its two points, and an edge of an exported polygon is a straight line in longitude and latitude. The export has the points of the computation, those of the cuts at longitude 180 and at the poles, and points along the shortest paths where straight edges would cross although the paths do not. `line_tolerance` (meters) adds points where the straight line is farther than this from the shortest path:
 
 ```python
 result.to_geodataframe(line_tolerance=1000)
 ```
 
-The added points are chosen once for all states of a result, so these keep equal numbers of them. A `UserWarning` is raised when the area of an exported region differs from the computed one by more than 1 %. Errors and densities always refer to the computed cartogram.
+The points of `line_tolerance` are chosen once for all states of a result, so these keep equal numbers of them. The points against crossings are chosen for each state, so two states can export different numbers of vertices.
+
+Exported polygons are valid. A region whose outlines cross on the sphere (`Cartogram.invalid_regions`) covers the area inside them, also where two of its parts overlap; where regions cross each other on the sphere, the exported polygons overlap. For input in a projected coordinate system, points are also added where straight edges in that projection would cross. A `UserWarning` is raised when the area of an exported region differs from the computed one by more than 1 %. Errors and densities always refer to the computed cartogram.
 
 Exported polygons are not meant as keyframes of an animation: their points at the cuts differ between states. Pass the cartograms or the workflow to the animation, which moves each point along the sphere and closes regions along a pole in each frame.
 

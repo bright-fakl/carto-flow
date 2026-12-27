@@ -233,8 +233,8 @@ def test_a_result_with_a_crossing_outline_is_accepted():
 def test_a_sphere_result_with_a_region_shrunk_to_a_sliver_is_accepted():
     """The regions of a result are not read into the plane again, where such an outline can cross itself."""
     flow = create_flow_cartogram(load_world(), "pop_est", projection="sphere")
-    with pytest.warns(UserWarning, match="not valid polygons"):
-        cells = create_voronoi_cartogram(flow)
+    assert flow.to_geodataframe().geometry.is_valid.all()
+    cells = create_voronoi_cartogram(flow)
     assert len(cells.to_geodataframe()) == len(load_world())
 
 

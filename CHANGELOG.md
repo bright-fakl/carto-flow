@@ -19,6 +19,15 @@ Releases before 2.0.0 have no changelog entry; see the
   local projection is computed on the sphere, not in the Equal Earth projection. Pass `projection="EPSG:8857"` for the
   flat layout.
 
+### Fixed (results on the sphere are valid polygons)
+
+- Results computed on the sphere and returned in longitude and latitude, or in the projection of the input, are valid
+  polygons; a world flow cartogram returned an invalid Antarctica. Where straight edges would cross although the edges
+  of the computation, the shortest paths, do not, points are added along the paths. The added points are in the
+  returned polygons only, not in the result, so states of one result can return different numbers of vertices.
+- A region whose outlines cross in the computation is returned as the area inside them, also where two of its parts
+  overlap. `Cartogram.invalid_regions` still lists it.
+
 ### Fixed (Voronoi on the sphere reads long edges as shortest paths)
 
 - The Voronoi cartogram with `projection="sphere"` reads a longitude and latitude edge longer than 1 degree as the

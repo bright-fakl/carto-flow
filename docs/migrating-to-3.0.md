@@ -378,8 +378,8 @@ The result keeps the added points, so a table from `to_geodataframe` can have se
 follow a parallel before the call, for example with
 [`densify_coverage`][carto_flow.geo_utils.densify_coverage].
 
-A flow cartogram computed on the sphere exports the points of its computation and those of the cuts at longitude 180
-and at the poles, and no more. Straight lines between them in longitude and latitude differ from the edges of the
+A flow cartogram computed on the sphere exports the points of its computation, those of the cuts at longitude 180 and
+at the poles, and points where straight edges would otherwise cross. Straight lines between them in longitude and latitude differ from the edges of the
 cartogram where an edge is long; `line_tolerance` (meters) adds points there:
 
 ```python

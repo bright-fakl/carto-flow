@@ -499,7 +499,9 @@ class Cartogram:
             edge of the returned polygons is a straight line in longitude and latitude. Adds points to the returned
             polygons where the two are more than this distance in meters apart. The points are chosen once for all
             states of the result, so that these keep equal numbers of them. None (the default) adds none: the polygons
-            have the points of the computation, and those of the cuts at longitude 180 and at the poles. A
+            have the points of the computation, those of the cuts at longitude 180 and at the poles, and points along
+            the shortest paths where straight edges would cross although the paths do not; the last can differ in
+            number between states. A region whose outlines cross on the sphere covers the area inside them. A
             ``UserWarning`` is raised if the area of a returned region differs from the computed one by more than 1 %,
             from its edges or because its outline crosses itself.
 
@@ -577,7 +579,8 @@ class Cartogram:
             f"by more than 1 % (up to {100 * off.max():.1f} %): an edge of the cartogram is the shortest path on the "
             f"sphere, an edge of the exported polygons a straight line in longitude and latitude. {advice} (meters) "
             "adds points where the two differ; it does not change a region whose outline crosses itself "
-            "(invalid_regions). Errors and plots refer to the computed cartogram.",
+            "(invalid_regions), which is exported as the area inside it. Errors and plots refer to the computed "
+            "cartogram.",
             UserWarning,
             stacklevel=4,
         )

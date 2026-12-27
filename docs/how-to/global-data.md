@@ -165,6 +165,15 @@ The added points count as input points and stay in the output.
 [`densify_coverage`][carto_flow.geo_utils.densify_coverage] gives the two neighbors of a border the same points.
 `GeoSeries.segmentize` does not always do so, which can open slivers between them.
 
+## Projected input
+
+A computation on the sphere reads projected edges as straight lines in their projection. `to_crs` moves the vertices of
+a polygon and does not split it at the edge of the map, so with a central meridian other than 0, an oblique aspect or an
+interrupted projection, regions that cross that edge are torn: their edges run across the whole map. Such input raises a
+`ValueError` naming the rows. Pass the data as it was before it was projected, in longitude and latitude, or split the
+polygons along the edge of the map before projecting them. Converting the torn data back with `to_crs("EPSG:4326")` does
+not restore polygons that are split at longitude 180.
+
 ## Polygons at the antimeridian
 
 With `split=True` (the default), a polygon that crosses longitude 180 on the earth is cut there and becomes a `MultiPolygon` with

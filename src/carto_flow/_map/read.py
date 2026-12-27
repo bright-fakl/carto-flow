@@ -34,6 +34,17 @@ _SPACING = 25_000.0
 _ON_CUT = 1e-9
 # Distance of unit vectors that are the same point, apart by the rounding of a conversion.
 _SAME = 1e-12
+# A straight edge of projected input is torn if the path through its middle is this many times the shortest path
+# between its ends, and longer than it by more than the slack in radians.
+_DETOUR = 3.0
+_DETOUR_SLACK = float(np.radians(1.0))
+# Angle in radians to the points around a vertex that tell whether it is on the edge of the map of its projection, and
+# the factor by which the map stretches their distances there at least.
+_OUTLINE_PROBE = float(np.radians(0.01))
+_OUTLINE_STRETCH = 200.0
+# A ring within a cap of this angle that holds another region farther than the margin outside the cap is inside out.
+_CAP = float(np.radians(80.0))
+_CAP_MARGIN = float(np.radians(10.0))
 
 
 def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
@@ -65,7 +76,8 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     ------
     ValueError
         For input without a coordinate system that needs one, rows without a polygon, coordinates that are not finite,
-        and longitude and latitude edges that span more than 180 degrees of longitude.
+        longitude and latitude edges that span more than 180 degrees of longitude, and, on the sphere, projected input
+        that reprojection has torn (see :func:`check_torn`).
     """
     geometries = np.asarray(gdf.geometry.values, dtype=object)
     _check_polygons(geometries, gdf.index)
@@ -89,6 +101,8 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
             xy, ring_offsets, halves = _split_antipodal(xy, ring_offsets)
             before, after = halves - 1, plane.following(ring_offsets)[halves]
         lonlat = _lonlat(xy, source)
+        if on_sphere and not geographic:
+            check_torn(gdf, source)
         vertex, first = _identical(sphere.from_lonlat(lonlat))
         on_meridian = np.abs(lonlat[first, 0]) >= 180.0 - _ON_CUT
         on_pole = np.abs(lonlat[first, 1]) >= 90.0 - _ON_CUT
@@ -352,6 +366,107 @@ def _check_span(xy: NDArray, offsets: NDArray, ring_polygon: NDArray, polygon_re
             f"rows {rows[:10]!r} have edges that span more than 180 degrees of longitude. Split polygons at "
             "longitude 180, and close a polygon around a pole along the antimeridian and the pole."
         )
+
+
+def check_torn(gdf: gpd.GeoDataFrame, source: pyproj.CRS) -> None:
+    """Reject projected polygons that reprojection has torn, before they are read on the sphere.
+
+    ``to_crs`` moves the vertices of a polygon and keeps its edges straight. An edge between the two sides of the edge
+    of a map then runs across the whole map, and a polygon around the point opposite the center of an azimuthal
+    projection turns inside out. The coordinates do not say whether such an edge is meant, so nothing is repaired.
+
+    An edge is torn if the path through the middle of its straight line is more than 3 times as long as the shortest
+    path between its ends (and 1 degree longer), unless both ends lie on the edge of the map, as for a rectangle
+    around the world. A polygon is inside out if its outline lies within 80 degrees of a point and it holds another
+    region farther from that point.
+
+    Raises
+    ------
+    ValueError
+        Naming the rows with a torn edge or an inside-out polygon.
+    """
+    geometries = np.asarray(gdf.geometry.values, dtype=object)
+    xy, ring_offsets, ring_polygon, polygon_region = _rings(shapely.orient_polygons(geometries))
+    ring = np.repeat(np.arange(len(ring_offsets) - 1), np.diff(ring_offsets))
+    region = polygon_region[ring_polygon[ring]]
+    unit = sphere.from_lonlat(_lonlat(xy, source))
+    following = plane.following(ring_offsets)
+    inverse = _Inverse(source)
+
+    edges = np.flatnonzero((xy != xy[following]).any(axis=1))
+    if not len(edges):
+        return
+    a, b = unit[edges], unit[following[edges]]
+    found, covered = inverse._solve(0.5 * (xy[edges] + xy[following[edges]]))
+    middle = sphere.from_lonlat(np.where(covered[:, None], found, 0.0))
+    detour = sphere.length(a, middle) + sphere.length(middle, b)
+    # an edge whose middle has no position on the earth crosses a gap of the map
+    long = ~covered | (detour > _DETOUR * sphere.length(a, b) + _DETOUR_SLACK * sphere.RADIUS)
+    edges = edges[long]
+    if len(edges):
+        ends = np.concatenate([edges, following[edges]])
+        outline = _on_outline(unit[ends], source).reshape(2, -1).all(axis=0)
+        edges = edges[~outline]
+    if len(edges):
+        rows = gdf.index[np.unique(region[edges])].tolist()
+        raise ValueError(
+            f"rows {rows[:10]!r} have edges that run the long way round the earth between their end points, as "
+            "to_crs leaves polygons that cross the edge of the map of a projection. Pass the data as it was before "
+            "the projection, in longitude and latitude, or split these regions along the edge of the map before "
+            "projecting them. An edge that is meant this way needs more points along it."
+        )
+
+    rows = gdf.index[_inside_out(geometries, unit, inverse)].tolist()
+    if rows:
+        raise ValueError(
+            f"rows {rows[:10]!r} are inside out: their outline lies in one part of the earth and they cover the rest "
+            "of it, with other regions, as to_crs leaves a polygon around the point opposite the center of an "
+            "azimuthal projection. Pass the data as it was before the projection, in longitude and latitude."
+        )
+
+
+def _on_outline(unit: NDArray, source: pyproj.CRS) -> NDArray:
+    """Whether the projection tears apart the surroundings of each point: it lies on the edge of the map."""
+    axis = np.where((np.abs(unit[:, 2]) < 0.9)[:, None], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    east = np.cross(axis, unit)
+    east /= np.linalg.norm(east, axis=1, keepdims=True)
+    north = np.cross(unit, east)
+    probes = np.stack([unit + _OUTLINE_PROBE * d for d in (east, -east, north, -north)], axis=1).reshape(-1, 3)
+    probes /= np.linalg.norm(probes, axis=1, keepdims=True)
+    xy = _project(sphere.to_lonlat(probes), source.geodetic_crs, source).reshape(len(unit), 4, 2)
+    with np.errstate(invalid="ignore"):
+        spread = np.linalg.norm(xy[:, :, None] - xy[:, None, :], axis=3).max(axis=(1, 2))
+    spread *= source.axis_info[0].unit_conversion_factor
+    return ~(spread <= _OUTLINE_STRETCH * _OUTLINE_PROBE * sphere.RADIUS)
+
+
+def _inside_out(geometries: NDArray, unit: NDArray, inverse: _Inverse) -> NDArray:
+    """The rows with a polygon that holds another region far outside the cap of its outline.
+
+    *unit* are the unit vectors of the vertices of the rings of the *geometries*, in the order of :func:`_rings`.
+    """
+    polygons, region = shapely.get_parts(geometries, return_index=True)
+    rings, polygon = shapely.get_rings(polygons, return_index=True)
+    length = shapely.get_num_coordinates(rings) - 1
+    # the outline is the first ring of every polygon
+    outline = np.concatenate([[True], polygon[1:] != polygon[:-1]])
+    vertices = unit[np.repeat(outline, length)]
+    count = length[outline]
+    start = np.cumsum(count) - count
+    center = np.add.reduceat(vertices, start)
+    center /= np.maximum(np.linalg.norm(center, axis=1, keepdims=True), 1e-12)
+    cosine = np.einsum("ij,ij->i", vertices, np.repeat(center, count, axis=0))
+    radius = np.arccos(np.clip(np.minimum.reduceat(cosine, start), -1.0, 1.0))
+    capped = np.flatnonzero(radius <= _CAP)
+
+    inside = shapely.point_on_surface(polygons)
+    found, covered = inverse._solve(shapely.get_coordinates(inside))
+    place = sphere.from_lonlat(np.where(covered[:, None], found, 0.0))
+    holder, held = shapely.STRtree(inside).query(polygons[capped], predicate="contains")
+    holder = capped[holder]
+    away = np.arccos(np.clip(np.einsum("ij,ij->i", place[held], center[holder]), -1.0, 1.0))
+    wrong = (region[holder] != region[held]) & covered[held] & (away > radius[holder] + _CAP_MARGIN)
+    return np.unique(region[holder[wrong]])
 
 
 def _split_antipodal(xy: NDArray, offsets: NDArray) -> tuple[NDArray, NDArray, NDArray]:

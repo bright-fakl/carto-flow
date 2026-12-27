@@ -9,6 +9,16 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (torn projected input of the sphere methods)
+
+- The flow, symbol, tile, Voronoi and compaction methods raise a `ValueError` on the sphere for projected input that
+  reprojection has torn, such as `to_crs` output with a shifted central meridian or an oblique aspect: rows with an edge
+  that runs the long way round the earth between its ends, and regions around the point opposite the center of an
+  azimuthal projection that are inside out. Symbol and tile cartograms ran on such input with areas wrong by large
+  factors. Pass the data as it was before the projection, in longitude and latitude.
+- A projected edge that is meant to span more than about 270 degrees of longitude, with no point in between, is rejected
+  too, unless both its ends are on the edge of the map. Add points along it.
+
 ### Fixed (projected input with polygons at a pole or at longitude 180)
 
 - Projected input with a vertex on a pole is read as on the pole. `projection="sphere"` rejected the world in Equal

@@ -101,7 +101,9 @@ Exported polygons are not meant as keyframes of an animation: their points at th
 
 A polygon must not have an edge that spans more than 180 degrees of longitude, except along a pole. Split polygons at
 longitude 180, and close a polygon around a pole along longitude ±180 and the pole, as Natural Earth data does for
-Antarctica. A projected input is converted with [`to_lonlat`][carto_flow.geo_utils.to_lonlat], which does both.
+Antarctica. [`to_lonlat`][carto_flow.geo_utils.to_lonlat] does both for projected coordinates with straight edges inside
+their map. Projected input that `to_crs` has torn at the edge of a map is rejected, see
+[Projected input](../how-to/global-data.md#projected-input).
 Longitudes that continue beyond ±180 are accepted.
 
 ## Self-intersections

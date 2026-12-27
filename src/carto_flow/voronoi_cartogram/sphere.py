@@ -16,6 +16,7 @@ from typing import Any
 
 import geopandas as gpd
 import numpy as np
+import pyproj
 import shapely
 from numpy.typing import NDArray
 from scipy.sparse import csr_matrix
@@ -27,6 +28,7 @@ from shapely.geometry.polygon import orient
 
 from .._map import SPHERE, Map, read, sphere, view
 from .._map.join import join
+from .._map.read import check_torn
 from ..geo_utils.plane import RADIUS, read_to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
 from ..geo_utils.validity import check_input, collections_to_polygons, point_polygon
@@ -143,6 +145,8 @@ def _sphere_voronoi(
     if validate and not from_result:
         flat, map_ = read_to_plane(gdf, check=True)
         check_input(flat, weights, coverage=True, zero="ok")
+    elif gdf.crs.is_projected and not from_result:
+        check_torn(gdf, pyproj.CRS.from_user_input(gdf.crs))
     # projected input gets its points along its straight edges; longitude and latitude edges are shortest paths
     lonlat = to_lonlat(gdf) if gdf.crs.is_projected else wrap_longitudes(_as_read(gdf.to_crs(_WGS84), map_))
     n = len(lonlat)

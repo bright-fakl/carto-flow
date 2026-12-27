@@ -2,6 +2,11 @@ name: Update Benchmarks
 
 on:
   workflow_dispatch:
+    inputs:
+      select:
+        description: "Arguments of benchmarks/run.py, such as files or -k EXPR (empty: all benchmarks)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -22,29 +27,21 @@ jobs:
         run: uv sync --group benchmark
 
       - name: Run benchmarks
+        # Stores each result as soon as its case ends; fails if a case failed.
+        env:
+          SELECT: ${{ inputs.select }}
         run: |
-          uv run pytest benchmarks/ \
-            --benchmark-enable \
-            --benchmark-json=docs/performance/benchmark_results.json \
-            --benchmark-sort=name \
-            --benchmark-min-rounds=1 \
-            --benchmark-max-time=600 \
-            -q
-
-      - name: Add the trailing newline pytest-benchmark omits
-        run: |
-          # pytest-benchmark writes the JSON without a final newline, which the
-          # end-of-file-fixer pre-commit hook then adds on the next local
-          # commit. Adding it here keeps every benchmark run from reintroducing
-          # a one-line diff.
-          file=docs/performance/benchmark_results.json
-          [ -n "$(tail -c1 "$file")" ] && printf '\n' >> "$file"
-          exit 0
+          read -r -a args <<< "$SELECT"
+          uv run python benchmarks/run.py "${args[@]}"
 
       - name: Commit updated benchmark results
+        # also after a failed case, so that the other results are kept
+        if: ${{ !cancelled() }}
         run: |
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
           git add docs/performance/benchmark_results.json
-          git diff --cached --quiet || \
-            (git commit -m "chore: update benchmark results" && git push)
+          git diff --cached --quiet && exit 0
+          git commit -m "chore: update benchmark results"
+          git pull --rebase
+          git push

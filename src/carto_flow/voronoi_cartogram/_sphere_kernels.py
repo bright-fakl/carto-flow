@@ -7,16 +7,17 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 from numpy.typing import NDArray
 
 
 @njit(cache=True)
-def own_cells(generators: NDArray, w: NDArray) -> NDArray:
-    """*w* with every ``w[i]`` at least ``w[j] + log(cos(d_ij)) / 2`` for the generators *j* less than 90 degrees away.
+def own_cells(generators: NDArray, w: NDArray, depth: float) -> NDArray:
+    """*w* with every ``w[i]`` at least ``w[j] + (1 - depth) log(cos(d_ij))`` for the generators *j* less than 90
+    degrees away.
 
-    Generator *i* is in cell *i* if ``w[i] >= w[j] + log(cos(d_ij))`` for every *j*; with half of the logarithm it is
-    inside by a margin, so the cell has an area.
+    Generator *i* is in cell *i* if ``w[i] >= w[j] + log(cos(d_ij))`` for every *j*. With a positive *depth* it is inside
+    by a margin, so the cell has an area.
     """
     out = w.copy()
     for i in range(len(w)):
@@ -29,7 +30,7 @@ def own_cells(generators: NDArray, w: NDArray) -> NDArray:
                 + generators[i, 2] * generators[j, 2]
             )
             if c > 0.0:
-                out[i] = max(out[i], w[j] + 0.5 * math.log(c))
+                out[i] = max(out[i], w[j] + (1.0 - depth) * math.log(c))
     return out
 
 
@@ -439,6 +440,86 @@ def _cell_edges(corners: NDArray, counts: NDArray, unit: NDArray) -> tuple[NDArr
 
 
 @njit(cache=True)
+def _cell_area(
+    i: int,
+    near: NDArray,
+    points: NDArray,
+    generators: NDArray,
+    ellipsoid: bool,
+    derivative: bool,
+    land: tuple,
+    moment: NDArray,
+    row: NDArray,
+) -> float:
+    """The area of the cell *i* on the land, bounded by the planes toward the points *near*.
+
+    The integral of the unit vector is added to *moment*, and the derivative of the area to *row*.
+    """
+    ring_center, ring_radius, whole, moments = land[3], land[4], land[5], land[12]
+    normals = np.empty((len(near), 3))
+    unit = np.empty((len(near), 3))
+    for q in range(len(near)):
+        normals[q] = points[i] - points[near[q]]
+        unit[q] = normals[q] / math.sqrt(normals[q, 0] ** 2 + normals[q, 1] ** 2 + normals[q, 2] ** 2)
+    corners, counts, _ = clip_cell(normals)
+    ref = np.zeros(3)
+    for k in range(8):
+        if counts[k] >= 3:
+            ref += corners[k, : counts[k]].sum(axis=0)
+    norm = math.sqrt(ref[0] ** 2 + ref[1] ** 2 + ref[2] ** 2)
+    if norm == 0.0:
+        return 0.0
+    ref /= norm
+    ref = _authalic(ref) if ellipsoid else ref
+    first, second, plane, span = _cell_edges(corners, counts, unit)
+    # only the planes with an edge bound the cell
+    bounds = np.zeros(len(unit), dtype=np.bool_)
+    bounds[plane] = True
+    bounding = unit[bounds]
+    # the rings inside the cell count as a whole, the rings that meet its boundary are cut
+    total = 0.0
+    meet = np.empty(len(ring_radius), dtype=np.int64)
+    meets = 0
+    cut = np.empty(len(bounding), dtype=np.bool_)
+    for r in range(len(ring_radius)):
+        where = _reach(ring_center[r], ring_radius[r], bounding, cut)
+        if where > 0:
+            total += whole[int(ellipsoid), r]
+            moment += moments[r]
+        elif where == 0:
+            meet[meets] = r
+            meets += 1
+    rings = meet[:meets]
+    total += _land_in_cell(ref, bounding, rings, ellipsoid, land, moment)
+    for q in range(len(plane)):
+        a, b, normal = first[q], second[q], unit[plane[q]]
+        tangent = np.array([
+            normal[1] * a[2] - normal[2] * a[1],
+            normal[2] * a[0] - normal[0] * a[2],
+            normal[0] * a[1] - normal[1] * a[0],
+        ])
+        angles, on_land = _crossings(a, tangent, normal, span[q], rings, land)
+        # the arc is on the land between a crossing and the next, alternately
+        start_angle, last = 0.0, a
+        for k in range(len(angles) + 1):
+            end_angle = span[q] if k == len(angles) else angles[k]
+            current = b if k == len(angles) else math.cos(end_angle) * a + math.sin(end_angle) * tangent
+            if on_land:
+                total += _arc_area(ref, last, current, ellipsoid)
+                _add_moment(moment, last, current)
+                if derivative:
+                    length = end_angle - start_angle
+                    parts = int(length / STEP) + 1
+                    for s in range(parts):
+                        angle = start_angle + (s + 0.5) / parts * length
+                        point = math.cos(angle) * a + math.sin(angle) * tangent
+                        _add_boundary(row, i, near[plane[q]], generators, point, length / parts)
+            on_land = not on_land
+            start_angle, last = end_angle, current
+    return total
+
+
+@njit(cache=True, parallel=True)
 def cell_areas(
     points: NDArray,
     generators: NDArray,
@@ -462,83 +543,23 @@ def cell_areas(
     n = len(points)
     area = np.zeros(n)
     moment = np.zeros((n, 3))
-    room = ptr[-1] + len(cells) if derivative else 0
-    rows = np.empty(room, dtype=np.int64)
-    columns = np.empty(room, dtype=np.int64)
-    values = np.empty(room)
-    entries = 0
-    row = np.zeros(n)
-    ring_center, ring_radius, whole, moments = land[3], land[4], land[5], land[12]
-    for c in range(len(cells)):
+    # the entries of each cell have their own places, so that the cells can be computed side by side
+    first = np.zeros(len(cells) + 1, dtype=np.int64)
+    if derivative:
+        for c in range(len(cells)):
+            first[c + 1] = first[c] + ptr[c + 1] - ptr[c] + 1
+    rows = np.empty(first[-1], dtype=np.int64)
+    columns = np.empty(first[-1], dtype=np.int64)
+    values = np.zeros(first[-1])
+    for c in prange(len(cells)):
         i = cells[c]
         near = idx[ptr[c] : ptr[c + 1]]
-        normals = np.empty((len(near), 3))
-        unit = np.empty((len(near), 3))
-        for q in range(len(near)):
-            normals[q] = points[i] - points[near[q]]
-            unit[q] = normals[q] / math.sqrt(normals[q, 0] ** 2 + normals[q, 1] ** 2 + normals[q, 2] ** 2)
-        corners, counts, _ = clip_cell(normals)
-        ref = np.zeros(3)
-        for k in range(8):
-            if counts[k] >= 3:
-                ref += corners[k, : counts[k]].sum(axis=0)
-        norm = math.sqrt(ref[0] ** 2 + ref[1] ** 2 + ref[2] ** 2)
-        if norm == 0.0:
-            continue
-        ref /= norm
-        ref = _authalic(ref) if ellipsoid else ref
-        first, second, plane, span = _cell_edges(corners, counts, unit)
-        # only the planes with an edge bound the cell
-        bounds = np.zeros(len(unit), dtype=np.bool_)
-        bounds[plane] = True
-        bounding = unit[bounds]
-        # the rings inside the cell count as a whole, the rings that meet its boundary are cut
-        total = 0.0
-        meet = np.empty(len(ring_radius), dtype=np.int64)
-        meets = 0
-        cut = np.empty(len(bounding), dtype=np.bool_)
-        for r in range(len(ring_radius)):
-            where = _reach(ring_center[r], ring_radius[r], bounding, cut)
-            if where > 0:
-                total += whole[int(ellipsoid), r]
-                moment[i] += moments[r]
-            elif where == 0:
-                meet[meets] = r
-                meets += 1
-        rings = meet[:meets]
-        total += _land_in_cell(ref, bounding, rings, ellipsoid, land, moment[i])
-        for q in range(len(plane)):
-            a, b, normal = first[q], second[q], unit[plane[q]]
-            tangent = np.array([
-                normal[1] * a[2] - normal[2] * a[1],
-                normal[2] * a[0] - normal[0] * a[2],
-                normal[0] * a[1] - normal[1] * a[0],
-            ])
-            angles, on_land = _crossings(a, tangent, normal, span[q], rings, land)
-            # the arc is on the land between a crossing and the next, alternately
-            start_angle, last = 0.0, a
-            for k in range(len(angles) + 1):
-                end_angle = span[q] if k == len(angles) else angles[k]
-                current = b if k == len(angles) else math.cos(end_angle) * a + math.sin(end_angle) * tangent
-                if on_land:
-                    total += _arc_area(ref, last, current, ellipsoid)
-                    _add_moment(moment[i], last, current)
-                    if derivative:
-                        length = end_angle - start_angle
-                        parts = int(length / STEP) + 1
-                        for s in range(parts):
-                            angle = start_angle + (s + 0.5) / parts * length
-                            point = math.cos(angle) * a + math.sin(angle) * tangent
-                            _add_boundary(row, i, near[plane[q]], generators, point, length / parts)
-                on_land = not on_land
-                start_angle, last = end_angle, current
-        area[i] = total
+        row = np.zeros(n if derivative else 0)
+        area[i] = _cell_area(i, near, points, generators, ellipsoid, derivative, land, moment[i], row)
         if derivative:
             # the entries of this cell: itself and the neighbors along its boundary on the land
-            for q in range(-1, len(near)):
-                j = i if q < 0 else near[q]
-                if row[j] != 0.0:
-                    rows[entries], columns[entries], values[entries] = i, j, row[j]
-                    entries += 1
-                    row[j] = 0.0
-    return area, moment, rows[:entries], columns[:entries], values[:entries]
+            for q in range(len(near) + 1):
+                j = i if q == 0 else near[q - 1]
+                rows[first[c] + q], columns[first[c] + q], values[first[c] + q] = i, j, row[j]
+    used = values != 0.0
+    return area, moment, rows[used], columns[used], values[used]

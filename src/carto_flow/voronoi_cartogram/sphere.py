@@ -54,6 +54,11 @@ _SAME_CORNER = 1e-7
 _EXACT_ITERATIONS = 200
 #: Relative error of the cell areas in each iteration of the relaxation.
 _LOOP_TOLERANCE = 1e-4
+#: Margin by which a generator lies inside its cell when the cells are given back their land, as a part of the way to
+#: the middle between two generators. Small cells stay small, from where Newton's method reaches their targets quickly;
+#: values from 0.01 to 0.2 take about the same time, and 0.5 takes twice as long for weights that differ by orders of
+#: magnitude.
+_DEPTH = 0.1
 #: Halvings of a Newton step, and increases of its damping, before the solve falls back on fitting single cells.
 _HALVINGS = 10
 _NEWTON_TRIES = 4
@@ -214,6 +219,7 @@ def _sphere_voronoi(
         if anchor > 0.0:
             target_points = _normalize((1.0 - anchor) * target_points + anchor * anchors[occupied])
         moved[occupied] = target_points
+        offsets = _follow(offsets, _normalize(middles[occupied]), generators, moved, occupied)
         displacement = RADIUS * float(np.arccos(np.clip(np.sum(moved * generators, axis=1), -1, 1)).max())
         generators = moved
         errors.append(float(np.std(solved.start / target)))
@@ -595,10 +601,24 @@ def _solve_exact(
     return _Solved(2.0 * w, state[0], _groups(state[1]), state[2], start)
 
 
+def _follow(offsets: NDArray, middles: NDArray, before: NDArray, after: NDArray, occupied: NDArray) -> NDArray:
+    """*offsets* for generators that moved from *before* to *after*, close to the ones that the new cells will have.
+
+    The offset of each cell changes so that ``offset / 2 + log(cos(d))`` at the middle of the cell, where its generator
+    competes for it, stays as it was. Without this, a generator that moves to the middle of a small cell takes far more
+    than the cell held.
+    """
+    out = offsets.copy()
+    # a middle 60 degrees or more from its generator is no estimate of the cell
+    near = [np.maximum(np.sum(middles * points[occupied], axis=1), 0.5) for points in (before, after)]
+    out[occupied] += 2.0 * np.log(near[0] / near[1])
+    return out
+
+
 def _own_cells(generators: NDArray, w: NDArray) -> NDArray:
-    """*w* raised until every generator lies well inside its own cell, as ``nonempty_offsets`` does in the plane."""
+    """*w* raised until every generator lies inside its own cell, as ``nonempty_offsets`` does in the plane."""
     for _ in range(20):
-        raised = kernels.own_cells(generators, w)
+        raised = kernels.own_cells(generators, w, _DEPTH)
         if np.array_equal(raised, w):
             break
         w = raised

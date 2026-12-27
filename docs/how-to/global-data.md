@@ -170,6 +170,10 @@ The added points count as input points and stay in the output.
 [`densify_coverage`][carto_flow.geo_utils.densify_coverage] gives the two neighbors of a border the same points.
 `GeoSeries.segmentize` does not always do so, which can open slivers between them.
 
+Input that reaches a pole which its projection puts at infinity, as the south pole in a north polar stereographic or a
+Mercator projection, raises a `ValueError`: the edges to the pole cannot be followed. Pass the data in longitude and
+latitude instead.
+
 ## Polygons at the antimeridian
 
 With `split=True` (the default), a polygon that crosses longitude 180 on the earth is cut there and becomes a `MultiPolygon` with

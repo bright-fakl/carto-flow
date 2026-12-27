@@ -21,6 +21,32 @@ Releases before 2.0.0 have no changelog entry; see the
   `resolution`, the elastic boundary.
 - All results of `RasterBackend` change.
 
+### Changed (warnings of the flow cartogram, tile pre-morph)
+
+- The warning for a stalled morph names `MorphOptions(grid="auto")` when the run used a single grid coarser than 2048
+  cells in the plane. So does the warning about regions below a grid cell when no grid up to 2048 cells resolves them.
+  Runs on the sphere and ladders of grids are not given this advice.
+- `TileLayout(pre_morph=True)` without `morph_options` runs the pre-morph with `MorphOptions()`, which allows 500
+  iterations instead of 100. A pre-morph that reached 100 iterations far from its targets now continues, so the layout
+  can differ. A pre-morph that converged within 100 iterations is unchanged.
+
+### Fixed (results on maps whose edge is not at longitude 180)
+
+- Results returned in the projection of the input are cut at the edge of its map. Flow, symbol and the other cartograms
+  of input centered on the Pacific, for example, returned polygons stretched across the whole map.
+- A computation in another projection than that of such input, or in a projection whose edge is not at longitude 180,
+  cuts the polygons of the input the same way. `projection="EPSG:8857"` rejected Pacific-centered input as invalid.
+- On the sphere, the parts of a region on the two sides of the edge of the input map are read as one, and so is a
+  border that two regions share there. `to_lonlat` joins them too. Results could show an outline along the former edge,
+  and move or cut the two parts separately. This applies to vertices within 1 m of the edge.
+
+### Added (reprojection without torn polygons)
+
+- `carto_flow.geo_utils.reproject(data, crs)` reprojects to longitude and latitude or to a map whose edge is a line of
+  longitude. It reads the central meridian from `crs`, cuts polygons and lines at the edge of the map and joins the
+  parts that the edge of the old map had cut. Input of the cartogram functions must not be torn; use this function
+  instead of `to_crs` to change the central meridian.
+
 ### Fixed (results near the far pole of a projection)
 
 - Results on the sphere returned in the projection of the input follow their edges where the projection stretches a

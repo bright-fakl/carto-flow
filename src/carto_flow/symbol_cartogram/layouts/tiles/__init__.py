@@ -180,7 +180,7 @@ class TileLayoutOptions:
         Recommended when region sizes differ widely. Default False. On the
         sphere the morph is the flow cartogram on the sphere.
     morph_options : MorphOptions or None
-        Options for the pre-morph. None gives ``MorphOptions(n_iter=100)``.
+        Options for the pre-morph. None gives ``MorphOptions()``.
     spacing : float
         Gap between drawn symbols as a fraction of tile size (0-1). It does
         not change the assignment. Default 0.05.

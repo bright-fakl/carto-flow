@@ -9,6 +9,12 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Added (peak memory in the benchmarks)
+
+- The performance pages show the peak memory of every benchmark case next to its run time.
+- `benchmarks/run.py` runs all or part of the benchmarks. It keeps the stored results of the cases that do not run and
+  of the cases that fail, and each result names the date, machine and commit of its run.
+
 ### Fixed (projected input with polygons at a pole or at longitude 180)
 
 - Projected input with a vertex on a pole is read as on the pole. `projection="sphere"` rejected the world in Equal

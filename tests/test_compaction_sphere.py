@@ -13,6 +13,7 @@ import shapely.affinity
 from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from carto_flow import compact_coverage, create_flow_cartogram, plot_globe
+from carto_flow._map import view
 from carto_flow.geo_utils import equal_area_crs, geodesic_area, to_lonlat
 
 
@@ -157,5 +158,10 @@ def test_conic_input_around_a_pole_has_no_slivers_at_the_pole():
 
     result = compact_coverage(projected, projection="sphere")
 
+    # one ring, and on the sphere the area of the region that reaches the pole
     assert len(result._map.ring_offsets) == 2
-    assert np.nanmax(np.abs(result.area_error_pct)) < 0.5
+    computed = gpd.GeoDataFrame(geometry=view(result._map), crs="EPSG:4326")
+    np.testing.assert_allclose(geodesic_area(computed), result.target_areas, rtol=5e-3)
+    np.testing.assert_allclose(
+        result.target_areas, geodesic_area(gpd.GeoDataFrame(geometry=[sector], crs=4326)), rtol=2e-3
+    )

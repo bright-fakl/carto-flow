@@ -34,4 +34,3 @@ for ax, gdf, title in zip(
     ax.set_title(title)
     ax.set_axis_off()
 plt.tight_layout()
-plt.show()

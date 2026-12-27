@@ -128,8 +128,8 @@ carto = smb.create_symbol_cartogram(
 
 **`pre_morph` defaults to False.** `MosaicLayout(morph=True)` was the default, so a 2.x call that did not pass `morph`
 morphed the input, and `TileLayout()` does not. Pass `pre_morph=True` to keep the pre-morph. It is recommended when region
-sizes differ widely; with `pre_morph=False` the tile layout assigns by the input geometries. `morph_options` is
-unchanged and defaults to `MorphOptions(n_iter=100)`.
+sizes differ widely; with `pre_morph=False` the tile layout assigns by the input geometries. `morph_options` keeps its name;
+`None` there gives `MorphOptions()`.
 
 **If you change nothing:** `layout="mosaic"` raises `ValueError` ("The 'mosaic' layout was removed in carto-flow 3.0.0; use
 'tiles'."), and the removed classes raise `ImportError`, as for the grid layout. `HungarianOptions` and `MosaicMetrics` are

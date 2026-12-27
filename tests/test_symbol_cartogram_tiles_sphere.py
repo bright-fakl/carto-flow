@@ -416,7 +416,22 @@ def test_pre_morph_warns_when_it_stops_before_the_targets(sphere):
     assert len(with_few) == 1
     assert "stopped before the areas reached their targets" in str(with_few[0].message)
     assert "MorphOptions(n_iter=...)" in str(with_few[0].message)
+    assert ('MorphOptions(grid="auto")' in str(with_few[0].message)) == (not sphere)
     assert not run(100)
+
+
+def test_the_default_pre_morph_has_the_iteration_limit_of_the_flow_cartogram(monkeypatch):
+    from carto_flow import flow_cartogram
+    from carto_flow.flow_cartogram import MorphOptions
+    from carto_flow.symbol_cartogram.layouts.tiles._premorph import morph_pieces
+
+    used = []
+    real = flow_cartogram.create_flow_cartogram
+    monkeypatch.setattr(
+        flow_cartogram, "create_flow_cartogram", lambda *a, **k: used.append(k["options"]) or real(*a, **k)
+    )
+    morph_pieces([box(i, 0, i + 1, 1) for i in range(3)], np.array([1, 2, 1]), None, False)
+    assert used[0].n_iter == MorphOptions().n_iter
 
 
 def test_a_failing_pre_morph_falls_back_to_the_input(belt, monkeypatch):

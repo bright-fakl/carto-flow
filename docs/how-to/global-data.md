@@ -31,6 +31,10 @@ The results are in the coordinate system of the input, and the `projection` attr
 of `partition_geometries` and `generate_dot_density`, `attrs["projection"]`) records what was used: a coordinate
 system, `"sphere"` or `None`.
 
+A result computed on the sphere and returned in a projection has points added along edges whose straight segment in the
+projection is far from the shortest path, as near the far pole of a conic projection. A region around the point
+opposite the center of an azimuthal projection, away from the poles, has no polygon there and gives a warning.
+
 ```python
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import create_flow_cartogram
@@ -166,6 +170,10 @@ The added points count as input points and stay in the output.
 [`densify_coverage`][carto_flow.geo_utils.densify_coverage] gives the two neighbors of a border the same points.
 `GeoSeries.segmentize` does not always do so, which can open slivers between them.
 
+Input that reaches a pole which its projection puts at infinity, as the south pole in a north polar stereographic or a
+Mercator projection, raises a `ValueError`: the edges to the pole cannot be followed. Pass the data in longitude and
+latitude instead.
+
 ## Polygons at the antimeridian
 
 With `split=True` (the default), a polygon that crosses longitude 180 on the earth is cut there and becomes a `MultiPolygon` with
@@ -197,6 +205,11 @@ along a curved edge of the map or a pole, and possibly another order of parts an
 the vertices of `to_crs`, one for one. An animation between the two can interpolate only the latter vertex by vertex.
 
 Results that the cartogram functions return in the coordinate system of the input are cut in the same way.
+
+On the sphere, the parts of a region on the two sides of the edge of the input map are read as one, as at longitude
+180, and so is a border that two regions share there. This holds for vertices within 1 m of the edge, so data cut by
+other means with a wider gap stays in separate parts. An edge with both ends on the edge of the map is read as running
+along it. [`to_lonlat`][carto_flow.geo_utils.to_lonlat] joins the parts in the same way.
 
 ## Limits
 

@@ -26,4 +26,4 @@ result = pc.plot_dot_density(
     cmap={"Below Poverty Level": "#ff0000", "Above Poverty Level": "#000000"},
 )
 
-result.ax.axis("off")
+_ = result.ax.axis("off")

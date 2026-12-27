@@ -6,7 +6,8 @@ import pytest
 import shapely
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 
-from carto_flow.geo_utils import reproject
+from carto_flow._map import SPHERE, read
+from carto_flow.geo_utils import reproject, to_lonlat
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.symbol_cartogram import create_symbol_cartogram
 
@@ -135,3 +136,31 @@ def test_results_in_the_input_system_are_not_torn(pacific_regions, projection):
     out = create_noncontiguous_cartogram(pacific_regions, "value", projection=projection).to_geodataframe()
     assert not torn(out)
     assert out.is_valid.all()
+
+
+@pytest.mark.parametrize("gap", [1e-9, 4e-6])
+@pytest.mark.parametrize(
+    "crs", [PACIFIC, "+proj=robin +lon_0=150", "+proj=cea +lon_0=150", "+proj=eqdc +lat_1=20 +lat_2=60 +lon_0=150"]
+)
+def test_the_sphere_reads_both_sides_of_the_edge_as_one(crs, gap):
+    # cut by hand, with sides of different length
+    sides = MultiPolygon([box(-50, -10, -30 - gap, 40), box(-30 + gap, 5, -10, 60)])
+    data = frame(sides).to_crs(crs)
+    joined = to_lonlat(data).geometry.iloc[0]
+    assert len(shapely.get_parts(joined)) == 1
+    assert joined.is_valid
+    assert len(read(data, SPHERE).polygon_region) == 1
+
+
+def test_a_wider_gap_at_the_edge_is_not_joined():
+    data = frame(MultiPolygon([box(-50, -10, -30.001, 40), box(-29.999, 5, -10, 60)])).to_crs(PACIFIC)
+    assert len(shapely.get_parts(to_lonlat(data).geometry.iloc[0])) == 2
+    assert len(read(data, SPHERE).polygon_region) == 2
+
+
+def test_the_sphere_reads_the_neighbors_across_the_edge():
+    data = reproject(frame(box(-50, 0, -30, 20), box(-30, 5, -10, 30)), PACIFIC)
+    map_ = read(data, SPHERE)
+    assert len(map_.polygon_region) == 2
+    shared = [set(map_.ring_vertices[a:b]) for a, b in zip(map_.ring_offsets[:-1], map_.ring_offsets[1:], strict=True)]
+    assert len(shared[0] & shared[1]) > 2

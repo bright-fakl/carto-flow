@@ -15,6 +15,9 @@ Releases before 2.0.0 have no changelog entry; see the
   of input centered on the Pacific, for example, returned polygons stretched across the whole map.
 - A computation in another projection than that of such input, or in a projection whose edge is not at longitude 180,
   cuts the polygons of the input the same way. `projection="EPSG:8857"` rejected Pacific-centered input as invalid.
+- On the sphere, the parts of a region on the two sides of the edge of the input map are read as one, and so is a
+  border that two regions share there. `to_lonlat` joins them too. Results could show an outline along the former edge,
+  and move or cut the two parts separately. This applies to vertices within 1 m of the edge.
 
 ### Added (reprojection without torn polygons)
 
@@ -22,6 +25,25 @@ Releases before 2.0.0 have no changelog entry; see the
   longitude. It reads the central meridian from `crs`, cuts polygons and lines at the edge of the map and joins the
   parts that the edge of the old map had cut. Input of the cartogram functions must not be torn; use this function
   instead of `to_crs` to change the central meridian.
+### Fixed (results near the far pole of a projection)
+
+- Results on the sphere returned in the projection of the input follow their edges where the projection stretches a
+  place of the earth, such as the far pole of a conic projection or the point opposite the center of an azimuthal one.
+  Points are added on edges whose straight segment in the projection is far from the edge. Before, regions there had
+  areas wrong by large factors. A vertex on a pole takes the longitudes of its neighbors. Results of planar
+  computations returned in another projection are converted the same way. Other results gain at most a few points.
+- A result with no coordinates in the projection raises a `ValueError`, and one that lies around the point opposite the
+  center of an azimuthal projection gives a `UserWarning`.
+
+### Changed (input that reaches a pole at infinity)
+
+- `to_lonlat` and the methods on the sphere raise a `ValueError` that names the rows for projected input with edges to a
+  pole that the projection puts at infinity, as the south pole in a north polar stereographic, Mercator or Lambert
+  conformal conic projection. Before, the errors were "negative dimensions are not allowed", "vertices outside the
+  area that the projection covers" or "coordinates that are not finite". The flow and symbol cartograms still read a
+  region that reaches such a pole only along a cut at longitude 180, as Antarctica of the world does. They no longer
+  accept a Mercator region with other edges to the pole. `to_lonlat` with `densify=None` is not affected.
+
 ### Fixed (conic input that reaches a pole)
 
 - `to_lonlat` adds no points to an edge between two vertices on the same pole where the projection draws the pole as

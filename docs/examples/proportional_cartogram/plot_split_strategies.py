@@ -39,7 +39,6 @@ fig, axes = plt.subplots(1, len(variants), figsize=(14, 4.5))
 for ax, (title, options) in zip(axes, variants.items(), strict=True):
     draw(ax, split(shape, fractions, **options), title)
 plt.tight_layout()
-plt.show()
 
 # %%
 # With ``positions``, one point per part, the parts are arranged like the points. Here the first part belongs in
@@ -62,7 +61,6 @@ arranged = {
 for ax, (title, options) in zip(axes, arranged.items(), strict=True):
     draw(ax, split(shape, fractions, positions=positions, **options), title)
 plt.tight_layout()
-plt.show()
 
 # %%
 # ``direction`` sets the angle of the straight cuts: the direction, in degrees counterclockwise from east, in which
@@ -76,4 +74,3 @@ for column, angle in enumerate(angles):
     draw(axes[0, column], split(shape, fractions, direction=angle, alternate=False), f"strips, {angle} degrees")
     draw(axes[1, column], split(shape, fractions, direction=angle, strategy="treemap"), f"treemap, {angle} degrees")
 plt.tight_layout()
-plt.show()

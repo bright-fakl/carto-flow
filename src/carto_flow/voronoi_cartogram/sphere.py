@@ -25,11 +25,11 @@ from shapely import STRtree
 from shapely.geometry import Point, Polygon, box
 from shapely.geometry.polygon import orient
 
-from .._map import SPHERE, Map, read, sphere
+from .._map import SPHERE, Map, read, sphere, view
 from .._map.join import join
-from ..geo_utils.plane import RADIUS, to_plane
+from ..geo_utils.plane import RADIUS, read_to_plane
 from ..geo_utils.sphere import _central_point, _unit_vectors, to_lonlat, wrap_longitudes
-from ..geo_utils.validity import check_input, point_polygon
+from ..geo_utils.validity import check_input, collections_to_polygons, point_polygon
 from . import _sphere_kernels as kernels
 from ._clip import clip_together
 from ._dual import ascend, damped_solve
@@ -67,6 +67,12 @@ class SphereBackend:
     ``group_by`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology`` and ``simplify_tol`` are
     not supported; ``prescale_components`` is supported with ``premorph``, whose morph then scales the components.
     ``options.tol`` is a distance in meters.
+
+    Edges of the input and of a boundary polygon in longitude and latitude that are longer than 1 degree are the
+    shortest paths between their end points, as for the other methods on the sphere (see
+    :func:`~carto_flow._map.read.read`), so a long edge along a parallel passes on the side of the nearer pole. Edges of
+    projected input are straight lines of its projection. A boundary edge that spans more than 180 degrees of longitude
+    raises a ``ValueError``; add points along it, for example with ``shapely.segmentize``.
 
     The area error of a cell is that of the exact cell, bounded by great-circle arcs, clipped to the land, on the
     authalic sphere (the sphere with the area of the ellipsoid). The polygons follow the arcs at points 0.1 degrees
@@ -133,9 +139,12 @@ def _sphere_voronoi(
         raise ValueError("projection='sphere' needs input with a coordinate system")
     if isinstance(weights, str) and weights not in gdf.columns:
         raise ValueError(f"weights column {weights!r} not found in GeoDataFrame")
+    map_ = None
     if validate and not from_result:
-        check_input(to_plane(gdf, check=True), weights, coverage=True, zero="ok")
-    lonlat = to_lonlat(gdf) if gdf.crs.is_projected else wrap_longitudes(gdf.to_crs(_WGS84))
+        flat, map_ = read_to_plane(gdf, check=True)
+        check_input(flat, weights, coverage=True, zero="ok")
+    # projected input gets its points along its straight edges; longitude and latitude edges are shortest paths
+    lonlat = to_lonlat(gdf) if gdf.crs.is_projected else wrap_longitudes(_as_read(gdf.to_crs(_WGS84), map_))
     n = len(lonlat)
 
     if weights is None:
@@ -157,7 +166,7 @@ def _sphere_voronoi(
             raise ValueError("projection='sphere' takes boundary='union', 'bbox' (the whole earth) or a polygon")
         land = union if boundary == "union" else box(-180.0, -90.0, 180.0, 90.0)
     else:
-        land = boundary
+        land = _boundary_as_read(boundary)
     shapely.prepare(land)
     samples = _samples(land, backend.resolution)
     blocks = kernels.sample_blocks(samples)
@@ -280,6 +289,39 @@ def _sphere_voronoi(
         premorph=morph_result,
         _map=_cell_map(out, drawn, land),
     )
+
+
+def _as_read(frame: gpd.GeoDataFrame, map_: Map | None = None) -> gpd.GeoDataFrame:
+    """*frame*, in longitude and latitude, with its polygons as :func:`~carto_flow._map.read.read` reads them.
+
+    An edge longer than 1 degree is the shortest path between its end points, so it gets points along that path, and
+    the rest of the computation can draw straight lines between points. A row whose edges need no points stays as it
+    is. *map_* is the map of *frame* where it has been read already.
+    """
+    if map_ is None:
+        map_ = read(frame, SPHERE)
+    region = np.repeat(map_.ring_region, np.diff(map_.ring_offsets))
+    rows = np.unique(region[map_.added[map_.ring_vertices]])
+    if not len(rows):
+        return frame
+    polygons = view(map_)[rows]
+    # parts of one region that share an edge, as at longitude 0 of input from 0 to 360, are one polygon
+    for i in np.flatnonzero(~shapely.is_valid(polygons)):
+        polygons[i] = _polygons(shapely.union_all(shapely.make_valid(shapely.get_parts(polygons[i]))))
+    geometries = np.array(frame.geometry.values, dtype=object)
+    geometries[rows] = polygons
+    return frame.set_geometry(gpd.GeoSeries(geometries, index=frame.index, crs=frame.crs))
+
+
+def _boundary_as_read(boundary: Any) -> Any:
+    """The boundary polygon, in longitude and latitude, read as the regions are (see :func:`_as_read`)."""
+    frame = gpd.GeoDataFrame(geometry=[collections_to_polygons(boundary)], crs=_WGS84)
+    try:
+        frame = _as_read(frame)
+    except ValueError as error:
+        hint = " Add points along a long edge, for example with shapely.segmentize(boundary, 10)."
+        raise ValueError(f"invalid boundary: {error}{hint}") from error
+    return wrap_longitudes(frame).geometry.iloc[0]
 
 
 class _Offsets:

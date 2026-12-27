@@ -18,6 +18,7 @@ import pyproj
 import shapely
 from numpy.typing import NDArray
 
+from .densify import segmentize_exact_array
 from .reprojection import cut_elsewhere, to_input, to_map
 from .sphere import DEFAULT_DENSIFY, _Inverse, _OutsideProjection, _unit_vectors, area_distortion, to_lonlat
 from .validity import _AREA_DISTORTION_WARNING
@@ -134,7 +135,7 @@ class Resolution:
         Polygons are split at longitude 180 where the input system is longitude and latitude, and at the edge of the map
         where it is a projection whose edge is a line of longitude (see :func:`~.reprojection.reproject`). From the sphere to a
         projection, points are added along the shortest paths of edges whose straight segments in the projection would
-        cross although the shortest paths do not.
+        cross although the shortest paths do not, and along edges on a pole that the projection draws as a curve.
 
         Raises
         ------
@@ -148,6 +149,7 @@ class Resolution:
             if self.input_crs.is_geographic:
                 return data
             if not data.geom_type.isin(["Point", "MultiPoint"]).all():
+                data = _along_curved_poles(data, self.input_crs)
                 given = np.asarray(data.geometry.values, dtype=object)
                 pointed, marks = _points_where_crossing(given, data.crs, self.input_crs, data.index, computed=True)
                 if marks is not None:
@@ -438,6 +440,38 @@ def _densify(geometries: NDArray, length: float) -> NDArray:
         return np.vstack([out, xy[-1:]])
 
     return np.array([_map_sequences(geometry, sequence) for geometry in geometries], dtype=object)
+
+
+def _along_curved_poles(data: Any, target: Any) -> Any:
+    """*data* (longitude and latitude) with points every degree along its edges on a pole that *target* draws as a
+    curve, as a conic projection does; a straight line between the two ends of such an edge leaves the pole.
+
+    Returns *data* itself where no geometry reaches a pole.
+    """
+    geometries = np.asarray(data.geometry.values, dtype=object)
+    bounds = shapely.bounds(geometries)
+    at_pole = np.flatnonzero((bounds[:, 1] <= -90.0 + _CUT_TOLERANCE) | (bounds[:, 3] >= 90.0 - _CUT_TOLERANCE))
+    if not len(at_pole):
+        return data
+    target = pyproj.CRS.from_user_input(target)
+    forward = pyproj.Transformer.from_crs(data.crs, target, always_xy=True)
+    meters = target.axis_info[0].unit_conversion_factor
+
+    def straight(a: NDArray, b: NDArray) -> NDArray:
+        """Which edges get no points: all but those on a pole whose ends and middle are not on one line in *target*."""
+        pole = (np.abs(a[:, 1]) >= 90.0 - _CUT_TOLERANCE) & (np.abs(b[:, 1] - a[:, 1]) <= _CUT_TOLERANCE)
+        whole = np.ones(len(a), dtype=bool)
+        rows = np.flatnonzero(pole)
+        if len(rows):
+            points = np.vstack([a[rows], b[rows], 0.5 * (a[rows] + b[rows])])
+            start, end, middle = np.column_stack(forward.transform(*points.T)).reshape(3, len(rows), 2)
+            with np.errstate(invalid="ignore"):
+                whole[rows] = ~(np.hypot(*(middle - 0.5 * (start + end)).T) * meters > 1.0)
+        return whole
+
+    out = geometries.copy()
+    out[at_pole] = segmentize_exact_array(geometries[at_pole], 1.0, straight)
+    return _with_geometries(data, out)
 
 
 def _with_geometries(data: Any, geometries: NDArray) -> Any:

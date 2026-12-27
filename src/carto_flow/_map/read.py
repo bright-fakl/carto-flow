@@ -12,7 +12,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from ..geo_utils.sphere import EndlessEdges, _Inverse
+from ..geo_utils.sphere import _Inverse
 from . import plane, sphere
 from .layout import Layout
 from .map import Map
@@ -63,7 +63,7 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     ------
     ValueError
         For input without a coordinate system that needs one, rows without a polygon, coordinates that are not finite,
-        and longitude and latitude edges that span more than 180 degrees of longitude.
+        projected edges that run to a pole that their projection puts at infinity, and longitude and latitude edges that span more than 180 degrees of longitude.
     """
     geometries = np.asarray(gdf.geometry.values, dtype=object)
     _check_polygons(geometries, gdf.index)
@@ -76,6 +76,12 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     on_earth = source is not None and (on_sphere or (target is not None and target != source))
     geographic = source is not None and source.is_geographic
 
+    if source is not None and on_earth and not geographic:
+        # coordinates that are not finite may be a pole at infinity, which has a message of its own
+        coordinates, row = shapely.get_coordinates(geometries, return_index=True)
+        lost = ~np.isfinite(coordinates).all(axis=1)
+        if lost.any():
+            _Inverse(source).check_finite_poles(coordinates[lost], np.asarray(gdf.index, dtype=object)[row[lost]])
     xy, ring_offsets, ring_polygon, polygon_region = _rings(shapely.orient_polygons(geometries))
     halves: NDArray[np.int64] = np.zeros(0, dtype=np.int64)
     before: NDArray[np.int64] = halves
@@ -102,7 +108,7 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     # so the straight lines of its edges are those the rings give, not those between the positions kept for the points
     keys: NDArray = np.zeros(0, dtype=np.int64)
     lines: NDArray = np.zeros((2, 0, 2))
-    if on_earth and not geographic:
+    if source is not None and on_earth and not geographic:
         keys, lines = _lines(ring_vertices, ring_offsets, xy[corner], xy[given_next[corner]], len(first))
     # the cuts: edges along longitude 180 or a pole that a region walks in both directions
     ends = ring_vertices[plane.following(ring_offsets)]
@@ -117,6 +123,12 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     )
 
     n = len(first)
+    # a pole at infinity is left if it was not only on a cut: edges run to it that need their shape
+    if source is not None and on_earth and not geographic:
+        ring = np.repeat(np.arange(len(ring_offsets) - 1), np.diff(ring_offsets))
+        labels = np.asarray(gdf.index, dtype=object)[polygon_region[ring_polygon[ring]]]
+        _Inverse(source).check_finite_poles(file_xy[ring_vertices], labels)
+
     added_from, added_to = np.full(n, -1), np.full(n, -1)
     added_at = np.zeros(n)
     # the middles of edges between opposite points of the sphere are points added to those edges
@@ -151,8 +163,6 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
             point = np.flatnonzero(used)
             line_a, line_b = lines[:, np.searchsorted(keys, point[a] * len(used) + point[b])]
             length = plane.length(line_a, line_b) * source.axis_info[0].unit_conversion_factor
-            endless = EndlessEdges(line_a, line_b, _Inverse(source))
-            length[endless.rows] = endless.length
         pieces = sphere.pieces(length, spacing)
 
         def between(edges: NDArray, pieces: NDArray) -> tuple[NDArray, NDArray, NDArray, NDArray]:
@@ -166,10 +176,6 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
                 if not on_sphere:
                     position = _project(sphere.to_lonlat(position), source.geodetic_crs, target)
             else:
-                # on an edge toward infinity the points are spaced on the earth, not in the plane
-                far = np.isin(edge_of_input, endless.rows)
-                if far.any():
-                    t[far] = endless.at(np.searchsorted(endless.rows, edge_of_input[far]), t[far])
                 position = plane.interpolate(line_a[edge_of_input], line_b[edge_of_input], t)
                 position = (
                     sphere.from_lonlat(_lonlat(position, source)) if on_sphere else _project(position, source, target)

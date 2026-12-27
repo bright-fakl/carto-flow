@@ -9,14 +9,14 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
-### Fixed (input that reaches a pole at infinity)
+### Changed (input that reaches a pole at infinity)
 
-- `to_lonlat` and the methods on the sphere handle projected input that reaches a pole that the projection puts very
-  far out, such as the world in a north polar stereographic projection. Before, they raised "negative dimensions are not
-  allowed" or, for Mercator input, reported vertices outside the area that the projection covers. On an edge longer
-  than 500,000 km in the plane, points are spaced by their distance on the earth. Other input is converted as before.
-  A pole at infinity without coordinates, as in Mercator or Lambert conformal conic where the projection returns
-  infinite values, is still rejected.
+- `to_lonlat` and the methods on the sphere raise a `ValueError` that names the rows for projected input with edges to a
+  pole that the projection puts at infinity, as the south pole in a north polar stereographic, Mercator or Lambert
+  conformal conic projection. Before, the errors were "negative dimensions are not allowed", "vertices outside the
+  area that the projection covers" or "coordinates that are not finite". The flow and symbol cartograms still read a
+  region that reaches such a pole only along a cut at longitude 180, as Antarctica of the world does. They no longer
+  accept a Mercator region with other edges to the pole. `to_lonlat` with `densify=None` is not affected.
 
 ### Fixed (conic input that reaches a pole)
 

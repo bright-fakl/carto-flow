@@ -34,8 +34,6 @@ __all__ = [
 
 #: Default longest edge, in meters, before an edge is converted to longitude and latitude.
 DEFAULT_DENSIFY = 25_000.0
-# Radius in meters of a sphere with the area of the earth, for distances that need no precision.
-_MEAN_RADIUS = 6_371_007.0
 
 # Longitudes this close to the antimeridian (degrees) are moved onto it, to avoid slivers when splitting.
 _SEAM_SNAP = 1e-9
@@ -55,15 +53,10 @@ _CUT_DEGREES = 1e-4
 _POLE_DISTANCE = 0.5
 _SEAM_DISTANCE = 1e-3
 
-# A straight edge of projected input longer than this (meters, 12 times around the earth) runs toward a place that the
-# projection puts at infinity, as the south pole in a north polar stereographic projection. Its points are spaced by
-# their distance on the earth instead of the plane. A vertex this far from the origin with its inverse this close
-# (degrees) to a pole that is as far is on the map, although the forward projection does not return it.
-_ENDLESS_EDGE = 5e8
-_ENDLESS_MAP = 1e8
-_ENDLESS_POLE = 0.01
-# Positions looked at along such an edge, at most.
-_MOST_SAMPLES = 100_000
+# A projection puts a pole at infinity if a point this close to it (degrees, 11 cm) is farther from the origin than
+# any map of the whole earth is wide (meters), or has no coordinates.
+_BY_THE_POLE = 1e-6
+_AT_INFINITY = 5e7
 
 # Data that reaches farther than this from its center (degrees) gets no azimuthal projection centered on it.
 _LARGEST_LAEA = 150.0
@@ -285,7 +278,8 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
     ------
     ValueError
         If the coordinate system is missing or not projected, or a vertex lies outside the area that the projection
-        covers.
+        covers. Also, unless *densify* is None, if a vertex is on a pole that the projection puts at infinity, as the
+        south pole in a north polar stereographic or a Mercator projection.
     """
     source, geometries, crs = _unpack(data, crs)
     if crs is None:
@@ -297,16 +291,16 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
 
     inverse = _Inverse(crs)
     multi = [isinstance(g, MultiPolygon) for g in geometries]
+    labels = list(source.index) if hasattr(source, "crs") else list(range(len(geometries)))
     if densify is not None:
+        xy, row = shapely.get_coordinates(geometries, return_index=True)
+        inverse.check_finite_poles(xy, np.asarray(labels, dtype=object)[row])
         # A polygon collapsed to a point (a region of value zero) has no edges to add vertices to.
         edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
         geometries = geometries.copy()
         longest = densify / crs.axis_info[0].unit_conversion_factor
-        geometries[edges] = segmentize_exact_array(
-            geometries[edges], longest, inverse.along_pole, inverse.endless_points(densify)
-        )
+        geometries[edges] = segmentize_exact_array(geometries[edges], longest, inverse.along_pole)
     # GeoDataFrame and GeoSeries rows are named by their index label, other input by position.
-    labels = list(source.index) if hasattr(source, "crs") else list(range(len(geometries)))
     result = np.empty(len(geometries), dtype=object)
     outside = []
     for i, geometry in enumerate(geometries):
@@ -553,6 +547,7 @@ class _Inverse:
         self._inverse = pyproj.Transformer.from_crs(crs, crs.geodetic_crs, always_xy=True)
         self._forward = pyproj.Transformer.from_crs(crs.geodetic_crs, crs, always_xy=True)
         self._tolerance = 1.0 / crs.axis_info[0].unit_conversion_factor
+        self._name = crs.name
 
     def __call__(self, xy: NDArray[np.float64]) -> NDArray[np.float64]:
         lonlat, covered = self._solve(xy)
@@ -578,38 +573,28 @@ class _Inverse:
             on[rows] = covered & (np.abs(middle[:, 1]) <= 90.0 - _POLE_TOLERANCE)
         return on
 
-    def _toward_infinity(self, xy: NDArray, lon: NDArray, lat: NDArray) -> NDArray[np.bool_]:
-        """Which points are far out toward a pole that the projection puts at infinity.
+    def check_finite_poles(self, xy: NDArray, labels: NDArray) -> None:
+        """Reject points on a pole that the projection puts at infinity: the edges to them cannot be followed.
 
-        There the forward projection of the inverse is off by far more than the tolerance, although the point is on the
-        map: its place on the earth is the pole, to the precision of the coordinates.
+        *labels* are the names of the rows of the points *xy* (N, 2). Points without finite coordinates count as on such
+        a pole, where the projection has one.
         """
-        meters = 1.0 / self._tolerance
+        x, y = self._forward.transform(np.zeros(2), np.array([-90.0 + _BY_THE_POLE, 90.0 - _BY_THE_POLE]))
         with np.errstate(invalid="ignore"):
-            far = np.isfinite(lat) & (np.abs(lat) >= 90.0 - _ENDLESS_POLE) & (np.hypot(*xy.T) * meters > _ENDLESS_MAP)
-        rows = np.flatnonzero(far)
-        if len(rows):
-            x, y = self._forward.transform(
-                *np.resize(np.column_stack([lon[rows], np.copysign(90.0, lat[rows])]), (max(len(rows), 2), 2)).T
+            endless = ~(np.hypot(x, y) / self._tolerance <= _AT_INFINITY)
+        if not endless.any() or not len(xy):
+            return
+        lat = self._solve(xy)[0][:, 1]
+        bad = ~np.isfinite(xy).all(axis=1)
+        for pole, sign in zip(endless, (-1.0, 1.0), strict=True):
+            if pole:
+                bad |= sign * lat >= 90.0 - _POLE_TOLERANCE
+        if bad.any():
+            rows = list(dict.fromkeys(labels[bad].tolist()))
+            raise ValueError(
+                f"rows {rows[:10]!r} reach a pole that the projection {self._name!r} puts at infinity, so their edges "
+                "cannot be followed there. Pass the data as it was before the projection, in longitude and latitude."
             )
-            with np.errstate(invalid="ignore"):
-                far[rows] = ~(np.hypot(x[: len(rows)], y[: len(rows)]) * meters <= _ENDLESS_MAP)
-        return far
-
-    def endless_points(self, spacing: float) -> Callable[[NDArray, NDArray], dict[int, NDArray]]:
-        """The points of those edges ``a[i] -> b[i]`` that run toward a place at infinity, *spacing* meters apart on
-        the earth (:class:`EndlessEdges`), as fractions of the edge (see :func:`.densify.segmentize_exact_array`).
-        """
-
-        def place(a: NDArray, b: NDArray) -> dict[int, NDArray]:
-            endless = EndlessEdges(a, b, self)
-            pieces = np.maximum(np.ceil(endless.length / spacing), 1).astype(int)
-            return {
-                row: endless.at(np.full(pieces[i] - 1, i), np.arange(1, pieces[i]) / pieces[i])
-                for i, row in enumerate(endless.rows.tolist())
-            }
-
-        return place
 
     def covers(self, xy: NDArray[np.float64]) -> NDArray[np.bool_]:
         """Which points (N, 2) lie in the area that the projection covers."""
@@ -645,9 +630,6 @@ class _Inverse:
             ok = np.isfinite(x) & np.isfinite(y)
             ok[ok] = self._returns(moved[ok], x[ok], y[ok])
             lon[rows[ok]], lat[rows[ok]], off[rows[ok]] = x[ok], y[ok], False
-        rows = np.flatnonzero(off)
-        if len(rows):
-            off[rows] = ~self._toward_infinity(xy[rows], lon[rows], lat[rows])
         return self._on_cuts(xy, np.column_stack([lon, lat])), ~off
 
     def lonlat_as_read(self, xy: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -684,74 +666,6 @@ class _Inverse:
     def _returns(self, xy: NDArray, lon: NDArray, lat: NDArray) -> NDArray[np.bool_]:
         x, y = self._forward.transform(lon, lat)
         return np.hypot(x - xy[:, 0], y - xy[:, 1]) <= self._tolerance
-
-
-class EndlessEdges:
-    """The straight edges ``a[i] -> b[i]`` of projected coordinates that are longer than :data:`_ENDLESS_EDGE`.
-
-    Their length in the plane says nothing about their length on the earth, and equal steps in the plane do not cover
-    them: all but one would be at the far end. Positions are therefore looked at in steps that halve toward both ends
-    and toward the point closest to the origin, and between these until no two are a few kilometers apart.
-
-    Attributes
-    ----------
-    rows : numpy.ndarray
-        Which of the edges these are. An edge with an end that has no position on the earth is left out; the conversion
-        rejects it.
-    length : numpy.ndarray
-        Their lengths on the earth in meters.
-    """
-
-    def __init__(self, a: NDArray, b: NDArray, inverse: _Inverse, apart: float = DEFAULT_DENSIFY / 8.0) -> None:
-        with np.errstate(invalid="ignore"):
-            rows = np.flatnonzero(np.hypot(*(b - a).T) / inverse._tolerance > _ENDLESS_EDGE)
-        if len(rows):
-            covered = inverse._solve(np.concatenate([a[rows], b[rows]]))[1]
-            rows = rows[covered.reshape(2, len(rows)).all(axis=0)]
-        self.rows = rows
-        self._shares: list[NDArray] = []
-        self._along: list[NDArray] = []
-        halves = 0.5 ** np.arange(1.0, 101.0)
-        for start, end in zip(a[rows], b[rows], strict=True):
-            d = end - start
-            closest = float(
-                np.clip(
-                    -np.dot(start / np.abs(d).max(), d / np.abs(d).max())
-                    / np.dot(d / np.abs(d).max(), d / np.abs(d).max()),
-                    0.0,
-                    1.0,
-                )
-            )
-            t = np.concatenate([[0.0, 1.0, closest], halves, 1.0 - halves, closest + halves, closest - halves])
-            t = np.unique(t[(t >= 0.0) & (t <= 1.0)])
-            while True:
-                lonlat = inverse._solve(start + t[:, None] * d)[0]
-                unit = _unit_vectors(lonlat[:, 0], lonlat[:, 1])
-                gap = np.linalg.norm(np.diff(unit, axis=0), axis=1) * _MEAN_RADIUS
-                middle = 0.5 * (t[1:] + t[:-1])
-                with np.errstate(invalid="ignore"):
-                    wide = (gap > apart) & (middle > t[:-1]) & (middle < t[1:])
-                if not wide.any() or len(t) > _MOST_SAMPLES:
-                    break
-                t = np.sort(np.concatenate([t, middle[wide]]))
-            self._shares.append(t)
-            self._along.append(np.concatenate([[0.0], np.cumsum(np.nan_to_num(gap))]))
-        self.length = np.array([along[-1] for along in self._along])
-
-    def at(self, edge: NDArray, share: NDArray) -> NDArray:
-        """The fractions in the plane of the points at the *share* of the length on the earth of the edges *edge*,
-        numbered as :attr:`rows`.
-        """
-        out = np.zeros(len(edge))
-        for i in np.unique(edge).tolist():
-            of = edge == i
-            along, shares = self._along[i], self._shares[i]
-            target = share[of] * along[-1]
-            k = np.clip(np.searchsorted(along, target), 1, len(along) - 1)
-            step = along[k] - along[k - 1]
-            part = np.where(step > 0, (target - along[k - 1]) / np.where(step > 0, step, 1.0), 0.0)
-            out[of] = shares[k - 1] + part * (shares[k] - shares[k - 1])
-        return out
 
 
 def _join(geometry: BaseGeometry | None) -> BaseGeometry | None:

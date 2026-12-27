@@ -1,38 +1,43 @@
-"""Projected input that reaches a pole that its projection puts very far out."""
+"""Projected input that reaches a pole that its projection puts at infinity."""
 
 import geopandas as gpd
-import numpy as np
 import pytest
 import shapely
 
 from carto_flow._map.read import read
-from carto_flow.geo_utils import geodesic_area, to_lonlat
+from carto_flow.data import load_world
+from carto_flow.geo_utils import to_lonlat
 
 _SECTOR = shapely.box(-60, -90, 60, -70).segmentize(1.0)
-# closed along longitude 180 and, in steps, along the pole, as Natural Earth draws Antarctica
-_CAP = shapely.Polygon([*[(x, -75) for x in range(-180, 181)], *[(x, -90) for x in range(180, -181, -1)]])
+_INFINITE = ["+proj=stere +lat_0=90", "+proj=merc", "+proj=lcc +lat_1=20 +lat_2=60"]
+
+
+def _sector(crs):
+    return gpd.GeoDataFrame(geometry=[_SECTOR], index=["south"], crs=4326).to_crs(crs)
+
+
+@pytest.mark.parametrize("crs", _INFINITE)
+def test_to_lonlat_rejects_it(crs):
+    with pytest.raises(ValueError, match=r"\['south'\] reach a pole .* at infinity"):
+        to_lonlat(_sector(crs))
+
+
+@pytest.mark.parametrize("crs", _INFINITE)
+def test_map_on_the_sphere_rejects_it(crs):
+    with pytest.raises(ValueError, match=r"\['south'\] reach a pole .* at infinity"):
+        read(_sector(crs), "sphere")
 
 
 @pytest.mark.parametrize("crs", ["+proj=stere +lat_0=90", "+proj=merc"])
-@pytest.mark.parametrize("polygon", [_SECTOR, _CAP])
-def test_to_lonlat_keeps_the_area(crs, polygon):
-    given = gpd.GeoSeries([polygon], crs=4326)
-    out = to_lonlat(given.to_crs(crs))
-    assert out.is_valid.all()
-    assert geodesic_area(out)[0] == pytest.approx(geodesic_area(given)[0], rel=1e-3)
-    assert shapely.get_num_coordinates(out.iloc[0]) < 100_000
+def test_map_reads_a_pole_that_only_a_cut_uses(crs):
+    world = load_world()
+    antarctica = world[world.name == "Antarctica"]
+    assert len(read(antarctica.to_crs(crs), "sphere").points)
 
 
-def test_map_on_the_sphere_has_points_along_the_edges_to_the_pole():
-    given = gpd.GeoDataFrame(geometry=[_SECTOR], crs=4326)
-    map_ = read(given.to_crs("+proj=stere +lat_0=90"), "sphere")
-    latitude = np.degrees(np.arcsin(map_.points[:, 2]))
-    south = np.sort(latitude[latitude < -70.5])
-    assert len(map_.points) < 100_000
-    assert np.diff(south).max() < 0.5
-
-
-def test_lambert_conformal_input_with_a_pole_at_infinity_is_rejected():
-    given = gpd.GeoSeries([_SECTOR], crs=4326).to_crs("+proj=lcc +lat_1=20 +lat_2=60")
-    with pytest.raises(ValueError, match="outside the area"):
-        to_lonlat(given)
+@pytest.mark.parametrize("crs", ["+proj=aea +lat_1=20 +lat_2=60", "+proj=laea +lat_0=90", "+proj=stere +lat_0=-90"])
+def test_a_pole_at_a_finite_place_is_read(crs):
+    # in the north polar Lambert azimuthal projection the south pole itself has no coordinates
+    sector = shapely.box(-60, -89.999, 60, -70).segmentize(1.0)
+    given = gpd.GeoSeries([sector if "laea" in crs else _SECTOR], crs=4326)
+    assert to_lonlat(given.to_crs(crs)).is_valid.all()

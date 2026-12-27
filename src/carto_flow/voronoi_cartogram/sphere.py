@@ -52,9 +52,19 @@ _SAME_POINT = 1e-3
 _SAME_CORNER = 1e-7
 #: Iterations of the area solve on the exact cell polygons.
 _EXACT_ITERATIONS = 200
+#: Relative error of the cell areas in each iteration of the relaxation.
+_LOOP_TOLERANCE = 1e-4
+#: Margins by which a generator lies inside its cell when the cells are given back their land, as parts of the way to the
+#: middle between two generators, tried in turn. With the small one the cells stay small, from where Newton's method
+#: reaches their targets quickly; values from 0.01 to 0.2 take about the same time, and 0.5 takes twice as long for
+#: weights that differ by orders of magnitude. A generator over the sea can need the large one to reach land.
+_DEPTHS = (0.1, 0.5)
+#: Halvings of a Newton step, and increases of its damping, before the solve falls back on fitting single cells.
+_HALVINGS = 10
+_NEWTON_TRIES = 4
 _CHUNK = 20_000
-#: Steps of the area solve on the grid points in each iteration.
-_SAMPLE_STEPS = 20
+#: Rows of the grid of points that stand for the land in the checks of the weights.
+_SAMPLE_ROWS = 400
 
 
 @dataclass
@@ -94,8 +104,6 @@ class SphereBackend:
 
     Parameters
     ----------
-    resolution : int, default 400
-        Rows of the grid of points that measures the areas during the relaxation, over the extent of the boundary.
     stall_iterations : int or None, default 20
         The solve for the cell areas stops when its mean error has not fallen by 1 % in this many iterations. A larger
         number gives a slowly converging solve more time; ``None`` runs the solve until no step raises the dual function or
@@ -108,13 +116,10 @@ class SphereBackend:
         otherwise.
     """
 
-    resolution: int = 400
     stall_iterations: int | None = 20
     generator_anchor: float | None = None
 
     def __post_init__(self) -> None:
-        if not (isinstance(self.resolution, int) and self.resolution >= 10):
-            raise ValueError(f"resolution must be a whole number of 10 or more, got {self.resolution}")
         stall = self.stall_iterations
         if stall is not None and not (isinstance(stall, int) and stall >= 1):
             raise ValueError(f"stall_iterations must be a whole number of 1 or more, or None, got {stall}")
@@ -171,8 +176,7 @@ def _sphere_voronoi(
     else:
         land = _boundary_as_read(boundary)
     shapely.prepare(land)
-    samples = _samples(land, backend.resolution)
-    blocks = kernels.sample_blocks(samples)
+    samples = _samples(land, _SAMPLE_ROWS)
 
     start = _central_points_inside(regions)
     present = np.flatnonzero(values > 0)  # a region with weight 0 has no cell
@@ -185,7 +189,6 @@ def _sphere_voronoi(
     if anchor is None:
         anchor = 0.0 if premorph is None else premorph_anchor
     anchors = generators.copy()
-    land_area = _area(land)
     _check_feasible(samples, target, present, index=lonlat.index)
     transfer, message = _landmass_transfer(regions[present], land, present, target)
     warned = transfer > _LANDMASS_TRANSFER
@@ -194,26 +197,32 @@ def _sphere_voronoi(
 
     errors: list[float] = []
     converged = False
-    # the offsets act like squared radii; the steps start at a part of that of a mean cell
-    solver = _Offsets(len(present), 0.2 * land_area / (np.pi * len(present)))
+    # a point of every region's largest part, where a region without a cell starts over
+    home = _unit_vectors(*start[present].T)
+    prepared = _Land(land)
     for iteration in range(options.n_iter):
-        for _ in range(_SAMPLE_STEPS):
-            owner = _owners(samples, generators, offsets, blocks)
-            share = np.bincount(owner, minlength=len(present)) / len(samples)
-            offsets = solver.update(offsets, target - share)
-        owner = _owners(samples, generators, offsets, blocks)
-        share = np.bincount(owner, minlength=len(present)) / len(samples)
-        total = np.zeros_like(generators)
-        np.add.at(total, owner, samples)
-        occupied = np.linalg.norm(total, axis=1) > 0
+        solved = _solve_exact(
+            generators,
+            offsets,
+            home,
+            prepared,
+            False,
+            target,
+            _LOOP_TOLERANCE,
+            backend.stall_iterations,
+        )
+        offsets = solved.offsets
+        middles = solved.moments
+        occupied = np.linalg.norm(middles, axis=1) > 0
         moved = generators.copy()
-        target_points = _normalize(total[occupied])
+        target_points = _normalize(middles[occupied])
         if anchor > 0.0:
             target_points = _normalize((1.0 - anchor) * target_points + anchor * anchors[occupied])
         moved[occupied] = target_points
+        offsets = _follow(offsets, _normalize(middles[occupied]), generators, moved, occupied)
         displacement = RADIUS * float(np.arccos(np.clip(np.sum(moved * generators, axis=1), -1, 1)).max())
         generators = moved
-        errors.append(float(np.std(share / target)))
+        errors.append(float(np.std(solved.start / target)))
         if options.show_progress:
             print(f"  iter {iteration:3d}  max_disp={displacement:.4g}  area_cv={errors[-1]:.4f}")
         if (options.tol is not None and displacement < options.tol) or (
@@ -224,21 +233,25 @@ def _sphere_voronoi(
     else:
         converged = options.tol is None and options.area_cv_tol is None
 
-    # where a region without a cell starts over
-    home = _unit_vectors(*start[present].T)
     tolerance = options.area_error_tol
-    prepared = _Land(land)
-    offsets, share, group = _solve_exact(
-        generators, offsets, home, prepared, False, target, tolerance, backend.stall_iterations
-    )
+    solved = _solve_exact(generators, offsets, home, prepared, False, target, tolerance, backend.stall_iterations)
+    offsets, share, group = solved.offsets, solved.shares, solved.groups
     # The solve treats latitudes as those of a sphere, which leaves areas off by some tenths of a percent on the
     # ellipsoid. A solution is refined with the areas of the authalic sphere; the solve itself is sensitive to the
     # measure, so it does not start with them.
     unrefined = prepared.areas(generators, offsets, True)[0] / prepared.total(True)
     if np.abs(share / target - 1.0).mean() <= tolerance:
-        refined_offsets, refined, refined_group = _solve_exact(
-            generators, offsets, home, prepared, True, target, tolerance / 4, backend.stall_iterations
+        solved = _solve_exact(
+            generators,
+            offsets,
+            home,
+            prepared,
+            True,
+            target,
+            min(tolerance / 4, _LOOP_TOLERANCE),
+            backend.stall_iterations,
         )
+        refined_offsets, refined, refined_group = solved.offsets, solved.shares, solved.groups
         # the steps weigh the cells by their size, so a small cell can get worse
         before, after = np.abs(unrefined / target - 1.0), np.abs(refined / target - 1.0)
         if after.mean() < before.mean() and after.max() <= max(before.max(), tolerance):
@@ -326,23 +339,6 @@ def _boundary_as_read(boundary: Any) -> Any:
     return wrap_longitudes(frame).geometry.iloc[0]
 
 
-class _Offsets:
-    """Moves each offset toward its target area; the step of a region grows while the sign of its error holds and is
-    halved when it changes."""
-
-    def __init__(self, n: int, step: float) -> None:
-        self.steps = np.full(n, step)
-        self.largest = 20.0 * step
-        self.previous: NDArray = np.zeros(n)
-
-    def update(self, offsets: NDArray, error: NDArray) -> NDArray:
-        flipped = error * self.previous < 0
-        self.steps = np.minimum(np.where(flipped, self.steps * 0.5, self.steps * 1.2), self.largest)
-        self.previous = error
-        offsets = offsets + np.sign(error) * self.steps
-        return offsets - offsets.mean()
-
-
 def _check_feasible(samples: NDArray, target: NDArray, present: NDArray, index: Any) -> None:
     """Reject weights that no cells of this method can follow.
 
@@ -398,11 +394,6 @@ def _samples(land: Any, rows: int) -> NDArray:
     return _unit_vectors(lon[inside], lat[inside])
 
 
-def _owners(samples: NDArray, generators: NDArray, offsets: NDArray, blocks: tuple[NDArray, ...]) -> NDArray:
-    """For every sample the generator whose weighted dot product is largest; *blocks* are those of the samples."""
-    return kernels.owners(samples, generators * np.exp(offsets / 2.0)[:, None], *blocks)
-
-
 def _neighbors(points: NDArray) -> list:
     """For every point the others whose cells can border its cell."""
     n = len(points)
@@ -412,12 +403,24 @@ def _neighbors(points: NDArray) -> list:
         except QhullError:
             pass
         else:
-            out: list[set[int]] = [set() for _ in range(n)]
-            for simplex in hull.simplices:
-                for i in simplex:
-                    out[i].update(int(j) for j in simplex if j != i)
-            return [sorted(near) if near else None for near in out]  # None: not on the hull, so no cell
+            corners = hull.simplices
+            pairs = corners[:, [0, 1, 0, 2, 1, 0, 1, 2, 2, 0, 2, 1]].reshape(-1, 2)
+            graph = csr_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
+            graph.sum_duplicates()  # also sorts the columns of each row
+            rows = np.split(graph.indices, graph.indptr[1:-1])
+            return [near if len(near) else None for near in rows]  # None: not on the hull, so no cell
     return [[j for j in range(n) if j != i] for i in range(n)]
+
+
+@dataclass
+class _Solved:
+    """The result of `_solve_exact`."""
+
+    offsets: NDArray
+    shares: NDArray  # of the land that the cells hold
+    groups: NDArray  # of the cells that share a boundary on the land
+    moments: NDArray  # the integrals of the unit vector over the cells
+    start: NDArray  # the shares with the offsets that the solve started from
 
 
 def _solve_exact(
@@ -429,10 +432,10 @@ def _solve_exact(
     target: NDArray,
     tolerance: float,
     stall: int | None,
-) -> tuple[NDArray, NDArray, NDArray]:
+) -> _Solved:
     """Offsets whose exact cell areas, on the sphere or with *ellipsoid* on the authalic sphere, follow *target*.
 
-    Returns the offsets, the shares of the land that the cells hold and the group of each cell.
+    The solve starts from *offsets*.
 
     With ``w = offsets / 2`` (the logarithm of the factor of each generator) the cell of generator *i* is where
     ``w_i + log(cos_i)`` is largest, and the function
@@ -455,12 +458,15 @@ def _solve_exact(
 
     land_area = land.total(ellipsoid)
 
-    def evaluate(w: NDArray) -> tuple[NDArray, NDArray]:
-        areas, jacobian = land.areas(generators, 2.0 * w, ellipsoid)
-        return areas / land_area, jacobian / land_area
+    def errors(share: NDArray) -> NDArray:
+        return np.abs(share / target - 1.0)
+
+    def evaluate(w: NDArray) -> tuple[NDArray, Any, NDArray]:
+        areas, jacobian, moments = land.measure(generators, 2.0 * w, ellipsoid)
+        return areas / land_area, jacobian / land_area, moments
 
     def merit() -> float:
-        return float(np.mean(np.abs(current[0][0] / target - 1.0)))
+        return float(np.mean(errors(current[0][0])))
 
     def fit(w: NDArray, which: NDArray, slope: NDArray) -> NDArray:
         """*w* with the offsets of the cells *which* moved, one by one, to where their areas follow the targets.
@@ -486,16 +492,33 @@ def _solve_exact(
         return np.clip(w - w.mean(), -_W_LIMIT, _W_LIMIT)
 
     w = offsets / 2.0
-    share, jacobian = evaluate(w)
-    current: list[Any] = [None]
-    if (share == 0).any():
+    state = evaluate(w)
+    start = state[0]
+    current: list[Any] = [state]
+    empty = np.flatnonzero(state[0] == 0.0)
+    if len(empty) and w.any():
+        # offsets of an earlier position of the generators: each generator gets back into its own cell, deeper where the
+        # cell it had there holds no land
+        stale = w
+        for depth in _DEPTHS:
+            w = _own_cells(generators, stale, depth)
+            state = evaluate(w)
+            current[0] = state
+            empty = np.flatnonzero(state[0] == 0.0)
+            if len(empty):
+                w = fit(w, empty, state[1].diagonal())
+                state = evaluate(w)
+                empty = np.flatnonzero(state[0] == 0.0)
+            if not len(empty):
+                break
+    if len(empty):
         # plain Voronoi cells, from which no step may remove a cell: every generator is on the land and in its cell
         lon = np.degrees(np.arctan2(generators[:, 1], generators[:, 0]))
         lat = np.degrees(np.arcsin(np.clip(generators[:, 2], -1, 1)))
-        adrift = ~shapely.contains_xy(land.geometry, lon, lat) | (share == 0)
+        adrift = ~shapely.contains_xy(land.geometry, lon, lat) | (state[0] == 0)
         generators[adrift] = home[adrift]
         w = np.zeros_like(w)
-        share, jacobian = evaluate(w)
+        state = evaluate(w)
     best: list[Any] = [np.inf, None]
     history: list[float] = []
 
@@ -506,7 +529,7 @@ def _solve_exact(
         error = merit()
         if error < best[0]:
             best[:] = [error, (w, state)]
-        if np.abs(share / target - 1.0).max() <= tolerance:
+        if errors(share).max() <= tolerance:
             return True
         # cells that share no boundary on the land with the others, as on an island, hold the same area while their
         # borders cross water toward other land: the error does not change until they reach it
@@ -521,7 +544,7 @@ def _solve_exact(
         # a cell that lost its land gets it back
         empty = np.flatnonzero(state[0] == 0.0)
         if len(empty):
-            moved = fit(moved, empty, np.diag(state[1]))
+            moved = fit(moved, empty, state[1].diagonal())
             state = evaluate(moved)
         return moved, state
 
@@ -530,34 +553,85 @@ def _solve_exact(
         # F is concave along each offset, so moving an offset to the maximum along it raises F: those cells that are
         # off their targets are fitted one by one (the step of a cell with a small area and derivative is too small to
         # reach its target)
-        off = np.flatnonzero(np.abs(new[0] / target - 1.0) > tolerance)
+        off = np.flatnonzero(errors(new[0]) > tolerance)
         if len(off):
-            moved = fit(moved, off, np.diag(new[1]))
+            moved = fit(moved, off, new[1].diagonal())
             new = evaluate(moved)
         return moved, new
 
-    w, (share, jacobian), _ = ascend(
+    def direction(state: tuple, damping: float) -> NDArray:
+        step = damped_solve(state[1], target - state[0], damping)
+        return step * min(1.0, _LARGEST_STEP / max(float(np.abs(step).max()), 1e-300))
+
+    def newton_trial(w: NDArray, step: NDArray, t: float) -> tuple[NDArray, tuple]:
+        moved = np.clip(w + t * step, -_W_LIMIT, _W_LIMIT)
+        return moved, evaluate(moved)
+
+    # Newton's method, with steps short enough that no cell loses its land (Kitagawa, Merigot and Thibert 2019)
+    floor = 0.5 * min(float(state[0].min()), float(target.min()))
+    w, state, done = ascend(
         w,
-        (share, jacobian),
+        state,
         iterations=_EXACT_ITERATIONS,
-        # a cell without a boundary on the land has no derivative: the damping alone sets its step
-        direction=lambda state, damping: np.clip(
-            damped_solve(state[1], target - state[0], damping), -_LARGEST_STEP, _LARGEST_STEP
-        ),
-        trial=trial,
+        direction=direction,
+        trial=newton_trial,
         target=target,
         areas=lambda state: state[0],
         done=check,
-        after=after,
-        tries=_DAMPING_TRIES,
+        tries=_NEWTON_TRIES,
+        halvings=_HALVINGS,
+        admissible=lambda old, new: bool(new[0].min() >= floor and not ((new[0] == 0.0) & (old[0] > 0.0)).any()),
     )
-    if np.abs(share / target - 1.0).max() > tolerance and merit() > best[0]:
-        w, (share, jacobian) = best[1]
-    return 2.0 * w, share, _groups(jacobian)
+    if not done:
+        # cells that Newton's method cannot move, as those whose land is only an island
+        history.clear()
+        w, state, _ = ascend(
+            w,
+            state,
+            iterations=_EXACT_ITERATIONS,
+            # a cell without a boundary on the land has no derivative: the damping alone sets its step
+            direction=lambda state, damping: np.clip(
+                damped_solve(state[1], target - state[0], damping), -_LARGEST_STEP, _LARGEST_STEP
+            ),
+            trial=trial,
+            target=target,
+            areas=lambda state: state[0],
+            done=check,
+            after=after,
+            tries=_DAMPING_TRIES,
+        )
+    current[0] = state
+    if errors(state[0]).max() > tolerance and merit() > best[0]:
+        w, state = best[1]
+    return _Solved(2.0 * w, state[0], _groups(state[1]), state[2], start)
+
+
+def _follow(offsets: NDArray, middles: NDArray, before: NDArray, after: NDArray, occupied: NDArray) -> NDArray:
+    """*offsets* for generators that moved from *before* to *after*, close to the ones that the new cells will have.
+
+    The offset of each cell changes so that ``offset / 2 + log(cos(d))`` at the middle of the cell, where its generator
+    competes for it, stays as it was. Without this, a generator that moves to the middle of a small cell takes far more
+    than the cell held.
+    """
+    out = offsets.copy()
+    # a middle 60 degrees or more from its generator is no estimate of the cell
+    near = [np.maximum(np.sum(middles * points[occupied], axis=1), 0.5) for points in (before, after)]
+    out[occupied] += 2.0 * np.log(near[0] / near[1])
+    return out
+
+
+def _own_cells(generators: NDArray, w: NDArray, depth: float) -> NDArray:
+    """*w* raised until every generator lies inside its own cell, as ``nonempty_offsets`` does in the plane."""
+    for _ in range(20):
+        raised = kernels.own_cells(generators, w, depth)
+        if np.array_equal(raised, w):
+            break
+        w = raised
+    return w
 
 
 #: Largest change of ``w`` (the logarithm of a factor) in a step of the exact solve.
-_LARGEST_STEP = 1.0
+_LARGEST_STEP = 0.3
 #: Increases of the damping of a step, each tenfold, before the exact solve gives up.
 _DAMPING_TRIES = 12
 #: Evaluations of one cell when its area is fitted to its target.
@@ -614,7 +688,7 @@ _GROUPS = (
 def _groups(jacobian: NDArray) -> NDArray:
     """The group of each cell: cells connected by a boundary on the land. Offsets only move area within a group."""
     adjacent = jacobian != 0
-    return connected_components(csr_matrix(adjacent | adjacent.T), directed=False)[1]
+    return connected_components(adjacent + adjacent.T, directed=False)[1]
 
 
 def _unbalanced(group: NDArray, share: NDArray, target: NDArray, tolerance: float) -> bool:
@@ -822,7 +896,8 @@ class _Land:
         self._total = whole.sum(axis=1)
         if _area(land) > 4.0 * np.pi - 1e-6:  # the earth: its ring is a meridian traveled both ways, with no area
             self._total[:] = 4.0 * np.pi
-        self._arrays = (xyz, ll, start, *ring_cap[:2], whole, chunk_ptr, first, last, *chunk_cap)
+        moments = kernels.ring_moments(xyz, start)
+        self._arrays = (xyz, ll, start, *ring_cap[:2], whole, chunk_ptr, first, last, *chunk_cap, moments)
 
     def total(self, ellipsoid: bool) -> float:
         """The area of the land, in steradians, on the sphere or with *ellipsoid* on the authalic sphere."""
@@ -830,11 +905,18 @@ class _Land:
 
     def areas(
         self, generators: NDArray, offsets: NDArray, ellipsoid: bool, derivative: bool = True, which: Any = None
-    ) -> tuple[NDArray, NDArray]:
-        """The areas, in steradians, of the cells on the land, and the derivative of the areas.
+    ) -> tuple[NDArray, csr_matrix]:
+        """The areas and the derivative of `measure`."""
+        return self.measure(generators, offsets, ellipsoid, derivative, which)[:2]
 
-        The derivative is that of the areas with respect to half the offsets, a graph Laplacian; with
-        ``derivative=False`` the array is empty. With *which*, the other cells have area 0.
+    def measure(
+        self, generators: NDArray, offsets: NDArray, ellipsoid: bool, derivative: bool = True, which: Any = None
+    ) -> tuple[NDArray, csr_matrix, NDArray]:
+        """The areas, in steradians, of the cells on the land, the derivative of the areas, and the integrals of the unit
+        vector over the cells (their direction is the middle of each cell).
+
+        The derivative is that of the areas with respect to half the offsets, a sparse graph Laplacian; with
+        ``derivative=False`` it is empty. With *which*, the other cells have area 0.
         """
         points = generators * np.exp(offsets / 2.0)[:, None]
         n = len(points)
@@ -847,7 +929,10 @@ class _Land:
             near = [np.delete(np.arange(n), i) for i in cells]
         ptr = np.concatenate([[0], np.cumsum([len(j) for j in near])]).astype(np.int64)
         idx = np.concatenate(near).astype(np.int64) if len(near) else np.empty(0, dtype=np.int64)
-        return kernels.cell_areas(points, generators, cells, ptr, idx, ellipsoid, derivative, self._arrays)
+        area, moment, rows, columns, values = kernels.cell_areas(
+            points, generators, cells, ptr, idx, ellipsoid, derivative, self._arrays
+        )
+        return area, csr_matrix((values, (rows, columns)), shape=(n, n)), moment
 
 
 #: Edges in a chunk of a ring of the land.

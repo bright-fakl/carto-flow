@@ -53,6 +53,11 @@ _CUT_DEGREES = 1e-4
 _POLE_DISTANCE = 0.5
 _SEAM_DISTANCE = 1e-3
 
+# A projection puts a pole at infinity if a point this close to it (degrees, 11 cm) is farther from the origin than
+# any map of the whole earth is wide (meters), or has no coordinates.
+_BY_THE_POLE = 1e-6
+_AT_INFINITY = 5e7
+
 # Data that reaches farther than this from its center (degrees) gets no azimuthal projection centered on it.
 _LARGEST_LAEA = 150.0
 # Degrees between the points added to an edge that is straight in longitude and latitude, so that the arcs between them
@@ -273,7 +278,8 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
     ------
     ValueError
         If the coordinate system is missing or not projected, or a vertex lies outside the area that the projection
-        covers.
+        covers. Also, unless *densify* is None, if a vertex is on a pole that the projection puts at infinity, as the
+        south pole in a north polar stereographic or a Mercator projection.
     """
     source, geometries, crs = _unpack(data, crs)
     if crs is None:
@@ -285,14 +291,16 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
 
     inverse = _Inverse(crs)
     multi = [isinstance(g, MultiPolygon) for g in geometries]
+    labels = list(source.index) if hasattr(source, "crs") else list(range(len(geometries)))
     if densify is not None:
+        xy, row = shapely.get_coordinates(geometries, return_index=True)
+        inverse.check_finite_poles(xy, np.asarray(labels, dtype=object)[row])
         # A polygon collapsed to a point (a region of value zero) has no edges to add vertices to.
         edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
         geometries = geometries.copy()
         longest = densify / crs.axis_info[0].unit_conversion_factor
         geometries[edges] = segmentize_exact_array(geometries[edges], longest, inverse.along_pole)
     # GeoDataFrame and GeoSeries rows are named by their index label, other input by position.
-    labels = list(source.index) if hasattr(source, "crs") else list(range(len(geometries)))
     result = np.empty(len(geometries), dtype=object)
     outside = []
     for i, geometry in enumerate(geometries):
@@ -539,6 +547,7 @@ class _Inverse:
         self._inverse = pyproj.Transformer.from_crs(crs, crs.geodetic_crs, always_xy=True)
         self._forward = pyproj.Transformer.from_crs(crs.geodetic_crs, crs, always_xy=True)
         self._tolerance = 1.0 / crs.axis_info[0].unit_conversion_factor
+        self._name = crs.name
 
     def __call__(self, xy: NDArray[np.float64]) -> NDArray[np.float64]:
         lonlat, covered = self._solve(xy)
@@ -563,6 +572,29 @@ class _Inverse:
             middle, covered = self._solve(0.5 * (a[rows] + b[rows]))
             on[rows] = covered & (np.abs(middle[:, 1]) <= 90.0 - _POLE_TOLERANCE)
         return on
+
+    def check_finite_poles(self, xy: NDArray, labels: NDArray) -> None:
+        """Reject points on a pole that the projection puts at infinity: the edges to them cannot be followed.
+
+        *labels* are the names of the rows of the points *xy* (N, 2). Points without finite coordinates count as on such
+        a pole, where the projection has one.
+        """
+        x, y = self._forward.transform(np.zeros(2), np.array([-90.0 + _BY_THE_POLE, 90.0 - _BY_THE_POLE]))
+        with np.errstate(invalid="ignore"):
+            endless = ~(np.hypot(x, y) / self._tolerance <= _AT_INFINITY)
+        if not endless.any() or not len(xy):
+            return
+        lat = self._solve(xy)[0][:, 1]
+        bad = ~np.isfinite(xy).all(axis=1)
+        for pole, sign in zip(endless, (-1.0, 1.0), strict=True):
+            if pole:
+                bad |= sign * lat >= 90.0 - _POLE_TOLERANCE
+        if bad.any():
+            rows = list(dict.fromkeys(labels[bad].tolist()))
+            raise ValueError(
+                f"rows {rows[:10]!r} reach a pole that the projection {self._name!r} puts at infinity, so their edges "
+                "cannot be followed there. Pass the data as it was before the projection, in longitude and latitude."
+            )
 
     def covers(self, xy: NDArray[np.float64]) -> NDArray[np.bool_]:
         """Which points (N, 2) lie in the area that the projection covers."""

@@ -14,6 +14,7 @@ from shapely.ops import unary_union
 
 from carto_flow._history import History
 from carto_flow._result_input import read_input, state_polygons, uncrossed
+from carto_flow.geo_utils.interior import central_points
 from carto_flow.geo_utils.landmark_sets import check_sets
 from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
 from carto_flow.geo_utils.sphere import to_lonlat
@@ -521,13 +522,7 @@ def create_voronoi_cartogram(
     else:
         outer = outer_full
 
-    _pos_list: list[list[float]] = []
-    for g in geometries:
-        c = g.centroid
-        if not g.contains(c):
-            c = g.representative_point()
-        _pos_list.append([c.x, c.y])
-    positions: np.ndarray = np.array(_pos_list, dtype=np.float64)
+    positions: np.ndarray = central_points(geometries)
 
     topo = options._topology_repair()
     if topo is not None and weights is not None:

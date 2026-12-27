@@ -21,6 +21,7 @@ from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from .densify import segmentize_exact_array
+from .interior import interior_point
 
 __all__ = [
     "AreaCheck",
@@ -45,6 +46,10 @@ _POLE_SNAP = 1e-2
 
 # Data that reaches farther than this from its center (degrees) gets no azimuthal projection centered on it.
 _LARGEST_LAEA = 150.0
+# Edges up to this many degrees long are straight in longitude and latitude, as they are read; for the arcs that stand for
+# such an edge, points are added so far apart (within 1 m of the edge).
+_SHORT_EDGE = 1.001
+_ARC = 0.1
 
 
 def equal_area_crs(
@@ -64,7 +69,7 @@ def equal_area_crs(
         Latitude of the center; for ``"laea"`` only.
     data : GeoDataFrame or GeoSeries, optional
         Center ``"laea"`` on these geometries, in longitude and latitude or any projection, instead of giving
-        ``lon_0`` and ``lat_0``. The center is the mean direction of the parts, weighted by their size.
+        ``lon_0`` and ``lat_0``. The center is their area centroid on the sphere.
 
     Returns
     -------
@@ -129,28 +134,101 @@ def _farthest_angle(geometries: NDArray, lon_0: float, lat_0: float) -> float:
 
 
 def _central_point(geometries: NDArray) -> tuple[float, float]:
-    """Longitude and latitude of the mean direction of geometries in longitude and latitude, weighted by their size."""
+    """Longitude and latitude of the area centroid on the sphere of geometries in longitude and latitude."""
     mean = _mean_direction(geometries)
-    if mean is None:
-        return 0.0, 0.0
-    x, y, z = mean
+    return (0.0, 0.0) if mean is None else _direction_point(mean)
+
+
+def _direction_point(vector: NDArray) -> tuple[float, float]:
+    """Longitude and latitude of the direction of *vector*."""
+    x, y, z = vector
     return float(np.degrees(np.arctan2(y, x))), float(np.degrees(np.arctan2(z, np.hypot(x, y))))
 
 
 def _mean_direction(geometries: NDArray) -> NDArray | None:
-    """The weighted mean of the unit vectors of the parts of geometries in longitude and latitude; None without parts.
+    """The mean of the unit vectors over the area of geometries in longitude and latitude; None without geometries.
 
-    Its length is 1 for parts in one place and 0 for parts that balance each other around the sphere.
+    Its length is close to 1 for a small region and 0 for regions that balance each other around the sphere. It does
+    not depend on where the vertices are along an edge. Without any area, it is the mean over the parts.
     """
     parts = shapely.get_parts(geometries[~(shapely.is_missing(geometries) | shapely.is_empty(geometries))])
     parts = parts[~shapely.is_empty(parts)]
     if not len(parts):
         return None
-    points = shapely.get_coordinates(shapely.point_on_surface(parts))
-    weights = shapely.area(parts) * np.cos(np.radians(points[:, 1]))
-    if not weights.sum() > 0:
-        weights = np.ones(len(parts))
-    return (_unit_vectors(points[:, 0], points[:, 1]) * weights[:, None]).sum(axis=0) / weights.sum()
+    moments, areas = _area_moments(parts)
+    if areas.sum() > 0:
+        return moments.sum(axis=0) / areas.sum()
+    points = shapely.get_coordinates(shapely.centroid(parts))
+    return _unit_vectors(points[:, 0], points[:, 1]).mean(axis=0)
+
+
+def _area_moments(parts: NDArray) -> tuple[NDArray, NDArray]:
+    """For every part the integral of the unit vector over its area, and its area in steradians.
+
+    An edge is what :func:`~carto_flow._map.read.read` reads it as: a straight line in longitude and latitude up to
+    1 degree, and the shortest path between its end points beyond that. For great-circle arcs the integral is half the
+    sum of the angle of each arc times the unit normal of its plane, so points added along an edge do not change it.
+    Parts that are not polygons have neither area nor integral.
+    """
+    moments, areas = np.zeros((len(parts), 3)), np.zeros(len(parts))
+    for i, part in enumerate(parts):
+        if not isinstance(part, Polygon):
+            continue
+        for k, ring in enumerate((part.exterior, *part.interiors)):
+            lon, lat = _along_edges(shapely.get_coordinates(ring))
+            step = np.diff(lon)
+            step = np.where(np.abs(step) > 180.0, step - 360.0 * np.sign(step), step)
+            x = np.concatenate([[0.0], np.cumsum(np.radians(step))])
+            y = np.sin(np.radians(lat))
+            drawn = -float(np.sum(np.diff(x) * (y[1:] + y[:-1]) / 2.0))  # positive for a counterclockwise ring
+            vectors = _unit_vectors(lon, lat)
+            normals = np.cross(vectors[:-1], vectors[1:])
+            sines = np.linalg.norm(normals, axis=1)
+            angles = np.arctan2(sines, np.sum(vectors[:-1] * vectors[1:], axis=1))
+            moment = (normals * (angles / np.where(sines > 0, sines, 1.0))[:, None]).sum(axis=0) / 2.0
+            sign = np.sign(drawn) * (1.0 if k == 0 else -1.0)
+            moments[i] += sign * moment
+            areas[i] += sign * drawn
+    return moments, areas
+
+
+def _along_edges(points: NDArray) -> tuple[NDArray, NDArray]:
+    """Longitudes and latitudes of a ring with points added along its edges, for arcs that follow the edges.
+
+    Edges up to 1 degree long on the sphere are straight in longitude and latitude, so they get points :data:`_ARC`
+    degrees apart; so does an edge of a full turn of longitude, which has no length there and runs along its parallel.
+    """
+    step = np.diff(points, axis=0)
+    across = (np.abs(step[:, 0]) > 180.0) & (np.abs(step[:, 0]) < 360.0 - _SEAM_SNAP)  # across the antimeridian
+    step[across, 0] -= 360.0 * np.sign(step[across, 0])
+    vectors = _unit_vectors(points[:, 0], points[:, 1])
+    short = np.sum(vectors[:-1] * vectors[1:], axis=1) >= np.cos(np.radians(_SHORT_EDGE))
+    pieces = np.where(short, np.ceil(np.abs(step).max(axis=1) / _ARC), 1.0).astype(int).clip(1)
+    edge = np.repeat(np.arange(len(step)), pieces)
+    share = (np.arange(len(edge)) - np.repeat(np.cumsum(pieces) - pieces, pieces)) / pieces[edge]
+    lon, lat = np.vstack([points[edge] + share[:, None] * step[edge], points[-1:]]).T
+    return lon, lat
+
+
+def _central_points_inside(regions: NDArray) -> NDArray:
+    """For every region in longitude and latitude its area centroid on the sphere, or, where that lies outside the
+    region, :func:`~carto_flow.geo_utils.interior.interior_point` of its largest part; ``(n, 2)``.
+    """
+    out = np.zeros((len(regions), 2))
+    for i, region in enumerate(regions):
+        parts = shapely.get_parts(region)
+        moments, areas = _area_moments(parts)
+        if areas.sum() > 0:
+            lon, lat = _direction_point(moments.sum(axis=0))
+            turns = shapely.points([(lon + turn, lat) for turn in (0.0, -360.0, 360.0)])
+            inside = np.flatnonzero(shapely.contains(region, turns))
+            if len(inside):
+                out[i] = shapely.get_coordinates(turns[inside[0]])[0]
+                continue
+            parts = parts[[np.argmax(areas >= (1.0 - 1e-9) * areas.max())]]
+        point = interior_point(parts[0])
+        out[i] = point.x, point.y
+    return out
 
 
 def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DENSIFY, split: bool = True) -> Any:

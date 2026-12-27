@@ -104,7 +104,7 @@ flowchart LR
 
 1. Compute target areas: $a_i^{\text{target}} = w_i \cdot A_{\text{total}} / \sum w_j$, where $A_{\text{total}}$ is the area of the outer union boundary.
 2. Optionally prescale disconnected components (see [Prescaling](#prescaling)).
-3. Place one generator at each geometry's centroid (or representative point if the centroid falls outside the geometry).
+3. Place one generator at each geometry's centroid (or, if the centroid falls outside the geometry, at a point inside its largest part). On the sphere the centroid is the area centroid on the sphere. Neither point depends on where the vertices are along the edges.
 4. Build the outer boundary polygon as `unary_union(geometries)`, optionally simplified by `options.simplify_tol`.
 
 ### Per-Iteration Steps

@@ -15,6 +15,7 @@ import numpy as np
 import shapely
 from shapely import affinity
 
+from ..geo_utils.interior import interior_point
 from ..geo_utils.landmark_sets import check_sets, join_geometries, landmark_sets_to_lonlat, split_geometries
 from ..geo_utils.local import LocalProjections
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
@@ -273,7 +274,7 @@ def _scaled_on_sphere(
 
 
 def _scaled_landmarks(landmarks: Any, regions: Any, scale: np.ndarray, multipart: str, nearest: bool = False) -> list:
-    """Every landmark part scaled like the region, or region part, that contains its representative point.
+    """Every landmark part scaled like the region, or region part, that contains a point inside it.
 
     What lies outside all of them stays, or with ``nearest``, for landmarks already known to belong to these regions,
     is scaled like the closest one.
@@ -287,11 +288,12 @@ def _scaled_landmarks(landmarks: Any, regions: Any, scale: np.ndarray, multipart
     tree = shapely.STRtree(bodies)
 
     def scaled(part: BaseGeometry) -> BaseGeometry:
-        hits = tree.query(part.representative_point(), predicate="intersects")
+        anchor = interior_point(part)
+        hits = tree.query(anchor, predicate="intersects")
         if not len(hits):
             if not nearest:
                 return part
-            hits = tree.query_nearest(part.representative_point())
+            hits = tree.query_nearest(anchor)
         k = int(hits.min())
         origin = bodies[k].centroid
         return affinity.scale(part, factors[k], factors[k], origin=(origin.x, origin.y))

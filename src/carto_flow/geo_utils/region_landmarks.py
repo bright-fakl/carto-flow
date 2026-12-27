@@ -14,6 +14,8 @@ import numpy as np
 import shapely
 from numpy.typing import NDArray
 
+from .interior import interior_point
+
 __all__ = ["map_by_region"]
 
 
@@ -24,7 +26,7 @@ def map_by_region(
 
     ``landmarks`` and ``regions`` are in longitude and latitude; longitudes of either may continue beyond ±180. A point
     belongs to the region that contains it, and a part of a polygon to the region that contains the part's
-    representative point. ``move(i, shapes)`` returns the new shapes of the landmarks of region ``i``; a shape holds
+    interior point (see :func:`~carto_flow.geo_utils.interior.interior_point`). ``move(i, shapes)`` returns the new shapes of the landmarks of region ``i``; a shape holds
     all parts that one landmark has in that region. What lies outside all regions stays where it is.
     """
     tree = shapely.STRtree(np.asarray(list(regions), dtype=object))
@@ -39,7 +41,7 @@ def map_by_region(
     outside: dict[int, list] = {}
     for n, geometry in enumerate(geometries):
         for part in shapely.get_parts(geometry):
-            k = owner_of(part.representative_point())
+            k = owner_of(interior_point(part))
             if k < 0:
                 outside.setdefault(n, []).append(part)
             else:

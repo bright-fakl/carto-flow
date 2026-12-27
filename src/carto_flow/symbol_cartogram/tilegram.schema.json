@@ -244,6 +244,18 @@
           "minItems": 2,
           "maxItems": 2
         },
+        "canvas": {
+          "description": "The tiles that the map of the producer consists of, assigned or not, as runs [j, k, first, last]: the tiles [i, j, k] with first <= i <= last. A tile assigned outside the canvas belongs to it too.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          }
+        },
         "prototiles": {
           "type": "array",
           "minItems": 1,

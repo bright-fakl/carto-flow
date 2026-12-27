@@ -89,6 +89,17 @@ Releases before 2.0.0 have no changelog entry; see the
   sphere, not in the Equal Earth projection. A tiling other than the hexagon and `offset` raise for such data. Data that
   would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth projection, with a warning.
 
+### Changed (a loaded tilegram shows the tiles of the file)
+
+- `to_tilegram` writes the tiles of the layout, used or not, as the new optional field `lattice.canvas` of a periodic
+  lattice, so that `from_tilegram` gives exactly the computed tiles.
+- `from_tilegram` no longer adds empty tiles around the assigned ones: a periodic lattice gives the tiles of its
+  `canvas` and the assigned tiles, without a canvas the assigned tiles only. Pockets and holes are still found on the
+  lattice around them.
+- `apply_tilegram` adds to the tiles only those that the document assigns outside them, not the cells around them.
+- `plot_tiling` in longitude and latitude leaves out tiles beyond the outline of the map, which a document of another
+  producer can hold, instead of raising.
+
 ### Fixed (tilegrams of a lattice trimmed to the map)
 
 - `to_tilegram` wrote wrong tile references for a tile layout on a map of the whole earth, where the tiles beyond the

@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 
 from carto_flow import create_grouped_cartogram, position_colors, subdivide
 from carto_flow.data import load_us_census
+from carto_flow.flow_cartogram import MorphOptions
 from carto_flow.geo_utils import densify_coverage
 
 counties = load_us_census(level="county", population=True)
@@ -17,7 +18,9 @@ counties = counties[counties.Region == "Northeast"].reset_index(drop=True).to_cr
 counties = densify_coverage(counties, max_segment_length=5_000)
 colors = position_colors(counties, by="State Name")
 
-result = create_grouped_cartogram("flow", counties, by="State Name", size="Population")
+result = create_grouped_cartogram(
+    "flow", counties, by="State Name", size="Population", options=MorphOptions(show_progress=False)
+)
 filled, _ = subdivide(
     result.groups, result.members, by="State Name", size="Population", method="proportional", by_position=True
 )
@@ -34,4 +37,3 @@ for ax, (title, members, states) in zip(axes, maps, strict=True):
     ax.set_title(title)
     ax.set_axis_off()
 plt.tight_layout()
-plt.show()

@@ -9,6 +9,12 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Added (peak memory in the benchmarks)
+
+- The performance pages show the peak memory of every benchmark case next to its run time.
+- `benchmarks/run.py` runs all or part of the benchmarks. It keeps the stored results of the cases that do not run and
+  of the cases that fail, and each result names the date, machine and commit of its run.
+
 ### Fixed (thin polygons near a pole on the sphere)
 
 - Edges of a map no longer cross where they do not meet in the input, on the sphere and in a flat projection: where the

@@ -13,6 +13,7 @@ import shapely.affinity
 from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from carto_flow import compact_coverage, create_flow_cartogram, plot_globe
+from carto_flow._map import view
 from carto_flow.geo_utils import equal_area_crs, geodesic_area, to_lonlat
 
 
@@ -147,3 +148,35 @@ def test_a_tiny_part_on_the_coast_does_not_stop_the_compaction():
     moved = max(shapely.get_parts(result.geometry.iloc[0]), key=lambda p: p.area)
     # without the triangle the share of the area that moves is 0.126
     assert moved.symmetric_difference(first).area / first.area > 0.11
+
+
+def test_conic_input_around_a_pole_has_no_slivers_at_the_pole():
+    """The arc of the pole in a conic projection is the pole, not straight lines that leave slivers of water at it."""
+    lon = np.arange(-60.0, 61.0)
+    sector = Polygon([*((x, -70.0) for x in lon), *((x, -90.0) for x in lon[::-1])])
+    projected = gpd.GeoDataFrame(geometry=[sector], crs="EPSG:4326").to_crs("+proj=aea +lat_1=20 +lat_2=60")
+
+    result = compact_coverage(projected, projection="sphere")
+
+    # one ring, and on the sphere the area of the region that reaches the pole
+    assert len(result._map.ring_offsets) == 2
+    computed = gpd.GeoDataFrame(geometry=view(result._map), crs="EPSG:4326")
+    np.testing.assert_allclose(geodesic_area(computed), result.target_areas, rtol=5e-3)
+    np.testing.assert_allclose(
+        result.target_areas, geodesic_area(gpd.GeoDataFrame(geometry=[sector], crs=4326)), rtol=2e-3
+    )
+
+
+def test_conic_input_that_surrounds_a_pole_is_returned_along_the_pole():
+    """The compacted region is closed along the pole, which a conic projection draws as an arc."""
+    lon = np.arange(-180.0, 181.0)
+    cap = Polygon([*((x, -72.0) for x in lon), *((x, -90.0) for x in lon[::-1])])
+    projected = gpd.GeoDataFrame(geometry=[cap], crs="EPSG:4326").to_crs("+proj=aea +lat_1=20 +lat_2=60")
+
+    result = compact_coverage(projected, projection="sphere")
+
+    assert result.to_geodataframe().geometry.is_valid.all()
+    assert np.nanmax(np.abs(result.area_error_pct)) < 0.5
+    np.testing.assert_allclose(
+        result.target_areas, geodesic_area(gpd.GeoDataFrame(geometry=[cap], crs=4326)), rtol=2e-3
+    )

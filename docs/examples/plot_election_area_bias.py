@@ -73,7 +73,7 @@ for ax, (title, gdf) in zip(axes, maps.items(), strict=True):
     gdf.plot(column="dem_share", cmap="RdBu", norm=norm, edgecolor="white", linewidth=0.4, ax=ax)
     ax.set_title(f"{title}\narea-weighted Democratic share {area_weighted(gdf):.1%}", fontsize=10)
     ax.set_axis_off()
-fig.colorbar(ScalarMappable(norm, "RdBu"), ax=axes, shrink=0.6, label="Democratic share of the two-party vote")
+_ = fig.colorbar(ScalarMappable(norm, "RdBu"), ax=axes, shrink=0.6, label="Democratic share of the two-party vote")
 
 # %%
 # The area-weighted share is what a reader takes from the map. It is about 5 percentage points too low on the

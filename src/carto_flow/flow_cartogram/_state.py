@@ -133,8 +133,8 @@ class State:
     def lonlat_polygons(self) -> NDArray[np.object_]:
         """A state of the sphere in longitude and latitude, cut at longitude 180 and closed along the poles.
 
-        The polygons have the points of the state and those of the cuts; their edges are straight in longitude and
-        latitude.
+        The polygons have the points of the state, those of the cuts, and points where straight edges would cross
+        although the shortest paths do not; their edges are straight in longitude and latitude.
         """
         assert self.ring_areas is not None  # noqa: S101
         map_ = self.map()

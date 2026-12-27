@@ -9,6 +9,15 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (results on the sphere are valid polygons)
+
+- Results computed on the sphere and returned in longitude and latitude, or in the projection of the input, are valid
+  polygons; a world flow cartogram returned an invalid Antarctica. Where straight edges would cross although the edges
+  of the computation, the shortest paths, do not, points are added along the paths. The added points are in the
+  returned polygons only, not in the result, so states of one result can return different numbers of vertices.
+- A region whose outlines cross in the computation is returned as the area inside them, also where two of its parts
+  overlap. `Cartogram.invalid_regions` still lists it.
+
 ### Fixed (thin polygons near a pole on the sphere)
 
 - Edges of a map no longer cross where they do not meet in the input, on the sphere and in a flat projection: where the

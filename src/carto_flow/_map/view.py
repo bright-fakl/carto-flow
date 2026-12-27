@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from . import plane, sphere
 from .map import Map
+from .untangle import untangle
 
 __all__ = ["drawing_pieces", "view"]
 
@@ -74,7 +75,12 @@ def _distance_off(a: NDArray, b: NDArray, la: NDArray, lb: NDArray, pieces: NDAr
 
 
 def view(
-    map_: Map, points: NDArray | None = None, *, areas: NDArray | None = None, pieces: NDArray | None = None
+    map_: Map,
+    points: NDArray | None = None,
+    *,
+    areas: NDArray | None = None,
+    pieces: NDArray | None = None,
+    merge: bool = True,
 ) -> NDArray[np.object_]:
     """The regions of a state of a map as polygons, one per region.
 
@@ -90,12 +96,16 @@ def view(
     pieces : numpy.ndarray or None
         On the sphere, drawing points to add: the number of pieces of every border, as :func:`drawing_pieces` gives.
         None adds none.
+    merge : bool
+        On the sphere, join the parts of a region that overlap in the map, so that its polygon is valid. False leaves
+        them as separate parts of an invalid MultiPolygon.
 
     Returns
     -------
     numpy.ndarray
         Polygons and MultiPolygons, in the coordinates of the plane or in longitude and latitude, cut at longitude 180
-        and closed along the poles. A region collapsed to a point is a polygon on that point. A map with a layout gives
+        and closed along the poles. In longitude and latitude, points are added on the shortest paths of borders whose
+        straight lines would cross although the paths do not. A region collapsed to a point is a polygon on that point. A map with a layout gives
         polygons with the vertices of its input, one for one.
     """
     points = map_.points if points is None else points
@@ -115,14 +125,19 @@ def view(
 
     lonlat = sphere.to_lonlat(points)
     areas = map_.areas(points) if areas is None else areas
-    drawing = _drawing_points(map_, points, pieces)
+    first, second, _, _ = map_.borders()
+    divided = _without_crossings(points, lonlat, first, second, pieces)
+    drawing = _drawing_points(points, first, second, divided)
+    # the points at the ends of divided borders: a ring without two of them gets no drawing points
+    at_divided = np.zeros(len(points), dtype=bool)
+    at_divided[first[divided > 1]] = at_divided[second[divided > 1]] = True
     for g, own in enumerate(rings):
         whole: list[NDArray] = []
         fragments: list[NDArray] = []
         for v in own:
             if len(v) > 2:
                 p, ll = points[v], lonlat[v]
-                if drawing:
+                if np.count_nonzero(at_divided[v]) > 1:
                     between = [drawing.get((int(i), int(j))) for i, j in zip(v, np.roll(v, -1), strict=True)]
                     p = np.vstack([q for i, extra in enumerate(between) for q in (p[i : i + 1], _or_none(extra, 3))])
                     ll = sphere.to_lonlat(p)
@@ -134,25 +149,77 @@ def view(
         geometry = _assemble(closed, frame)
         if geometry is None:
             geometry = _collapsed(lonlat[own[0][0]]) if own else shapely.Polygon()
+        # parts that the computation laid over each other cover their union
+        if merge and isinstance(geometry, shapely.MultiPolygon) and not geometry.is_valid:
+            geometry = shapely.union_all(shapely.get_parts(geometry))
         out[g] = geometry
     return out
+
+
+def _without_crossings(
+    points: NDArray, lonlat: NDArray, first: NDArray, second: NDArray, pieces: NDArray | None
+) -> NDArray[np.int64]:
+    """Pieces of every border at which straight lines in longitude and latitude cross only where shortest paths do.
+
+    Starting from *pieces*, only borders that cross in this way get more. Borders whose shortest paths cross, as where
+    the computation folded an outline over itself, keep theirs.
+    """
+    start = np.ones(len(first), dtype=np.int64) if pieces is None else pieces
+
+    def inner(edges: NDArray, count: NDArray) -> tuple[NDArray, NDArray]:
+        between, offsets = _between(points[first[edges]], points[second[edges]], count)
+        return offsets, sphere.to_lonlat(between)
+
+    def paths_cross(pairs: NDArray) -> NDArray:
+        i, j = pairs.T
+        return sphere.arcs_cross(points[first[i]], points[second[i]], points[first[j]], points[second[j]])
+
+    begin, end = lonlat[first].copy(), lonlat[second].copy()
+    # a pole has no longitude of its own: the line to it runs along the meridian of the other end
+    for one, other in ((begin, end), (end, begin)):
+        pole = np.abs(one[:, 1]) >= 90.0 - _ON_CUT
+        one[pole, 0] = other[pole, 0]
+    divided, _ = untangle(
+        start,
+        inner,
+        begin,
+        end,
+        np.stack([begin, end], axis=1),
+        geographic=True,
+        tolerance=_ON_CUT,
+        paths_cross=paths_cross,
+        given_meet=False,
+        around=360.0,
+    )
+    return divided
+
+
+def _between(a: NDArray, b: NDArray, pieces: NDArray) -> tuple[NDArray, NDArray]:
+    """The points that cut the shortest paths from *a* to *b* into *pieces*, and where the points of each start."""
+    count = pieces - 1
+    offsets = np.concatenate([[0], np.cumsum(count)])
+    edge = np.repeat(np.arange(len(a)), count)
+    k = np.arange(offsets[-1]) - offsets[edge] + 1
+    return sphere.interpolate(a[edge], b[edge], k / pieces[edge]), offsets
 
 
 def _or_none(array: NDArray | None, width: int) -> NDArray:
     return np.zeros((0, width)) if array is None else array
 
 
-def _drawing_points(map_: Map, points: NDArray, pieces: NDArray | None) -> dict[tuple[int, int], NDArray]:
+def _drawing_points(
+    points: NDArray, first: NDArray, second: NDArray, pieces: NDArray
+) -> dict[tuple[int, int], NDArray]:
     """The drawing points between two points of the map, for both directions of every divided border."""
     out: dict[tuple[int, int], NDArray] = {}
-    if pieces is None:
+    divided = np.flatnonzero(pieces > 1)
+    if not len(divided):
         return out
-    first, second, _, _ = map_.borders()
-    for e in np.flatnonzero(pieces > 1):
-        i, j, k = int(first[e]), int(second[e]), int(pieces[e])
-        t = np.arange(1, k) / k
-        between = sphere.interpolate(np.tile(points[i], (k - 1, 1)), np.tile(points[j], (k - 1, 1)), t)
-        out[i, j], out[j, i] = between, between[::-1]
+    between, offsets = _between(points[first[divided]], points[second[divided]], pieces[divided])
+    for k, e in enumerate(divided.tolist()):
+        i, j = int(first[e]), int(second[e])
+        own = between[offsets[k] : offsets[k + 1]]
+        out[i, j], out[j, i] = own, own[::-1]
     return out
 
 
@@ -268,6 +335,11 @@ def _close(fragments: list[NDArray]) -> list[NDArray]:
     return rings
 
 
+def _inside(polygons: Any) -> Any:
+    """Valid polygons of everything inside the outlines of *polygons*, also where an outline covers a place twice."""
+    return shapely.make_valid(polygons, method="structure", keep_collapsed=False)
+
+
 def _assemble(rings: list[NDArray], frame: NDArray | None) -> Any:
     """A geometry of rings, counter-clockwise ones as outlines and clockwise ones as holes of the smallest outline
     around them; None without an area.
@@ -280,11 +352,11 @@ def _assemble(rings: list[NDArray], frame: NDArray | None) -> Any:
         outlines.append(frame)
     if not outlines:
         return None
-    shells = shapely.make_valid(np.array([shapely.Polygon(r) for r in outlines], dtype=object))
+    shells = _inside(np.array([shapely.Polygon(r) for r in outlines], dtype=object))
     size = shapely.area(shells)
     inside: list[list[NDArray]] = [[] for _ in outlines]
     for hole in holes:
-        probe = shapely.point_on_surface(shapely.make_valid(shapely.Polygon(hole)))
+        probe = shapely.point_on_surface(_inside(shapely.Polygon(hole)))
         around = np.flatnonzero(shapely.intersects(shells, probe))
         if len(around):
             inside[int(around[np.argmin(size[around])])].append(hole)
@@ -292,9 +364,9 @@ def _assemble(rings: list[NDArray], frame: NDArray | None) -> Any:
     for outline, own in zip(outlines, inside, strict=True):
         polygon = shapely.Polygon(outline, own)
         if not polygon.is_valid:
-            polygon = shapely.make_valid(shapely.Polygon(outline))
+            polygon = _inside(shapely.Polygon(outline))
             if own:
-                cut = shapely.union_all(shapely.make_valid(np.array([shapely.Polygon(h) for h in own], dtype=object)))
+                cut = shapely.union_all(_inside(np.array([shapely.Polygon(h) for h in own], dtype=object)))
                 polygon = shapely.difference(polygon, cut)
         parts += [q for q in shapely.get_parts(polygon) if isinstance(q, shapely.Polygon) and not q.is_empty]
     if not parts:

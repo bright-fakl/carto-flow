@@ -235,8 +235,9 @@ def compact_coverage(
         On the sphere an edge is the shortest path between its two points, and longitude and latitude edges longer
         than 1 degree get points along them. Each landmass (the polygons that share points, after neighbors within
         1 m of each other are joined) is compacted in its own equal-area projection centered on it, so every region
-        keeps its area on the earth. The result has the points of the computation and those of the cuts at longitude
-        180 and at the poles; for input in a projected coordinate system it also has a point at least every 25 km. A region with parts
+        keeps its area on the earth. The result has the points of the computation, those of the cuts at longitude
+        180 and at the poles, and points where straight edges would cross although the shortest paths do not; for
+        input in a projected coordinate system it also has a point at least every 25 km. A region with parts
         on several landmasses has each part compacted with its landmass; with ``target_areas`` all its parts change by
         the same factor. A polygon that touches no other and is smaller than 1 % of its region is left as it is.
         The landmasses are compacted one after the other, the largest first, and the coasts of the others are fixed
@@ -360,7 +361,7 @@ def compact_coverage(
             first, second, _, _ = new_map.borders()
             length = sphere.length(new_map.points[first], new_map.points[second])
             pieces = np.maximum(np.ceil(length / DEFAULT_DENSIFY), 1).astype(np.int64)
-        polygons = view(new_map, pieces=pieces)
+        polygons = view(new_map, pieces=pieces, merge=False)
         # regions with parts on two landmasses that came to overlap lose the area they share
         for row in np.flatnonzero(~shapely.is_valid(polygons)):
             parts = shapely.get_parts(polygons[row])

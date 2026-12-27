@@ -363,6 +363,13 @@ On the sphere (`projection="sphere"`) the flow cartogram runs on the sphere, and
 `SphereBackend.generator_anchor` is the anchor described below; `boundary="bbox"`
 (the whole earth) and a polygon are not changed by the morph.
 
+On the sphere the cells are bounded by great circles, and every iteration has two steps. The factor of each generator
+(the sphere counterpart of the power offset) is solved for with a damped Newton method on the exact cells, until every
+cell holds its target area within 0.01 %. Then each generator moves to the middle of its cell, the direction of the
+integral of the unit vector over the part of the cell on the land. Both are exact, so a small change of the input makes
+a small change of each step. The relaxation itself can still amplify a difference over the iterations: where two
+arrangements of the cells are both stable, a small change can decide between them.
+
 On the sphere, a longitude and latitude edge of the input or of a boundary
 polygon that is longer than 1 degree is the shortest path between its end points
 (see [long edges](../how-to/global-data.md#long-edges-in-longitude-and-latitude)).

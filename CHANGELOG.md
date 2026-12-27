@@ -47,6 +47,18 @@ Releases before 2.0.0 have no changelog entry; see the
   parts that the edge of the old map had cut. Input of the cartogram functions must not be torn; use this function
   instead of `to_crs` to change the central meridian.
 
+### Fixed (small differences of the input no longer rearrange Voronoi cells on the sphere)
+
+- The Voronoi cartogram with `projection="sphere"` solves for the cell areas on the exact cells in every iteration and
+  moves each generator to the exact middle of its cell. Before, moving the start points by 1 m could change which region
+  holds several percent of the land, and by 1 km a quarter to three quarters of it. Now 1 m changes nothing visible, and
+  1 km changes less than 5 percent on the US states and the countries of the world. Where the cells are small compared
+  with the move, as for congressional districts and counties, or the weights differ by orders of magnitude, a small
+  change can still lead the relaxation to another arrangement. Cell areas follow the weights also in cases that missed
+  them before, such as the continents by population. Runs on large inputs are faster. All sphere results change.
+- `area_cv` of an iteration, in `convergence_history` and for `area_cv_tol`, is that of the cells before their areas are
+  solved.
+
 ### Fixed (results near the far pole of a projection)
 
 - Results on the sphere returned in the projection of the input follow their edges where the projection stretches a
@@ -370,6 +382,7 @@ Releases before 2.0.0 have no changelog entry; see the
   keyframes on a globe, seen from a fixed point (`view=(lon, lat)` or geometries) or turning between two
   (`view=(start, end)`). Landmarks and displacement coordinates are drawn as in the map animations. A gallery example
   shows both views.
+
 ### Fixed (compaction next to very small or thin parts)
 
 - `compact_coverage`: a part far smaller than the map that touches other land (for example a triangle of 1 m2 at a

@@ -46,9 +46,8 @@ _POLE_SNAP = 1e-2
 
 # Data that reaches farther than this from its center (degrees) gets no azimuthal projection centered on it.
 _LARGEST_LAEA = 150.0
-# Edges up to this many degrees long are straight in longitude and latitude, as they are read; for the arcs that stand for
-# such an edge, points are added so far apart (within 1 m of the edge).
-_SHORT_EDGE = 1.001
+# Degrees between the points added to an edge that is straight in longitude and latitude, so that the arcs between them
+# stay within 1 m of it.
 _ARC = 0.1
 
 
@@ -195,14 +194,16 @@ def _area_moments(parts: NDArray) -> tuple[NDArray, NDArray]:
 def _along_edges(points: NDArray) -> tuple[NDArray, NDArray]:
     """Longitudes and latitudes of a ring with points added along its edges, for arcs that follow the edges.
 
-    Edges up to 1 degree long on the sphere are straight in longitude and latitude, so they get points :data:`_ARC`
-    degrees apart; so does an edge of a full turn of longitude, which has no length there and runs along its parallel.
+    Edges that :func:`~carto_flow._map.read.read` keeps as given (see :func:`~carto_flow._map.sphere.pieces`) are
+    straight in longitude and latitude, so they get points :data:`_ARC` degrees apart; so does an edge of a full turn of longitude, which has no length there and runs along its parallel.
     """
+    from .._map import sphere as surface  # imported here, as _map imports this module
+
     step = np.diff(points, axis=0)
     across = (np.abs(step[:, 0]) > 180.0) & (np.abs(step[:, 0]) < 360.0 - _SEAM_SNAP)  # across the antimeridian
     step[across, 0] -= 360.0 * np.sign(step[across, 0])
-    vectors = _unit_vectors(points[:, 0], points[:, 1])
-    short = np.sum(vectors[:-1] * vectors[1:], axis=1) >= np.cos(np.radians(_SHORT_EDGE))
+    vectors = surface.from_lonlat(points)
+    short = surface.pieces(surface.length(vectors[:-1], vectors[1:])) == 1
     pieces = np.where(short, np.ceil(np.abs(step).max(axis=1) / _ARC), 1.0).astype(int).clip(1)
     edge = np.repeat(np.arange(len(step)), pieces)
     share = (np.arange(len(edge)) - np.repeat(np.cumsum(pieces) - pieces, pieces)) / pieces[edge]

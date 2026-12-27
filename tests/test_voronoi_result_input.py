@@ -95,14 +95,14 @@ def test_other_projection_uses_the_exported_polygons(projected):
 
 def test_result_in_the_plane_on_the_sphere_is_its_polygons(projected):
     _, flow = projected
-    backend = SphereBackend(resolution=100)
+    backend = SphereBackend()
     a = _voronoi(flow, projection="sphere", backend=backend)
     assert _difference(a, _voronoi(flow.to_geodataframe(), projection="sphere", backend=backend)) == 0
 
 
 def test_result_on_the_sphere(sphere):
     _, flow = sphere
-    backend = SphereBackend(resolution=200)
+    backend = SphereBackend()
     result = _voronoi(flow, backend=backend)
     assert result.projection == "sphere" and result.metrics["converged"]
     # the polygons with points along the shortest paths give the same cells; those without do not cover the same land
@@ -172,7 +172,7 @@ def test_the_landmarks_of_a_result_are_used_where_it_left_them(west, south, size
     given = _landmarks(frame)
     flow = create_flow_cartogram(frame, "value", options=MORPH, landmarks=given, **kwargs)
     assert _apart(flow.landmarks, given) > 0.01 * size
-    backend = SphereBackend(resolution=200) if kwargs else None
+    backend = SphereBackend() if kwargs else None
 
     result = _voronoi(flow, backend=backend)
     assert list(result.landmarks) == ["cities", "parks"]
@@ -202,7 +202,7 @@ def test_the_landmarks_of_a_voronoi_result_and_of_a_flow_result_on_another_surfa
     assert _apart(again.landmarks, same.landmarks) < 1e-3
 
     flow = create_flow_cartogram(frame, "value", options=MORPH, landmarks=given)
-    backend = SphereBackend(resolution=200)
+    backend = SphereBackend()
     result = _voronoi(flow, projection="sphere", backend=backend)
     expected = _voronoi(flow.to_geodataframe(), projection="sphere", backend=backend, landmarks=flow.landmarks)
     assert _apart(result.landmarks, expected.landmarks) == 0

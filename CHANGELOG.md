@@ -9,6 +9,18 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (small differences of the input no longer rearrange Voronoi cells on the sphere)
+
+- The Voronoi cartogram with `projection="sphere"` solves for the cell areas on the exact cells in every iteration and
+  moves each generator to the exact middle of its cell. Before, moving the start points by 1 m could change which region
+  holds several percent of the land, and by 1 km a quarter to three quarters of it. Now 1 m changes nothing visible, and
+  1 km changes less than 5 percent on the US states and the countries of the world. Where the cells are small compared
+  with the move, as for congressional districts and counties, or the weights differ by orders of magnitude, a small
+  change can still lead the relaxation to another arrangement. Cell areas follow the weights also in cases that missed
+  them before, such as the continents by population. Runs on large inputs are faster. All sphere results change.
+- `area_cv` of an iteration, in `convergence_history` and for `area_cv_tol`, is that of the cells before their areas are
+  solved.
+
 ### Changed (points taken from a shape no longer depend on its vertices)
 
 - The Voronoi cartogram with `projection="sphere"` starts each generator at the area centroid of its region on the

@@ -1,4 +1,4 @@
-"""Compiled loops of the Voronoi cells on the sphere: the owner of a point, the cells, and their areas on the land.
+"""Compiled loops of the Voronoi cells on the sphere: the cells, their areas on the land and their middles.
 
 All points are unit vectors."""
 
@@ -7,62 +7,29 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from numba import njit, prange
+from numba import njit
 from numpy.typing import NDArray
 
 
-def sample_blocks(samples: NDArray, size: float = math.radians(8.0)) -> tuple[NDArray, NDArray, NDArray, NDArray]:
-    """Groups of nearby samples, for `owners`.
+@njit(cache=True)
+def own_cells(generators: NDArray, w: NDArray) -> NDArray:
+    """*w* with every ``w[i]`` at least ``w[j] + log(cos(d_ij)) / 2`` for the generators *j* less than 90 degrees away.
 
-    Returns the sample indices ordered by group, the first position of every group in that order (and the end), the
-    unit vector of the middle of every group and an angle around it that holds the group.
+    Generator *i* is in cell *i* if ``w[i] >= w[j] + log(cos(d_ij))`` for every *j*; with half of the logarithm it is
+    inside by a margin, so the cell has an area.
     """
-    lon, lat = np.arctan2(samples[:, 1], samples[:, 0]), np.arcsin(np.clip(samples[:, 2], -1.0, 1.0))
-    key = np.floor(lat / size).astype(np.int64) * 100000 + np.floor(lon / size).astype(np.int64)
-    order = np.argsort(key, kind="stable")
-    starts = np.flatnonzero(np.diff(key[order], prepend=key[order[0]] - 1))
-    centers = np.add.reduceat(samples[order], starts)
-    centers /= np.linalg.norm(centers, axis=1, keepdims=True)
-    group = np.repeat(np.arange(len(starts)), np.diff(starts, append=len(order)))
-    cosines = np.minimum.reduceat(np.einsum("ij,ij->i", samples[order], centers[group]), starts)
-    # the added angle covers the rounding of the bounds that use it
-    radii = np.arccos(np.clip(cosines, -1.0, 1.0)) + 1e-9
-    return order, np.append(starts, len(order)), centers, radii
-
-
-@njit(cache=True, parallel=True)
-def owners(
-    samples: NDArray, scaled: NDArray, order: NDArray, starts: NDArray, centers: NDArray, radii: NDArray
-) -> NDArray:
-    """For every sample the row of *scaled* with the largest dot product (the first of equal ones).
-
-    A row only competes for the samples of a group if its largest dot product there, |row| cos(max(angle - radius, 0))
-    with the angle to the middle of the group, reaches the smallest dot product of the best row, |row| cos(angle + radius).
-    """
-    out = np.empty(len(samples), dtype=np.int64)
-    size = np.sqrt(scaled[:, 0] ** 2 + scaled[:, 1] ** 2 + scaled[:, 2] ** 2)
-    for g in prange(len(centers)):
-        cos_r, sin_r = math.cos(radii[g]), math.sin(radii[g])
-        upper = np.empty(len(scaled))
-        floor = -np.inf
-        for j in range(len(scaled)):
-            c = centers[g, 0] * scaled[j, 0] + centers[g, 1] * scaled[j, 1] + centers[g, 2] * scaled[j, 2]
-            c = min(max(c / size[j], -1.0), 1.0) if size[j] > 0.0 else 0.0
-            s = math.sqrt(1.0 - c * c)
-            upper[j] = size[j] * (c * cos_r + s * sin_r if c <= cos_r else 1.0)
-            floor = max(floor, size[j] * (c * cos_r - s * sin_r if c >= -cos_r else -1.0))
-        near = np.flatnonzero(upper >= floor)
-        for k in range(starts[g], starts[g + 1]):
-            i = order[k]
-            x, y, z = samples[i, 0], samples[i, 1], samples[i, 2]
-            best = -np.inf
-            which = 0
-            for j in near:
-                value = x * scaled[j, 0] + y * scaled[j, 1] + z * scaled[j, 2]
-                if value > best:
-                    best = value
-                    which = j
-            out[i] = which
+    out = w.copy()
+    for i in range(len(w)):
+        for j in range(len(w)):
+            if w[j] <= out[i] or j == i:  # the logarithm is negative
+                continue
+            c = (
+                generators[i, 0] * generators[j, 0]
+                + generators[i, 1] * generators[j, 1]
+                + generators[i, 2] * generators[j, 2]
+            )
+            if c > 0.0:
+                out[i] = max(out[i], w[j] + 0.5 * math.log(c))
     return out
 
 
@@ -244,6 +211,35 @@ def _point(p: NDArray, q: NDArray, t: float) -> NDArray:
 
 
 @njit(cache=True)
+def _add_moment(moment: NDArray, p: NDArray, q: NDArray) -> None:
+    """Add to *moment* the part of the arc from *p* to *q* of the integral of the unit vector over a region.
+
+    The integral over a region of the sphere is half the sum, over the arcs that bound it counterclockwise, of the angle
+    of each arc times the unit normal of its plane.
+    """
+    x = p[1] * q[2] - p[2] * q[1]
+    y = p[2] * q[0] - p[0] * q[2]
+    z = p[0] * q[1] - p[1] * q[0]
+    sine = math.sqrt(x * x + y * y + z * z)
+    if sine > 0.0:
+        half = 0.5 * math.atan2(sine, p[0] * q[0] + p[1] * q[1] + p[2] * q[2]) / sine
+        moment[0] += half * x
+        moment[1] += half * y
+        moment[2] += half * z
+
+
+@njit(cache=True)
+def ring_moments(xyz: NDArray, start: NDArray) -> NDArray:
+    """The integral of the unit vector over the region to the left of each ring (see `_add_moment`)."""
+    out = np.zeros((len(start) - 1, 3))
+    for r in range(len(start) - 1):
+        a, b = start[r], start[r + 1]
+        for k in range(a, b):
+            _add_moment(out[r], xyz[k], xyz[k + 1 if k + 1 < b else a])
+    return out
+
+
+@njit(cache=True)
 def ring_areas(xyz: NDArray, start: NDArray, hole: NDArray, ellipsoid: bool) -> NDArray:
     """Area of the region to the left of each ring; holes count negative.
 
@@ -319,9 +315,12 @@ def _reach(center: NDArray, radius: float, unit: NDArray, cut: NDArray) -> int:
 
 
 @njit(cache=True)
-def _land_in_cell(ref: NDArray, unit: NDArray, rings: NDArray, ellipsoid: bool, land: tuple) -> float:
-    """Sum of the areas between *ref* and the edges of the land rings *rings* where they are inside the cell."""
-    xyz, _, ring_start, _, _, _, chunk_ptr, chunk_start, chunk_end, chunk_center, chunk_radius, _ = land
+def _land_in_cell(ref: NDArray, unit: NDArray, rings: NDArray, ellipsoid: bool, land: tuple, moment: NDArray) -> float:
+    """Sum of the areas between *ref* and the edges of the land rings *rings* where they are inside the cell.
+
+    The parts of the edges are added to *moment* (see `_add_moment`).
+    """
+    xyz, _, ring_start, _, _, _, chunk_ptr, chunk_start, chunk_end, chunk_center, chunk_radius, _ = land[:12]
     cut = np.empty(len(unit), dtype=np.bool_)
     total = 0.0
     for r in rings:
@@ -346,7 +345,9 @@ def _land_in_cell(ref: NDArray, unit: NDArray, rings: NDArray, ellipsoid: bool, 
                     elif sv < 0:
                         t1 = min(t1, su / (su - sv))
                 if t0 < t1:
-                    total += _arc_area(ref, _point(xyz[e], xyz[f], t0), _point(xyz[e], xyz[f], t1), ellipsoid)
+                    p, q = _point(xyz[e], xyz[f], t0), _point(xyz[e], xyz[f], t1)
+                    total += _arc_area(ref, p, q, ellipsoid)
+                    _add_moment(moment, p, q)
     return total
 
 
@@ -358,7 +359,7 @@ def _crossings(a: NDArray, tangent: NDArray, normal: NDArray, span: float, rings
     the land. *tangent* is ``normal x a``. The parity of the point in the middle is found by a ray to the east in
     longitude and latitude, the crossings before it undo that to the start.
     """
-    xyz, ll, ring_start, _, _, _, chunk_ptr, chunk_start, chunk_end, chunk_center, chunk_radius, chunk_box = land
+    xyz, ll, ring_start, _, _, _, chunk_ptr, chunk_start, chunk_end, chunk_center, chunk_radius, chunk_box = land[:12]
     half = 0.5 * span
     mid = math.cos(half) * a + math.sin(half) * tangent
     lon = math.degrees(math.atan2(mid[1], mid[0]))
@@ -397,7 +398,7 @@ def _crossings(a: NDArray, tangent: NDArray, normal: NDArray, span: float, rings
 
 
 @njit(cache=True)
-def _add_boundary(jacobian: NDArray, i: int, j: int, generators: NDArray, m: NDArray, length: float) -> None:
+def _add_boundary(row: NDArray, i: int, j: int, generators: NDArray, m: NDArray, length: float) -> None:
     """Add a piece of the boundary of cells *i* and *j* at the point *m* to the derivative of the area of cell *i*."""
     own, other = generators[i], generators[j]
     ci = max(m[0] * own[0] + m[1] * own[1] + m[2] * own[2], 1e-3)
@@ -407,8 +408,8 @@ def _add_boundary(jacobian: NDArray, i: int, j: int, generators: NDArray, m: NDA
         g = (own[d] - ci * m[d]) / ci - (other[d] - cj * m[d]) / cj
         square += g * g
     weight = length / max(math.sqrt(square), 1e-9)
-    jacobian[i, i] += weight
-    jacobian[i, j] -= weight
+    row[i] += weight
+    row[j] -= weight
 
 
 @njit(cache=True)
@@ -447,19 +448,27 @@ def cell_areas(
     ellipsoid: bool,
     derivative: bool,
     land: tuple,
-) -> tuple[NDArray, NDArray]:
-    """The areas of the cells *cells* on the land, and the derivative of the areas with respect to half the offsets.
+) -> tuple[NDArray, NDArray, NDArray, NDArray, NDArray]:
+    """The areas of the cells *cells* on the land, the integrals of the unit vector over them, and the derivative of the
+    areas with respect to half the offsets.
 
     The cell of ``cells[c]`` is bounded by the half spaces of the planes between its point and the points
     ``idx[ptr[c]:ptr[c + 1]]``. Its area is that of the exact cell, bounded by great-circle arcs, on the unit sphere
     or the authalic sphere. The boundary of the cell on the land is the part of the land rings inside the cell and
     the part of the cell edges on the land; the area is the sum of the triangles from a point of the cell to these
-    arcs. Without a derivative the array is empty.
+    arcs. The integrals are on the unit sphere. The derivative is sparse and is returned as rows, columns and values;
+    without a derivative they are empty.
     """
     n = len(points)
     area = np.zeros(n)
-    jacobian = np.zeros((n, n)) if derivative else np.zeros((0, 0))
-    ring_center, ring_radius, whole = land[3], land[4], land[5]
+    moment = np.zeros((n, 3))
+    room = ptr[-1] + len(cells) if derivative else 0
+    rows = np.empty(room, dtype=np.int64)
+    columns = np.empty(room, dtype=np.int64)
+    values = np.empty(room)
+    entries = 0
+    row = np.zeros(n)
+    ring_center, ring_radius, whole, moments = land[3], land[4], land[5], land[12]
     for c in range(len(cells)):
         i = cells[c]
         near = idx[ptr[c] : ptr[c + 1]]
@@ -492,11 +501,12 @@ def cell_areas(
             where = _reach(ring_center[r], ring_radius[r], bounding, cut)
             if where > 0:
                 total += whole[int(ellipsoid), r]
+                moment[i] += moments[r]
             elif where == 0:
                 meet[meets] = r
                 meets += 1
         rings = meet[:meets]
-        total += _land_in_cell(ref, bounding, rings, ellipsoid, land)
+        total += _land_in_cell(ref, bounding, rings, ellipsoid, land, moment[i])
         for q in range(len(plane)):
             a, b, normal = first[q], second[q], unit[plane[q]]
             tangent = np.array([
@@ -512,14 +522,23 @@ def cell_areas(
                 current = b if k == len(angles) else math.cos(end_angle) * a + math.sin(end_angle) * tangent
                 if on_land:
                     total += _arc_area(ref, last, current, ellipsoid)
+                    _add_moment(moment[i], last, current)
                     if derivative:
                         length = end_angle - start_angle
                         parts = int(length / STEP) + 1
                         for s in range(parts):
                             angle = start_angle + (s + 0.5) / parts * length
                             point = math.cos(angle) * a + math.sin(angle) * tangent
-                            _add_boundary(jacobian, i, near[plane[q]], generators, point, length / parts)
+                            _add_boundary(row, i, near[plane[q]], generators, point, length / parts)
                 on_land = not on_land
                 start_angle, last = end_angle, current
         area[i] = total
-    return area, jacobian
+        if derivative:
+            # the entries of this cell: itself and the neighbors along its boundary on the land
+            for q in range(-1, len(near)):
+                j = i if q < 0 else near[q]
+                if row[j] != 0.0:
+                    rows[entries], columns[entries], values[entries] = i, j, row[j]
+                    entries += 1
+                    row[j] = 0.0
+    return area, moment, rows[:entries], columns[:entries], values[:entries]

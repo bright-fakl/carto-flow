@@ -49,6 +49,7 @@ def ascend(
     after: Callable[[np.ndarray, Any, np.ndarray, Any], tuple[np.ndarray, Any]] = lambda w0, s0, w1, s1: (w1, s1),
     tries: int = 10,
     halvings: int = 0,
+    admissible: Callable[[Any, Any], bool] = lambda s0, s1: True,
 ) -> tuple[np.ndarray, Any, bool]:
     """Levenberg-Marquardt ascent from *w*; returns the offsets, their state and whether *done* said so.
 
@@ -57,7 +58,7 @@ def ascend(
     ``trial(w, step, t)`` to a new ``(w, state)``, *areas* giving the areas of a state, and keeps it if the gradient of the dual, ``target - areas(state_new)``, still points along the step; if no
     fraction is accepted the damping grows tenfold, up to *tries* times, and the ascent ends if none is. The damping
     starts at 1e-6, shrinks by 0.3 after a full step and is not reset. ``after`` may move the accepted offsets
-    further. ``done(w, state)`` is asked at the start of every iteration and at the end.
+    further. A step to a state for which ``admissible(state, state_new)`` is false is not accepted. ``done(w, state)`` is asked at the start of every iteration and at the end.
     """
     damping = 1e-6
     for _ in range(iterations):
@@ -70,7 +71,7 @@ def ascend(
             while accepted is None and t > 0.5**halvings * 0.99:
                 w_new, state_new = trial(w, step, t)
                 # F is larger at the end of the step if the gradient there still points along it
-                if (target - areas(state_new)) @ (w_new - w) >= 0.0:
+                if admissible(state, state_new) and (target - areas(state_new)) @ (w_new - w) >= 0.0:
                     accepted = (t, w_new, state_new)
                 else:
                     t *= 0.5

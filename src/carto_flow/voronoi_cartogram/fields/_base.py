@@ -251,6 +251,10 @@ class BaseField:
     # Public API
     # ------------------------------------------------------------------
 
+    def in_transition(self, iteration: int) -> bool:
+        """Whether the run is still changing what the points settle to."""
+        return False
+
     def get_points(self) -> np.ndarray:
         """Return current point positions, shape (n, 2)."""
         return self.points.copy()

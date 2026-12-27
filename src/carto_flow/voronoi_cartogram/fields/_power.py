@@ -281,15 +281,20 @@ class ClippedPowerDiagram:
         a, b, f_idx, g_idx = a[real], b[real], f_idx[real], g_idx[real]
         return raw, a, b, np.stack([vertices[f_idx], vertices[g_idx]], axis=1)
 
-    def _land_vertices(self, raw: np.ndarray) -> np.ndarray:
-        """Vertices of the cells inside the boundary (of the boundary tiles they overlap; every one lies on land)."""
+    def _land_vertices(self, raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Vertices of the cells inside the boundary and the cell of each (the cells are cut by the boundary tiles they
+        overlap, so every vertex lies on land)."""
         inside = sh.contains_properly(self.boundary, raw)
-        out = [sh.get_coordinates(raw[inside])]
+        whole = np.where(inside)[0]
+        xy, part = sh.get_coordinates(raw[whole], return_index=True)
+        verts, cell = [xy], [whole[part]]
         idx = np.where(~inside)[0]
         if len(idx):
             gi, ti = self._tree.query(raw[idx], predicate="intersects")
-            out.append(sh.get_coordinates(sh.intersection(raw[idx][gi], self._tiles[ti])))
-        return np.vstack(out)
+            xy, part = sh.get_coordinates(sh.intersection(raw[idx][gi], self._tiles[ti]), return_index=True)
+            verts.append(xy)
+            cell.append(idx[gi][part])
+        return np.vstack(verts), np.concatenate(cell)
 
     def _clip(self, raw: np.ndarray) -> np.ndarray:
         return clip_together(raw, np.arange(len(raw)), len(raw), self.boundary)
@@ -343,21 +348,20 @@ class ClippedPowerDiagram:
         target, so ``F`` increases.  Raising a cell can empty another one; the pass
         repeats a few times.
         """
+        # The passes only need the cells and their areas; the whole diagram is built once at the end.
+        raw, areas, start_lam = d.raw, d.areas, lam
         for _ in range(6):
-            empty = np.where(d.areas <= 0.0)[0]
+            empty = np.where(areas <= 0.0)[0]
             if not len(empty):
                 break
-            verts = self._land_vertices(d.raw)
-            others = np.setdiff1d(np.arange(len(points)), empty)
-            level = np.full(len(empty), np.inf)
-            centre = points.mean(axis=0)
-            shifted = points - centre
-            sq = (shifted**2).sum(axis=1)
-            for start in range(0, len(verts), 20000):
-                v = verts[start : start + 20000]
-                d2 = ((v - centre) ** 2).sum(axis=1)[:, None] + sq[None, :] - 2.0 * (v - centre) @ shifted.T
-                nearest = (d2[:, others] - lam[None, others]).min(axis=1)
-                level = np.minimum(level, (d2[:, empty] - nearest[:, None]).min(axis=0))
+            verts, cell = self._land_vertices(raw)
+            # The power of a vertex to the cell that it is a vertex of is the lowest of its powers to all cells.
+            nearest = ((verts - points[cell]) ** 2).sum(axis=1) - lam[cell]
+            level = np.empty(len(empty))
+            for start in range(0, len(empty), 64):
+                q = points[empty[start : start + 64]]
+                d2 = (verts[:, 0, None] - q[:, 0]) ** 2 + (verts[:, 1, None] - q[:, 1]) ** 2
+                level[start : start + 64] = (d2 - nearest[:, None]).min(axis=0)
             gap = level - lam[empty]
             frac = np.full(len(empty), 0.5)
             trial_lam = lam
@@ -371,6 +375,9 @@ class ClippedPowerDiagram:
                 # A cell's area grows about quadratically with its offset above the level.
                 frac[over] *= np.minimum(0.5, 0.7 * np.sqrt(targets[empty][over] / area[over]))
             lam = trial_lam
+            raw = self._hull(points, lam)[0]
+            areas = self._first_moments(raw, points)[0]
+        if lam is not start_lam:
             d = self._diagram(points, lam)
         return lam, d
 
@@ -407,7 +414,7 @@ class ClippedPowerDiagram:
         offsets: np.ndarray | None = None,
         *,
         rtol: float = 0.01,
-        max_iter: int = 50,
+        max_iter: int = 500,
         want_cells: bool = True,
     ) -> PowerFit:
         """Solve the offsets whose clipped power cells have the target areas.
@@ -423,7 +430,8 @@ class ClippedPowerDiagram:
         rtol : float
             Stop once every cell is within this relative error of its target.
         max_iter : int
-            Maximum number of Newton steps.
+            Maximum number of Newton steps.  A start far from the solution, with many cells of very different
+            targets, needs about a hundred; the ascent ends earlier when no step is accepted.
 
         Returns
         -------

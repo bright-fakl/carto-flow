@@ -194,9 +194,11 @@ def _sphere_voronoi(
 
     errors: list[float] = []
     converged = False
+    stop_reason = "step_limit"
     # the offsets act like squared radii; the steps start at a part of that of a mean cell
     solver = _Offsets(len(present), 0.2 * land_area / (np.pi * len(present)))
-    for iteration in range(options.n_iter):
+    # the sphere has no convergence monitor; its default is a fixed number of iterations
+    for iteration in range(30 if options.n_iter is None else options.n_iter):
         for _ in range(_SAMPLE_STEPS):
             owner = _owners(samples, generators, offsets, blocks)
             share = np.bincount(owner, minlength=len(present)) / len(samples)
@@ -220,6 +222,7 @@ def _sphere_voronoi(
             options.area_cv_tol is not None and errors[-1] < options.area_cv_tol
         ):
             converged = True
+            stop_reason = "tol" if options.tol is not None and displacement < options.tol else "area_cv_tol"
             break
     else:
         converged = options.tol is None and options.area_cv_tol is None
@@ -278,6 +281,7 @@ def _sphere_voronoi(
         metrics={
             "n_iterations": len(errors),
             "converged": converged,
+            "stop_reason": stop_reason,
             "initial_area_cv": float(np.std(areas) / areas.mean()),
             "final_area_cv": errors[-1] if errors else None,
             "mean_area_error_pct": mean_error,

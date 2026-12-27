@@ -17,7 +17,7 @@ from shapely.errors import ShapelyError
 from shapely.geometry import Point
 
 from .._clip import clip_together
-from ._base import BaseField, _extract_exact_cells, _keep_polygonal, drop_sliver_holes
+from ._base import BaseField, _keep_polygonal, drop_sliver_holes
 from ._power import ClippedPowerDiagram, PowerFit, nonempty_offsets
 
 # Keep every power-diagram cell non-empty when extracting the final cells
@@ -25,14 +25,7 @@ from ._power import ClippedPowerDiagram, PowerFit, nonempty_offsets
 # options: set to False to restore the unguarded solver.
 ENSURE_NONEMPTY_POWER_CELLS = True
 
-# Apply the same guard during relaxation, to seeds that lost all their pixels.
-# Off by default: on top of the guard above it removes further degenerate cells
-# at coarse resolutions (districts + 5000 m: 46 -> 35 at res 32, 9 -> 7 at 48,
-# 1 -> 0 at 128) but it perturbs the Lloyd trajectory, and at res 256 it raised
-# the satellite-component count from 16 to 19.  See the PR for the measurement.
-ENSURE_NONEMPTY_POWER_CELLS_IN_RELAXATION = False
-
-# Weighted relaxation: the power offsets leak at
+# The power offsets of the relaxation leak at
 # ``area_equalizer_rate * min(1, WEIGHTED_OFFSET_LEAK * lag)`` per iteration,
 # where ``lag`` is the median generator-to-centroid distance in units of the
 # mean cell radius.
@@ -203,9 +196,12 @@ class RasterField(BaseField):
         # Anchor positions: the initial generators, carried along by an elastic
         # boundary's flow (see _deform_boundary).
         self._anchors = self.points.copy() if self._generator_anchor > 0.0 else None
-        # Weighted euclidean runs use additive power offsets fitted to the
-        # weight-proportional areas; the final cells are exact power cells.
-        self._power_weighted = self._weights is not None and not self._geodesic_voronoi
+        # Euclidean runs use additive power offsets fitted to the target areas,
+        # equal ones without weights; the final cells are exact power cells.
+        # ``area_equalizer_rate=0`` without weights asks for plain Voronoi cells.
+        self._power_weighted = not self._geodesic_voronoi and (self._weights is not None or area_eq_weight > 0.0)
+        if self._power_weighted and self._weights is None:
+            self._weights = np.ones(len(arr))
         self.power_fit: PowerFit | None = None
         self._power_diagram: ClippedPowerDiagram | None = None
         if self._geodesic_voronoi and self._weights is not None:
@@ -895,13 +891,10 @@ class RasterField(BaseField):
         self._deform_boundary()
         self._apply_boundary_adhesion()
 
-        G = len(self.points)
-        use_offsets = area_eq_weight > 0.0 or self._power_weighted
         if self._geodesic_voronoi:
             areas, target = self._geodesic_step()
         else:
-            offsets = self._power_offsets if use_offsets else np.zeros(G)
-            areas, target = self._diagram().centroids(self.points, offsets)
+            areas, target = self._diagram().centroids(self.points, self._power_offsets)
         total = float(areas.sum())
         if self._anchors is not None:
             target = (1.0 - self._generator_anchor) * target + self._generator_anchor * self._anchors
@@ -923,14 +916,6 @@ class RasterField(BaseField):
             leak = area_eq_weight * min(1.0, WEIGHTED_OFFSET_LEAK * lag)
             self._power_offsets *= 1.0 - leak
             self._power_offsets += area_eq_weight * 2.0 * (target_areas - areas)
-        elif area_eq_weight > 0.0 and self._weights is None and not self._geodesic_voronoi:
-            self._power_offsets *= 1.0 - area_eq_weight
-            self._power_offsets += area_eq_weight * 2.0 * (total / G - areas)
-            if ENSURE_NONEMPTY_POWER_CELLS_IN_RELAXATION:
-                starved = areas == 0
-                if starved.any():
-                    self._power_offsets[starved] = self._nonempty_offsets()[starved]
-
         self.points = (
             self.points
             + relaxation_factor * (target - self.points)
@@ -984,12 +969,15 @@ class RasterField(BaseField):
         cells[sized] = self.power_fit.cells
         return cells
 
+    def in_transition(self, iteration: int) -> bool:
+        ramping = self._weights is not None and iteration < self._weight_ramp_iters
+        moving = self._boundary_elasticity > 0.0 and self._elastic_verts is not None and not self._elastic_done
+        return ramping or moving
+
     def get_cells(self) -> np.ndarray:
         if self._power_weighted:
             return self._fit_power_cells()
         if not self._geodesic_voronoi:
-            if self._area_eq_weight == 0.0 and self._weights is None:
-                return _extract_exact_cells(self.points, self._current_boundary)
             return self._cells_of_offsets()
         # Geodesic cell borders are not straight: label an upsampled grid
         # (default 4x computation resolution).

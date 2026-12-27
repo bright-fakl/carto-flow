@@ -9,6 +9,18 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (Voronoi cartogram on flat maps: small differences of the input)
+
+- With `RasterBackend` and Euclidean distances, areas and centroids are measured on the cell polygons instead of being
+  counted on a grid of pixels. Start points moved by a meter no longer rearrange a part of the map. Larger differences
+  can still lead to another arrangement; this comes from the relaxation itself.
+- `RasterBackend` moves each generator to the centroid of its cell (`relaxation="lloyd"`) instead of stepping past it,
+  which enlarged small differences.
+- Cells of runs without weights are exact power cells with straight edges.
+- `RasterBackend.resolution`, `output_resolution` and `cell_smoothing_px` affect only geodesic distances and, for
+  `resolution`, the elastic boundary.
+- All results of `RasterBackend` change.
+
 ### Fixed (conic input that reaches a pole)
 
 - `to_lonlat` adds no points to an edge between two vertices on the same pole where the projection draws the pole as

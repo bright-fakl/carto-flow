@@ -612,16 +612,11 @@ class VoronoiCartogram:
     def degenerate_cells(self) -> list[Any]:
         """Index labels of cells that collapsed to a point or (near-)zero area.
 
-        A cell degenerates for one of two reasons:
-
-        * **starved generator** -- the generator lost all of its raster pixels,
-          typically because the grid resolution is too coarse for the smallest
-          target areas.  Raising the backend resolution is the usual remedy.
-        * **extraction failure** -- the generator owns pixels, but converting
-          them to a polygon failed (e.g. the clip against a boundary carrying
-          degenerate rings collapsed the cell).  This emits its own
-          ``RuntimeWarning`` naming the seed; raising the resolution does not
-          help.
+        A cell degenerates when it holds no land at the end of the run. With
+        ``distance_mode="geodesic"`` it can also be that the generator lost all
+        of its grid pixels, which a higher backend resolution usually remedies,
+        or that converting its pixels to a polygon failed, which emits its own
+        ``RuntimeWarning`` naming the seed.
 
         Either way the cell has no area, so it contributes an area error of
         -100%, is omitted from plots, and is exported by

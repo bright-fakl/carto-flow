@@ -324,13 +324,13 @@ class ExactBackend:
 
 @dataclass
 class RasterBackend:
-    """Raster nearest-neighbor Lloyd relaxation backend.
+    """Lloyd relaxation backend with weights, geodesic distances and an elastic boundary (the default).
 
-    Uses a precomputed grid of land pixels for Voronoi labeling — typically
-    10-50x faster than the exact scipy backend.
+    With ``distance_mode="euclidean"`` the areas and centroids of the cells are measured exactly on the cell polygons;
+    ``"geodesic"`` labels a grid of land pixels.
 
     With ``weights`` (and ``distance_mode="euclidean"``), the cells are power
-    cells: a pixel belongs to the generator that minimizes
+    cells: a point belongs to the generator that minimizes
     ``|x - p_i|^2 - λᵢ``.  The per-generator offsets ``λᵢ`` are adapted
     during relaxation so that cell areas follow the weights, and the final
     cells are exact power-diagram polygons (convex before clipping to the
@@ -344,10 +344,11 @@ class RasterBackend:
     resolution : int
         Grid resolution applied to the longest bounding-box dimension; the
         shorter dimension is scaled proportionally.  200-400 is a good
-        starting point.
+        starting point.  Used with ``distance_mode="geodesic"`` and with an
+        elastic boundary.
     relaxation : float, str, RelaxationSchedule, or callable
         Internal tuning setting (a non-default value is deprecated).  Relaxation factor schedule (see
-        :class:`ExactBackend`).
+        :class:`ExactBackend`).  Default ``"lloyd"``: each step moves a generator to the centroid of its cell.
     adjacency_spring : float
         Spring force strength for input-adjacent centroids (see
         :class:`ExactBackend`).  With ``premorph`` the starting layout already keeps adjacent regions
@@ -374,7 +375,7 @@ class RasterBackend:
         Pixel-to-centroid distance algorithm.
 
         ``"euclidean"``
-            cKDTree nearest-neighbor (default, fastest).  Compatible with
+            Straight-line distance, with exact cells (default).  Compatible with
             ``area_equalizer_rate > 0``.
         ``"geodesic"``
             Multi-source BFS; wavefront cannot cross inactive (water) pixels,
@@ -386,7 +387,7 @@ class RasterBackend:
     area_equalizer_rate : float
         Internal tuning setting (a non-default value is deprecated).  Learning rate for the power-diagram offsets ``λᵢ``
         (``distance_mode="euclidean"`` only).  Each iteration the offsets
-        are moved in proportion to each cell's pixel-area deficit.  Without
+        are moved in proportion to each cell's area deficit.  Without
         ``weights`` the update is leaky and drives the cells toward equal
         area.  With ``weights`` it drives them toward weight-proportional
         areas: the offsets accumulate the deficit and leak only while the
@@ -404,18 +405,15 @@ class RasterBackend:
         weights.  ``0`` = no ramp.  Default ``10``.
     output_resolution : int or None
         Internal tuning setting (a non-default value is deprecated).  Upsampled grid resolution used only for final cell extraction when
-        ``distance_mode="geodesic"`` or ``area_equalizer_rate > 0`` without
-        weights.  Ignored for plain euclidean with ``area_equalizer_rate=0``
-        and for weighted euclidean runs (exact polygons).  ``None`` = 4x
+        ``distance_mode="geodesic"``; euclidean cells are exact polygons.  ``None`` = 4x
         ``resolution``.
     cell_smoothing_px : float
         Internal tuning setting (a non-default value is deprecated).  Tolerance for smoothing pixel staircases on extracted cells, in
         final-grid pixels (the extraction grid is ``output_resolution`` or
-        4x ``resolution``). Resolution-independent by construction. For
+        4x ``resolution``). Used with ``distance_mode="geodesic"``. For
         cartographic generalisation in map units, apply
         :func:`carto_flow.geo_utils.simplify_coverage` to the result
-        instead. ``0`` disables smoothing. Not used for weighted euclidean
-        runs, whose cells are exact polygons. Default ``3.0``.
+        instead. ``0`` disables smoothing. Default ``3.0``.
     generator_anchor : float or None
         Pull of each generator toward its starting position, in ``[0, 1]``.
         Each relaxation step moves a generator toward
@@ -460,7 +458,7 @@ class RasterBackend:
     """
 
     resolution: int = 300
-    relaxation: float | str | RelaxationSchedule | Callable[[int], float] = "overrelax"
+    relaxation: float | str | RelaxationSchedule | Callable[[int], float] = "lloyd"
     adjacency_spring: float = 0.0
     intra_group_spring: float | None = None
     boundary: AdhesiveBoundary | ElasticBoundary | None = None
@@ -492,7 +490,7 @@ class RasterBackend:
             raise ValueError(f"area_equalizer_rate must be >= 0, got {self.area_equalizer_rate}")
         if self.generator_anchor is not None and not (0.0 <= self.generator_anchor <= 1.0):
             raise ValueError(f"generator_anchor must be in [0, 1], got {self.generator_anchor}")
-        if not (isinstance(self.relaxation, str) and self.relaxation == "overrelax"):
+        if not (isinstance(self.relaxation, str) and self.relaxation == "lloyd"):
             _warn_internal("RasterBackend", "relaxation")
         if self.area_equalizer_rate != 0.1:
             _warn_internal("RasterBackend", "area_equalizer_rate")

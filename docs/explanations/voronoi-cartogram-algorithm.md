@@ -84,9 +84,9 @@ flowchart LR
 
     subgraph Loop[ITERATION LOOP]
         direction TB
-        L1[Label pixels / compute cells<br/>euclidean or geodesic BFS]
+        L1[Compute cells<br/>exact, or geodesic BFS on a grid]
         L1 --> L2[Compute weighted centroid<br/>of each cell]
-        L2 --> L3[Over-relaxed update<br/>p ← p + α·c − α·p]
+        L2 --> L3[Move generators<br/>p ← p + α·c − α·p]
         L3 --> L4[Constrain points<br/>inside boundary]
         L4 --> L5[Optional: topology repair]
         L5 --> L6[Compute area CV]
@@ -109,16 +109,15 @@ flowchart LR
 
 ### Per-Iteration Steps
 
-**Pixel labeling / cell computation** differs by backend (see [Backends](#the-two-backends)).
+**Cell computation** differs by backend (see [Backends](#the-two-backends)).
 
-**Centroid**: For the raster backend, the centroid of cell $i$ is the mean
-position of the pixels $k$ assigned to it:
+**Centroid**: the centroid $\mathbf{c}_i$ of cell $i$ is the area centroid of the
+part of the cell inside the outer boundary, computed from the cell polygon. With
+`distance_mode="geodesic"` it is the mean position of the grid pixels assigned to
+the cell.
 
-$$
-\mathbf{c}_i = \frac{1}{|V_i|} \sum_{k \in V_i} \mathbf{x}_k
-$$
-
-**Over-relaxed update**: $\mathbf{p}_i \leftarrow \mathbf{p}_i + \alpha(\mathbf{c}_i - \mathbf{p}_i)$.
+**Update**: $\mathbf{p}_i \leftarrow \mathbf{p}_i + \alpha(\mathbf{c}_i - \mathbf{p}_i)$, with
+$\alpha = 1$ for `RasterBackend` (see [Relaxation Schedule](#relaxation-schedule)).
 With `RasterBackend(generator_anchor=a)` the target $\mathbf{c}_i$ is replaced by
 $(1 - a)\,\mathbf{c}_i + a\,\mathbf{s}_i$, where $\mathbf{s}_i$ is the
 generator's starting position (see [Flow Pre-morph and Generator Anchor](#flow-pre-morph-and-generator-anchor)).
@@ -144,7 +143,7 @@ intersection of half-planes: a convex polygon (before clipping to the outer
 boundary) that shares its edges exactly with its neighbors. Raising
 $\lambda_i$ grows cell $i$.
 
-**During relaxation** the offsets are adapted on the raster: each iteration
+**During relaxation** the offsets are adapted: each iteration
 moves $\lambda_i$ by `area_equalizer_rate` $\cdot\, 2 (a_i^{\text{target}} - a_i)$,
 so the offsets accumulate each cell's area deficit, and the generators move to
 the centroids of their power cells. While the generators are still far from
@@ -154,7 +153,7 @@ many generators start clustered. The target areas are ramped from equal to
 weight-proportional over `weight_ramp_iters` iterations.
 
 **A weight of zero** gives a target area of zero. The generator takes part in the relaxation, where its offset falls
-until it holds no pixels, and is left out of the final cells. Its cell is a polygon collapsed to a point at the
+until it holds no area, and is left out of the final cells. Its cell is a polygon collapsed to a point at the
 generator.
 
 **Final cells** are computed exactly. For fixed generators, offsets that give
@@ -182,7 +181,7 @@ maximum errors, whenever the mean area error of a weighted result exceeds
 
 **Limits.** The Newton step keeps the generators fixed, so it fixes the areas
 but not the shapes: when the relaxation has not settled (too few iterations, or
-target cells only a few pixels large at the chosen `resolution`), some
+targets that differ by orders of magnitude), some
 generators end up far from the centroid of their cell, and small cells can
 become thin slivers. A convex cell clipped to a non-convex boundary can also
 split into several parts across a bay or lake. `ExactBackend` and
@@ -194,17 +193,18 @@ split into several parts across a bay or lake. `ExactBackend` and
 
 ### RasterBackend (default)
 
-Labels a raster grid of `resolution × resolution` pixels by the nearest
-generator. The weighted centroid of each label region is then computed as
-a pixel average.
+With `distance_mode="euclidean"` the cells are computed as polygons (Voronoi
+cells, or power cells with offsets), clipped to the outer boundary, and measured
+exactly. With `distance_mode="geodesic"` a grid of pixels is labeled, `resolution`
+pixels along the longer axis, and areas and centroids are counted on it.
 
-**Speed**: 10–50× faster than the exact backend because centroid computation reduces to array indexing (no geometric intersection).
+It is the only backend with weights, geodesic distances and an elastic boundary.
 
 Key parameters:
 
 | Parameter | Default | Description |
 |---|---|---|
-| `resolution` | 300 | Pixel grid size (longer axis) |
+| `resolution` | 300 | Grid size (longer axis) for geodesic distances and for the elastic boundary |
 | `distance_mode` | `"euclidean"` | `"euclidean"` or `"geodesic"` (unweighted only; see [Geodesic Labeling](voronoi-cartogram-geodesic-labeling.md)) |
 | `boundary` | `None` | `None` (rigid) or `ElasticBoundary` |
 | `adjacency_spring` | 0.0 | Spring strength preserving adjacency; little effect with `premorph` |
@@ -228,9 +228,8 @@ precise cell shapes matter for downstream analysis.
 
 ## Relaxation Schedule
 
-The relaxation schedule is an internal setting (see [Internal and deprecated settings](#internal-and-deprecated-settings)). The over-relaxation factor $\alpha$ controls step size. A value $\alpha > 1$
-(SOR) converges faster than plain Lloyd ($\alpha = 1$) but can overshoot if
-too large.
+The relaxation schedule is an internal setting (see [Internal and deprecated settings](#internal-and-deprecated-settings)). The factor $\alpha$ controls step size. `RasterBackend` uses plain Lloyd steps ($\alpha = 1$). A value
+$\alpha > 1$ (over-relaxation) takes longer steps, and also enlarges small differences between runs.
 
 `RelaxationSchedule(start, decay, minimum)` decays the factor geometrically:
 
@@ -238,7 +237,16 @@ $$
 \alpha_i = \max(\text{minimum},\ \text{start} \times \text{decay}^i)
 $$
 
-The default `"overrelax"` is `RelaxationSchedule(start=1.9, decay=0.98, minimum=1.0)`.
+`ExactBackend` uses `"overrelax"`, which is `RelaxationSchedule(start=1.9, decay=0.98, minimum=1.0)`.
+
+---
+
+## Sensitivity to the Input
+
+Cells that share no border with each other can often be arranged in more than one stable way. Where two arrangements
+are close, a small difference of the input (start points or weights) can grow over the iterations until another
+arrangement is reached. Differences of some meters leave the result unchanged; differences that are not small compared
+with the cells can rearrange a part of the map. `generator_anchor` holds the generators nearer to where they started.
 
 ---
 
@@ -424,9 +432,9 @@ if two generators cross, their cell assignments may swap unexpectedly. Use
 generators may cluster near the boundary if their target area is large compared
 to available boundary-adjacent space. `ElasticBoundary` mitigates this.
 
-**Resolution trade-off (RasterBackend).** Higher `resolution` gives smoother
-cell boundaries and more accurate centroids but increases memory and compute
-time quadratically. Values of 300–512 are typical.
+**Resolution (RasterBackend).** `resolution` affects geodesic distances and the
+elastic boundary only; memory and time grow quadratically with it. Values of
+300–512 are typical.
 
 ## Landmarks
 

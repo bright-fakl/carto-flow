@@ -590,47 +590,27 @@ class TestDegenerateCells:
         assert result.degenerate_cells == [gdf.index[0]]
         assert any("collapsed to a point" in str(w.message) for w in caught)
 
-    def test_power_offset_guard_reduces_degenerate_cells_on_us_districts(self):
-        """Regression test for the reproduction case of the investigation.
-
-        US congressional districts simplified at 5000 m, grouped by state, at a
-        coarse raster resolution: several cells used to collapse to a Point.
-        """
+    def test_no_small_district_loses_its_cell(self):
+        """US congressional districts simplified at 5000 m, grouped by state: several cells used to collapse to a
+        Point, when their areas were counted on a coarse grid."""
         import warnings
 
         import carto_flow.data as examples
-        import carto_flow.voronoi_cartogram.fields._raster as raster
         from carto_flow.geo_utils.simplification import simplify_coverage
 
         districts = examples.load_us_census(population=True, level="congressional_district")
         districts = simplify_coverage(districts, tolerance=5000, min_island_size=50000)
 
-        def run():
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                return create_voronoi_cartogram(
-                    districts,
-                    backend=RasterBackend(resolution=64),
-                    options=VoronoiOptions(n_iter=30, area_cv_tol=0.1),
-                    group_by="State Name",
-                )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = create_voronoi_cartogram(
+                districts,
+                options=VoronoiOptions(n_iter=30, area_cv_tol=0.1),
+                group_by="State Name",
+            )
 
-        guarded = run()
-        try:
-            raster.ENSURE_NONEMPTY_POWER_CELLS = False
-            unguarded = run()
-        finally:
-            raster.ENSURE_NONEMPTY_POWER_CELLS = True
-
-        assert len(guarded.degenerate_cells) < len(unguarded.degenerate_cells)
-        # No cell may be a line geometry, at any resolution.
-        assert all(c.geom_type in ("Polygon", "MultiPolygon", "Point") for c in guarded.cells)
-        # The guard perturbs the final extraction slightly, so allow a small
-        # amount of slack on this coarse (non-converged) R=64 run; it must
-        # not make area accuracy meaningfully worse. The guard's real
-        # benefit shows at coarser resolutions (e.g. 69.5 -> 62.7 at R=32),
-        # so 1% slack here still catches a genuine regression.
-        assert guarded.metrics["mean_area_error_pct"] <= unguarded.metrics["mean_area_error_pct"] * 1.01
+        assert result.degenerate_cells == []
+        assert all(c.geom_type in ("Polygon", "MultiPolygon") for c in result.cells)
 
 
 class TestSliverHoleBoundary:
@@ -1285,3 +1265,21 @@ def test_neighboring_cells_share_the_points_of_their_borders(backend):
     result = create_voronoi_cartogram(world, backend=backend)
     cells = np.asarray(result.to_geodataframe().geometry.values, dtype=object)
     assert shapely.is_empty(shapely.coverage_invalid_edges(cells)).all()
+
+
+class TestSmallInputDifferences:
+    """Areas and centroids are measured exactly, so nearly equal inputs give nearly equal cells."""
+
+    @pytest.mark.parametrize("weights", [None, "Population"])
+    def test_start_points_moved_by_a_meter(self, weights, monkeypatch):
+        import carto_flow.data as examples
+        import carto_flow.voronoi_cartogram.api as api
+
+        states = examples.load_us_census(population=True, contiguous_only=True)
+        central_points = api.central_points
+        first = create_voronoi_cartogram(states, weights=weights)
+        monkeypatch.setattr(api, "central_points", lambda geoms: np.add(central_points(geoms), [1.0, -1.0]))
+        second = create_voronoi_cartogram(states, weights=weights)
+
+        moved = sum(a.symmetric_difference(b).area for a, b in zip(first.cells, second.cells, strict=True)) / 2.0
+        assert moved < 1e-3 * sum(c.area for c in first.cells)

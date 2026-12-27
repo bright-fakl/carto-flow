@@ -1,4 +1,8 @@
-"""Raster nearest-neighbor Lloyd relaxation field."""
+"""Lloyd relaxation field of the raster backend.
+
+With Euclidean distances the cells are power cells, measured exactly; geodesic labeling and the elastic boundary work
+on a grid.
+"""
 
 from __future__ import annotations
 
@@ -83,14 +87,14 @@ def _refine_rings(rings: list[NDArray[np.float64]], spacing: float) -> list[NDAr
 
 
 class RasterField(BaseField):
-    """Raster nearest-neighbor Lloyd relaxation.
+    """Lloyd relaxation with a power diagram or, for geodesic distances, with a labeled grid.
 
     Parameters
     ----------
     arr, boundary
         See :class:`BaseField`.
     resolution : int
-        Grid resolution (longest dimension).
+        Grid resolution (longest dimension), used with geodesic labeling and with an elastic boundary.
     boundary_elasticity : float
         Elastic boundary deformation strength ``[0, 1]``.  ``0`` = rigid
         hard-clip.  ``> 0`` = the boundary is deformed by an FFT velocity field
@@ -126,7 +130,7 @@ class RasterField(BaseField):
         When ``True`` and ``labeling="geodesic"``, emit warnings for
         misplaced BFS seeds (cross-water labeling diagnostics).
     cell_smoothing_px : float
-        Tolerance for smoothing pixel staircases on extracted cells, in
+        Geodesic labeling only.  Tolerance for smoothing pixel staircases on extracted cells, in
         final-grid pixels (the extraction grid is ``final_resolution`` or
         4x ``resolution``).  Resolution-independent by construction.
         ``0`` disables smoothing.  For cartographic generalisation in map
@@ -213,7 +217,8 @@ class RasterField(BaseField):
 
         if self._boundary_elasticity > 0.0:
             self._init_elastic_state(boundary)
-        self._precompute_grid()
+        if self._geodesic_voronoi or self._boundary_elasticity > 0.0:
+            self._precompute_grid()
         if self._boundary_elasticity > 0.0:
             if geometries is None:
                 raise ValueError("an elastic boundary needs the input geometries")
@@ -731,7 +736,7 @@ class RasterField(BaseField):
         return cell_polys
 
     def _build_cells_upsampled(self, res: int) -> np.ndarray:
-        """Re-run NN (or geodesic) labeling at resolution *res* and return cell polys.
+        """Re-run the geodesic labeling at resolution *res* and return cell polys.
 
         Builds a fresh grid from the current boundary at the requested
         resolution, labels every pixel to its nearest generator, converts the
@@ -740,6 +745,8 @@ class RasterField(BaseField):
         """
         import shapely as sh
         from scipy.spatial import cKDTree
+
+        from ..geodesic import geodesic_label_active
 
         boundary = self._current_boundary
         minx, miny, maxx, maxy = boundary.bounds
@@ -758,43 +765,18 @@ class RasterField(BaseField):
         py = gy_grid.ravel().astype(np.float32)
         active = sh.contains_xy(boundary, px, py)
 
-        if self._geodesic_voronoi:
-            from ..geodesic import geodesic_label_active
-
-            _result = geodesic_label_active(
-                self.points,
-                px[active].astype(np.float64),
-                py[active].astype(np.float64),
-                active,
-                nx,
-                ny,
-                return_debug=False,
-                grid_x_coords=xs,
-                grid_y_coords=ys,
-            )
-            labels_active = np.asarray(_result, dtype=np.int32)
-        else:
-            gx_active = px[active].astype(np.float32)
-            gy_active = py[active].astype(np.float32)
-            pts32 = self.points.astype(np.float32)
-            use_offsets = (self._area_eq_weight > 0.0 or self._power_weighted) and self._power_offsets is not None
-
-            if use_offsets:
-                m_active = int(active.sum())
-                chunk = 4096
-                labels_active = np.empty(m_active, dtype=np.int32)
-                lam = self._nonempty_offsets() if ENSURE_NONEMPTY_POWER_CELLS else self._power_offsets
-                lam32 = lam.astype(np.float32)
-                for start in range(0, m_active, chunk):
-                    end = min(start + chunk, m_active)
-                    dx = gx_active[start:end, None] - pts32[None, :, 0]
-                    dy = gy_active[start:end, None] - pts32[None, :, 1]
-                    dist = dx * dx + dy * dy - lam32[None, :]
-                    labels_active[start:end] = dist.argmin(axis=1).astype(np.int32)
-            else:
-                pts_active = np.column_stack([gx_active.astype(np.float64), gy_active.astype(np.float64)])
-                _, labels_nn = cKDTree(self.points).query(pts_active, workers=-1)
-                labels_active = labels_nn.astype(np.int32)
+        _result = geodesic_label_active(
+            self.points,
+            px[active].astype(np.float64),
+            py[active].astype(np.float64),
+            active,
+            nx,
+            ny,
+            return_debug=False,
+            grid_x_coords=xs,
+            grid_y_coords=ys,
+        )
+        labels_active = np.asarray(_result, dtype=np.int32)
 
         label_flat = np.zeros(nx * ny, dtype=np.int32)
         label_flat[np.where(active)[0]] = labels_active
@@ -822,9 +804,27 @@ class RasterField(BaseField):
         )
 
     def get_cells_for_contiguity(self) -> np.ndarray:
-        # Use computation-resolution raster cells: faster than exact Voronoi,
-        # and correctly reflects the topology used during Lloyd relaxation.
-        return self._build_cells_upsampled(self._raster_resolution)
+        # Geodesic cells at the computation resolution reflect the topology used during relaxation.
+        if self._geodesic_voronoi:
+            return self._build_cells_upsampled(self._raster_resolution)
+        return self._cells_of_offsets()
+
+    # -- Power cells ----------------------------------------------------------
+
+    def _diagram(self) -> ClippedPowerDiagram:
+        """Power diagrams inside the current boundary."""
+        boundary = self._current_boundary
+        if self._power_diagram is None or self._power_diagram.boundary is not boundary:
+            self._power_diagram = ClippedPowerDiagram(boundary)
+        return self._power_diagram
+
+    def _cells_of_offsets(self) -> np.ndarray:
+        """Exact power cells of the current generators and offsets; a point for a cell without land."""
+        lam = self._nonempty_offsets() if ENSURE_NONEMPTY_POWER_CELLS else self._power_offsets
+        cells = self._diagram().cells(self.points, lam)
+        for i in np.flatnonzero(shapely.area(cells) == 0.0):
+            cells[i] = Point(self.points[i])
+        return cells
 
     # -- Power-offset guard -------------------------------------------------
 
@@ -839,6 +839,46 @@ class RasterField(BaseField):
 
     # -- Lloyd step ---------------------------------------------------------
 
+    def _geodesic_step(self) -> tuple[np.ndarray, np.ndarray]:
+        """Area and centroid of each geodesic cell, counted on the grid; a cell without pixels keeps its generator."""
+        from ..geodesic import geodesic_label_active
+
+        if self._boundary_elasticity > 0.0:
+            active = self._elastic_active_mask
+            gx, gy = self._grid_pts_x[active], self._grid_pts_y[active]
+        else:
+            active = self._initial_active_mask
+            gx, gy = self._grid_pts_x, self._grid_pts_y
+        G = len(self.points)
+        _result = geodesic_label_active(
+            self.points,
+            gx,
+            gy,
+            active,
+            self._grid_nx,
+            self._grid_ny,
+            return_debug=self._debug_geodesic,
+            grid_x_coords=self._grid_x_coords,
+            grid_y_coords=self._grid_y_coords,
+        )
+        if self._debug_geodesic:
+            labels, _di = _result
+            self._debug_geodesic_last = _di
+            if _di["n_misplaced"] > 0:
+                warnings.warn(
+                    f"geodesic labeling (relax): "
+                    f"{_di['n_misplaced']} seed(s) placed in wrong "
+                    f"connected component (cross-water labeling likely)",
+                    stacklevel=4,
+                )
+        else:
+            labels = np.asarray(_result, dtype=np.intp)
+        counts = np.bincount(labels, minlength=G)
+        safe = np.maximum(counts, 1)
+        centroids = np.column_stack([np.bincount(labels, weights=v, minlength=G) / safe for v in (gx, gy)])
+        centroids[counts == 0] = self.points[counts == 0]
+        return counts * self._pixel_area, centroids
+
     def _relax_raster(
         self,
         relaxation_factor: float,
@@ -847,8 +887,6 @@ class RasterField(BaseField):
         iteration: int = 0,
         intra_topology_weight: float = 0.0,
     ) -> None:
-        from scipy.spatial import cKDTree
-
         # Deform boundary first so that labeling and centroid updates use the
         # updated active region.  This eliminates the boundary-Lloyd ordering
         # mismatch that caused satellite pixel regions (cell-inside-cell).
@@ -857,93 +895,39 @@ class RasterField(BaseField):
         self._deform_boundary()
         self._apply_boundary_adhesion()
 
-        if self._boundary_elasticity > 0.0:
-            mask = self._elastic_active_mask
-            gx = self._grid_pts_x[mask]
-            gy = self._grid_pts_y[mask]
-            gf32 = self._grid_pts_f32[mask]
-        else:
-            gx = self._grid_pts_x
-            gy = self._grid_pts_y
-            gf32 = self._grid_pts_f32
-
         G = len(self.points)
-        m = len(gx)
-        pts32 = self.points.astype(np.float32)
-        chunk = 4096
-        labels: np.ndarray = np.empty(m, dtype=np.intp)
-
+        use_offsets = area_eq_weight > 0.0 or self._power_weighted
         if self._geodesic_voronoi:
-            from ..geodesic import geodesic_label_active
-
-            active_flat = self._elastic_active_mask if self._boundary_elasticity > 0.0 else self._initial_active_mask
-            _result = geodesic_label_active(
-                self.points,
-                gx,
-                gy,
-                active_flat,
-                self._grid_nx,
-                self._grid_ny,
-                return_debug=self._debug_geodesic,
-                grid_x_coords=self._grid_x_coords,
-                grid_y_coords=self._grid_y_coords,
-            )
-            if self._debug_geodesic:
-                labels, _di = _result
-                self._debug_geodesic_last = _di
-                if _di["n_misplaced"] > 0:
-                    import warnings
-
-                    warnings.warn(
-                        f"geodesic labeling (relax): "
-                        f"{_di['n_misplaced']} seed(s) placed in wrong "
-                        f"connected component (cross-water labeling likely)",
-                        stacklevel=3,
-                    )
-            else:
-                labels = np.asarray(_result, dtype=np.intp)
-        elif area_eq_weight > 0.0 or self._power_weighted:
-            lam32 = self._power_offsets.astype(np.float32)
-            for start in range(0, m, chunk):
-                end = min(start + chunk, m)
-                dx = gx[start:end, None] - pts32[None, :, 0]
-                dy = gy[start:end, None] - pts32[None, :, 1]
-                labels[start:end] = (dx * dx + dy * dy - lam32[None, :]).argmin(axis=1)
+            areas, target = self._geodesic_step()
         else:
-            _, labels = cKDTree(self.points).query(gf32, workers=-1)
-
-        counts = np.bincount(labels, minlength=G)
-        sum_x = np.bincount(labels, weights=gx, minlength=G)
-        sum_y = np.bincount(labels, weights=gy, minlength=G)
-        safe = np.maximum(counts, 1)
-        target = np.column_stack([sum_x / safe, sum_y / safe])
-        target[counts == 0] = self.points[counts == 0]
+            offsets = self._power_offsets if use_offsets else np.zeros(G)
+            areas, target = self._diagram().centroids(self.points, offsets)
+        total = float(areas.sum())
         if self._anchors is not None:
             target = (1.0 - self._generator_anchor) * target + self._generator_anchor * self._anchors
 
         if self._power_weighted:
-            # Offset update toward weight-proportional pixel counts.  The
-            # offsets integrate the count error; while the generators are still
+            # Offset update toward weight-proportional areas.  The
+            # offsets integrate the area error; while the generators are still
             # far from their cell centroids they also leak, which damps the
             # interplay between offsets and Lloyd moves (a pure integrator
             # oscillates when many generators start clustered).  Once the
-            # generators settle the leak vanishes and the counts converge.
+            # generators settle the leak vanishes and the areas converge.
             if self._weight_ramp_iters > 0:
                 ramp = min(iteration / self._weight_ramp_iters, 1.0)
                 shares = (1.0 - ramp) + ramp * self._weights
             else:
                 shares = self._weights
-            target_counts = shares / shares.sum() * m
+            target_areas = shares / shares.sum() * total
             lag = float(np.median(np.linalg.norm(target - self.points, axis=1))) / self._cell_radius
             leak = area_eq_weight * min(1.0, WEIGHTED_OFFSET_LEAK * lag)
             self._power_offsets *= 1.0 - leak
-            self._power_offsets += area_eq_weight * 2.0 * self._pixel_area * (target_counts - counts)
+            self._power_offsets += area_eq_weight * 2.0 * (target_areas - areas)
         elif area_eq_weight > 0.0 and self._weights is None and not self._geodesic_voronoi:
-            target_counts = float(m) / G
             self._power_offsets *= 1.0 - area_eq_weight
-            self._power_offsets += area_eq_weight * 2.0 * self._pixel_area * (target_counts - counts)
+            self._power_offsets += area_eq_weight * 2.0 * (total / G - areas)
             if ENSURE_NONEMPTY_POWER_CELLS_IN_RELAXATION:
-                starved = counts == 0
+                starved = areas == 0
                 if starved.any():
                     self._power_offsets[starved] = self._nonempty_offsets()[starved]
 
@@ -953,7 +937,7 @@ class RasterField(BaseField):
             + self._topology_spring(topology_weight, intra_topology_weight)
         )
 
-        self._last_counts = counts
+        self._last_areas = areas
         self._constrain_points()
 
     def relax(
@@ -965,17 +949,17 @@ class RasterField(BaseField):
         intra_topology_weight: float = 0.0,
         **_kwargs: Any,
     ) -> None:
-        """Run one raster Lloyd step."""
+        """Run one Lloyd step."""
         self._relax_raster(relaxation_factor, topology_weight, area_eq_weight, iteration, intra_topology_weight)
 
     def area_cv(self) -> float:
-        if not hasattr(self, "_last_counts"):
+        if not hasattr(self, "_last_areas"):
             raise RuntimeError("call relax() at least once before area_cv()")
-        counts = self._last_counts.astype(float)
-        # Weighted target: count[i] should be proportional to weight[i].
+        areas = self._last_areas
+        # Weighted target: area[i] should be proportional to weight[i].
         # Normalize so that convergence -> CV -> 0 regardless of weight magnitude.
         # A weight of zero has no relative error: the spread is taken over the other cells.
-        normalized = counts if self._weights is None else counts[self._weights > 0] / self._weights[self._weights > 0]
+        normalized = areas if self._weights is None else areas[self._weights > 0] / self._weights[self._weights > 0]
         mean = float(np.mean(normalized))
         return 0.0 if mean == 0 else float(np.std(normalized) / mean)
 
@@ -987,14 +971,13 @@ class RasterField(BaseField):
         :attr:`power_fit`.
         """
         boundary = self._current_boundary
-        if self._power_diagram is None or self._power_diagram.boundary is not boundary:
-            self._power_diagram = ClippedPowerDiagram(boundary)
+        diagram = self._diagram()
         weights = cast(np.ndarray, self._weights)
         targets = weights / weights.sum() * float(boundary.area)
         # A generator of weight zero has no cell, so the diagram is fitted to the others.
         sized = targets > 0.0
         offsets = None if self._power_offsets is None else self._power_offsets[sized]
-        self.power_fit = self._power_diagram.fit(self.points[sized], targets[sized], offsets, rtol=self._area_tol)
+        self.power_fit = diagram.fit(self.points[sized], targets[sized], offsets, rtol=self._area_tol)
         if sized.all():
             return self.power_fit.cells
         cells = np.full(len(targets), shapely.Polygon(), dtype=object)
@@ -1004,12 +987,11 @@ class RasterField(BaseField):
     def get_cells(self) -> np.ndarray:
         if self._power_weighted:
             return self._fit_power_cells()
-        # Plain euclidean (no weights, no power-diagram): exact Voronoi is pixel-perfect.
-        # Geodesic or area_eq_weight>0 require raster upsampling because the
-        # cell boundaries are not standard Voronoi bisectors.
-        if not self._geodesic_voronoi and self._area_eq_weight == 0.0 and self._weights is None:
-            return _extract_exact_cells(self.points, self._current_boundary)
-        # Geodesic / power-weighted: exact Voronoi gives wrong cell shapes;
-        # use upsampled raster NN (default 4x computation resolution).
+        if not self._geodesic_voronoi:
+            if self._area_eq_weight == 0.0 and self._weights is None:
+                return _extract_exact_cells(self.points, self._current_boundary)
+            return self._cells_of_offsets()
+        # Geodesic cell borders are not straight: label an upsampled grid
+        # (default 4x computation resolution).
         res = self._final_resolution or (4 * self._raster_resolution)
         return self._build_cells_upsampled(res)

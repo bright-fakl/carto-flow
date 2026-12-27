@@ -26,6 +26,7 @@ its own land or other land has no edge and no area to differentiate.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import cast
 
 import numpy as np
@@ -35,6 +36,7 @@ from scipy.spatial import ConvexHull, QhullError
 
 from .._clip import clip_together
 from .._dual import ascend, damped_solve
+from ._moment_kernels import clipped_moments
 
 
 def nonempty_offsets(points: np.ndarray, offsets: np.ndarray, max_passes: int = 5, margin: float = 0.0) -> np.ndarray:
@@ -166,6 +168,47 @@ class ClippedPowerDiagram:
                 out[k, idx] += np.bincount(gi, weights=m(parts, part_centers), minlength=len(idx))
         return out
 
+    def centroids(self, points: np.ndarray, offsets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Area and centroid of each power cell inside the boundary; the generator stands for the centroid of a cell
+        without area."""
+        points = self._separate_duplicates(points)
+        area, mx, my = self._first_moments(self._hull(points, offsets)[0], points)
+        centroid = points.copy()
+        sized = area > 0.0
+        centroid[sized] += np.column_stack([mx[sized], my[sized]]) / area[sized, None]
+        return area, centroid
+
+    def _first_moments(self, raw: np.ndarray, centers: np.ndarray) -> np.ndarray:
+        """Area of each convex cell inside the boundary and the integrals of ``x - c`` and ``y - c`` over that part,
+        ``c`` the cell's row of *centers*; shape (3, n)."""
+        xy, cell = sh.get_coordinates(raw, return_index=True)
+        closing = np.r_[cell[1:] != cell[:-1], True]
+        xy, cell = xy[~closing], cell[~closing]
+        start = np.searchsorted(cell, np.arange(len(raw) + 1))
+        # A cell inside the boundary is its own land; the others are cut out of the land rings that they reach.
+        inside = sh.contains_properly(self.boundary, raw)
+        rings, ring_start, ring_tree = self._land_rings
+        cut = np.where(~inside)[0]
+        k, r = ring_tree.query(raw[cut])
+        order = np.lexsort((r, k))
+        ptr = np.searchsorted(cut[k[order]], np.arange(len(raw) + 1))
+        return clipped_moments(xy, start, centers, inside, ptr, rings, ring_start, r[order])
+
+    @cached_property
+    def _land_rings(self) -> tuple[np.ndarray, np.ndarray, sh.STRtree]:
+        """The rings of the boundary tiles (vertices and the start of each ring; shells counterclockwise, holes
+        clockwise) and a tree of their envelopes."""
+        parts = sh.get_parts(self._tiles)
+        rings = sh.get_rings(sh.orient_polygons(parts[sh.get_type_id(parts) == 3]))
+        xy, ring = sh.get_coordinates(rings, return_index=True)
+        closing = np.r_[ring[1:] != ring[:-1], True]
+        xy, ring = xy[~closing], ring[~closing]
+        return xy, np.searchsorted(ring, np.arange(len(rings) + 1)), sh.STRtree(rings)
+
+    def cells(self, points: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+        """The power cells inside the boundary."""
+        return self._clip(self._hull(self._separate_duplicates(points), offsets)[0])
+
     def _diagram(self, points: np.ndarray, offsets: np.ndarray) -> _Diagram:
         """Power diagram with the areas, moments and edge lengths inside the boundary."""
         raw, a, b, ends = self._hull(points, offsets)
@@ -176,7 +219,7 @@ class ClippedPowerDiagram:
     def _areas_of(self, points: np.ndarray, offsets: np.ndarray, which: np.ndarray) -> np.ndarray:
         """Areas inside the boundary of the power cells ``which`` only."""
         raw = self._hull(points, offsets)[0]
-        return self._measure(raw[which], _area)[0]
+        return self._first_moments(raw[which], points[which])[0]
 
     def _hull(self, points: np.ndarray, offsets: np.ndarray):
         """Unclipped cells and the generator pairs and end points of their shared edges, via the lower convex hull of the lifted generators."""

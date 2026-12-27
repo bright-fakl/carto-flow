@@ -319,7 +319,8 @@ def _boundary_as_read(boundary: Any) -> Any:
     try:
         frame = _as_read(frame)
     except ValueError as error:
-        raise ValueError(f"invalid boundary: {error}") from error
+        hint = " Add points along a long edge, for example with shapely.segmentize(boundary, 10)."
+        raise ValueError(f"invalid boundary: {error}{hint}") from error
     return wrap_longitudes(frame).geometry.iloc[0]
 
 

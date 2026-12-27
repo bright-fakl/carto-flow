@@ -237,15 +237,13 @@ def _beyond_the_map(polygons: list, crs: Any) -> NDArray[np.bool_]:
     return beyond
 
 
-def _on_the_map(tiling: TilingResult, crs: Any, always: NDArray[np.intp] | None = None) -> TilingResult:
+def _on_the_map(tiling: TilingResult, crs: Any) -> TilingResult:
     """The lattice without the tiles that reach beyond the area that the projection *crs* covers.
 
     A lattice over the bounding box of data on a map of the whole earth reaches beyond the outline of the map. Other
-    input is returned unchanged. The tiles with the indices *always* stay.
+    input is returned unchanged.
     """
     beyond = _beyond_the_map(tiling.polygons, crs)
-    if always is not None:
-        beyond[always] = False
     return tiling._select(np.flatnonzero(~beyond)) if beyond.any() else tiling
 
 

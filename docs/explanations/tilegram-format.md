@@ -43,6 +43,7 @@ An infinite lattice that repeats a few tile shapes, the **prototiles**, along tw
 | `type` | yes | `"periodic"` |
 | `basis` | yes | the two independent vectors `u` and `v` |
 | `prototiles` | yes | one or more prototiles |
+| `canvas` | no | the tiles of the map, see [Canvas](#canvas) |
 
 A prototile has:
 
@@ -56,6 +57,12 @@ A prototile has:
 A tile of the lattice is `[i, j, k]`: whole numbers `i` and `j` for the cell and `k` for the prototile, counted from 0. Its polygon is the polygon of prototile `k` shifted by `i*u + j*v`; its center is shifted the same way. The neighbor `[di, dj, k]` of a tile in cell `(i, j)` is the tile `[i + di, j + dj, k]`.
 
 Neighbor lists agree in both directions: if prototile `a` lists `[di, dj, b]`, prototile `b` lists `[-di, -dj, a]`.
+
+#### Canvas
+
+A periodic lattice has no end. `canvas` lists the tiles that the map of the producer consists of, the assigned and the empty ones, as runs `[j, k, first, last]`: the tiles `[i, j, k]` with `first <= i <= last`. A run ends where it starts or later.
+
+A reader shows the tiles of the canvas and the assigned tiles, and without a canvas the assigned tiles only. An assigned tile need not be in the canvas; it belongs to it, and a writer may add it. The canvas does not limit which tiles may be assigned.
 
 ### Explicit lattice
 

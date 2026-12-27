@@ -20,6 +20,10 @@ Releases before 2.0.0 have no changelog entry; see the
   rows. Borders of neighbors without the same points that cross as shortest paths give a `UserWarning`.
 - Points of the input that differ only by rounding count as one point, and get no added points.
 
+### Changed (isotile 0.1.1 is required)
+
+- The requirement is `isotile>=0.1.1`, which uses less memory and time to generate the tiles of large regions.
+
 ### Changed (loaded tilegrams have a gap between the symbols)
 
 - `SymbolCartogram.from_tilegram` draws the symbols with the gap of `TileLayout`, `spacing=0.05`, as a computed
@@ -95,6 +99,17 @@ Releases before 2.0.0 have no changelog entry; see the
 - `TileLayout` with `projection="auto"` computes data that covers too much of the earth for one local projection on the
   sphere, not in the Equal Earth projection. A tiling other than the hexagon and `offset` raise for such data. Data that
   would need more than the 6,000 tiles of the largest grid is computed in the Equal Earth projection, with a warning.
+
+### Changed (a loaded tilegram shows the tiles of the file)
+
+- `to_tilegram` writes the tiles of the layout, used or not, as the new optional field `lattice.canvas` of a periodic
+  lattice, so that `from_tilegram` gives exactly the computed tiles.
+- `from_tilegram` no longer adds empty tiles around the assigned ones: a periodic lattice gives the tiles of its
+  `canvas` and the assigned tiles, without a canvas the assigned tiles only. Pockets and holes are still found on the
+  lattice around them.
+- `apply_tilegram` adds to the tiles only those that the document assigns outside them, not the cells around them.
+- `plot_tiling` in longitude and latitude leaves out tiles beyond the outline of the map, which a document of another
+  producer can hold, instead of raising.
 
 ### Fixed (tilegrams of a lattice trimmed to the map)
 

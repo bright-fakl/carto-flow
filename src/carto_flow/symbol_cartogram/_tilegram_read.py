@@ -127,6 +127,12 @@ def _is_pairs(value: Any) -> bool:
     )
 
 
+def _is_runs(value: Any) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(run, list | tuple) and len(run) == 4 and all(_is_whole(v) for v in run) for run in value
+    )
+
+
 def _check_periodic(lattice: dict[str, Any], problems: list[str]) -> None:
     if not _fields(
         lattice,
@@ -136,13 +142,15 @@ def _check_periodic(lattice: dict[str, Any], problems: list[str]) -> None:
             "basis": lambda v: isinstance(v, list) and len(v) == 2 and all(_is_point(p) for p in v),
             "prototiles": lambda v: isinstance(v, list) and len(v) > 0,
         },
-        {},
+        {"canvas": _is_runs},
     ):
         return
     basis = np.asarray(lattice["basis"], dtype=float)
     if abs(np.linalg.det(basis)) <= _ZERO * np.prod(np.linalg.norm(basis, axis=1)):
         problems.append("the two vectors of 'basis' must be independent")
     prototiles = lattice["prototiles"]
+    if any(not 0 <= k < len(prototiles) or first > last for _, k, first, last in lattice.get("canvas", [])):
+        problems.append("'canvas' has a run of a prototile that does not exist or one that ends before it starts")
     ok = [
         _fields(
             p,

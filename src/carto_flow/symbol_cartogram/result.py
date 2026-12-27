@@ -795,7 +795,8 @@ class SymbolCartogram:
         The document is a JSON-compatible dictionary (see :func:`~carto_flow.symbol_cartogram.tilegram_schema`
         for its schema). It holds the lattice of the tiles (in the plane the periodic lattice: polygons of the
         prototiles and which tiles touch; on the sphere every tile of the grid, with its center and corners in
-        longitude and latitude, and the pairs that share an edge), the regions, the tiles of each region, the groups of ``group_by``, the bordering pairs of regions,
+        longitude and latitude, and the pairs that share an edge), in the plane also every tile of the layout, used or
+        not (``lattice.canvas``), the regions, the tiles of each region, the groups of ``group_by``, the bordering pairs of regions,
         and the outlines of the input simplified to 3 % of a tile width (in longitude and latitude on the sphere).
         Regions are identified by the index label
         of their row, as text. A group has its ``group_by`` value, as text, as id and name. A region with a null
@@ -859,8 +860,8 @@ class SymbolCartogram:
         ValueError
             If the document breaks a rule of the format, or changes something other than the assignment: the
             regions, their tile counts or group membership, the tile outlines of the lattice (compared to a
-            thousandth of a tile). Any tile of the lattice may be used: in the plane the tile set of the cartogram grows
-            to cover it.
+            thousandth of a tile). Any tile of the lattice may be used: in the plane the cartogram takes
+            those assigned outside its own.
             :meth:`from_tilegram` loads such a document as a new cartogram. Also raised for a tile that reaches beyond
             the outline of the map of a projected ``crs``, and for the cases of :meth:`to_tilegram`.
         TypeError
@@ -894,7 +895,10 @@ class SymbolCartogram:
         data. Its index holds the region ids as text; convert it to join other data, for example
         ``cartogram.to_geodataframe().index.astype(int)``, or compare on ``str(label)``.
 
-        Each symbol is its tile with the gap of ``spacing``, all of one size without ``size``. The input geometry of a region is taken from the first of ``references``
+        The tiles of the cartogram are those of the document: for a periodic lattice the tiles of its ``canvas`` and
+        the assigned tiles, without a canvas the assigned tiles only; for an explicit and a sphere lattice all listed
+        tiles. Each symbol is its tile with the gap of ``spacing``, all of one size without ``size``. The input
+        geometry of a region is taken from the first of ``references``
         that holds shapes for regions; without it the geometry is None, the region has no displacement, and the
         metrics have no land holes. A reference by ``href`` is not read. A ``crs`` that cannot be parsed, or that
         is not geographic with a sphere lattice, is ignored with a warning. A sphere lattice gives a cartogram on

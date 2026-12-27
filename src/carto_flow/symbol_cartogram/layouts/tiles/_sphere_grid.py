@@ -1,45 +1,66 @@
-"""The hexagon grid on the sphere: an icosahedral grid of tiles with nearly equal areas.
+"""The grids of tiles on the sphere: hexagons on an icosahedron and squares on a cube, with nearly equal areas.
 
-The grid is the dual of a geodesic subdivision of the icosahedron (a Goldberg polyhedron). For the indices ``(m, n)``
-it has ``10 * (m * m + m * n + n * n) + 2`` tiles: 12 pentagons, at the corners of the icosahedron, and hexagons. A
-tile is the region of the sphere closer to its center than to any other center (a spherical Voronoi cell), so the
-tiles cover the sphere without gaps and overlaps, and their edges are great-circle arcs. Lloyd relaxation moves every
-center to the center of its cell, which makes the tile areas nearly equal.
+The hexagon grid is the dual of a geodesic subdivision of the icosahedron (a Goldberg polyhedron). For the indices
+``(m, n)`` it has ``10 * (m * m + m * n + n * n) + 2`` tiles: 12 pentagons, at the corners of the icosahedron, and
+hexagons. A tile is the region of the sphere closer to its center than to any other center (a spherical Voronoi cell),
+so the tiles cover the sphere without gaps and overlaps, and their edges are great-circle arcs. Lloyd relaxation moves
+every center to the center of its cell, which makes the tile areas nearly equal. Two corners of the icosahedron lie at
+the poles, so a pentagon is centered on each pole.
 
-Two corners of the icosahedron lie at the poles, so a pentagon is centered on each pole. Turning the grid about the
-polar axis keeps them there.
+The square grid is a cube sphere (:mod:`._cube_grid`) with ``6 * m * m`` tiles, ``m`` along each edge of the cube; its
+index ``n`` is 0. The poles are in the middle of two faces of the cube.
 
-The grid is a :class:`Lattice` for the tile solver: tile centers are unit vectors, the normal of the sphere at a tile
+Turning a grid about the polar axis keeps what is at the poles in place.
+
+A grid is a :class:`Lattice` for the tile solver: tile centers are unit vectors, the normal of the sphere at a tile
 is its center, and distances are great-circle angles.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy.spatial import ConvexHull, cKDTree
 
+from ._cube_grid import cube_cells
 from ._lattice import Lattice
 
 _LLOYD_ITERATIONS = 100  # at most; the relaxation stops when no center moves by more than _LLOYD_TOLERANCE
 _LLOYD_TOLERANCE = 1e-7
 
+#: Tile shapes that have a grid on the sphere.
+TILINGS = ("hexagon", "square")
 
-def tile_count(m: int, n: int) -> int:
-    """Tiles of the grid with indices *m* and *n*: ``10 * (m * m + m * n + n * n) + 2``."""
+
+def tile_count(m: int, n: int = 0, tiling: str = "hexagon") -> int:
+    """Tiles of the grid with indices *m* and *n* of the shape *tiling*."""
+    if tiling == "square":
+        return 6 * m * m
     return 10 * (m * m + m * n + n * n) + 2
 
 
-def grid_indices(minimum: int) -> tuple[int, int]:
-    """Indices ``(m, n)``, ``m >= n >= 0``, of the grid with the fewest tiles, at least *minimum*.
+def max_minimum(limit: int, tiling: str = "hexagon") -> int:
+    """Largest *minimum* of :func:`grid_indices` whose grid is within *limit* tiles.
 
-    Of the grids with the same number of tiles, the one with ``n = 0`` or ``n = m`` (the mirror-symmetric ones) is
+    The counts of the hexagon grids lie close together, and *limit* itself is returned: the grid can exceed it by a
+    few tiles.
+    """
+    return tile_count(math.isqrt(limit // 6), tiling=tiling) if tiling == "square" else limit
+
+
+def grid_indices(minimum: int, tiling: str = "hexagon") -> tuple[int, int]:
+    """Indices ``(m, n)`` of the grid with the fewest tiles, at least *minimum*.
+
+    For squares ``n`` is 0. For hexagons ``m >= n >= 0``, and of the grids with the same number of tiles, the one with ``n = 0`` or ``n = m`` (the mirror-symmetric ones) is
     taken, then the one with the smaller ``n``.
     """
+    if tiling == "square":
+        return math.isqrt((max(minimum, 1) - 1) // 6) + 1, 0
     limit = int(math.sqrt(max(minimum, 12) / 10.0)) + 2
     options = [
         (tile_count(m, n), 0 if n in (0, m) else 1, n, m)
@@ -86,7 +107,7 @@ class SphereLattice(Lattice):
 
 @dataclass(frozen=True)
 class SphereGrid:
-    """A hexagon grid on the unit sphere.
+    """A grid of tiles on the unit sphere.
 
     Attributes
     ----------
@@ -95,9 +116,12 @@ class SphereGrid:
     centers : NDArray[np.float64]
         Unit vectors of the tile centers, shape ``(count, 3)``.
     corners : list of NDArray[np.float64]
-        Corners of each tile as unit vectors, counter-clockwise seen from outside, shape ``(k, 3)`` with ``k`` 5 or 6.
+        Corners of each tile as unit vectors, counter-clockwise seen from outside, shape ``(k, 3)`` with ``k`` 5 or 6
+        for hexagons and 4 for squares.
     neighbors : list of list of int
         Tiles that share an edge with each tile.
+    corner_neighbors : list of list of int
+        Tiles that share only a corner with each tile; none on the hexagon grid, and then the list may be empty.
     """
 
     m: int
@@ -105,6 +129,7 @@ class SphereGrid:
     centers: NDArray[np.float64]
     corners: list[NDArray[np.float64]]
     neighbors: list[list[int]]
+    corner_neighbors: list[list[int]] = field(default_factory=list)
 
     def lattice(self) -> SphereLattice:
         """The grid for the tile solver."""
@@ -127,29 +152,35 @@ class SphereGrid:
         return float(np.median(angles))
 
 
-def build_grid(m: int, n: int = 0, rotation: float = 0.0) -> SphereGrid:
-    """The grid with indices *m* and *n*, relaxed, turned by *rotation* degrees about the polar axis.
+def build_grid(m: int, n: int = 0, rotation: float = 0.0, tiling: str = "hexagon") -> SphereGrid:
+    """The grid with indices *m* and *n* of the shape *tiling*, turned by *rotation* degrees about the polar axis.
 
-    The relaxed grid is kept for the next call with the same indices.
+    The grid of the indices is kept for the next call with the same ones.
     """
-    if m < 1 or n < 0:
-        raise ValueError(f"grid indices need m >= 1 and n >= 0, got ({m}, {n})")
-    grid = _relaxed(int(m), int(n))
+    if tiling not in TILINGS:
+        raise ValueError(f"the sphere has grids of {' and '.join(TILINGS)} tiles, not of {tiling!r}")
+    if m < 1 or n < 0 or (tiling == "square" and n != 0):
+        raise ValueError(f"grid indices need m >= 1 and n >= 0, and n = 0 for squares, got ({m}, {n})")
+    grid = _relaxed(int(m), int(n), tiling)
     if float(rotation) == 0.0:
         return grid
     t = math.radians(float(rotation))
     turn = np.array([[math.cos(t), -math.sin(t), 0.0], [math.sin(t), math.cos(t), 0.0], [0.0, 0.0, 1.0]])
-    return SphereGrid(grid.m, grid.n, grid.centers @ turn.T, [c @ turn.T for c in grid.corners], grid.neighbors)
+    return dataclasses.replace(grid, centers=grid.centers @ turn.T, corners=[c @ turn.T for c in grid.corners])
 
 
 @functools.lru_cache(maxsize=4)
-def _relaxed(m: int, n: int) -> SphereGrid:
-    centers = _lloyd(_centers(m, n))
-    corners, neighbors, _ = _cells(centers)
+def _relaxed(m: int, n: int, tiling: str) -> SphereGrid:
+    if tiling == "square":
+        centers, corners, neighbors, corner_neighbors = cube_cells(m)
+    else:
+        centers = _lloyd(_centers(m, n))
+        corners, neighbors, _ = _cells(centers)
+        corner_neighbors = []
     centers.flags.writeable = False
     for c in corners:
         c.flags.writeable = False
-    return SphereGrid(m, n, centers, corners, neighbors)
+    return SphereGrid(m, n, centers, corners, neighbors, corner_neighbors)
 
 
 def _icosahedron() -> tuple[NDArray[np.float64], NDArray[np.intp]]:

@@ -477,7 +477,7 @@ class _SphereTiles:
         from .layouts._sphere import plane_positions
         from .layouts.layout_result import Transform
         from .layouts.tiles._on_sphere import draw_tiles, tile_tables
-        from .symbols import HexagonSymbol
+        from .tiling import resolve_tiling
 
         centers = self.grid.centers[output_tiles]
         shapes, outlines = draw_tiles(centers, [self.grid.corners[t] for t in output_tiles])
@@ -494,7 +494,9 @@ class _SphereTiles:
                 for (x, y), r in zip(positions, radius, strict=True)
             ],
             "source_indices": region_of,
-            "canonical_symbol": HexagonSymbol(),
+            "canonical_symbol": resolve_tiling(
+                "square" if all(len(c) == 4 for c in self.grid.corners) else "hexagon"
+            ).canonical_symbol(),
             "tile_symbols": list(shapes),
             "base_size": base_size,
             "sizes": radius,

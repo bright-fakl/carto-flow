@@ -702,7 +702,8 @@ def _along_shortest_paths(geometries: NDArray, forward: pyproj.Transformer, targ
 
     # the pieces still to test: their edge, their two fractions of it and the positions of these in the projection
     edge = np.arange(len(edges))
-    t0, t1 = np.zeros(len(edges)), np.ones(len(edges))
+    t0: NDArray = np.zeros(len(edges))
+    t1: NDArray = np.ones(len(edges))
     p0, p1 = project(low), project(high)
     of_point: list[NDArray] = []
     at_point: list[NDArray] = []

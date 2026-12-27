@@ -63,6 +63,8 @@ prescale_connected_components
     Uniformly scale each connected component to its target total area.
 equal_area_crs
     An equal-area coordinate system in meters.
+reproject
+    Reproject without tearing polygons at the edge of the new map.
 to_lonlat
     Convert projected geometries to longitude and latitude, keeping their areas.
 geodesic_area
@@ -138,6 +140,7 @@ from .geometry import (
     unpack_geometry,
 )
 from .prescale import prescale_connected_components
+from .reprojection import reproject
 from .simplification import densify_coverage, simplify_coverage
 from .sphere import (
     AreaCheck,
@@ -179,6 +182,7 @@ __all__ = [
     "repair_contiguity",
     "repair_group_assignment",
     "repair_polygons",
+    "reproject",
     "simplify_coverage",
     "to_lonlat",
     "unpack_geometries",

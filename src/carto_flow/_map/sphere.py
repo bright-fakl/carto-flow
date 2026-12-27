@@ -15,16 +15,32 @@ from .plane import following
 
 __all__ = [
     "RADIUS",
+    "SPACING",
     "crossing_edges",
     "from_lonlat",
     "interpolate",
     "length",
     "locate",
     "middle",
+    "pieces",
     "ring_areas",
     "step",
     "to_lonlat",
 ]
+
+
+#: Longest edge in meters of longitude and latitude input that is read as it is given, straight in longitude and
+#: latitude; a longer one is the shortest path between its end points.
+SPACING = float(np.radians(1.0) * RADIUS)
+
+
+def pieces(length: NDArray, spacing: float = SPACING) -> NDArray:
+    """Into how many pieces an edge of *length* meters is cut so that none is longer than *spacing*.
+
+    A length that exceeds a multiple of *spacing* by no more than rounding, 1e-9 of *spacing*, counts as that multiple:
+    an edge of exactly 1 degree stays one piece.
+    """
+    return np.maximum(np.ceil(length / spacing - 1e-9), 1).astype(np.int64)
 
 
 def from_lonlat(lonlat: NDArray) -> NDArray:

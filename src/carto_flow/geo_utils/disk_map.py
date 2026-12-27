@@ -18,6 +18,8 @@ from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.sparse.linalg import spsolve
 from scipy.spatial import Delaunay
 
+from .interior import interior_point
+
 
 def _signed_area(P: np.ndarray) -> float:
     """Area of a ring (shoelace formula): positive if counterclockwise."""
@@ -404,4 +406,4 @@ def inside_region(point: np.ndarray, region: Any) -> np.ndarray:
         inside = np.flatnonzero(shapely.contains_xy(region, candidates[:, 0], candidates[:, 1]))
         if len(inside):
             return candidates[inside[0]]
-    return np.array(region.representative_point().coords[0])
+    return np.array(interior_point(region).coords[0])

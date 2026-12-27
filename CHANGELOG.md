@@ -18,6 +18,7 @@ Releases before 2.0.0 have no changelog entry; see the
   computations returned in another projection are converted the same way. Other results gain at most a few points.
 - A result with no coordinates in the projection raises a `ValueError`, and one that lies around the point opposite the
   center of an azimuthal projection gives a `UserWarning`.
+
 ### Changed (input that reaches a pole at infinity)
 
 - `to_lonlat` and the methods on the sphere raise a `ValueError` that names the rows for projected input with edges to a

@@ -346,6 +346,10 @@ On the sphere (`projection="sphere"`) the flow cartogram runs on the sphere, and
 `SphereBackend.generator_anchor` is the anchor described below; `boundary="bbox"`
 (the whole earth) and a polygon are not changed by the morph.
 
+On the sphere, a longitude and latitude edge of the input or of a boundary
+polygon that is longer than 1 degree is the shortest path between its end points
+(see [long edges](../how-to/global-data.md#long-edges-in-longitude-and-latitude)).
+
 **A result as input.** A cartogram result can be passed in place of the GeoDataFrame, for example
 `create_voronoi_cartogram(flow, weights="pop_est")` for the result `flow` of
 `create_flow_cartogram`. It stands for `flow.to_geodataframe()`. With

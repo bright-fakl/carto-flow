@@ -190,6 +190,7 @@ nav:
 
 hooks:
   - docs/hooks/quiet_third_party.py
+  - docs/hooks/quiet_gallery_output.py
   - docs/hooks/remove_hidden_toc.py
   - docs/hooks/generate_diagrams.py
   - docs/hooks/publish_tilegram_schema.py
@@ -200,6 +201,8 @@ plugins:
       examples_dirs: docs/examples
       gallery_dirs: docs/generated/gallery
       matplotlib_animations: true
+      # only what an example prints is shown, not the value of its last expression
+      capture_repr: []
   - mkdocs-jupyter:
       include: ["*.ipynb"]
       execute: true

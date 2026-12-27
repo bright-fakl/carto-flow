@@ -134,7 +134,7 @@ def _sphere_voronoi(
     if isinstance(weights, str) and weights not in gdf.columns:
         raise ValueError(f"weights column {weights!r} not found in GeoDataFrame")
     if validate and not from_result:
-        check_input(to_plane(gdf), weights, coverage=True, zero="ok")
+        check_input(to_plane(gdf, check=True), weights, coverage=True, zero="ok")
     lonlat = to_lonlat(gdf) if gdf.crs.is_projected else wrap_longitudes(gdf.to_crs(_WGS84))
     n = len(lonlat)
 

@@ -145,6 +145,12 @@ shortest path between its end points. A projected computation of longitude and l
 line in its projection. In the equal-area projection that `projection="auto"` chooses for regional data, this is close to
 the shortest path, so segment such data there too.
 
+The computation draws straight segments between the points it reads. Where two edges, of one polygon or of two, would
+cross as such segments although they do not meet in the input, as in a part only meters wide near a pole, points are
+added along the lines that the edges mean until they do not. A computation on the sphere raises a `ValueError` for the
+rows where the edges of one region still cross with points about 100 m apart. Borders of neighbors that do not have the
+same points can cross as shortest paths; these give a `UserWarning`.
+
 GeoJSON data and hand-drawn or simplified maps often mean straight lines in longitude and latitude instead. A border
 drawn as one edge along the 49th parallel, from 123 to 95 degrees west, is read as passing north of the parallel, by
 almost 1 degree at its middle. Segment such data before the call:

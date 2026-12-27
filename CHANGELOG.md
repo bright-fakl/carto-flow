@@ -9,6 +9,17 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (thin polygons near a pole on the sphere)
+
+- Edges of a map no longer cross where they do not meet in the input, on the sphere and in a flat projection: where the
+  straight segments of the computation would cross, of one polygon or of two, points are added on the edges along the
+  lines that they mean (the shortest paths for longitude and latitude). A part of a polygon only meters wide near a pole
+  was rejected as self-intersecting with `projection="sphere"`; one case is the cell table of a world Voronoi cartogram
+  with `premorph=True`, as input to another cartogram. A flow cartogram marks the added points.
+- On the sphere, edges of one region that still cross with points about 100 m apart raise a `ValueError` that names the
+  rows. Borders of neighbors without the same points that cross as shortest paths give a `UserWarning`.
+- Points of the input that differ only by rounding count as one point, and get no added points.
+
 ### Changed (isotile 0.1.1 is required)
 
 - The requirement is `isotile>=0.1.1`, which uses less memory and time to generate the tiles of large regions.

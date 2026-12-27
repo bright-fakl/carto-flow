@@ -129,6 +129,18 @@ def ring_areas(points: NDArray, vertices: NDArray, offsets: NDArray) -> tuple[ND
     return np.bincount(ring, term, len(count)), np.bincount(ring, np.abs(term), len(count))
 
 
+def arcs_cross(a: NDArray, b: NDArray, c: NDArray, d: NDArray) -> NDArray:
+    """Whether the shortest paths ``a -> b`` and ``c -> d`` cross, row by row of unit vectors."""
+    m, n = np.cross(a, b), np.cross(c, d)
+    sides = np.stack([
+        -np.einsum("ij,ij->i", m, c),
+        np.einsum("ij,ij->i", m, d),
+        -np.einsum("ij,ij->i", n, b),
+        np.einsum("ij,ij->i", n, a),
+    ])
+    return np.asarray((sides > 0).all(axis=0) | (sides < 0).all(axis=0))
+
+
 def crossing_edges(points: NDArray, a: NDArray, b: NDArray) -> NDArray:
     """Pairs ``(k, 2)`` of the edges ``a[i] -> b[i]`` that cross each other, the lower index first."""
     none = np.zeros((0, 2), dtype=np.int64)
@@ -144,14 +156,7 @@ def crossing_edges(points: NDArray, a: NDArray, b: NDArray) -> NDArray:
     keep = (half[j] < half[i]) | ((half[j] == half[i]) & (j > i))
     keep &= (a[i] != a[j]) & (a[i] != b[j]) & (b[i] != a[j]) & (b[i] != b[j])
     i, j = i[keep], j[keep]
-    m, n = np.cross(p[i], q[i]), np.cross(p[j], q[j])
-    sides = np.stack([
-        -np.einsum("ij,ij->i", m, p[j]),
-        np.einsum("ij,ij->i", m, q[j]),
-        -np.einsum("ij,ij->i", n, q[i]),
-        np.einsum("ij,ij->i", n, p[i]),
-    ])
-    crossed = (sides > 0).all(axis=0) | (sides < 0).all(axis=0)
+    crossed = arcs_cross(p[i], q[i], p[j], q[j])
     if not crossed.any():
         return none
     pairs = np.sort(np.column_stack([i[crossed], j[crossed]]), axis=1)

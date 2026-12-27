@@ -21,6 +21,23 @@ Releases before 2.0.0 have no changelog entry; see the
 - `area_cv` of an iteration, in `convergence_history` and for `area_cv_tol`, is that of the cells before their areas are
   solved.
 
+### Added (peak memory in the benchmarks)
+
+- The performance pages show the peak memory of every benchmark case next to its run time.
+- `benchmarks/run.py` runs all or part of the benchmarks. It keeps the stored results of the cases that do not run and
+  of the cases that fail, and each result names the date, machine and commit of its run.
+
+### Fixed (projected input with polygons at a pole or at longitude 180)
+
+- Projected input with a vertex on a pole is read as on the pole. `projection="sphere"` rejected the world in Equal
+  Earth or cylindrical equal-area input (`EPSG:8857`, `ESRI:54034`) as an invalid Antarctica.
+- Projected input with vertices on the outline of its map is read where the inverse of the projection gave no position
+  for them, as for the world in Mollweide or Robinson (`ESRI:54009`, `ESRI:54030`).
+- `to_lonlat` returns latitude -90 or 90 for a vertex on a pole and longitude -180 or 180 for a vertex on longitude 180,
+  not a position meters beside it.
+- A polygon with a vertex on a pole that is converted from an oblique projection, as the symbols and shapes of regions
+  near a pole are, is closed along the pole. The edges next to the pole could take a wrong longitude.
+
 ### Changed (points taken from a shape no longer depend on its vertices)
 
 - The Voronoi cartogram with `projection="sphere"` starts each generator at the area centroid of its region on the

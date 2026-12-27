@@ -613,7 +613,11 @@ class SymbolCartogram:
         resolution = Resolution(self.projection == "sphere", frame.crs, pyproj.CRS(self.layout_result.input_crs))
         if resolution.sphere:  # longitude and latitude
             input_crs = pyproj.CRS(self.layout_result.input_crs)
-            return frame if input_crs.is_geographic else frame.to_crs(input_crs)
+            if input_crs.is_geographic:
+                return frame
+            from ..geo_utils.reprojection import to_input
+
+            return to_input(frame, input_crs)
         return frame.set_geometry(resolution.backward(frame.geometry), crs=resolution.input_crs)
 
     def _view_target(self, projection: Any) -> Any:

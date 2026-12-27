@@ -9,6 +9,20 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (results on maps whose edge is not at longitude 180)
+
+- Results returned in the projection of the input are cut at the edge of its map. Flow, symbol and the other cartograms
+  of input centered on the Pacific, for example, returned polygons stretched across the whole map.
+- A computation in another projection than that of such input, or in a projection whose edge is not at longitude 180,
+  cuts the polygons of the input the same way. `projection="EPSG:8857"` rejected Pacific-centered input as invalid.
+
+### Added (reprojection without torn polygons)
+
+- `carto_flow.geo_utils.reproject(data, crs)` reprojects to longitude and latitude or to a map whose edge is a line of
+  longitude. It reads the central meridian from `crs`, cuts polygons and lines at the edge of the map and joins the
+  parts that the edge of the old map had cut. Input of the cartogram functions must not be torn; use this function
+  instead of `to_crs` to change the central meridian.
+
 ### Added (peak memory in the benchmarks)
 
 - The performance pages show the peak memory of every benchmark case next to its run time.

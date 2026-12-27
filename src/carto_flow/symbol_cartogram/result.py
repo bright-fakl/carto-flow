@@ -611,9 +611,8 @@ class SymbolCartogram:
         if self.layout_result is None or self.layout_result.input_crs is None or frame.crs is None:
             return frame
         resolution = Resolution(self.projection == "sphere", frame.crs, pyproj.CRS(self.layout_result.input_crs))
-        if resolution.sphere:  # longitude and latitude
-            input_crs = pyproj.CRS(self.layout_result.input_crs)
-            return frame if input_crs.is_geographic else frame.to_crs(input_crs)
+        if resolution.sphere and pyproj.CRS(self.layout_result.input_crs).is_geographic:  # longitude and latitude
+            return frame
         return frame.set_geometry(resolution.backward(frame.geometry), crs=resolution.input_crs)
 
     def _view_target(self, projection: Any) -> Any:

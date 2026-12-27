@@ -38,6 +38,23 @@ _NO_POSITION = (
 _CUT_TOLERANCE = 1e-6
 #: The map joins the two sides of longitude 180 at a latitude where their positions differ by less (meters).
 _CUT_GAP = 1e-3
+#: A result gets points on an edge whose straight segment in the projection of the input is farther than the first
+#: length from its path (meters), or farther than the second and the area between them, about the triangle of the ends
+#: and the point of the path, is on the earth more than the share of the square of the length of the edge. Pieces
+#: shorter on the earth than the third length are left.
+_OFF_PATH = 1_000.0
+_OFF_PATH_SLIVER = 10.0
+_SLIVER_SHARE = 0.01
+_SHORTEST_PIECE = 1.0
+#: Straight segments longer than this (meters) are tested at three places instead of in the middle only.
+_LONG_SEGMENT = 100_000.0
+#: A pole without coordinates in a projection is taken this far from it (degrees), if that is within the second
+#: distance of the origin (meters): the point opposite the center of an azimuthal projection, which is a circle there.
+_BESIDE_POLE = 1e-6
+_WIDEST_MAP = 5e7
+#: A polygon that is not valid in the coordinate system of the input is repaired if its area changes by less than this
+#: share.
+_REPAIRED_AREA = 0.01
 
 
 @dataclass(frozen=True, eq=False)
@@ -125,9 +142,9 @@ class Resolution:
     def backward(self, data: Any) -> Any:
         """A GeoDataFrame or GeoSeries in the coordinates of the computation, in the coordinate system of the input.
 
-        Polygons are split at longitude 180 where the input system is longitude and latitude. From the sphere to a
-        projection, points are added along the shortest paths of edges whose straight segments in the projection would
-        cross although the shortest paths do not, and along edges on a pole that the projection draws as a curve.
+        Polygons are split at longitude 180 where the input system is longitude and latitude. Into a projection, points
+        are added along the shortest paths of edges whose straight segments in it are far from the path, or
+        would cross although the paths do not, and along edges on a pole that the projection draws as a curve.
 
         Raises
         ------
@@ -140,21 +157,89 @@ class Resolution:
         if self.sphere:  # the sphere methods return longitude and latitude
             if self.input_crs.is_geographic:
                 return data
+            given_data = data
             if not data.geom_type.isin(["Point", "MultiPoint"]).all():
-                data = _along_curved_poles(data, self.input_crs)
+                _warn_around_antipode(data, self.input_crs)
+                data = _following_paths(data, self.input_crs)
                 given = np.asarray(data.geometry.values, dtype=object)
                 pointed, marks = _points_where_crossing(given, data.crs, self.input_crs, data.index, computed=True)
                 if marks is not None:
                     data = _with_geometries(data, pointed)
-            return data.to_crs(self.input_crs)
+            return _placed(given_data, data.to_crs(self.input_crs))
         if not self.reprojected:
             return data
         if data.geom_type.isin(["Point", "MultiPoint"]).all():
             return data.to_crs(self.input_crs)
         try:
-            return to_lonlat(data, densify=None).to_crs(self.input_crs)
+            lonlat = given_data = to_lonlat(data, densify=None)
+            if not self.input_crs.is_geographic:
+                _warn_around_antipode(lonlat, self.input_crs)
+                lonlat = _following_paths(lonlat, self.input_crs)
+            return _placed(given_data, lonlat.to_crs(self.input_crs))
         except _OutsideProjection as error:
             raise ValueError(f"{error}. {_NO_POSITION}") from None
+
+
+def _placed(lonlat: Any, result: Any) -> Any:
+    """*result*, the conversion of *lonlat* to the coordinate system of the input, with its polygons valid.
+
+    A polygon that is valid in longitude and latitude can have edges close to each other that cross as shortest paths or
+    as straight lines elsewhere. It is repaired if that changes its area by less than 1 %.
+
+    Raises
+    ------
+    ValueError
+        If a vertex has no coordinates there.
+    """
+    geometries = np.asarray(result.geometry.values, dtype=object)
+    present = ~(shapely.is_missing(geometries) | shapely.is_empty(geometries))
+    lost = present & ~np.isfinite(shapely.bounds(geometries)).all(axis=1)
+    if lost.any():
+        rows = result.index[lost].tolist()
+        raise ValueError(
+            f"rows {rows[:10]!r} of the result reach a point of the earth that has no coordinates in "
+            f"{result.crs.name!r}. {_NO_POSITION}"
+        )
+    broken = np.flatnonzero(present & np.isin(shapely.get_type_id(geometries), (3, 6)) & ~shapely.is_valid(geometries))
+    if not len(broken):
+        return result
+    given = np.asarray(lonlat.geometry.values, dtype=object)
+    broken = broken[shapely.is_valid(given[broken])]
+    out = geometries.copy()
+    for i in broken.tolist():
+        parts = shapely.get_parts(shapely.make_valid(geometries[i], method="structure", keep_collapsed=False))
+        polygons = parts[shapely.get_type_id(parts) == 3]
+        area = shapely.area(shapely.get_parts(geometries[i])).sum()
+        if len(polygons) and abs(shapely.area(polygons).sum() - area) <= _REPAIRED_AREA * area:
+            out[i] = polygons[0] if len(polygons) == 1 else shapely.MultiPolygon(polygons.tolist())
+    return _with_geometries(result, out)
+
+
+def _warn_around_antipode(data: Any, target: pyproj.CRS) -> None:
+    """Warn for regions around the point opposite the center of an azimuthal projection *target*, away from the poles.
+
+    That point is a circle around the map, so a polygon with it inside comes out as the rest of the earth.
+    """
+    if target.is_geographic or target.coordinate_operation is None:
+        return
+    method = target.coordinate_operation.method_name
+    if "Azimuthal" not in method:
+        return
+    params = {p.name: p.value for p in target.coordinate_operation.params}
+    latitude = next((v for n, v in params.items() if n.startswith("Latitude of")), None)
+    longitude = next((v for n, v in params.items() if n.startswith("Longitude of")), None)
+    if latitude is None or longitude is None or abs(float(latitude)) >= 90.0 - _CUT_TOLERANCE:
+        return
+    antipode = shapely.points((float(longitude) % 360.0) - 180.0, -float(latitude))
+    around = shapely.contains_properly(np.asarray(data.geometry.values, dtype=object), antipode)
+    if around.any():
+        warnings.warn(
+            f"rows {data.index[around].tolist()[:10]!r} of the result lie around the point opposite the center of "
+            f"{target.name!r} and have no polygon there. Keep the result in longitude and latitude, or use a "
+            "projection centered elsewhere.",
+            UserWarning,
+            stacklevel=4,
+        )
 
 
 def warn_off_the_map(geometries: Any, crs: Any, stacklevel: int = 3) -> None:
@@ -375,7 +460,6 @@ def _points_where_crossing(
     position = between(of, t)
 
     count = pieces[edge] - 1
-    changed = np.unique(ring_of_row[ring[segment[count > 0]]])
     # the rings with the points of their edges, in the direction of the ring
     added: list[list] = [[] for _ in range(len(rings))]
     for k in np.flatnonzero(count).tolist():
@@ -391,16 +475,8 @@ def _points_where_crossing(
             last = i + 1
         new_rings.append(np.vstack([*sequence, xy[last : first[r + 1]]]))
 
-    out = geometries.copy()
-    ring_number = 0
-    for row in rows.tolist():
-        parts = []
-        for polygon in shapely.get_parts(geometries[row]):
-            n = 1 + shapely.get_num_interior_rings(polygon)
-            parts.append(shapely.Polygon(new_rings[ring_number], new_rings[ring_number + 1 : ring_number + n]))
-            ring_number += n
-        if row in changed:
-            out[row] = parts[0] if geometries[row].geom_type == "Polygon" else shapely.MultiPolygon(parts)
+    changed_rings = set(ring[segment[count > 0]].tolist())
+    out = _with_rings(geometries, rows, new_rings, changed_rings)
     marks = AddedPoints(points=project(position), start=projected[pairs[of, 0]], end=projected[pairs[of, 1]], at=t)
     return out, marks
 
@@ -433,23 +509,125 @@ def _densify(geometries: NDArray, length: float) -> NDArray:
     return np.array([_map_sequences(geometry, sequence) for geometry in geometries], dtype=object)
 
 
-def _along_curved_poles(data: Any, target: Any) -> Any:
-    """*data* (longitude and latitude) with points every degree along its edges on a pole that *target* draws as a
-    curve, as a conic projection does; a straight line between the two ends of such an edge leaves the pole.
+def _following_paths(data: Any, target: Any) -> Any:
+    """*data* (longitude and latitude) with the points that its polygons need to keep their shape in *target*.
 
-    Returns *data* itself where no geometry reaches a pole.
+    A result is converted to *target* vertex by vertex. Near a point of the earth that the projection stretches into a
+    curve or sends far away, as a conic projection does with one pole and an azimuthal projection with the point
+    opposite its center, the straight segment between two close points can be far from the edge. Edges are shortest
+    paths, and along a pole they follow the pole. Returns *data* itself where nothing is added.
     """
+    target = pyproj.CRS.from_user_input(target)
+    forward = pyproj.Transformer.from_crs(data.crs, target, always_xy=True)
     geometries = np.asarray(data.geometry.values, dtype=object)
+    out = _beside_missing_poles(geometries, forward, target)
+    out = _along_curved_poles(_turning_at_poles(out, forward, target), forward, target)
+    out = _along_shortest_paths(out, forward, target)
+    return data if out is geometries else _with_geometries(data, out)
+
+
+def _beside_missing_poles(geometries: NDArray, forward: pyproj.Transformer, target: pyproj.CRS) -> NDArray:
+    """*geometries* with the vertices on a pole moved :data:`_BESIDE_POLE` degrees off it, where the pole itself has no
+    coordinates in *target* although the points around it are on its map.
+    """
+    meters = target.axis_info[0].unit_conversion_factor
+    move = []
+    for latitude in (-90.0, 90.0):
+        x, y = forward.transform(np.array([0.0, 90.0]), np.full(2, latitude))
+        if np.isfinite(x).all() and np.isfinite(y).all():
+            continue
+        x, y = forward.transform(np.array([0.0, 90.0]), np.full(2, latitude * (1.0 - _BESIDE_POLE / 90.0)))
+        with np.errstate(invalid="ignore"):
+            if (np.hypot(x, y) * meters < _WIDEST_MAP).all():
+                move.append(latitude)
+    out = geometries
+    for latitude in move:
+        bounds = shapely.bounds(geometries)
+        rows = np.flatnonzero(
+            bounds[:, 1] <= -90.0 + _CUT_TOLERANCE if latitude < 0 else bounds[:, 3] >= 90.0 - _CUT_TOLERANCE
+        )
+        if not len(rows):
+            continue
+
+        def ring(xy: NDArray, latitude: float = latitude) -> NDArray:
+            moved = xy.copy()
+            on = xy[:, 1] * np.sign(latitude) >= 90.0 - _CUT_TOLERANCE
+            moved[on, 1] = latitude * (1.0 - _BESIDE_POLE / 90.0)
+            return moved
+
+        out = out.copy()
+        for i in rows:
+            out[i] = _map_sequences(out[i], ring)
+    return out
+
+
+def _turning_at_poles(geometries: NDArray, forward: pyproj.Transformer, target: pyproj.CRS) -> NDArray:
+    """*geometries* with every vertex on a pole that *target* does not draw as a point made two, one at the longitude of
+    each of its neighbors.
+
+    The longitude of a point on a pole says nothing, while the edges that end there run along the meridians of their
+    other ends. A vertex between two edges on the pole keeps its longitude.
+    """
+    meters = target.axis_info[0].unit_conversion_factor
+    spread = []
+    for latitude in (-90.0, 90.0):
+        x, y = forward.transform(np.array([0.0, 90.0, 180.0]), np.full(3, latitude))
+        with np.errstate(invalid="ignore"):
+            spread.append(bool((np.hypot(x - x[0], y - y[0]) * meters > 1.0).any()))
+    if not any(spread):
+        return geometries
+    bounds = shapely.bounds(geometries)
+    reach = (spread[0] & (bounds[:, 1] <= -90.0 + _CUT_TOLERANCE)) | (
+        spread[1] & (bounds[:, 3] >= 90.0 - _CUT_TOLERANCE)
+    )
+    changed = False
+
+    def ring(xy: NDArray) -> NDArray:
+        nonlocal changed
+        open_ = xy[:-1]
+        pole = np.where(open_[:, 1] < 0, spread[0], spread[1]) & (np.abs(open_[:, 1]) >= 90.0 - _CUT_TOLERANCE)
+        if not pole.any() or pole.all():
+            return xy
+        n = len(open_)
+        before, after = open_[(np.arange(n) - 1) % n, 0], open_[(np.arange(n) + 1) % n, 0]
+        # a neighbor on the same pole leaves the longitude as it is
+        arrive = np.where(pole[(np.arange(n) - 1) % n], open_[:, 0], before)
+        leave = np.where(pole[(np.arange(n) + 1) % n], open_[:, 0], after)
+        first = pole & (arrive != open_[:, 0])
+        second = pole & (leave != np.where(first, arrive, open_[:, 0]))
+        if not (first.any() or second.any()):
+            return xy
+        changed = True
+        points = []
+        for i in range(n):
+            if not (first[i] or second[i]):
+                points.append(open_[i])
+                continue
+            points.append(np.array([arrive[i], open_[i, 1]]))
+            if arrive[i] != leave[i]:
+                points.append(np.array([leave[i], open_[i, 1]]))
+        return np.array([*points, points[0]])
+
+    out = geometries.copy()
+    for i in np.flatnonzero(reach):
+        out[i] = _map_sequences(geometries[i], ring)
+    return out if changed else geometries
+
+
+def _along_curved_poles(geometries: NDArray, forward: pyproj.Transformer, target: pyproj.CRS) -> NDArray:
+    """*geometries* with points every degree along the edges on a pole that *target* draws as a curve, as a conic
+    projection does; a straight line between the two ends of such an edge leaves the pole.
+    """
     bounds = shapely.bounds(geometries)
     at_pole = np.flatnonzero((bounds[:, 1] <= -90.0 + _CUT_TOLERANCE) | (bounds[:, 3] >= 90.0 - _CUT_TOLERANCE))
     if not len(at_pole):
-        return data
-    target = pyproj.CRS.from_user_input(target)
-    forward = pyproj.Transformer.from_crs(data.crs, target, always_xy=True)
+        return geometries
     meters = target.axis_info[0].unit_conversion_factor
+    added = False
 
     def straight(a: NDArray, b: NDArray) -> NDArray:
         """Which edges get no points: all but those on a pole whose ends and middle are not on one line in *target*."""
+        nonlocal added
         pole = (np.abs(a[:, 1]) >= 90.0 - _CUT_TOLERANCE) & (np.abs(b[:, 1] - a[:, 1]) <= _CUT_TOLERANCE)
         whole = np.ones(len(a), dtype=bool)
         rows = np.flatnonzero(pole)
@@ -458,11 +636,140 @@ def _along_curved_poles(data: Any, target: Any) -> Any:
             start, end, middle = np.column_stack(forward.transform(*points.T)).reshape(3, len(rows), 2)
             with np.errstate(invalid="ignore"):
                 whole[rows] = ~(np.hypot(*(middle - 0.5 * (start + end)).T) * meters > 1.0)
+        added |= not whole.all()
         return whole
 
     out = geometries.copy()
     out[at_pole] = segmentize_exact_array(geometries[at_pole], 1.0, straight)
-    return _with_geometries(data, out)
+    return out if added else geometries
+
+
+def _along_shortest_paths(geometries: NDArray, forward: pyproj.Transformer, target: pyproj.CRS) -> NDArray:
+    """*geometries* with points on the shortest paths of the edges whose straight segments in *target* leave them.
+
+    The points of an edge are computed from the same end in both directions, so that two regions that share the edge
+    get the same coordinates. Edges along a pole and edges that span 180 degrees of longitude or more have no shortest
+    path of their own and stay.
+    """
+    from .._map import sphere
+
+    rows = np.flatnonzero(np.isin(shapely.get_type_id(geometries), (3, 6)) & ~shapely.is_empty(geometries))
+    rings = shapely.get_rings(shapely.get_parts(geometries[rows]))
+    if not len(rings):
+        return geometries
+    xy, ring = shapely.get_coordinates(rings, return_index=True)
+    segment = np.flatnonzero(ring[1:] == ring[:-1])
+    a, b = xy[segment], xy[segment + 1]
+    backwards = (a[:, 0] > b[:, 0]) | ((a[:, 0] == b[:, 0]) & (a[:, 1] > b[:, 1]))
+    low, high = np.where(backwards[:, None], b, a), np.where(backwards[:, None], a, b)
+    on_pole = (np.abs(low[:, 1]) >= 90.0 - _CUT_TOLERANCE) & (np.abs(high[:, 1]) >= 90.0 - _CUT_TOLERANCE)
+    edges = np.flatnonzero((low != high).any(axis=1) & ~on_pole & (np.abs(high[:, 0] - low[:, 0]) < 180.0))
+    low, high = low[edges], high[edges]
+    start, end = sphere.from_lonlat(low), sphere.from_lonlat(high)
+    length = sphere.length(start, end)
+    west, east = np.minimum(low[:, 0], high[:, 0]), np.maximum(low[:, 0], high[:, 0])
+    meters = target.axis_info[0].unit_conversion_factor
+    projection = pyproj.Proj(target)
+
+    def project(positions: NDArray) -> NDArray:
+        return np.column_stack(forward.transform(*np.resize(positions, (max(len(positions), 2), 2)).T))[
+            : len(positions)
+        ]
+
+    def leaves(q: NDArray, at: NDArray, a: NDArray, b: NDArray, earth: NDArray) -> NDArray:
+        """Whether the points *q* of the paths, at the positions *at*, are too far from the straight segments from *a*
+        to *b* for edges of the length *earth* in meters.
+        """
+        d = b - a
+        squared = np.einsum("ij,ij->i", d, d)
+        t = np.einsum("ij,ij->i", q - a, d) / np.maximum(squared, 1e-300)
+        off = np.linalg.norm(q - a - np.clip(t, 0.0, 1.0)[:, None] * d, axis=1) * meters
+        out = off > _OFF_PATH
+        rows = np.flatnonzero(~out & (off > _OFF_PATH_SLIVER))
+        if len(rows):
+            # by how much the projection enlarges areas there
+            lon, lat = np.resize(at[rows], (max(len(rows), 2), 2)).T
+            scale = np.abs(projection.get_factors(lon, lat).areal_scale)[: len(rows)]
+            area = 0.5 * np.sqrt(squared[rows]) * meters * off[rows]
+            out[rows] = area > _SLIVER_SHARE * scale * earth[rows] ** 2
+        return out
+
+    def path(edge: NDArray, t: NDArray) -> NDArray:
+        out = sphere.to_lonlat(sphere.interpolate(start[edge], end[edge], t))
+        out[:, 0] += 360.0 * np.round((low[edge, 0] - out[:, 0]) / 360.0)
+        out[:, 0] = np.clip(out[:, 0], west[edge], east[edge])
+        return out
+
+    # the pieces still to test: their edge, their two fractions of it and the positions of these in the projection
+    edge = np.arange(len(edges))
+    t0, t1 = np.zeros(len(edges)), np.ones(len(edges))
+    p0, p1 = project(low), project(high)
+    of_point: list[NDArray] = []
+    at_point: list[NDArray] = []
+    while len(edge):
+        middle = 0.5 * (t0 + t1)
+        earth = (t1 - t0) * length[edge]
+        at = path(edge, middle)
+        pm = project(at)
+        with np.errstate(invalid="ignore"):
+            split = leaves(pm, at, p0, p1, earth)
+            wide = np.flatnonzero(~split & (np.linalg.norm(p1 - p0, axis=1) * meters > _LONG_SEGMENT))
+        for share in (0.25, 0.75):
+            if len(wide):
+                at = path(edge[wide], t0[wide] + share * (t1[wide] - t0[wide]))
+                q = project(at)
+                with np.errstate(invalid="ignore"):
+                    split[wide] |= leaves(q, at, p0[wide], p1[wide], earth[wide])
+        split &= earth > _SHORTEST_PIECE
+        k = np.flatnonzero(split)
+        of_point.append(edge[k])
+        at_point.append(middle[k])
+        edge = np.concatenate([edge[k], edge[k]])
+        t0, t1 = np.concatenate([t0[k], middle[k]]), np.concatenate([middle[k], t1[k]])
+        p0, p1 = np.concatenate([p0[k], pm[k]]), np.concatenate([pm[k], p1[k]])
+
+    of = np.concatenate(of_point) if of_point else np.zeros(0, dtype=np.int64)
+    if not len(of):
+        return geometries
+    at = np.concatenate(at_point)
+    order = np.lexsort([at, of])
+    of, at = of[order], at[order]
+    position = path(of, at)
+    first = np.concatenate([[0], np.cumsum(np.bincount(of, minlength=len(edges)))])
+
+    # the rings with the points of their edges, in the direction of the ring
+    added: dict[int, list[tuple[int, NDArray]]] = {}
+    for k in np.unique(of).tolist():
+        i = int(segment[edges[k]])
+        inside = position[first[k] : first[k + 1]]
+        added.setdefault(int(ring[i]), []).append((i, inside[::-1] if backwards[edges[k]] else inside))
+    offsets = np.concatenate([[0], np.cumsum(np.bincount(ring, minlength=len(rings)))])
+    new_rings = []
+    for r in range(len(rings)):
+        sequence, last = [], offsets[r]
+        for i, inside in added.get(r, []):
+            sequence += [xy[last : i + 1], inside]
+            last = i + 1
+        new_rings.append(np.vstack([*sequence, xy[last : offsets[r + 1]]]))
+    return _with_rings(geometries, rows, new_rings, set(added))
+
+
+def _with_rings(geometries: NDArray, rows: NDArray, rings: list, changed: set[int]) -> NDArray:
+    """*geometries* with the polygons of *rows* that have one of the *changed* rings built from *rings*, which holds the
+    rings of all polygons of *rows* in order.
+    """
+    out = geometries.copy()
+    number = 0
+    for row in rows.tolist():
+        parts = []
+        first = number
+        for polygon in shapely.get_parts(geometries[row]):
+            n = 1 + shapely.get_num_interior_rings(polygon)
+            parts.append(shapely.Polygon(rings[number], rings[number + 1 : number + n]))
+            number += n
+        if any(r in changed for r in range(first, number)):
+            out[row] = parts[0] if geometries[row].geom_type == "Polygon" else shapely.MultiPolygon(parts)
+    return out
 
 
 def _with_geometries(data: Any, geometries: NDArray) -> Any:

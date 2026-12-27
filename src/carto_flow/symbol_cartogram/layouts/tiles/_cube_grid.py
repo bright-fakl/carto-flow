@@ -15,6 +15,7 @@ import math
 import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import least_squares
+from scipy.sparse import csr_array
 
 # Weight of the differences between the sides, and between the diagonals, of a tile against its difference in area.
 _SHAPE_WEIGHT = 0.12
@@ -74,7 +75,21 @@ def _face_vertices(k: int) -> NDArray[np.float64]:
         weight = _SHAPE_WEIGHT / math.sqrt(area)
         return np.concatenate([(areas / area - 1.0).ravel(), *(weight * u.ravel() for u in unequal)])
 
-    return vertices(least_squares(residuals, base[i]).x)
+    # the non-zero entries of the Jacobian: a free angle enters the terms of the tiles that have a corner it moves
+    number = np.full((k + 1, k + 1), -1)  # the free angle behind x[i, j], or -1 where the symmetry fixes it
+    for rows, columns in ((i, j), (i, k - j), (k - i, j), (k - i, k - j)):
+        number[rows, columns] = np.arange(len(i))
+    # a corner (i, j) moves with the angles x[i, j] and x[j, i]
+    moved = np.stack([number, number.T], axis=-1)
+    of_tile = np.concatenate([moved[:-1, :-1], moved[1:, :-1], moved[1:, 1:], moved[:-1, 1:]], axis=-1).reshape(
+        k * k, -1
+    )
+    tile, entry = np.nonzero(of_tile >= 0)
+    term = np.concatenate([tile + block * k * k for block in range(4)])  # the four terms of every tile
+    angle = np.tile(of_tile[tile, entry], 4)
+    sparsity = csr_array((np.ones(len(term)), (term, angle)), shape=(4 * k * k, len(i)))
+
+    return vertices(least_squares(residuals, base[i], jac_sparsity=sparsity).x)
 
 
 def cube_cells(

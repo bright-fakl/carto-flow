@@ -180,6 +180,37 @@ With `split=True` (the default), a polygon that crosses longitude 180 on the ear
 longitudes in [-180, 180]. This form plots correctly on a flat map and is the form that GeoJSON requires. With
 `split=False` each polygon stays in one piece and its longitudes continue beyond 180, which suits a globe view.
 
+## Reproject to a map with another central meridian
+
+`to_crs` moves vertices and does not cut polygons. On a map whose edge is not at longitude 180, such as a map centered
+on the Pacific, a polygon that crosses the edge becomes a band across the whole map, with a wrong area. The cartogram
+functions read such a polygon as given. Use [`reproject`][carto_flow.geo_utils.reproject], which cuts the polygons at
+the edge of the new map:
+
+```python
+from carto_flow.geo_utils import reproject
+
+pacific = reproject(world, "+proj=eqearth +lon_0=150")
+```
+
+The central meridian is read from the coordinate system. Parts that the edge of the old map had cut apart are joined.
+`reproject` applies to longitude and latitude and to maps whose edge is a line of longitude (cylindrical,
+pseudocylindrical and conic projections); for azimuthal, oblique, transverse and polar projections use `to_crs`.
+
+Its input must not be torn either: in longitude and latitude a polygon that crosses longitude 180 must be split there.
+Reproject the original data, not the result of `to_crs`.
+
+A geometry that is cut or joined has other vertices than before: points where edges cross the edge of the map, points
+along a curved edge of the map or a pole, and possibly another order of parts and vertices. All other geometries have
+the vertices of `to_crs`, one for one. An animation between the two can interpolate only the latter vertex by vertex.
+
+Results that the cartogram functions return in the coordinate system of the input are cut in the same way.
+
+On the sphere, the parts of a region on the two sides of the edge of the input map are read as one, as at longitude
+180, and so is a border that two regions share there. This holds for vertices within 1 m of the edge, so data cut by
+other means with a wider gap stays in separate parts. An edge with both ends on the edge of the map is read as running
+along it. [`to_lonlat`][carto_flow.geo_utils.to_lonlat] joins the parts in the same way.
+
 ## Limits
 
 These apply to planar computations of the whole earth:
@@ -192,6 +223,4 @@ These apply to planar computations of the whole earth:
 - **The antimeridian is not one line.** The west and east edges of a world map are unrelated map edges: regions on
   opposite edges are not neighbors, and a contiguous cartogram moves the two sides of longitude 180 independently, so
   that they no longer meet after the conversion.
-- **A projection cuts the earth along the meridian `lon_0 + 180`, and `to_crs` does not cut polygons there.** A polygon
-  that crosses this meridian becomes a band across the whole map, with a wrong area. Use a `lon_0` for which no polygon
-  crosses it. Data whose polygons are split at longitude 180, such as `load_world()`, works with `lon_0=0`.
+- **A projection cuts the earth along the meridian `lon_0 + 180`.** Input must not be torn there, see below.

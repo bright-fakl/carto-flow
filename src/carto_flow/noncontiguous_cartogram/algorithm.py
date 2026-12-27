@@ -20,6 +20,7 @@ from ..geo_utils.landmark_sets import check_sets, join_geometries, landmark_sets
 from ..geo_utils.local import LocalProjections
 from ..geo_utils.projection import resolve_projection, warn_off_the_map
 from ..geo_utils.region_landmarks import map_by_region
+from ..geo_utils.reprojection import to_input
 from ..geo_utils.validity import (
     check_input,
     check_landmarks,
@@ -242,7 +243,7 @@ def create_noncontiguous_cartogram(
         geometries = geometries.set_crs(restored.crs, allow_override=True)
         # results are in the coordinate system of the input
         if resolution.sphere and resolution.input_crs is not None and resolution.input_crs.is_projected:
-            source = source.to_crs(resolution.input_crs)
+            source = to_input(source, resolution.input_crs)
 
     return NoncontiguousCartogram(
         geometries=geometries,

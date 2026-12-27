@@ -385,7 +385,12 @@ class CartogramWorkflow:
         if self._resolution is not None:
             warn_off_the_map(result._computed_geometry(), self._resolution.crs, stacklevel=4)
         self._warn_small_targets(result, ladder)
-        return self._warn_if_stalled(result)
+        return self._warn_if_stalled(result, suggest_auto=self._auto_grid_applies(result, ladder))
+
+    def _auto_grid_applies(self, result: Cartogram, ladder: bool) -> bool:
+        """Whether ``grid="auto"`` can improve on the run: a single grid in the plane, coarser than its finest level."""
+        grid = result.grid
+        return not ladder and self._domain != "sphere" and grid is not None and max(grid.sx, grid.sy) < MAX_RESOLUTION
 
     def _warn_small_targets(self, result: Cartogram, ladder: bool) -> None:
         """Warn when a run that did not converge leaves regions with a target below a grid cell off."""
@@ -401,6 +406,8 @@ class CartogramWorkflow:
         needed = smallest_resolution(result.grid.bounds, targets, 0.0, False)
         if self._domain == "sphere" or needed is None or needed > MAX_RESOLUTION:
             advice = "See the Grid resolution warning of this run."
+            if self._auto_grid_applies(result, ladder):
+                advice += ' grid="auto" can bring the regions closer to their targets.'
         elif ladder:
             advice = "Use a finer grid."
         else:
@@ -416,13 +423,22 @@ class CartogramWorkflow:
         )
 
     @staticmethod
-    def _warn_if_stalled(result: Cartogram) -> Cartogram:
-        """Warn that a run ended as stalled and how to continue it; returns ``result``."""
+    def _warn_if_stalled(result: Cartogram, suggest_auto: bool = False) -> Cartogram:
+        """Warn that a run ended as stalled and what can improve it; returns ``result``.
+
+        ``suggest_auto`` names ``grid="auto"`` as a remedy.
+        """
         errors = result.get_errors()
         if result.status == MorphStatus.STALLED and errors is not None:
+            auto = (
+                'MorphOptions(grid="auto") morphs on successively finer grids and often reaches the targets more '
+                "closely, at the cost of run time and memory. "
+                if suggest_auto
+                else ""
+            )
             warnings.warn(
                 f"The morph stalled after {result.niterations} iterations (mean error {errors.mean_error_pct:.2g} %, "
-                f"max {errors.max_error_pct:.3g} %). The regions that are still off may keep improving: "
+                f"max {errors.max_error_pct:.3g} %). {auto}The regions that are still off may keep improving: "
                 "workflow.morph(stall_patience=None, n_iter=N) continues from the best iterate with the stall rule "
                 "off and runs N more iterations; other options (a finer grid=, a looser max_tol=) can be passed in the same call.",
                 UserWarning,

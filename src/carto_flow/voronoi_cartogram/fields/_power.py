@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely as sh
+from numpy.typing import NDArray
 from scipy.sparse import coo_matrix
 from scipy.spatial import ConvexHull, QhullError
 
@@ -157,9 +158,9 @@ class ClippedPowerDiagram:
         a, b, c = allp[triangles[:, 0]], allp[triangles[:, 1]], allp[triangles[:, 2]]
         clockwise = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) < (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
         triangles = np.where(clockwise[:, None], triangles[:, [0, 2, 1]], triangles)
-        owner = triangles.ravel()
+        owner: NDArray = triangles.ravel()
         here = triangles[:, [1, 2, 0]].ravel()
-        across = triangles[:, [2, 0, 1]].ravel()
+        across: NDArray = triangles[:, [2, 0, 1]].ravel()
         facet = np.repeat(np.arange(len(lower)), 3)
         real = owner < n
         owner, here, across, facet = owner[real], here[real], across[real], facet[real]

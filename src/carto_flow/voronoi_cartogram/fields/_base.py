@@ -262,13 +262,6 @@ class BaseField:
         """Return current point positions, shape (n, 2)."""
         return self.points.copy()
 
-    def area_cv(self) -> float:
-        """Coefficient of variation of cell areas (std / mean).
-
-        Raises ``RuntimeError`` if called before the first ``relax()``.
-        """
-        raise NotImplementedError
-
     def relax(self, **kwargs) -> None:
         raise NotImplementedError
 

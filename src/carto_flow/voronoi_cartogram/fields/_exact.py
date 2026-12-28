@@ -71,7 +71,7 @@ class ExactField(BaseField):
             Spring strength for intra-group pairs (0 = disabled).
         """
         # Plain Voronoi cells are power cells with equal offsets; an empty cell keeps its generator in place.
-        current_areas, target = self._power_diagram.centroids(self.points, np.zeros(len(self.points)))
+        _, target = self._power_diagram.centroids(self.points, np.zeros(len(self.points)))
         self.points = (
             self.points
             + relaxation_factor * (target - self.points)
@@ -79,14 +79,6 @@ class ExactField(BaseField):
         )
         self._apply_boundary_adhesion()
         self._constrain_points()
-        self._last_areas = current_areas
-
-    def area_cv(self) -> float:
-        if not hasattr(self, "_last_areas"):
-            raise RuntimeError("call relax() at least once before area_cv()")
-        areas = self._last_areas
-        mean = float(np.mean(areas))
-        return 0.0 if mean == 0 else float(np.std(areas) / mean)
 
     def get_cells(self) -> np.ndarray:
         return _extract_exact_cells(self.points, self._current_boundary)

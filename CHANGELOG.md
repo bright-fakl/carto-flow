@@ -31,10 +31,15 @@ Releases before 2.0.0 have no changelog entry; see the
   without weights gives plain Voronoi cells.
 - All results of `RasterBackend` change.
 
-### Deprecated
+### Changed (breaking: the area coefficient of variation of Voronoi cartograms is removed)
 
-- `VoronoiOptions.area_cv_tol`. `RasterBackend` with Euclidean distances ignores it, as its cells have their target
-  areas after every iteration.
+- `VoronoiOptions.area_cv_tol`, `metrics["initial_area_cv"]` and `metrics["final_area_cv"]` are removed, on flat maps and
+  on the sphere. `mean_area_error_pct` and `max_area_error_pct` judge the areas.
+- `convergence_history` holds the largest step of each iteration, in CRS units (meters on the sphere), and
+  `VoronoiSnapshot.max_step` replaces `VoronoiSnapshot.area_cv`. `plot_convergence` and the title of the history
+  animation show the step, and `plot_convergence` has a log scale by default.
+- A file saved by a development version that stored the area CV loads with an empty `convergence_history` and with
+  `max_step` as `nan`.
 
 ### Changed (warnings of the flow cartogram, tile pre-morph)
 

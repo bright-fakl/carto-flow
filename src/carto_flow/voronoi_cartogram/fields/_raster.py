@@ -915,17 +915,6 @@ class RasterField(BaseField):
             moved = ((centroids - self.points) ** 2).sum(axis=1) - ((centroids - before) ** 2).sum(axis=1)
             self._power_offsets[sized] += moved[sized]
 
-    def area_cv(self) -> float:
-        if not hasattr(self, "_last_areas"):
-            raise RuntimeError("call relax() at least once before area_cv()")
-        areas = self._last_areas
-        # Weighted target: area[i] should be proportional to weight[i].
-        # Normalize so that convergence -> CV -> 0 regardless of weight magnitude.
-        # A weight of zero has no relative error: the spread is taken over the other cells.
-        normalized = areas if self._weights is None else areas[self._weights > 0] / self._weights[self._weights > 0]
-        mean = float(np.mean(normalized))
-        return 0.0 if mean == 0 else float(np.std(normalized) / mean)
-
     def _fit_power_cells(self) -> np.ndarray:
         """Exact power cells with the target areas (see :class:`ClippedPowerDiagram`).
 

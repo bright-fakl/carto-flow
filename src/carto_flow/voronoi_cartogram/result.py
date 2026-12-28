@@ -386,26 +386,16 @@ class VoronoiCartogram:
         Scalar summary of the run:
 
         - ``"n_iterations"``: number of iterations completed
-        - ``"converged"``: ``True`` if the points settled, or ``tol`` or
-          ``area_cv_tol`` was reached, and the mean absolute relative area
+        - ``"converged"``: ``True`` if the points settled, or ``tol`` was
+          reached, and the mean absolute relative area
           error of the output cells does not exceed
           ``options.area_error_tol`` (checked for weighted runs and for the
           equal-area cells of ``RasterBackend``).  On the sphere, a run
-          without ``tol`` and ``area_cv_tol`` is converged if the areas are
+          without ``tol`` is converged if the areas are
           reached
         - ``"stop_reason"``: what ended the iterations: ``"settled"``,
-          ``"stalled"``, ``"step_limit"``, ``"tol"`` or ``"area_cv_tol"``
+          ``"stalled"``, ``"step_limit"`` or ``"tol"``
           (see :class:`~carto_flow.voronoi_cartogram.options.VoronoiOptions`)
-        - ``"initial_area_cv"``: coefficient of variation of the **input**
-          geometry areas before any relaxation (baseline for comparison)
-        - ``"final_area_cv"``: coefficient of variation of cell areas at the
-          last iteration (0 = perfect equal-area distribution).  For
-          ``RasterBackend`` it is computed from the areas of the cells of
-          the iteration (divided by the weights when given; pixel counts
-          with geodesic distance); with euclidean distances those have their
-          target areas, so it is close to zero.  For ``ExactBackend`` it is
-          computed from the unweighted Voronoi cell areas.  Use ``mean_area_error_pct`` to judge the
-          output cells.
         - ``"mean_area_error_pct"``: mean absolute area error (%) across all
           cells, where error = (actual_area / target_area - 1) x 100.  The
           target is an equal share of the boundary area, or with weights a
@@ -419,8 +409,10 @@ class VoronoiCartogram:
     options : VoronoiOptions
         Options used for this run.
     convergence_history : list of float
-        Area CV recorded after each completed iteration, in order.
-        Length equals ``metrics["n_iterations"]``.
+        Largest step of each completed iteration, in order, in CRS units
+        (meters on the sphere).  Length equals ``metrics["n_iterations"]``,
+        except for a result loaded from a file that did not store the steps,
+        where it is empty.
     history : History or None
         Per-iteration snapshots (:class:`~carto_flow.voronoi_cartogram.history.VoronoiSnapshot`)
         captured when ``options.record_history=True``.  ``None`` otherwise.
@@ -476,7 +468,7 @@ class VoronoiCartogram:
                 {
                     "iteration": int(s.iteration),
                     "positions": np.asarray(s.positions).tolist(),
-                    "area_cv": float(s.area_cv),
+                    "max_step": float(s.max_step),
                     "cells": None if s.cells is None else io.geometries_data(s.cells),
                 }
                 for s in self.history.snapshots
@@ -525,6 +517,12 @@ class VoronoiCartogram:
 
         data = io.read(path, "VoronoiCartogram")
         saved = data["options"]
+        # files of development versions of 3.0 stored the area CV in place of the largest step
+        saved.pop("area_cv_tol", None)
+        metrics = data["metrics"]
+        steps = [] if "final_area_cv" in metrics else data["convergence_history"]
+        metrics.pop("initial_area_cv", None)
+        metrics.pop("final_area_cv", None)
         if isinstance(saved.get("fix_topology"), dict):
             saved["fix_topology"] = TopologyRepair(**saved["fix_topology"])
         with warnings.catch_warnings():  # a deprecated option was warned about when the cartogram was computed
@@ -535,15 +533,16 @@ class VoronoiCartogram:
             history = History()
             for s in data["history"]:
                 cells = None if s["cells"] is None else io.geometries_from(s["cells"])
-                history.add_snapshot(VoronoiSnapshot(s["iteration"], np.array(s["positions"]), s["area_cv"], cells))
+                max_step = s.get("max_step", float("nan"))
+                history.add_snapshot(VoronoiSnapshot(s["iteration"], np.array(s["positions"]), max_step, cells))
         state = _state_from(data.get("map"))
         return cls(
             positions=np.array(data["positions"], dtype=float).reshape(-1, 2),
             cells=io.geometries_from(data["cells"]),
-            metrics=data["metrics"],
+            metrics=metrics,
             options=options,
             _source_gdf=io.frame_from(data["source"]),
-            convergence_history=data["convergence_history"],
+            convergence_history=steps,
             history=history,
             area_errors=None if data["area_errors"] is None else np.array(data["area_errors"], dtype=float),
             _weighted=data["weighted"],

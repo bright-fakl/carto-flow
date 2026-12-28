@@ -40,11 +40,10 @@ The output cells are judged by the **mean area error**
 `metrics["mean_area_error_pct"]`, the mean of $|a_i / a_i^{\text{target}} - 1|$
 over the final polygons (and `max_area_error_pct`, its maximum).
 
-`convergence_history` records the **area coefficient of variation** (area CV)
-of the cells of every iteration, the spread of $a_i / a_i^{\text{target}}$. With
-`RasterBackend` and euclidean distances it is close to zero from the first
-iteration on, because every iteration gives the cells their target areas. With
-`ExactBackend` and geodesic distances it measures how unequal the cells are.
+`convergence_history` records the **largest step** of every iteration, the
+distance that the generator that moved furthest has moved, in CRS units (meters
+on the sphere). It is what a run converges on (see
+[Convergence Criteria](#convergence-criteria)).
 
 ### Lloyd Relaxation Update
 
@@ -251,7 +250,6 @@ On flat maps the run stops at the first satisfied condition:
 | `"settled"` | the largest step of an iteration stays below 1 % of the square root of the mean cell area for 10 iterations (`tol=None`) | `True` |
 | `"stalled"` | the median over 100 iterations of the largest step has not fallen by 10 % for 300 iterations (`tol=None`) | `False`, with a warning |
 | `"tol"` | the largest step of one iteration is below `tol`, in CRS units | `True` |
-| `"area_cv_tol"` | the area CV is below `area_cv_tol` (deprecated; not used by `RasterBackend` with euclidean distances) | `True` |
 | `"step_limit"` | `n_iter` iterations are done (default 2000) | `False`, with a warning |
 
 Both rules of `tol=None` wait until an elastic boundary has stopped. A number as
@@ -279,8 +277,8 @@ the Lloyd iteration starts. This is the same routine used by the flow cartogram
 
 A group that shrinks is scaled fully; a group that grows stops before it overlaps another group.
 
-Prescaling reduces initial area CV, allowing faster convergence with fewer
-iterations. It is particularly effective when some regions are far from their
+Prescaling brings the areas closer to their targets at the start, allowing faster
+convergence with fewer iterations. It is particularly effective when some regions are far from their
 target areas at the start.
 
 With `premorph`, the flow cartogram morph pre-scales its components too (it
@@ -332,7 +330,7 @@ flow is applied in substeps small enough to keep it one-to-one.
 
 These settings are tuned internally; the defaults are the tested values. Passing a non-default value works but warns, and will no longer be accepted in the next major release: `relaxation` (`RasterBackend`, `ExactBackend`), `RasterBackend.area_equalizer_rate` (`0` without weights gives plain Voronoi cells; other values have no effect), `RasterBackend.weight_ramp_iters` (no effect), `RasterBackend.output_resolution`, `RasterBackend.cell_smoothing_px`, `ElasticBoundary.step_scale`, `ElasticBoundary.density_smooth`, `ElasticBoundary.min_boundary_points` and `VoronoiOptions.adj_min_shared_length`.
 
-Deprecated, to be removed in the next major release: `VoronoiOptions.area_cv_tol`, `AdhesiveBoundary` and `ElasticBoundary.adhesion_strength`. Use `ElasticBoundary`, or `generator_anchor` with `premorph`, instead.
+Deprecated, to be removed in the next major release: `AdhesiveBoundary` and `ElasticBoundary.adhesion_strength`. Use `ElasticBoundary`, or `generator_anchor` with `premorph`, instead.
 
 `VoronoiOptions.fix_topology` stays a regular option; with `weights` it makes the run much slower and can move generators away from their weighted positions, so it suits unweighted runs (the run warns).
 

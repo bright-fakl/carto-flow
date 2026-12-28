@@ -73,7 +73,7 @@ class VoronoiOptions:
         flat maps, 30 on the sphere.  ``metrics["stop_reason"]`` is
         ``"step_limit"`` for a run that reaches the limit; on flat maps that
         run is not converged and warns.  On the sphere it is converged unless
-        ``tol`` or ``area_cv_tol`` was given or the areas are missed.
+        ``tol`` was given or the areas are missed.
         ``0`` moves no points.
     tol : float or None
         ``None`` (default): on flat maps the run stops by itself.  It has
@@ -85,13 +85,6 @@ class VoronoiOptions:
         A number replaces both rules: the run stops as soon as the largest
         step of one iteration, in CRS units, falls below it
         (``stop_reason="tol"``).  ``0`` runs ``n_iter`` iterations.
-    area_cv_tol : float or None
-        Deprecated, to be removed in the next major release.  ``RasterBackend``
-        with euclidean distances ignores it: its cells have their target areas
-        after every iteration.  The other backend configurations stop early
-        when the area coefficient of variation of their cells drops below this
-        value (``stop_reason="area_cv_tol"``, converged).  ``None`` (default) =
-        no such criterion.
     simplify_tol : float or None
         Simplification tolerance for the outer boundary polygon before
         clipping.  Reduces per-iteration cost for complex coastlines.
@@ -105,7 +98,7 @@ class VoronoiOptions:
         construction is expensive; disable when only centroid positions are
         needed.  Ignored when ``record_history=False``.
     show_progress : bool
-        Print per-iteration diagnostics (displacement, area CV, relaxation
+        Print per-iteration diagnostics (largest step, relaxation
         factor).
     debug : bool
         Enable verbose diagnostic output from backend internals: topology
@@ -172,7 +165,6 @@ class VoronoiOptions:
 
     n_iter: int | None = None
     tol: float | None = None
-    area_cv_tol: float | None = None
     simplify_tol: float | None = None
     record_history: bool | int = False
     record_cells: bool = False
@@ -188,8 +180,6 @@ class VoronoiOptions:
             raise ValueError(f"n_iter must be >= 0, got {self.n_iter}")
         if not self.area_error_tol > 0:
             raise ValueError(f"area_error_tol must be > 0, got {self.area_error_tol}")
-        if self.area_cv_tol is not None and self.area_cv_tol < 0:
-            raise ValueError(f"area_cv_tol must be >= 0 or None, got {self.area_cv_tol}")
         if (
             isinstance(self.record_history, int)
             and not isinstance(self.record_history, bool)
@@ -198,14 +188,6 @@ class VoronoiOptions:
             raise ValueError(f"record_history as int must be >= 1, got {self.record_history}")
         if isinstance(self.fix_topology, int) and not isinstance(self.fix_topology, bool) and self.fix_topology < 1:
             raise ValueError(f"fix_topology as int must be >= 1, got {self.fix_topology}")
-        if self.area_cv_tol is not None:
-            warnings.warn(
-                "VoronoiOptions.area_cv_tol is deprecated and will be removed in the next major release; "
-                "RasterBackend with euclidean distances ignores it, as its cells have their target areas after every "
-                "iteration. Use tol to choose how precisely the points settle.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
         if self.adj_min_shared_length is not None:
             warnings.warn(
                 "VoronoiOptions.adj_min_shared_length is an internal tuning setting: a non-default value is "

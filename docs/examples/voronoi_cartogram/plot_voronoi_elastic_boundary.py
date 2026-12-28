@@ -20,20 +20,16 @@ from carto_flow import get_style
 
 us_states = examples.load_us_census(population=True)
 
-opts = vor.VoronoiOptions()
-
 result_fixed = vor.create_voronoi_cartogram(
     us_states,
     weights="Population (Millions)",
     backend=vor.RasterBackend(resolution=256, boundary=None),
-    options=opts,
 )
 
 result_elastic = vor.create_voronoi_cartogram(
     us_states,
     weights="Population (Millions)",
     backend=vor.RasterBackend(resolution=256, boundary=vor.ElasticBoundary()),
-    options=opts,
 )
 
 # %%

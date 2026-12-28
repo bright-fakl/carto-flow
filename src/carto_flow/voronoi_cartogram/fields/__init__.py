@@ -10,7 +10,7 @@ ExactField(BaseField)
     Lloyd relaxation of plain Voronoi cells.
 
 RasterField(BaseField)
-    Lloyd relaxation of power cells (or of geodesic cells on a grid), optionally with an elastic boundary.
+    Lloyd relaxation of power cells, optionally with an elastic boundary.
 """
 
 from ._base import BaseField, _extract_exact_cells

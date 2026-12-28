@@ -1,22 +1,18 @@
 """Lloyd relaxation field of the raster backend.
 
-With Euclidean distances the cells are power cells, measured exactly; geodesic labeling and the elastic boundary work
-on a grid.
+The cells are power cells or plain Voronoi cells, measured exactly; the elastic boundary works on a grid.
 """
 
 from __future__ import annotations
 
 import math
-import warnings
 from typing import Any, cast
 
 import numpy as np
 import shapely
 from numpy.typing import NDArray
-from shapely.errors import ShapelyError
 from shapely.geometry import Point
 
-from .._clip import clip_together
 from ._base import BaseField, _keep_polygonal, drop_sliver_holes
 from ._power import ClippedPowerDiagram, PowerFit
 
@@ -25,18 +21,6 @@ from ._power import ClippedPowerDiagram, PowerFit
 # steps lead to depend on how far the areas are off: with 0.01 and more, start
 # points moved by a meter rearranged parts of a map.
 STEP_AREA_TOL = 1e-3
-
-# Default coverage_simplify distance tolerance for smoothing raster pixel
-# staircases, expressed in pixel units (multiples of sqrt(dx * dy)) rather
-# than as an absolute distance, so it scales with grid resolution.  1.0 ==
-# one pixel.  This is only the *default*; the actual tolerance used by a
-# given field is ``RasterField._cell_smoothing_px`` (settable per-call via
-# ``RasterBackend.cell_smoothing_px``).  See the PR's tolerance sweep: 0.7
-# (the original grid-diagonal-derived value) and even 2.0 still show visible
-# staircasing on real boundaries at map scale; 3.0 was chosen as the default
-# that reads as smooth without over-simplifying corners.
-CELL_SMOOTHING_TOLERANCE_PX = 3.0
-
 
 # Elastic boundary: the step of one iteration is ELASTIC_STEP times the
 # velocity, at most ELASTIC_STEP cell radii.
@@ -75,14 +59,14 @@ def _refine_rings(rings: list[NDArray[np.float64]], spacing: float) -> list[NDAr
 
 
 class RasterField(BaseField):
-    """Lloyd relaxation with a power diagram or, for geodesic distances, with a labeled grid.
+    """Lloyd relaxation with a power diagram, optionally with an elastic boundary.
 
     Parameters
     ----------
     arr, boundary
         See :class:`BaseField`.
     resolution : int
-        Grid resolution (longest dimension), used with geodesic labeling and with an elastic boundary.
+        Grid resolution (longest dimension), used with an elastic boundary.
     boundary_elasticity : float
         Elastic boundary deformation strength ``[0, 1]``.  ``0`` = rigid
         hard-clip.  ``> 0`` = the boundary is deformed by an FFT velocity field
@@ -96,11 +80,9 @@ class RasterField(BaseField):
     density_smooth : float or None
         Gaussian sigma for density field smoothing (requires
         ``boundary_elasticity > 0``).
-    labeling : {"euclidean", "geodesic"}
-        Pixel labeling algorithm.
     equal_areas : bool
         Without ``weights``, give the cells equal areas (power cells).  ``False`` gives plain Voronoi cells.  Cells of
-        ``weights`` always have areas in proportion to them.  Euclidean labeling only.
+        ``weights`` always have areas in proportion to them.
     area_tol : float
         Relative area tolerance of the final power cells.
     geometries : sequence of shapely Geometry or None
@@ -108,16 +90,6 @@ class RasterField(BaseField):
         ``boundary_elasticity > 0``: the boundary is driven by their density
         (weight per region area, weight 1 without ``weights``), carried along
         by the boundary flow (see :meth:`_deform_boundary`).
-    debug_geodesic : bool
-        When ``True`` and ``labeling="geodesic"``, emit warnings for
-        misplaced BFS seeds (cross-water labeling diagnostics).
-    cell_smoothing_px : float
-        Geodesic labeling only.  Tolerance for smoothing pixel staircases on extracted cells, in
-        final-grid pixels (the extraction grid is ``final_resolution`` or
-        4x ``resolution``).  Resolution-independent by construction.
-        ``0`` disables smoothing.  For cartographic generalisation in map
-        units, apply :func:`carto_flow.geo_utils.simplify_coverage` to the
-        result instead.
     generator_anchor : float
         In ``[0, 1]``: each relaxation step moves the generators toward
         ``(1 - generator_anchor) * centroid + generator_anchor * anchor``,
@@ -133,15 +105,11 @@ class RasterField(BaseField):
         boundary,
         *,
         resolution: int = 300,
-        final_resolution: int | None = None,
         boundary_elasticity: float = 0.0,
         boundary_step_scale: float = 1.0,
         density_smooth: float | None = None,
         min_boundary_points: int | None = None,
-        labeling: str = "euclidean",
         equal_areas: bool = False,
-        debug_geodesic: bool = False,
-        cell_smoothing_px: float = CELL_SMOOTHING_TOLERANCE_PX,
         adj_pairs=None,
         intra_adj_pairs=None,
         boundary_mask=None,
@@ -164,17 +132,11 @@ class RasterField(BaseField):
             weights=weights,
         )
         self._raster_resolution = resolution
-        self._final_resolution = final_resolution
         self._boundary_elasticity = float(boundary_elasticity)
         self._boundary_step_scale = float(boundary_step_scale)
         self._density_smooth = float(density_smooth) if density_smooth else None
         self._elastic_densify_verts = int(min_boundary_points) if min_boundary_points is not None else None
-        self._geodesic_voronoi = labeling == "geodesic"
-        if cell_smoothing_px < 0:
-            raise ValueError(f"cell_smoothing_px must be >= 0, got {cell_smoothing_px}")
-        self._cell_smoothing_px = float(cell_smoothing_px)
         self._power_offsets = np.zeros(len(arr), dtype=np.float64)
-        self._debug_geodesic = bool(debug_geodesic)
         self._area_tol = float(area_tol)
         if not (0.0 <= generator_anchor <= 1.0):
             raise ValueError(f"generator_anchor must be in [0, 1], got {generator_anchor}")
@@ -182,25 +144,17 @@ class RasterField(BaseField):
         # Anchor positions: the initial generators, carried along by an elastic
         # boundary's flow (see _deform_boundary).
         self._anchors = self.points.copy() if self._generator_anchor > 0.0 else None
-        # Euclidean runs use additive power offsets solved for the target areas,
-        # equal ones without weights: the cells are power cells.
-        self._power_weighted = not self._geodesic_voronoi and (self._weights is not None or equal_areas)
+        # With weights or equal areas, additive power offsets are solved for the
+        # target areas (equal ones without weights): the cells are power cells.
+        self._power_weighted = self._weights is not None or equal_areas
         if self._power_weighted and self._weights is None:
             self._weights = np.ones(len(arr))
         self.power_fit: PowerFit | None = None
         self._power_diagram: ClippedPowerDiagram | None = None
-        if self._geodesic_voronoi and self._weights is not None:
-            warnings.warn(
-                "RasterBackend: distance_mode='geodesic' does not support weights; the weights "
-                "are ignored and cell areas will not follow them",
-                stacklevel=4,
-            )
-
         if self._boundary_elasticity > 0.0:
             self._init_elastic_state(boundary)
-        if self._geodesic_voronoi or self._boundary_elasticity > 0.0:
-            self._precompute_grid()
         if self._boundary_elasticity > 0.0:
+            self._precompute_grid()
             if geometries is None:
                 raise ValueError("an elastic boundary needs the input geometries")
             self._init_mass_particles(geometries)
@@ -209,18 +163,17 @@ class RasterField(BaseField):
     # -- Grid setup ---------------------------------------------------------
 
     def _precompute_grid(self) -> None:
+        """Grid of the elastic boundary: the boundary's bounding box padded by half its size on every side."""
         import shapely as sh
 
         res = self._raster_resolution
-        elastic = self._boundary_elasticity > 0.0
         minx, miny, maxx, maxy = self._original_boundary.bounds
-        if elastic:
-            pad_x = 0.5 * (maxx - minx)
-            pad_y = 0.5 * (maxy - miny)
-            minx -= pad_x
-            maxx += pad_x
-            miny -= pad_y
-            maxy += pad_y
+        pad_x = 0.5 * (maxx - minx)
+        pad_y = 0.5 * (maxy - miny)
+        minx -= pad_x
+        maxx += pad_x
+        miny -= pad_y
+        maxy += pad_y
         width = maxx - minx
         height = maxy - miny
         if width >= height:
@@ -232,19 +185,9 @@ class RasterField(BaseField):
         xs = np.linspace(minx, maxx, nx)
         ys = np.linspace(miny, maxy, ny)
         gx, gy = np.meshgrid(xs, ys)
-        pts = np.column_stack([gx.ravel(), gy.ravel()])
-        if elastic:
-            x_flat = pts[:, 0].astype(np.float32)
-            y_flat = pts[:, 1].astype(np.float32)
-            self._elastic_active_mask = sh.contains_xy(self._original_boundary, x_flat, y_flat)
-        else:
-            inside = sh.contains_xy(self.boundary, pts[:, 0], pts[:, 1])
-            x_flat = pts[inside, 0].astype(np.float32)
-            y_flat = pts[inside, 1].astype(np.float32)
-            self._initial_active_mask = inside
-        self._grid_pts_x = x_flat
-        self._grid_pts_y = y_flat
-        self._grid_pts_f32 = np.column_stack([x_flat, y_flat])
+        self._grid_pts_x = gx.ravel().astype(np.float32)
+        self._grid_pts_y = gy.ravel().astype(np.float32)
+        self._elastic_active_mask = sh.contains_xy(self._original_boundary, self._grid_pts_x, self._grid_pts_y)
         self._pixel_area = float(width * height) / (nx * ny)
         self._grid_nx = nx
         self._grid_ny = ny
@@ -252,8 +195,7 @@ class RasterField(BaseField):
         self._grid_dy = float(ys[1] - ys[0]) if ny > 1 else float(height)
         self._grid_x_coords = xs.copy()
         self._grid_y_coords = ys.copy()
-        if elastic:
-            self._vel_computer = self._make_vel_computer()
+        self._vel_computer = self._make_vel_computer()
 
     def _make_vel_computer(self):
         from carto_flow.flow_cartogram.velocity import VelocityComputer
@@ -318,8 +260,7 @@ class RasterField(BaseField):
         mask = self._elastic_active_mask
         xy = np.column_stack([self._grid_pts_x[mask], self._grid_pts_y[mask]]).astype(np.float64)
         geoms = np.asarray(list(geometries), dtype=object)
-        # Weights that the cells ignore do not drive the boundary either.
-        weights = cast(np.ndarray, self._weights) if self._power_weighted else np.ones(len(geoms))
+        weights = self._weights if self._weights is not None else np.ones(len(geoms))
         region_density = weights / np.maximum(sh.area(geoms), 1e-300)
         mass = np.full(len(xy), float(weights.sum()) / float(self.boundary.area))
         pi, gi = sh.STRtree(geoms).query(sh.points(xy), predicate="within")
@@ -576,220 +517,6 @@ class RasterField(BaseField):
         all_parts = np.concatenate([merged[sh.get_type_id(merged) == 3], rest])
         return all_parts[0] if len(all_parts) == 1 else sh.multipolygons(all_parts)
 
-    # -- Cell construction helpers ------------------------------------------
-
-    def _label_2d_to_cell_polys(
-        self,
-        label_2d: np.ndarray,
-        *,
-        nx: int | None = None,
-        ny: int | None = None,
-        dx: float | None = None,
-        dy: float | None = None,
-        x_coords=None,
-        y_coords=None,
-        boundary=None,
-    ) -> np.ndarray:
-        """Convert a (ny, nx) label grid to gap-free cell polygons via polygonize.
-
-        Detects label-boundary transitions in the grid (horizontal and vertical
-        edges between differently-labeled pixels), converts them to line
-        segments, and uses ``shapely.ops.polygonize`` to close them into
-        water-tight cell polygons.
-
-        After polygon construction, ``shapely.coverage_simplify`` is applied
-        with a ``self._cell_smoothing_px * sqrt(dx * dy)`` distance
-        tolerance and ``simplify_boundary=False`` to smooth out pixel
-        staircases while preserving the outer coverage boundary.
-
-        Optional keyword overrides (*nx*, *ny*, *dx*, *dy*, *x_coords*,
-        *y_coords*, *boundary*) replace the corresponding ``self._grid_*``
-        attributes, allowing callers to supply a different grid without
-        modifying field state (e.g. for upsampled final-cell extraction).
-        """
-        import shapely as sh
-        from shapely.ops import polygonize
-        from shapely.ops import unary_union as ops_unary_union
-
-        G = len(self.points)
-        nx = nx if nx is not None else self._grid_nx
-        ny = ny if ny is not None else self._grid_ny
-        dx = dx if dx is not None else self._grid_dx
-        dy = dy if dy is not None else self._grid_dy
-        x_coords = x_coords if x_coords is not None else self._grid_x_coords
-        y_coords = y_coords if y_coords is not None else self._grid_y_coords
-        boundary = boundary if boundary is not None else self._current_boundary
-        half_dx = dx / 2.0
-        half_dy = dy / 2.0
-        # A cell that clips to less than a millionth of a pixel is not a cell.
-        min_cell_area = 1e-6 * dx * dy
-        grid_size = 1e-6 * min(dx, dy)
-
-        x_edges = np.empty(nx + 1)
-        x_edges[0] = x_coords[0] - half_dx
-        x_edges[1:] = x_coords + half_dx
-        y_edges = np.empty(ny + 1)
-        y_edges[0] = y_coords[0] - half_dy
-        y_edges[1:] = y_coords + half_dy
-
-        cell_polys = np.empty(G, dtype=object)
-        pixels = np.full(G, None, dtype=object)
-        for i in range(G):
-            mask = label_2d == i
-            if not mask.any():
-                cell_polys[i] = Point(self.points[i])
-                continue
-            MP = np.zeros((ny + 2, nx + 2), dtype=bool)
-            MP[1:-1, 1:-1] = mask
-            h = MP[:-1, 1:-1] != MP[1:, 1:-1]
-            h_r, h_c = np.where(h)
-            v = MP[1:-1, :-1] != MP[1:-1, 1:]
-            v_r, v_c = np.where(v)
-            h_coords = np.stack(
-                [
-                    np.column_stack([x_edges[h_c], y_edges[h_r]]),
-                    np.column_stack([x_edges[h_c + 1], y_edges[h_r]]),
-                ],
-                axis=1,
-            )
-            v_coords = np.stack(
-                [
-                    np.column_stack([x_edges[v_c], y_edges[v_r]]),
-                    np.column_stack([x_edges[v_c], y_edges[v_r + 1]]),
-                ],
-                axis=1,
-            )
-            lines = sh.linestrings(np.concatenate([h_coords, v_coords], axis=0))
-            polys = list(polygonize(lines))
-            if not polys:
-                cell_polys[i] = Point(self.points[i])
-                continue
-            pixels[i] = polys[0] if len(polys) == 1 else ops_unary_union(polys)
-
-        # All cells are clipped at once, so that neighbors share the points of their borders.
-        owned = np.array([p is not None for p in pixels])
-        together = clip_together(pixels[owned], np.arange(G)[owned], G, boundary)
-        for i in np.flatnonzero(owned):
-            poly, clipped = pixels[i], together[i]
-            if clipped.area <= min_cell_area < poly.area:
-                # The clip lost a cell that owns pixels.  This should not happen
-                # now that the boundary is cleaned of degenerate rings (see
-                # drop_sliver_holes), but never report a phantom point cell for
-                # a cell that really is inside the boundary: retry on a coarse
-                # precision grid, and otherwise keep the raw pixel union.
-                # (A cell whose pixels genuinely lie outside the boundary -- the
-                # NN fill labels those too -- is left as the empty clip.)
-                fallback = how = None
-                retry = _keep_polygonal(
-                    sh.intersection(sh.set_precision(poly, grid_size), sh.set_precision(boundary, grid_size))
-                )
-                if retry.area > min_cell_area:
-                    fallback, how = retry, "reduced-precision clip"
-                elif sh.covers(boundary, poly):
-                    fallback, how = poly, "raw pixel union"
-                if fallback is not None:
-                    warnings.warn(
-                        f"raster cell extraction failed for seed {i} ({int(mask.sum())} pixel(s)): "
-                        f"clipping to the boundary left the cell without area; falling back to the {how}",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
-                    clipped = fallback
-            cell_polys[i] = clipped if not sh.is_empty(clipped) else Point(self.points[i])
-
-        # Smooth pixel staircases: coverage_simplify on shared interior edges only.
-        # `tol` is a distance tolerance in shapely (max vertex displacement),
-        # not an area: scale a pixel-unit setting by sqrt(dx*dy) (one grid
-        # cell's characteristic size), not by dx*dy, which would be ~1e8x too
-        # large at typical grid resolutions and over-smooth into straight lines.
-        tol = self._cell_smoothing_px * math.sqrt(dx * dy)
-        valid = np.array([c.geom_type in ("Polygon", "MultiPolygon") for c in cell_polys])
-        if tol > 0.0 and valid.any():
-            try:
-                cell_polys[valid] = sh.coverage_simplify(cell_polys[valid], tol, simplify_boundary=False)
-            except (ShapelyError, ValueError) as exc:  # degenerate coverage
-                warnings.warn(
-                    f"coverage_simplify failed; cell boundaries are left unsmoothed ({exc})",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
-
-        return cell_polys
-
-    def _build_cells_upsampled(self, res: int) -> np.ndarray:
-        """Re-run the geodesic labeling at resolution *res* and return cell polys.
-
-        Builds a fresh grid from the current boundary at the requested
-        resolution, labels every pixel to its nearest generator, converts the
-        label grid to polygons, and simplifies pixel staircases — without
-        modifying any field state.
-        """
-        import shapely as sh
-        from scipy.spatial import cKDTree
-
-        from ..geodesic import geodesic_label_active
-
-        boundary = self._current_boundary
-        minx, miny, maxx, maxy = boundary.bounds
-        width = maxx - minx
-        height = maxy - miny
-        if width >= height:
-            nx = res
-            ny = max(1, round(res * height / width))
-        else:
-            ny = res
-            nx = max(1, round(res * width / height))
-        xs = np.linspace(minx, maxx, nx)
-        ys = np.linspace(miny, maxy, ny)
-        gx_grid, gy_grid = np.meshgrid(xs, ys)  # (ny, nx) each
-        px = gx_grid.ravel().astype(np.float32)
-        py = gy_grid.ravel().astype(np.float32)
-        active = sh.contains_xy(boundary, px, py)
-
-        _result = geodesic_label_active(
-            self.points,
-            px[active].astype(np.float64),
-            py[active].astype(np.float64),
-            active,
-            nx,
-            ny,
-            return_debug=False,
-            grid_x_coords=xs,
-            grid_y_coords=ys,
-        )
-        labels_active = np.asarray(_result, dtype=np.int32)
-
-        label_flat = np.zeros(nx * ny, dtype=np.int32)
-        label_flat[np.where(active)[0]] = labels_active
-        # Fill inactive pixels with nearest generator for a gapless label grid
-        inactive_idx = np.where(~active)[0]
-        if len(inactive_idx):
-            inactive_pts = np.column_stack([
-                px[inactive_idx].astype(np.float64),
-                py[inactive_idx].astype(np.float64),
-            ])
-            _, nn = cKDTree(self.points).query(inactive_pts)
-            label_flat[inactive_idx] = nn.astype(np.int32)
-
-        dx = float(xs[1] - xs[0]) if nx > 1 else float(width)
-        dy = float(ys[1] - ys[0]) if ny > 1 else float(height)
-        return self._label_2d_to_cell_polys(
-            label_flat.reshape(ny, nx),
-            nx=nx,
-            ny=ny,
-            dx=dx,
-            dy=dy,
-            x_coords=xs,
-            y_coords=ys,
-            boundary=boundary,
-        )
-
-    def get_cells_for_contiguity(self) -> np.ndarray:
-        # Geodesic cells at the computation resolution reflect the topology used during relaxation.
-        if self._geodesic_voronoi:
-            return self._build_cells_upsampled(self._raster_resolution)
-        return self.get_cells()
-
     # -- Power diagrams -------------------------------------------------------
 
     def _diagram(self) -> ClippedPowerDiagram:
@@ -824,46 +551,6 @@ class RasterField(BaseField):
 
     # -- Lloyd step ---------------------------------------------------------
 
-    def _geodesic_step(self) -> tuple[np.ndarray, np.ndarray]:
-        """Area and centroid of each geodesic cell, counted on the grid; a cell without pixels keeps its generator."""
-        from ..geodesic import geodesic_label_active
-
-        if self._boundary_elasticity > 0.0:
-            active = self._elastic_active_mask
-            gx, gy = self._grid_pts_x[active], self._grid_pts_y[active]
-        else:
-            active = self._initial_active_mask
-            gx, gy = self._grid_pts_x, self._grid_pts_y
-        G = len(self.points)
-        _result = geodesic_label_active(
-            self.points,
-            gx,
-            gy,
-            active,
-            self._grid_nx,
-            self._grid_ny,
-            return_debug=self._debug_geodesic,
-            grid_x_coords=self._grid_x_coords,
-            grid_y_coords=self._grid_y_coords,
-        )
-        if self._debug_geodesic:
-            labels, _di = _result
-            self._debug_geodesic_last = _di
-            if _di["n_misplaced"] > 0:
-                warnings.warn(
-                    f"geodesic labeling (relax): "
-                    f"{_di['n_misplaced']} seed(s) placed in wrong "
-                    f"connected component (cross-water labeling likely)",
-                    stacklevel=4,
-                )
-        else:
-            labels = np.asarray(_result, dtype=np.intp)
-        counts = np.bincount(labels, minlength=G)
-        safe = np.maximum(counts, 1)
-        centroids = np.column_stack([np.bincount(labels, weights=v, minlength=G) / safe for v in (gx, gy)])
-        centroids[counts == 0] = self.points[counts == 0]
-        return counts * self._pixel_area, centroids
-
     def relax(
         self,
         relaxation_factor: float = 1.0,
@@ -877,17 +564,14 @@ class RasterField(BaseField):
         centroids are taken have their target areas.
         """
         # Deform boundary first so that labeling and centroid updates use the
-        # updated active region.  This eliminates the boundary-Lloyd ordering
-        # mismatch that caused satellite pixel regions (cell-inside-cell).
+        # updated boundary.
         # Adhesion runs after so that centroids snap to the freshly deformed
         # boundary (for non-elastic cases _deform_boundary() is a no-op).
         self._deform_boundary()
         self._apply_boundary_adhesion()
 
         sized = np.ones(len(self.points), dtype=bool)
-        if self._geodesic_voronoi:
-            areas, target = self._geodesic_step()
-        elif self._power_weighted:
+        if self._power_weighted:
             sized = self._targets()[1]
             fit = self._solve_offsets(min(STEP_AREA_TOL, self._area_tol), want_cells=False)
             self._power_offsets[sized] = fit.offsets
@@ -936,9 +620,4 @@ class RasterField(BaseField):
     def get_cells(self) -> np.ndarray:
         if self._power_weighted:
             return self._fit_power_cells()
-        if not self._geodesic_voronoi:
-            return self._cells_of_offsets()
-        # Geodesic cell borders are not straight: label an upsampled grid
-        # (default 4x computation resolution).
-        res = self._final_resolution or (4 * self._raster_resolution)
-        return self._build_cells_upsampled(res)
+        return self._cells_of_offsets()

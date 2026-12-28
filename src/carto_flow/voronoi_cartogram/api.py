@@ -264,14 +264,13 @@ def create_voronoi_cartogram(
     weights : str, array-like of float, or None
         Per-geometry weights.  Pass a column name (str) to look up values
         from *gdf*, or a numeric array-like of length ``len(gdf)``.  With
-        :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`
-        (euclidean distance), cell areas are proportional to the weights
+        :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`, cell areas are proportional to the weights
         within ``options.area_error_tol``, and the cells are power-diagram
         polygons with straight edges.  ``None`` = uniform weights (plain
         Voronoi cells).  A region with weight zero gets no area: its cell is a
-        polygon collapsed to a point, where its generator ends.  The ``geodesic``
-        mode and :class:`~carto_flow.voronoi_cartogram.backends.ExactBackend`
-        ignore weights, so there it gets a cell like any other region.
+        polygon collapsed to a point, where its generator ends.
+        :class:`~carto_flow.voronoi_cartogram.backends.ExactBackend`
+        ignores weights, so there it gets a cell like any other region.
     backend : ExactBackend, RasterBackend, or None
         Algorithm backend.  Each backend class exposes only the parameters
         relevant to its algorithm:
@@ -406,23 +405,11 @@ def create_voronoi_cartogram(
     ...     options=VoronoiOptions(n_iter=100),
     ... )
 
-    Raster + geodesic distance:
-
-    >>> result = create_voronoi_cartogram(
-    ...     gdf, backend=RasterBackend(resolution=300, distance_mode="geodesic")
-    ... )
-
-    Pure FFT-flow (no Lloyd):
+    Elastic outline:
 
     >>> from carto_flow.voronoi_cartogram import ElasticBoundary
     >>> result = create_voronoi_cartogram(
-    ...     gdf,
-    ...     backend=RasterBackend(
-    ...         resolution=300,
-    ...         relaxation=0.0,
-    ...         boundary=ElasticBoundary(strength=0.5),
-    ...         distance_mode="geodesic",
-    ...     ),
+    ...     gdf, backend=RasterBackend(boundary=ElasticBoundary(strength=0.5))
     ... )
     """
     from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
@@ -551,7 +538,7 @@ def create_voronoi_cartogram(
         )
     # Districts of weight zero end without a cell; only the power diagram of the raster backend knows weights.
     zero = np.zeros(len(geometries), dtype=bool)
-    if weights_arr is not None and isinstance(backend, RasterBackend) and backend.distance_mode != "geodesic":
+    if weights_arr is not None and isinstance(backend, RasterBackend):
         zero = np.asarray(weights_arr, dtype=float) == 0
 
     adj_pairs: list[tuple[int, int]] | None = None
@@ -601,7 +588,6 @@ def create_voronoi_cartogram(
     }
     anchor = 0.0
     if isinstance(backend, RasterBackend):
-        build_kwargs["debug"] = options.debug
         build_kwargs["area_tol"] = options.area_error_tol
         build_kwargs["geometries"] = geometries
         declared_anchor = backend.generator_anchor
@@ -633,7 +619,7 @@ def create_voronoi_cartogram(
         if topo is not None and (i + 1) % topo.every == 0:
             from .contiguity import _compose_permutation_without
 
-            _cells_list = list(field.get_cells_for_contiguity())
+            _cells_list = list(field.get_cells())
             _slot_of, _ = _compose_permutation_without(
                 zero,
                 _cells_list,
@@ -803,7 +789,7 @@ def create_voronoi_cartogram(
     if not converged and steps and stop_reason in ("stalled", "step_limit"):
         _warn_not_settled(stop_reason, len(steps), mean_error, max_error)
     # Without weights only the power cells of the raster backend are meant to be equal.
-    ignores_weights = isinstance(backend, ExactBackend) or backend.distance_mode == "geodesic"
+    ignores_weights = isinstance(backend, ExactBackend)
     if (
         weights_arr is not None or getattr(field, "_power_weighted", False)
     ) and mean_error > 100.0 * options.area_error_tol:
@@ -859,8 +845,7 @@ def create_voronoi_cartogram(
         warnings.warn(
             f"{len(degenerate)} Voronoi cell(s) collapsed to a point / zero area: "
             f"{shown}{more}. They count as -100% area error and are omitted from "
-            f"plots. Such a cell holds no land; with distance_mode='geodesic' a "
-            f"higher backend resolution can help "
+            f"plots. Such a cell holds no land "
             f"(see VoronoiCartogram.degenerate_cells).",
             RuntimeWarning,
             stacklevel=2,

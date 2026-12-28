@@ -10,7 +10,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -34,6 +34,10 @@ def _warn_internal(owner: str, name: str) -> None:
         DeprecationWarning,
         stacklevel=4,
     )
+
+
+# RasterBackend arguments that belonged to land distance, removed in 3.0.0.
+_LAND_DISTANCE_ARGUMENTS = ("distance_mode", "output_resolution", "cell_smoothing_px")
 
 
 # ---------------------------------------------------------------------------
@@ -324,27 +328,21 @@ class ExactBackend:
 
 @dataclass
 class RasterBackend:
-    """Lloyd relaxation backend with weights, geodesic distances and an elastic boundary (the default).
+    """Lloyd relaxation backend with weights and an elastic boundary (the default).
 
-    With ``distance_mode="euclidean"`` the areas and centroids of the cells are measured exactly on the cell polygons;
-    ``"geodesic"`` labels a grid of land pixels.
-
-    With ``distance_mode="euclidean"`` the cells are power cells: a point
-    belongs to the generator that minimizes ``|x - p_i|^2 - λᵢ``, so the cells
-    are convex before clipping to the boundary and share straight edges.  At
-    every iteration the offsets ``λᵢ`` are solved so that the cells have their
-    target areas, equal ones or shares of the ``weights`` of the (possibly
-    deformed) boundary area, and each generator then moves to the centroid of
-    its cell.  The areas of the returned cells are within
-    ``VoronoiOptions.area_error_tol`` of the targets.
+    The areas and centroids of the cells are measured exactly on the cell polygons, and distances are straight lines.
+    The cells are power cells: a point belongs to the generator that minimizes ``|x - p_i|^2 - λᵢ``, so the cells are
+    convex before clipping to the boundary and share straight edges.  At every iteration the offsets ``λᵢ`` are solved
+    so that the cells have their target areas, equal ones or shares of the ``weights`` of the (possibly deformed)
+    boundary area, and each generator then moves to the centroid of its cell.  The areas of the returned cells are
+    within ``VoronoiOptions.area_error_tol`` of the targets.
 
     Parameters
     ----------
     resolution : int
         Grid resolution applied to the longest bounding-box dimension; the
         shorter dimension is scaled proportionally.  200-400 is a good
-        starting point.  Used with ``distance_mode="geodesic"`` and with an
-        elastic boundary.
+        starting point.  Used with an elastic boundary only.
     relaxation : float, str, RelaxationSchedule, or callable
         Internal tuning setting (a non-default value is deprecated).  Relaxation factor schedule (see
         :class:`ExactBackend`).  Default ``"lloyd"``: each step moves a generator to the centroid of its cell.
@@ -370,33 +368,11 @@ class RasterBackend:
           via an FFT velocity field.
         * :class:`AdhesiveBoundary` (deprecated) — snap boundary centroids toward the outer
           boundary after each step.
-    distance_mode : {"euclidean", "geodesic"}
-        Pixel-to-centroid distance algorithm.
-
-        ``"euclidean"``
-            Straight-line distance, with exact cells (default).
-        ``"geodesic"``
-            Multi-source BFS; wavefront cannot cross inactive (water) pixels,
-            eliminating cross-bay assignments.  Weights are not supported in
-            geodesic mode: they are ignored with a warning, cell areas do
-            not follow them, and the run is reported as not converged when
-            the mean area error exceeds ``VoronoiOptions.area_error_tol``.
     area_equalizer_rate : float
         Internal tuning setting (a non-default value is deprecated).  ``0`` without ``weights`` gives plain Voronoi
         cells of unequal areas; other values have no effect.
     weight_ramp_iters : int
         Internal tuning setting (a non-default value is deprecated).  It has no effect.
-    output_resolution : int or None
-        Internal tuning setting (a non-default value is deprecated).  Upsampled grid resolution used only for final cell extraction when
-        ``distance_mode="geodesic"``; euclidean cells are exact polygons.  ``None`` = 4x
-        ``resolution``.
-    cell_smoothing_px : float
-        Internal tuning setting (a non-default value is deprecated).  Tolerance for smoothing pixel staircases on extracted cells, in
-        final-grid pixels (the extraction grid is ``output_resolution`` or
-        4x ``resolution``). Used with ``distance_mode="geodesic"``. For
-        cartographic generalisation in map units, apply
-        :func:`carto_flow.geo_utils.simplify_coverage` to the result
-        instead. ``0`` disables smoothing. Default ``3.0``.
     generator_anchor : float or None
         Pull of each generator toward its starting position, in ``[0, 1]``.
         Each relaxation step moves a generator toward
@@ -422,22 +398,9 @@ class RasterBackend:
     >>> from carto_flow.voronoi_cartogram import create_voronoi_cartogram, RasterBackend
     >>> result = create_voronoi_cartogram(gdf, backend=RasterBackend(resolution=300))
     >>> result = create_voronoi_cartogram(
-    ...     gdf, backend=RasterBackend(resolution=300, distance_mode="geodesic")
-    ... )
-    >>> result = create_voronoi_cartogram(
     ...     gdf, backend=RasterBackend(resolution=300, boundary=ElasticBoundary())
     ... )
 
-    Pure FFT-flow mode (no Lloyd relaxation):
-
-    >>> result = create_voronoi_cartogram(
-    ...     gdf,
-    ...     backend=RasterBackend(
-    ...         resolution=300,
-    ...         boundary=ElasticBoundary(strength=0.5),
-    ...         distance_mode="geodesic",
-    ...     ),
-    ... )
     """
 
     resolution: int = 300
@@ -445,20 +408,23 @@ class RasterBackend:
     adjacency_spring: float = 0.0
     intra_group_spring: float | None = None
     boundary: AdhesiveBoundary | ElasticBoundary | None = None
-    distance_mode: Literal["euclidean", "geodesic"] = "euclidean"
     area_equalizer_rate: float = 0.1
     weight_ramp_iters: int = 10
-    output_resolution: int | None = None
-    cell_smoothing_px: float = 3.0
     generator_anchor: float | None = None
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> RasterBackend:
+        removed = [name for name in _LAND_DISTANCE_ARGUMENTS if name in kwargs]
+        if removed:
+            raise TypeError(
+                f"RasterBackend({', '.join(removed)}): land distance (distance_mode='geodesic') and its settings were "
+                "removed in carto-flow 3.0.0. All distances are straight lines, so remove these arguments; there is no "
+                "replacement for distance_mode='geodesic'. See the 3.0 migration guide."
+            )
+        return super().__new__(cls)
 
     def __post_init__(self) -> None:
         if self.resolution < 10:
             raise ValueError(f"resolution must be >= 10, got {self.resolution}")
-        if self.output_resolution is not None and self.output_resolution < 10:
-            raise ValueError(f"output_resolution must be >= 10, got {self.output_resolution}")
-        if self.cell_smoothing_px < 0:
-            raise ValueError(f"cell_smoothing_px must be >= 0, got {self.cell_smoothing_px}")
         _resolve_relaxation(self.relaxation)  # validate early
         if self.adjacency_spring < 0:
             raise ValueError(f"adjacency_spring must be >= 0, got {self.adjacency_spring}")
@@ -466,9 +432,6 @@ class RasterBackend:
             raise ValueError(f"intra_group_spring must be >= 0, got {self.intra_group_spring}")
         if self.boundary is not None and not isinstance(self.boundary, (AdhesiveBoundary, ElasticBoundary)):
             raise TypeError("RasterBackend.boundary must be AdhesiveBoundary, ElasticBoundary, or None")
-        if self.distance_mode not in ("euclidean", "geodesic"):
-            raise ValueError(f"distance_mode must be 'euclidean' or 'geodesic', got {self.distance_mode!r}")
-
         if self.area_equalizer_rate < 0:
             raise ValueError(f"area_equalizer_rate must be >= 0, got {self.area_equalizer_rate}")
         if self.generator_anchor is not None and not (0.0 <= self.generator_anchor <= 1.0):
@@ -479,10 +442,6 @@ class RasterBackend:
             _warn_internal("RasterBackend", "area_equalizer_rate")
         if self.weight_ramp_iters != 10:
             _warn_internal("RasterBackend", "weight_ramp_iters")
-        if self.output_resolution is not None:
-            _warn_internal("RasterBackend", "output_resolution")
-        if self.cell_smoothing_px != 3.0:
-            _warn_internal("RasterBackend", "cell_smoothing_px")
 
     def build_field(
         self,
@@ -494,7 +453,6 @@ class RasterBackend:
         intra_adj_pairs: list[tuple[int, int]] | None = None,
         boundary_mask: np.ndarray | None,
         adhesion_boundary=None,
-        debug: bool = False,
         area_tol: float = 0.01,
         geometries=None,
         generator_anchor: float | None = None,
@@ -515,15 +473,11 @@ class RasterBackend:
             positions,
             outer,
             resolution=self.resolution,
-            final_resolution=self.output_resolution,
             boundary_elasticity=elasticity,
             boundary_step_scale=step_scale,
             density_smooth=density_smooth,
             min_boundary_points=min_boundary_points,
-            labeling=self.distance_mode,
             equal_areas=self.area_equalizer_rate > 0,
-            debug_geodesic=debug,
-            cell_smoothing_px=self.cell_smoothing_px,
             adj_pairs=adj_pairs,
             intra_adj_pairs=intra_adj_pairs,
             boundary_mask=boundary_mask,

@@ -37,6 +37,8 @@ TopologyRepair
     Fine-grained control over the periodic topology permutation pipeline.
 """
 
+from typing import NoReturn
+
 from . import animation, visualization
 from .api import create_voronoi_cartogram
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, RelaxationSchedule
@@ -82,3 +84,15 @@ __all__ = [
     "plot_topology_repair",
     "visualization",
 ]
+
+# Names of land distance, removed in 3.0.0.
+_REMOVED_NAMES = ("geodesic", "geodesic_label_active")
+
+
+def __getattr__(name: str) -> NoReturn:
+    if name in _REMOVED_NAMES:
+        raise ImportError(
+            f"{name} was removed in carto-flow 3.0.0 together with land distance (distance_mode='geodesic'); "
+            "there is no replacement. See the 3.0 migration guide."
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

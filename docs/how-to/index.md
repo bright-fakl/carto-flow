@@ -76,10 +76,7 @@ Make regions rounder at unchanged areas: the effect of `strength`, `coast_weight
 ## Voronoi Cartogram
 
 ### [Choose the Right Backend](voronoi_cartogram/choose-backend.ipynb)
-Compare `RasterBackend` (fast, pixel-based) and `ExactBackend` (exact Voronoi geometry, no weights support) with a timing and accuracy comparison and a decision table.
-
-### [Coastal and Peninsula Regions](voronoi_cartogram/coastal-regions.ipynb)
-Prevent pixel labels from crossing bays and straits by switching to `distance_mode="geodesic"` — a BFS that propagates only through active (land) pixels.
+Compare `RasterBackend` (default) and `ExactBackend` (exact Voronoi geometry, no weights support) with a timing and accuracy comparison and a decision table.
 
 ### [Inspect and Improve Convergence](voronoi_cartogram/inspect-convergence.ipynb)
 Read `metrics`, plot convergence curves and area errors, visualize displacement, and tune `n_iter`, `tol`, and `component_scaling`.

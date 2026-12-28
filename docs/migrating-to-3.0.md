@@ -3,7 +3,8 @@
 carto-flow 3.0 replaces the grid and mosaic symbol layouts with one tile layout (`layout="tiles"`), removes the names that
 were deprecated in 2.x, and generates all tilings with [isotile](https://github.com/bright-fakl/isotile). The flow,
 proportional, Voronoi and non-contiguous cartogram APIs keep their calls; the removed deprecated names in them are listed
-[below](#removed-deprecated-names).
+[below](#removed-deprecated-names). The one exception is [land distance](#voronoi-land-distance) of the Voronoi cartogram,
+which is removed.
 
 Each section gives the 2.x call, the 3.0 call, and what happens if the 2.x call is left in place: an exception, a warning,
 or silently different output. Code blocks that start with `# 2.x` show code for carto-flow 2.x and do not run in 3.0; the
@@ -569,6 +570,37 @@ result = vor.create_voronoi_cartogram(states)
 print(result.metrics["mean_area_error_pct"], result.convergence_history[-1])
 ```
 
+## Voronoi: land distance
+
+Land distance (`RasterBackend(distance_mode="geodesic")`) is removed. All distances are straight lines, so a cell can
+take land on the other side of a bay or lake. There is no replacement.
+
+| 2.x | 3.0 | 2.x code left in place |
+|---|---|---|
+| `RasterBackend(distance_mode="geodesic")` | no equivalent; `RasterBackend()` gives equal or weighted areas | `TypeError` |
+| `RasterBackend(distance_mode="euclidean")` | `RasterBackend()` | `TypeError` |
+| `RasterBackend(output_resolution=n)`, `RasterBackend(cell_smoothing_px=x)` | remove the argument | `TypeError` |
+| `result.geodesic_debug` | removed | `AttributeError` |
+| `from carto_flow.voronoi_cartogram import geodesic` | removed | `ImportError` |
+| `import carto_flow.voronoi_cartogram.geodesic` | removed | `ModuleNotFoundError` |
+
+The closest in kind are plain Voronoi cells of unequal areas, `ExactBackend()`, which also measure distance in a
+straight line. `RasterBackend.resolution` now sets the grid of an elastic boundary only. A saved result of a run with
+land distance loads and plots as before, since the file holds the cells.
+
+```python
+# 2.x
+vor.create_voronoi_cartogram(states, backend=vor.RasterBackend(distance_mode="geodesic"))
+```
+
+```python
+import carto_flow.voronoi_cartogram as vor
+
+result = vor.create_voronoi_cartogram(states)  # equal areas, straight-line distance
+plain = vor.create_voronoi_cartogram(states, backend=vor.ExactBackend())  # plain cells
+print(result.metrics["max_area_error_pct"], plain.metrics["max_area_error_pct"])
+```
+
 ## New in 3.0
 
 ### GeoJSON export
@@ -621,3 +653,4 @@ with tempfile.TemporaryDirectory() as folder:
 17. For longitude and latitude input, check for edges that are meant to follow a parallel, and do not rely on a result
     having the points of the input.
 18. Compute saved workflows again.
+19. Remove `distance_mode`, `output_resolution` and `cell_smoothing_px` from `RasterBackend` calls.

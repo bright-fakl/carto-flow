@@ -109,9 +109,8 @@ flowchart LR
 **Cell computation** differs by backend (see [Backends](#the-two-backends)).
 
 **Centroid**: the centroid $\mathbf{c}_i$ of cell $i$ is the area centroid of the
-part of the cell inside the outer boundary, computed from the cell polygon. With
-`distance_mode="geodesic"` it is the mean position of the grid pixels assigned to
-the cell.
+part of the cell inside the outer boundary, computed from the cell polygon. Distances
+are straight lines: a cell can reach across water to land on the other side of a bay or lake.
 
 **Update**: $\mathbf{p}_i \leftarrow \mathbf{p}_i + \alpha(\mathbf{c}_i - \mathbf{p}_i)$, with
 $\alpha = 1$ for `RasterBackend` (see [Relaxation Schedule](#relaxation-schedule)).
@@ -127,7 +126,7 @@ generator's starting position (see [Flow Pre-morph and Generator Anchor](#flow-p
 
 Plain Voronoi cells of centroidal generators have roughly equal areas, so
 they cannot represent weights by themselves. With weights, `RasterBackend`
-(euclidean distance) assigns each point $\mathbf{x}$ to the generator that
+assigns each point $\mathbf{x}$ to the generator that
 minimizes the **power distance**
 
 $$
@@ -179,8 +178,8 @@ maximum errors, whenever the mean area error of the result exceeds
 when the positions have not settled (a small `n_iter`), many generators lie far
 from the centroid of their cell or outside it, and small cells can become thin
 slivers. A convex cell clipped to a non-convex boundary can also split into
-several parts across a bay or lake. `ExactBackend` and `distance_mode="geodesic"`
-ignore weights, and their cells are not solved to equal areas.
+several parts across a bay or lake. `ExactBackend` ignores weights, and its cells
+are not solved to equal areas.
 
 ---
 
@@ -188,24 +187,22 @@ ignore weights, and their cells are not solved to equal areas.
 
 ### RasterBackend (default)
 
-With `distance_mode="euclidean"` the cells are computed as polygons (power
-cells), clipped to the outer boundary, and measured exactly. With `distance_mode="geodesic"` a grid of pixels is labeled, `resolution`
-pixels along the longer axis, and areas and centroids are counted on it.
+The cells are computed as polygons (power cells), clipped to the outer boundary,
+and measured exactly.
 
-It is the only backend with weights, geodesic distances and an elastic boundary.
+It is the only backend with weights and an elastic boundary.
 
 Key parameters:
 
 | Parameter | Default | Description |
 |---|---|---|
-| `resolution` | 300 | Grid size (longer axis) for geodesic distances and for the elastic boundary |
-| `distance_mode` | `"euclidean"` | `"euclidean"` or `"geodesic"` (unweighted only; see [Geodesic Labeling](voronoi-cartogram-geodesic-labeling.md)) |
+| `resolution` | 300 | Grid size (longer axis) of the elastic boundary |
 | `boundary` | `None` | `None` (rigid) or `ElasticBoundary` |
 | `adjacency_spring` | 0.0 | Spring strength preserving adjacency; little effect with `premorph` |
 | `intra_group_spring` | `None` | Spring strength between adjacent regions of the same `group_by` group; keeps groups whole on a fixed or elastic outline |
 | `generator_anchor` | `None` | Pull of the generators toward their starting positions; `None` = 0.25 with `premorph`, else 0 |
 
-The relaxation schedule, the output resolution and the cell smoothing are internal tuning settings; passing a non-default value is deprecated (see [Internal and deprecated settings](#internal-and-deprecated-settings)).
+The relaxation schedule is an internal tuning setting; passing a non-default value is deprecated (see [Internal and deprecated settings](#internal-and-deprecated-settings)).
 
 ### ExactBackend
 
@@ -328,7 +325,7 @@ flow is applied in substeps small enough to keep it one-to-one.
 
 ## Internal and deprecated settings
 
-These settings are tuned internally; the defaults are the tested values. Passing a non-default value works but warns, and will no longer be accepted in the next major release: `relaxation` (`RasterBackend`, `ExactBackend`), `RasterBackend.area_equalizer_rate` (`0` without weights gives plain Voronoi cells; other values have no effect), `RasterBackend.weight_ramp_iters` (no effect), `RasterBackend.output_resolution`, `RasterBackend.cell_smoothing_px`, `ElasticBoundary.step_scale`, `ElasticBoundary.density_smooth`, `ElasticBoundary.min_boundary_points` and `VoronoiOptions.adj_min_shared_length`.
+These settings are tuned internally; the defaults are the tested values. Passing a non-default value works but warns, and will no longer be accepted in the next major release: `relaxation` (`RasterBackend`, `ExactBackend`), `RasterBackend.area_equalizer_rate` (`0` without weights gives plain Voronoi cells; other values have no effect), `RasterBackend.weight_ramp_iters` (no effect), `ElasticBoundary.step_scale`, `ElasticBoundary.density_smooth`, `ElasticBoundary.min_boundary_points` and `VoronoiOptions.adj_min_shared_length`.
 
 Deprecated, to be removed in the next major release: `AdhesiveBoundary` and `ElasticBoundary.adhesion_strength`. Use `ElasticBoundary`, or `generator_anchor` with `premorph`, instead.
 
@@ -432,8 +429,7 @@ the sum of its parts), but a region can appear in more than one piece. This is
 more frequent with `premorph`, whose morphed outline has narrow necks and
 bays. To reduce it, simplify
 the outline (`simplify_tol`), choose a more compact outline (`boundary="convex_hull"`,
-`"bbox"` or `"circle"`), or use an `ElasticBoundary`. Geodesic labeling avoids
-assignments across bays but is available only without weights.
+`"bbox"` or `"circle"`), or use an `ElasticBoundary`.
 
 ---
 
@@ -448,8 +444,7 @@ if two generators cross, their cell assignments may swap unexpectedly. Use
 generators may cluster near the boundary if their target area is large compared
 to available boundary-adjacent space. `ElasticBoundary` mitigates this.
 
-**Resolution (RasterBackend).** `resolution` affects geodesic distances and the
-elastic boundary only; memory and time grow quadratically with it. Values of
+**Resolution (RasterBackend).** `resolution` affects the elastic boundary only; memory and time grow quadratically with it. Values of
 300–512 are typical.
 
 ## Landmarks

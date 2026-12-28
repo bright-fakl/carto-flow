@@ -159,9 +159,9 @@ class ClippedPowerDiagram:
         clockwise = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) < (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
         triangles = np.where(clockwise[:, None], triangles[:, [0, 2, 1]], triangles)
         owner: NDArray = triangles.ravel()
-        here = triangles[:, [1, 2, 0]].ravel()
+        here: NDArray = triangles[:, [1, 2, 0]].ravel()
         across: NDArray = triangles[:, [2, 0, 1]].ravel()
-        facet = np.repeat(np.arange(len(lower)), 3)
+        facet: NDArray = np.repeat(np.arange(len(lower)), 3)
         real = owner < n
         owner, here, across, facet = owner[real], here[real], across[real], facet[real]
         key = owner.astype(np.int64) * (n + 4) + here

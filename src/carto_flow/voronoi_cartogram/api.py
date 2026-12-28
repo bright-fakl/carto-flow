@@ -216,7 +216,7 @@ def _warn_not_settled(stop_reason: str, iterations: int, mean_error: float, max_
     if stop_reason == "stalled":
         message = (
             f"The Voronoi relaxation stalled after {iterations} iterations {state}: its points keep moving "
-            "without settling, so another run of the same input can differ in places."
+            "without settling, and a small difference of the input can change their arrangement."
         )
     else:
         message = (

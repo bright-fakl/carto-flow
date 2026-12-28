@@ -99,6 +99,7 @@ class TestFixTopologyWithWeights:
     def test_does_not_warn_without_weights(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error", UserWarning)
+            warnings.filterwarnings("ignore", message="The Voronoi relaxation")  # three iterations do not settle
             create_voronoi_cartogram(
                 _grid(), backend=RasterBackend(resolution=40), options=VoronoiOptions(n_iter=3, fix_topology=2)
             )

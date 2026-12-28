@@ -13,6 +13,7 @@ from carto_flow.voronoi_cartogram import (
     VoronoiOptions,
     create_voronoi_cartogram,
 )
+from carto_flow.voronoi_cartogram.convergence import ConvergenceMonitor
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -1025,13 +1026,11 @@ class TestWeightedPowerCells:
             )
         assert result.metrics["converged"] is False
 
-    def test_unweighted_runs_have_no_gate(self, recwarn):
+    def test_unweighted_runs_solve_equal_areas(self, recwarn):
         gdf = make_grid_gdf(3, 3)
-        result = create_voronoi_cartogram(
-            gdf, backend=_FAST_RASTER, options=VoronoiOptions(n_iter=5, area_cv_tol=10.0, area_error_tol=1e-9)
-        )
+        result = create_voronoi_cartogram(gdf, backend=_FAST_RASTER, options=VoronoiOptions(n_iter=5, area_cv_tol=10.0))
         assert result.metrics["converged"] is True
-        assert result._field.power_fit is None
+        assert result._field.power_fit.converged
         assert not [w for w in recwarn if _GATE_WARNING in str(w.message)]
 
     def test_area_error_tol_validation(self):
@@ -1049,6 +1048,7 @@ class TestPremorphAndGeneratorAnchor:
         w = us_states["Population (Millions)"].to_numpy(float)
         with warnings.catch_warnings():
             warnings.simplefilter("error", UserWarning)
+            warnings.filterwarnings("ignore", message="The Voronoi relaxation")  # three iterations do not settle
             create_voronoi_cartogram(
                 us_states,
                 weights=w,
@@ -1283,3 +1283,35 @@ class TestSmallInputDifferences:
 
         moved = sum(a.symmetric_difference(b).area for a, b in zip(first.cells, second.cells, strict=True)) / 2.0
         assert moved < 1e-3 * sum(c.area for c in first.cells)
+
+
+class TestRunEnd:
+    """What ends the iterations, and the areas of the cells."""
+
+    def test_cells_without_weights_have_equal_areas(self, gdf):
+        result = create_voronoi_cartogram(gdf, backend=_FAST_RASTER)
+        areas = np.array([cell.area for cell in result.cells])
+        assert np.abs(areas / areas.mean() - 1.0).max() <= 0.01
+
+    def test_default_run_stops_when_the_points_settle(self, gdf):
+        result = create_voronoi_cartogram(gdf, backend=_FAST_RASTER)
+        assert result.metrics["stop_reason"] == "settled"
+        assert result.metrics["converged"] is True
+        assert result.metrics["n_iterations"] < 2000
+
+    def test_step_limit_warns_and_is_not_converged(self, gdf):
+        with pytest.warns(UserWarning, match="limit of 2 iterations"):
+            result = create_voronoi_cartogram(gdf, backend=_FAST_RASTER, options=VoronoiOptions(n_iter=2))
+        assert result.metrics["stop_reason"] == "step_limit"
+        assert result.metrics["converged"] is False
+
+    def test_tol_replaces_the_automatic_rules(self, gdf):
+        with pytest.warns(UserWarning, match="limit of 40 iterations"):
+            result = create_voronoi_cartogram(gdf, backend=_FAST_RASTER, options=VoronoiOptions(n_iter=40, tol=0))
+        assert result.metrics["n_iterations"] == 40
+
+    def test_monitor_reports_steps_that_stop_getting_smaller(self):
+        monitor = ConvergenceMonitor(cell_radius=1.0)
+        reasons = [monitor.update(0.1) for _ in range(400)]
+        assert reasons[-1] == "stalled"
+        assert set(reasons[:-1]) == {None}

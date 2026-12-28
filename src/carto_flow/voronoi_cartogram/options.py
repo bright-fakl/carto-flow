@@ -70,10 +70,11 @@ class VoronoiOptions:
     ----------
     n_iter : int or None
         Maximum number of Lloyd iterations.  ``None`` (default) = 2000 on
-        flat maps, 30 on the sphere.  A run that reaches the limit without
-        meeting a stopping criterion reports ``metrics["converged"] = False``
-        with ``metrics["stop_reason"] = "step_limit"``; on flat maps it also
-        warns.  ``0`` moves no points.
+        flat maps, 30 on the sphere.  ``metrics["stop_reason"]`` is
+        ``"step_limit"`` for a run that reaches the limit; on flat maps that
+        run is not converged and warns.  On the sphere it is converged unless
+        ``tol`` or ``area_cv_tol`` was given or the areas are missed.
+        ``0`` moves no points.
     tol : float or None
         ``None`` (default): on flat maps the run stops by itself.  It has
         *settled* when the largest step of an iteration stays below 0.3 % of

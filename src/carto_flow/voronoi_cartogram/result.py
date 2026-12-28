@@ -386,18 +386,24 @@ class VoronoiCartogram:
         Scalar summary of the run:
 
         - ``"n_iterations"``: number of iterations completed
-        - ``"converged"``: ``True`` if the displacement tolerance (``tol``)
-          or the area-CV tolerance (``area_cv_tol``) was reached before
-          ``n_iter`` was exhausted and, for weighted runs, the mean absolute
-          relative area error of the output cells does not exceed
-          ``options.area_error_tol``
+        - ``"converged"``: ``True`` if the points settled, or ``tol`` or
+          ``area_cv_tol`` was reached, and the mean absolute relative area
+          error of the output cells does not exceed
+          ``options.area_error_tol`` (checked for weighted runs and for the
+          equal-area cells of ``RasterBackend``).  On the sphere, a run
+          without ``tol`` and ``area_cv_tol`` is converged if the areas are
+          reached
+        - ``"stop_reason"``: what ended the iterations: ``"settled"``,
+          ``"stalled"``, ``"step_limit"``, ``"tol"`` or ``"area_cv_tol"``
+          (see :class:`~carto_flow.voronoi_cartogram.options.VoronoiOptions`)
         - ``"initial_area_cv"``: coefficient of variation of the **input**
           geometry areas before any relaxation (baseline for comparison)
         - ``"final_area_cv"``: coefficient of variation of cell areas at the
           last iteration (0 = perfect equal-area distribution).  For
-          ``RasterBackend`` it is computed from the pixel counts of the
-          relaxation grid (divided by the weights when given), before the
-          final cells are built; for ``ExactBackend`` from the unweighted
+          ``RasterBackend`` it is computed from the areas of the relaxation
+          cells (divided by the weights when given; pixel counts with
+          geodesic distance), before the final cells are built; for
+          ``ExactBackend`` from the unweighted
           Voronoi cell areas.  Use ``mean_area_error_pct`` to judge the
           output cells.
         - ``"mean_area_error_pct"``: mean absolute area error (%) across all

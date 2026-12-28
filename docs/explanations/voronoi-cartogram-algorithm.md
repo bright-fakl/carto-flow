@@ -156,7 +156,8 @@ weight-proportional over `weight_ramp_iters` iterations.
 until it holds no area, and is left out of the final cells. Its cell is a polygon collapsed to a point at the
 generator.
 
-**Final cells** are computed exactly. For fixed generators, offsets that give
+**Final cells** are computed exactly, with or without weights (equal targets
+without). For fixed generators, offsets that give
 every cell its target area exist and are unique up to a common constant; they
 maximize a concave function whose gradient is the area deficit and whose
 Hessian has the entries
@@ -169,23 +170,26 @@ $$
 where $L_{ij}$ is the length of the shared edge inside the boundary. Starting
 from the relaxation's offsets, a damped Newton method on the exact clipped
 polygon areas solves for these offsets until every cell is within
-`VoronoiOptions.area_error_tol` (default 1 %) of its target, usually in two to
-five steps. The power diagram itself comes from the lower convex hull of the
+`VoronoiOptions.area_error_tol` (default 1 %) of its target. A cell that a step
+leaves without land gets its offset raised until it holds some again. From
+points that have settled it takes a few steps; from an unfinished relaxation of
+thousands of regions of very different targets it takes up to about a hundred.
+The power diagram itself comes from the lower convex hull of the
 lifted points $(\mathbf{p}_i, |\mathbf{p}_i|^2 - \lambda_i)$. The targets are
 weight-proportional shares of the final boundary area, which an
 `ElasticBoundary` may have changed.
 
 The run reports `converged=False`, with a warning that states the mean and
-maximum errors, whenever the mean area error of a weighted result exceeds
+maximum errors, whenever the mean area error of the result exceeds
 `area_error_tol`.
 
-**Limits.** The Newton step keeps the generators fixed, so it fixes the areas
-but not the shapes: when the relaxation has not settled (too few iterations, or
-targets that differ by orders of magnitude), some
-generators end up far from the centroid of their cell, and small cells can
-become thin slivers. A convex cell clipped to a non-convex boundary can also
-split into several parts across a bay or lake. `ExactBackend` and
-`distance_mode="geodesic"` ignore weights.
+**Limits.** The solve keeps the generators fixed, so it fixes the areas
+but not the shapes: when the relaxation has not settled (a small `n_iter`),
+many generators lie far from the centroid of their cell or outside it, and
+small cells can become thin slivers. A convex cell clipped to a non-convex
+boundary can also split into several parts across a bay or lake. `ExactBackend`
+and `distance_mode="geodesic"` ignore weights, and their cells are not solved to
+equal areas.
 
 ---
 
@@ -252,17 +256,31 @@ with the cells can rearrange a part of the map. `generator_anchor` holds the gen
 
 ## Convergence Criteria
 
-The algorithm stops at the first satisfied condition:
+On flat maps the run stops at the first satisfied condition:
 
-| Criterion | Parameter | Description |
+| `stop_reason` | Condition | `converged` |
 |---|---|---|
-| Area CV tolerance | `area_cv_tol` | Stop when `area_cv < area_cv_tol` |
-| Displacement tolerance | `tol` | Stop when max centroid displacement per iter < `tol` (in CRS units) |
-| Iteration limit | `n_iter` | Hard stop after `n_iter` iterations (default 30) |
+| `"settled"` | the largest step of an iteration stays below 0.3 % of the square root of the mean cell area for 10 iterations (`tol=None`) | `True` |
+| `"stalled"` | the median over 100 iterations of the largest step has not fallen by 10 % for 300 iterations (`tol=None`) | `False`, with a warning |
+| `"tol"` | the largest step of one iteration is below `tol`, in CRS units | `True` |
+| `"area_cv_tol"` | the area CV of the relaxation cells is below `area_cv_tol` | `True` |
+| `"step_limit"` | `n_iter` iterations are done (default 2000) | `False`, with a warning |
 
-`metrics["converged"]` is `True` when `area_cv_tol` or `tol` stopped the run.
-For weighted runs it is additionally `False` when the mean area error of the
-output cells exceeds `area_error_tol`.
+Both rules of `tol=None` wait until the weights are ramped in and an elastic
+boundary has stopped. A number as `tol` replaces them, so `tol=0` runs `n_iter`
+iterations. `converged` is also `False` when the mean area error of the result
+exceeds `area_error_tol`.
+
+How long the points take to settle depends on the number and layout of the
+regions: about 100 to 200 iterations for the US states, some hundreds for the
+congressional districts, and more than a thousand for the counties. A stalled
+run has points that keep moving, as on maps of many separate parts (the world
+map, or counties with population weights).
+
+`area_cv_tol` stops earlier than the points settle. The final areas are solved
+either way, but the cells of an early stop lie further from their points.
+
+On the sphere there is no such monitor: `n_iter` defaults to 30.
 
 ---
 

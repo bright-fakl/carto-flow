@@ -195,12 +195,14 @@ def _sphere_voronoi(
     if warned:
         warnings.warn(message, RuntimeWarning, stacklevel=3)
 
-    errors: list[float] = []
+    steps: list[float] = []
     converged = False
+    stop_reason = "step_limit"
     # a point of every region's largest part, where a region without a cell starts over
     home = _unit_vectors(*start[present].T)
     prepared = _Land(land)
-    for iteration in range(options.n_iter):
+    # the sphere has no convergence monitor; its default is a fixed number of iterations
+    for iteration in range(30 if options.n_iter is None else options.n_iter):
         solved = _solve_exact(
             generators,
             offsets,
@@ -222,16 +224,14 @@ def _sphere_voronoi(
         offsets = _follow(offsets, _normalize(middles[occupied]), generators, moved, occupied)
         displacement = RADIUS * float(np.arccos(np.clip(np.sum(moved * generators, axis=1), -1, 1)).max())
         generators = moved
-        errors.append(float(np.std(solved.start / target)))
+        steps.append(displacement)
         if options.show_progress:
-            print(f"  iter {iteration:3d}  max_disp={displacement:.4g}  area_cv={errors[-1]:.4f}")
-        if (options.tol is not None and displacement < options.tol) or (
-            options.area_cv_tol is not None and errors[-1] < options.area_cv_tol
-        ):
-            converged = True
+            print(f"  iter {iteration:3d}  max_disp={displacement:.4g}")
+        if options.tol is not None and displacement < options.tol:
+            converged, stop_reason = True, "tol"
             break
     else:
-        converged = options.tol is None and options.area_cv_tol is None
+        converged = options.tol is None
 
     tolerance = options.area_error_tol
     solved = _solve_exact(generators, offsets, home, prepared, False, target, tolerance, backend.stall_iterations)
@@ -284,21 +284,19 @@ def _sphere_voronoi(
         out[i] = point_polygon(Point(positions[i]))
     positions[present, 0] = np.degrees(np.arctan2(generators[:, 1], generators[:, 0]))
     positions[present, 1] = np.degrees(np.arcsin(np.clip(generators[:, 2], -1, 1)))
-    areas = np.array([_area(region) for region in regions])
     return VoronoiCartogram(
         positions=positions,
         cells=out,
         metrics={
-            "n_iterations": len(errors),
+            "n_iterations": len(steps),
             "converged": converged,
-            "initial_area_cv": float(np.std(areas) / areas.mean()),
-            "final_area_cv": errors[-1] if errors else None,
+            "stop_reason": stop_reason,
             "mean_area_error_pct": mean_error,
             "max_area_error_pct": float(np.abs(area_errors).max()),
         },
         options=options,
         _source_gdf=lonlat,
-        convergence_history=errors,
+        convergence_history=steps,
         area_errors=area_errors,
         _weighted=weights is not None,
         premorph=morph_result,
@@ -420,7 +418,6 @@ class _Solved:
     shares: NDArray  # of the land that the cells hold
     groups: NDArray  # of the cells that share a boundary on the land
     moments: NDArray  # the integrals of the unit vector over the cells
-    start: NDArray  # the shares with the offsets that the solve started from
 
 
 def _solve_exact(
@@ -493,7 +490,6 @@ def _solve_exact(
 
     w = offsets / 2.0
     state = evaluate(w)
-    start = state[0]
     current: list[Any] = [state]
     empty = np.flatnonzero(state[0] == 0.0)
     if len(empty) and w.any():
@@ -603,7 +599,7 @@ def _solve_exact(
     current[0] = state
     if errors(state[0]).max() > tolerance and merit() > best[0]:
         w, state = best[1]
-    return _Solved(2.0 * w, state[0], _groups(state[1]), state[2], start)
+    return _Solved(2.0 * w, state[0], _groups(state[1]), state[2])
 
 
 def _follow(offsets: NDArray, middles: NDArray, before: NDArray, after: NDArray, occupied: NDArray) -> NDArray:

@@ -75,7 +75,7 @@ def animate_voronoi_history(
     show_points : bool
         Overlay generator point positions.  Default ``True``.
     show_convergence_title : bool
-        Include iteration number and CV(area) in the title.  Default ``True``.
+        Include iteration number and largest step in the title.  Default ``True``.
     projection : "auto", None or CRS, optional
         Coordinates of the axes. ``"auto"`` (default) is an equal-area projection: the one the result was computed
         in, or Equal Earth for a result computed on the sphere. None is the coordinate system of the input. Areas
@@ -231,10 +231,8 @@ def animate_voronoi_history(
 
         # Title
         if show_convergence_title:
-            ax.set_title(
-                f"Iteration {snap.iteration}  —  CV(area) = {snap.area_cv:.4f}",
-                fontsize=10,
-            )
+            step = "" if np.isnan(snap.max_step) else f"  —  largest step = {snap.max_step:.3g}"
+            ax.set_title(f"Iteration {snap.iteration}{step}", fontsize=10)
 
     # Draw first frame immediately so the figure is not blank
     with st.rc_context():

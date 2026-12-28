@@ -27,6 +27,7 @@ from carto_flow.geo_utils.validity import (
 )
 
 from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
+from .convergence import DEFAULT_MAX_ITERATIONS, ConvergenceMonitor
 from .history import VoronoiSnapshot
 from .options import VoronoiOptions
 from .result import VoronoiCartogram
@@ -209,6 +210,23 @@ def _result_landmarks(landmarks: Mapping[str, gpd.GeoDataFrame] | None) -> dict[
     return usable or None
 
 
+def _warn_not_settled(stop_reason: str, iterations: int, mean_error: float, max_error: float) -> None:
+    """Warn that the run ended before its points settled, and what can change that."""
+    state = f"(mean area error {mean_error:.2g} %, max {max_error:.3g} %)"
+    if stop_reason == "stalled":
+        message = (
+            f"The Voronoi relaxation stalled after {iterations} iterations {state}: its points keep moving "
+            "without settling, and a small difference of the input can change their arrangement."
+        )
+    else:
+        message = (
+            f"The Voronoi relaxation reached its limit of {iterations} iterations before its points settled {state}. "
+            "Cells can have irregular shapes and lie away from their points. The default "
+            "VoronoiOptions(n_iter=None) runs until the points settle."
+        )
+    warnings.warn(message, UserWarning, stacklevel=3)
+
+
 def create_voronoi_cartogram(
     gdf: gpd.GeoDataFrame | Any,
     *,
@@ -361,7 +379,7 @@ def create_voronoi_cartogram(
         - ``positions`` — final centroid coordinates, shape ``(G, 2)``
         - ``cells`` — clipped Voronoi cell polygons, shape ``(G,)``
         - ``metrics`` — convergence summary
-        - ``convergence_history`` — list of area_cv values per iteration
+        - ``convergence_history`` — largest step of each iteration, in CRS units
         - ``history`` — per-iteration snapshots when
           ``options.record_history`` is set, else ``None``
         - ``to_geodataframe()`` — source GDF with Voronoi cells as geometry
@@ -503,8 +521,6 @@ def create_voronoi_cartogram(
     else:
         geometries = list(gdf.geometry)
     areas = np.array([g.area for g in geometries], dtype=np.float64)
-    _mean = areas.mean()
-    initial_cv: float = float(np.std(areas) / _mean) if _mean > 0 else 0.0
 
     # after a "flow" pre-morph the components already have their sizes
     sized = morph_result is not None and morph_result.options.component_scaling == "flow"
@@ -598,14 +614,18 @@ def create_voronoi_cartogram(
     field = backend.build_field(positions, outer, **build_kwargs)
 
     _schedule = _resolve_relaxation(backend.relaxation)
-    errors: list[float] = []
+    steps: list[float] = []
     history_obj: History | None = History() if options.record_history is not False else None
     converged = False
+    # Without ``tol`` the run stops by itself once the points have settled or stopped settling.
+    monitor = ConvergenceMonitor(float(np.sqrt(outer.area / len(positions)))) if options.tol is None else None
+    stop_reason = "step_limit"
+    max_iter = DEFAULT_MAX_ITERATIONS if options.n_iter is None else options.n_iter
 
     _groups_array = list(gdf[group_by]) if group_by is not None else None
     _gdf_labels = gdf.index.tolist()
 
-    for i in range(options.n_iter):
+    for i in range(max_iter):
         x_prev = field.get_points()
         factor = _schedule(i)
         backend.relax_step(field, factor, i)  # type: ignore[arg-type]
@@ -720,8 +740,7 @@ def create_voronoi_cartogram(
 
         curr = field.get_points()
         max_disp = float(np.linalg.norm(curr - x_prev, axis=1).max())
-        cv = field.area_cv()
-        errors.append(cv)
+        steps.append(max_disp)
 
         if history_obj is not None:
             record = options.record_history
@@ -734,37 +753,39 @@ def create_voronoi_cartogram(
                     VoronoiSnapshot(
                         iteration=i,
                         positions=field.get_points(),
-                        area_cv=cv,
+                        max_step=max_disp,
                         cells=snap_cells,
                     )
                 )
 
         if options.show_progress:
-            print(f"  iter {i:3d}  max_disp={max_disp:.4g}  area_cv={cv:.4f}  factor={factor:.3f}")
+            print(f"  iter {i:3d}  max_disp={max_disp:.4g}  factor={factor:.3f}")
 
         if options.tol is not None and max_disp < options.tol:
             if options.show_progress:
                 print(f"  converged at iter {i} (displacement tol)")
-            converged = True
+            converged, stop_reason = True, "tol"
             break
 
-        if options.area_cv_tol is not None and cv < options.area_cv_tol:
-            if options.show_progress:
-                print(f"  converged at iter {i} (area_cv tol)")
-            converged = True
-            break
+        # The steps say nothing while the weights are ramped in or the outline moves.
+        if monitor is not None and not field.in_transition(i):
+            reason = monitor.update(max_disp)
+            if reason is not None:
+                if options.show_progress:
+                    print(f"  {reason} at iter {i}")
+                converged, stop_reason = reason == "settled", reason
+                break
 
-    final_cv = errors[-1] if errors else None
     cells = field.get_cells()
     # A cell without area is returned as a point at its generator.
     for k in np.flatnonzero(zero):
         if cells[k].area == 0:
             cells[k] = point_polygon(Point(field.points[k]))
 
-    # Per-geometry signed area errors (% deviation from target).  Weighted
-    # targets are shares of the final boundary, which an elastic boundary
-    # may have changed.
-    boundary_area = field._current_boundary.area if weights_arr is not None else outer.area
+    # Per-geometry signed area errors (% deviation from target).  The targets
+    # are shares of the final boundary, which an elastic boundary may have
+    # changed.
+    boundary_area = field._current_boundary.area
     _n = len(cells)
     _w = weights_arr
     _total_w = float(_w.sum()) if _w is not None else float(_n)
@@ -779,9 +800,14 @@ def create_voronoi_cartogram(
 
     mean_error = float(np.mean(np.abs(area_errors)))
     max_error = float(np.max(np.abs(area_errors)))
-    if weights_arr is not None and mean_error > 100.0 * options.area_error_tol:
+    if not converged and steps and stop_reason in ("stalled", "step_limit"):
+        _warn_not_settled(stop_reason, len(steps), mean_error, max_error)
+    # Without weights only the power cells of the raster backend are meant to be equal.
+    ignores_weights = isinstance(backend, ExactBackend) or backend.distance_mode == "geodesic"
+    if (
+        weights_arr is not None or getattr(field, "_power_weighted", False)
+    ) and mean_error > 100.0 * options.area_error_tol:
         converged = False
-        ignores_weights = isinstance(backend, ExactBackend) or backend.distance_mode == "geodesic"
         cause = (
             "this backend configuration ignores weights"
             if ignores_weights
@@ -790,7 +816,7 @@ def create_voronoi_cartogram(
         if not ignores_weights and anchor > 0.0:
             cause += f"; generator_anchor={anchor:g} holds the generators near their starting positions"
         warnings.warn(
-            f"Voronoi cell areas deviate from their weight-proportional targets: mean error "
+            f"Voronoi cell areas deviate from their targets: mean error "
             f"{mean_error:.2f} %, max error {max_error:.1f} % (area_error_tol="
             f"{options.area_error_tol:g}; {cause}), so the result is reported as not converged.",
             RuntimeWarning,
@@ -798,10 +824,9 @@ def create_voronoi_cartogram(
         )
 
     metrics = {
-        "n_iterations": len(errors),
+        "n_iterations": len(steps),
         "converged": converged,
-        "initial_area_cv": initial_cv,
-        "final_area_cv": final_cv,
+        "stop_reason": stop_reason,
         "mean_area_error_pct": mean_error,
         "max_area_error_pct": max_error,
     }
@@ -812,7 +837,7 @@ def create_voronoi_cartogram(
         metrics=metrics,
         options=options,
         _source_gdf=gdf,
-        convergence_history=errors,
+        convergence_history=steps,
         history=history_obj,
         _field=field,
         area_errors=area_errors,
@@ -834,10 +859,8 @@ def create_voronoi_cartogram(
         warnings.warn(
             f"{len(degenerate)} Voronoi cell(s) collapsed to a point / zero area: "
             f"{shown}{more}. They count as -100% area error and are omitted from "
-            f"plots. A cell degenerates either because its generator lost all of "
-            f"its raster pixels (raise the backend resolution) or because polygon "
-            f"extraction failed for a generator that does own pixels (a separate "
-            f"warning names the seed; more resolution will not help) "
+            f"plots. Such a cell holds no land; with distance_mode='geodesic' a "
+            f"higher backend resolution can help "
             f"(see VoronoiCartogram.degenerate_cells).",
             RuntimeWarning,
             stacklevel=2,

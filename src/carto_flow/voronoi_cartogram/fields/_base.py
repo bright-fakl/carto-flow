@@ -11,6 +11,7 @@ from shapely.ops import nearest_points
 
 from ...geo_utils.interior import interior_point
 from .._clip import clip_together
+from ._moment_kernels import nearest_on_segments
 
 # ---------------------------------------------------------------------------
 # Boundary hygiene
@@ -123,7 +124,6 @@ class BaseField:
             self._weights = w / w.mean()
         else:
             self._weights = None
-        self.interior_pt = interior_point(boundary)
         sh.prepare(boundary)
         # Topology spring
         if adj_pairs:
@@ -174,22 +174,25 @@ class BaseField:
         import shapely
 
         check = self._current_boundary
-        inside = shapely.contains_xy(check, self.points[:, 0], self.points[:, 1])
-        _parts = list(check.geoms) if check.geom_type == "MultiPolygon" else None
-        for i in np.where(~inside)[0]:
-            p = Point(self.points[i])
-            nearest = nearest_points(check.boundary, p)[0]
-            nx, ny = nearest.x, nearest.y
-            if _parts is not None:
-                # Use the representative point of the sub-polygon that owns the
-                # snapped edge, so the nudge points inward for that component.
-                ref = interior_point(min(_parts, key=lambda g: nearest.distance(g)))
-            else:
-                ref = self.interior_pt
-            inward = np.array([ref.x - nx, ref.y - ny])
-            d = np.linalg.norm(inward)
-            nudge = inward / d * 1e-6 if d > 1e-10 else np.zeros(2)
-            self.points[i] = np.array([nx, ny]) + nudge
+        outside = np.flatnonzero(~shapely.contains_xy(check, self.points[:, 0], self.points[:, 1]))
+        if not len(outside):
+            return
+        cache = getattr(self, "_edges", None)
+        if cache is None or cache[0] is not check:
+            # The edges of every ring, the part of each and a point inside each part.
+            parts = shapely.get_parts(check)
+            rings, part = shapely.get_rings(parts, return_index=True)
+            xy, ring = shapely.get_coordinates(rings, return_index=True)
+            same = ring[1:] == ring[:-1]
+            references = np.array([interior_point(p).coords[0] for p in parts])
+            cache = self._edges = (check, xy[:-1][same], xy[1:][same], part[ring[:-1][same]], references)
+        _, starts, ends, part, references = cache
+        nearest, segment = nearest_on_segments(self.points[outside], starts, ends)
+        # Nudge inward: toward the point inside the part that owns the edge.
+        inward = references[part[segment]] - nearest
+        length = np.linalg.norm(inward, axis=1)
+        nudge = np.where(length[:, None] > 1e-10, inward / np.maximum(length, 1e-300)[:, None] * 1e-6, 0.0)
+        self.points[outside] = nearest + nudge
 
     def _apply_boundary_adhesion(self) -> None:
         """Snap boundary centroids to the nearest point on the outer boundary ring."""
@@ -251,16 +254,13 @@ class BaseField:
     # Public API
     # ------------------------------------------------------------------
 
+    def in_transition(self, iteration: int) -> bool:
+        """Whether the run is still changing what the points settle to."""
+        return False
+
     def get_points(self) -> np.ndarray:
         """Return current point positions, shape (n, 2)."""
         return self.points.copy()
-
-    def area_cv(self) -> float:
-        """Coefficient of variation of cell areas (std / mean).
-
-        Raises ``RuntimeError`` if called before the first ``relax()``.
-        """
-        raise NotImplementedError
 
     def relax(self, **kwargs) -> None:
         raise NotImplementedError
@@ -314,17 +314,12 @@ def _keep_polygonal(geom):
 
 
 # ---------------------------------------------------------------------------
-# Shared exact-cell extraction (used by both ExactField and RasterField)
+# Final cells of ExactField
 # ---------------------------------------------------------------------------
 
 
 def _extract_exact_cells(points: np.ndarray, boundary) -> np.ndarray:
     """Compute exact Voronoi cells from *points* clipped to *boundary*.
-
-    Implements the same algorithm as :meth:`ExactField.get_cells` but as a
-    standalone function so that :class:`RasterField` can reuse it for
-    high-quality final cell extraction without changing the iterative
-    labeling used during relaxation.
 
     Parameters
     ----------

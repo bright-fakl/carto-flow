@@ -34,7 +34,7 @@ class TestInternalSettingsAreDeprecated:
     @pytest.mark.parametrize(
         "factory",
         [
-            lambda: RasterBackend(relaxation="lloyd"),
+            lambda: RasterBackend(relaxation="overrelax"),
             lambda: RasterBackend(area_equalizer_rate=0.2),
             lambda: RasterBackend(weight_ramp_iters=5),
             lambda: RasterBackend(output_resolution=200),
@@ -69,7 +69,7 @@ class TestInternalSettingsAreDeprecated:
             ExactBackend()
             ElasticBoundary()
             VoronoiOptions()
-            RasterBackend(relaxation="overrelax", area_equalizer_rate=0.1, weight_ramp_iters=10, cell_smoothing_px=3.0)
+            RasterBackend(relaxation="lloyd", area_equalizer_rate=0.1, weight_ramp_iters=10, cell_smoothing_px=3.0)
 
     def test_adhesive_boundary_is_deprecated(self):
         with pytest.warns(DeprecationWarning, match="AdhesiveBoundary is deprecated"):
@@ -81,7 +81,7 @@ class TestInternalSettingsAreDeprecated:
 
     def test_a_deprecated_setting_still_works(self):
         with pytest.warns(DeprecationWarning):
-            backend = RasterBackend(resolution=40, relaxation="lloyd")
+            backend = RasterBackend(resolution=40, relaxation="overrelax")
         result = create_voronoi_cartogram(_grid(), backend=backend, options=VoronoiOptions(n_iter=3))
         assert len(result.to_geodataframe()) == 9
 
@@ -99,6 +99,7 @@ class TestFixTopologyWithWeights:
     def test_does_not_warn_without_weights(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error", UserWarning)
+            warnings.filterwarnings("ignore", message="The Voronoi relaxation")  # three iterations do not settle
             create_voronoi_cartogram(
                 _grid(), backend=RasterBackend(resolution=40), options=VoronoiOptions(n_iter=3, fix_topology=2)
             )

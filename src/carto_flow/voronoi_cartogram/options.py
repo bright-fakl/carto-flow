@@ -68,16 +68,23 @@ class VoronoiOptions:
 
     Parameters
     ----------
-    n_iter : int
-        Maximum number of Lloyd iterations. ``0`` returns the initial
-        clipped Voronoi diagram without any relaxation.
+    n_iter : int or None
+        Maximum number of Lloyd iterations.  ``None`` (default) = 2000 on
+        flat maps, 30 on the sphere.  ``metrics["stop_reason"]`` is
+        ``"step_limit"`` for a run that reaches the limit; on flat maps that
+        run is not converged and warns.  On the sphere it is converged unless
+        ``tol`` was given or the areas are missed.
+        ``0`` moves no points.
     tol : float or None
-        Stop early when max centroid displacement falls below this value.
-        ``None`` = run all ``n_iter`` iterations.
-    area_cv_tol : float or None
-        Stop early when the area coefficient of variation drops below this
-        value.  ``None`` = no area-CV stopping criterion.  Can be combined
-        with ``tol``; the first condition that fires wins.
+        ``None`` (default): on flat maps the run stops by itself.  It has
+        *settled* when the largest step of an iteration stays below 1 % of
+        the square root of the mean cell area for 10 iterations
+        (``stop_reason="settled"``, converged), and has *stalled* when the
+        steps have stopped getting smaller for 300 iterations
+        (``stop_reason="stalled"``, not converged, with a warning).
+        A number replaces both rules: the run stops as soon as the largest
+        step of one iteration, in CRS units, falls below it
+        (``stop_reason="tol"``).  ``0`` runs ``n_iter`` iterations.
     simplify_tol : float or None
         Simplification tolerance for the outer boundary polygon before
         clipping.  Reduces per-iteration cost for complex coastlines.
@@ -91,7 +98,7 @@ class VoronoiOptions:
         construction is expensive; disable when only centroid positions are
         needed.  Ignored when ``record_history=False``.
     show_progress : bool
-        Print per-iteration diagnostics (displacement, area CV, relaxation
+        Print per-iteration diagnostics (largest step, relaxation
         factor).
     debug : bool
         Enable verbose diagnostic output from backend internals: topology
@@ -123,15 +130,15 @@ class VoronoiOptions:
         (the buffer and minimum length of
         :func:`~carto_flow.geo_utils.adjacency.find_bordering_pairs`).
     area_error_tol : float
-        Area accuracy for weighted runs, as a relative error (``0.01`` =
-        1 %).  With ``weights``, :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`
+        Area accuracy of the cells, as a relative error (``0.01`` = 1 %).
+        :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`
         (euclidean distance) returns exact power-diagram cells and solves
         their offsets until every cell area is within this relative error of
-        its weight-proportional target.  For every weighted run, the result
-        reports ``metrics["converged"] = False`` and a ``RuntimeWarning``
-        states the mean and maximum errors when the mean absolute relative
-        area error of the output cells exceeds this value.  Not used without
-        ``weights``.  Default ``0.01``.
+        its target: equal areas, or shares of the ``weights``.  For these
+        runs, and for every weighted run, the result reports
+        ``metrics["converged"] = False`` and a ``RuntimeWarning`` states the
+        mean and maximum errors when the mean absolute relative area error of
+        the output cells exceeds this value.  Default ``0.01``.
 
     Examples
     --------
@@ -156,9 +163,8 @@ class VoronoiOptions:
     ... )
     """
 
-    n_iter: int = 30
+    n_iter: int | None = None
     tol: float | None = None
-    area_cv_tol: float | None = None
     simplify_tol: float | None = None
     record_history: bool | int = False
     record_cells: bool = False
@@ -170,12 +176,10 @@ class VoronoiOptions:
     area_error_tol: float = 0.01
 
     def __post_init__(self) -> None:
-        if self.n_iter < 0:
+        if self.n_iter is not None and self.n_iter < 0:
             raise ValueError(f"n_iter must be >= 0, got {self.n_iter}")
         if not self.area_error_tol > 0:
             raise ValueError(f"area_error_tol must be > 0, got {self.area_error_tol}")
-        if self.area_cv_tol is not None and self.area_cv_tol < 0:
-            raise ValueError(f"area_cv_tol must be >= 0 or None, got {self.area_cv_tol}")
         if (
             isinstance(self.record_history, int)
             and not isinstance(self.record_history, bool)

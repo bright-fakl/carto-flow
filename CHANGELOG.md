@@ -9,6 +9,38 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (Voronoi cartogram on flat maps: small differences of the input)
+
+- With `RasterBackend` and Euclidean distances, the cells have their target areas at every iteration: power cells are
+  solved for equal areas, or for shares of the weights, before each step, and each generator then moves to the centroid
+  of its cell. Areas and centroids are measured on the cell polygons instead of being counted on a grid of pixels. Start
+  points moved by a meter no longer rearrange a part of the map. Larger differences can still lead to another
+  arrangement; this comes from the relaxation itself.
+- `RasterBackend` moves each generator to the centroid of its cell (`relaxation="lloyd"`) instead of stepping past it,
+  which enlarged small differences.
+- Runs without weights give every cell an equal area, with straight edges like the cells of weighted runs.
+  `metrics["converged"]` is `False`, with a warning, if the areas miss `area_error_tol`.
+- A run stops when its points have settled. `VoronoiOptions.n_iter` defaults to `None`: at most 2000 iterations on
+  flat maps (30 on the sphere). `metrics["stop_reason"]` names what ended the run, and a run that reaches the limit or
+  stops making progress warns and is not converged. A `tol` replaces the automatic rules (`tol=0` runs `n_iter`
+  iterations). With a small `n_iter` the areas are still exact, but cells lie far from their points.
+- A generator of weight zero stays where it is.
+- `ExactBackend` measures its cells the same way, which makes its runs faster.
+- `RasterBackend.resolution`, `output_resolution` and `cell_smoothing_px` affect only geodesic distances and, for
+  `resolution`, the elastic boundary. `weight_ramp_iters` has no effect, and `area_equalizer_rate` only as `0`, which
+  without weights gives plain Voronoi cells.
+- All results of `RasterBackend` change.
+
+### Changed (breaking: the area coefficient of variation of Voronoi cartograms is removed)
+
+- `VoronoiOptions.area_cv_tol`, `metrics["initial_area_cv"]` and `metrics["final_area_cv"]` are removed, on flat maps and
+  on the sphere. `mean_area_error_pct` and `max_area_error_pct` judge the areas.
+- `convergence_history` holds the largest step of each iteration, in CRS units (meters on the sphere), and
+  `VoronoiSnapshot.max_step` replaces `VoronoiSnapshot.area_cv`. `plot_convergence` and the title of the history
+  animation show the step, and `plot_convergence` has a log scale by default.
+- A file saved by a development version that stored the area CV loads with an empty `convergence_history` and with
+  `max_step` as `nan`.
+
 ### Changed (warnings of the flow cartogram, tile pre-morph)
 
 - The warning for a stalled morph names `MorphOptions(grid="auto")` when the run used a single grid coarser than 2048

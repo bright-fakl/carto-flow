@@ -7,7 +7,7 @@ plot_cartogram
 plot_comparison
     Side-by-side comparison of original geometries vs Voronoi cells.
 plot_convergence
-    Plot CV(area) over Lloyd iterations.
+    Plot the largest step of each Lloyd iteration.
 plot_displacement
     Centroids and displacement arrows on a single axis.
 plot_topology
@@ -430,9 +430,9 @@ def plot_convergence(
     ax: Any | None = None,
     figsize: tuple[float, float] = (7, 3),
     title: str = "Lloyd relaxation convergence",
-    log_scale: bool = False,
+    log_scale: bool = True,
 ) -> VoronoiPlotResult:
-    """Plot CV(area) over Lloyd iterations.
+    """Plot the largest step of each Lloyd iteration.
 
     Parameters
     ----------
@@ -446,7 +446,7 @@ def plot_convergence(
     title : str
         Axis title.
     log_scale : bool
-        Use a log scale on the y-axis.  Default ``False``.
+        Use a log scale on the y-axis.  Default ``True``.
 
     Returns
     -------
@@ -465,9 +465,9 @@ def plot_convergence(
     iters = list(range(1, len(history) + 1))
     ax.plot(iters, history, color=st.pick("series_color", "#2c7bb6"), linewidth=1.5)
     ax.set_xlabel("Iteration", fontsize=9)
-    ax.set_ylabel("CV(area)", fontsize=9)
+    ax.set_ylabel("Largest step", fontsize=9)
     ax.set_title(title, fontsize=10)
-    if log_scale:
+    if log_scale and any(step > 0 for step in history):
         ax.set_yscale("log")
     ax.grid(True, linewidth=0.4, alpha=0.5)
 
@@ -477,7 +477,7 @@ def plot_convergence(
         ax.text(
             iters[-1],
             history[-1],
-            f"  {history[-1]:.4f}",
+            f"  {history[-1]:.3g}",
             va="bottom",
             ha="left",
             fontsize=8,

@@ -26,71 +26,16 @@ its own land or other land has no edge and no area to differentiate.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import cast
 
 import numpy as np
 import shapely as sh
+from numpy.typing import NDArray
 from scipy.sparse import coo_matrix
 from scipy.spatial import ConvexHull, QhullError
 
 from .._clip import clip_together
 from .._dual import ascend, damped_solve
-
-
-def nonempty_offsets(points: np.ndarray, offsets: np.ndarray, max_passes: int = 5, margin: float = 0.0) -> np.ndarray:
-    """Raise offsets until every generator lies inside its own power cell.
-
-    A generator's cell becomes empty once its offset falls far enough below a
-    neighbor's.  ``lambda_i >= max_j(lambda_j - (1 - margin) |p_i - p_j|^2)``
-    keeps ``p_i`` inside cell *i*; raising one offset raises other generators'
-    floors, hence the (usually single-pass) repetition.  With ``margin > 0``
-    the generator lies strictly inside, so the cell has positive area; the
-    repetition then reaches a fixed point (a longer chain of raised offsets
-    needs more passes).
-    """
-    sq = np.einsum("ij,ij->i", points, points)
-    d2 = (1.0 - margin) * (sq[:, None] + sq[None, :] - 2.0 * (points @ points.T))
-    np.fill_diagonal(d2, np.inf)
-    for _ in range(max_passes):
-        floor = (offsets[None, :] - d2).max(axis=1)
-        raised = np.maximum(offsets, floor)
-        if np.array_equal(raised, offsets):
-            break
-        offsets = raised
-    return offsets
-
-
-def _area(geoms: np.ndarray, centers: np.ndarray | None) -> np.ndarray:
-    return sh.area(geoms)
-
-
-def _length(geoms: np.ndarray, centers: np.ndarray | None) -> np.ndarray:
-    return sh.length(geoms)
-
-
-def _second_moment(geoms: np.ndarray, centers: np.ndarray | None) -> np.ndarray:
-    """Integral of ``|x - c|^2`` over each geometry, ``c`` its row of ``centers`` (non-polygonal parts add 0)."""
-    centers = cast(np.ndarray, centers)
-    parts, owner = sh.get_parts(geoms, return_index=True)
-    polygons = sh.get_type_id(parts) == 3
-    parts, owner = parts[polygons], owner[polygons]
-    out = np.zeros(len(geoms))
-    if not len(parts):
-        return out
-    rings, ring_part = sh.get_rings(parts, return_index=True)
-    coords, ring_of = sh.get_coordinates(rings, return_index=True)
-    xy = coords - centers[owner[ring_part[ring_of]]]
-    same = ring_of[1:] == ring_of[:-1]
-    x0, y0, x1, y1 = xy[:-1, 0], xy[:-1, 1], xy[1:, 0], xy[1:, 1]
-    cross = x0 * y1 - x1 * y0
-    second = cross * (x0 * x0 + x0 * x1 + x1 * x1 + y0 * y0 + y0 * y1 + y1 * y1) / 12.0
-    k = ring_of[:-1][same]
-    moment = np.bincount(k, weights=second[same], minlength=len(rings))
-    twice_area = np.bincount(k, weights=cross[same], minlength=len(rings))
-    # Orientation-free value of each ring; the first ring of a polygon is its shell, the others are holes.
-    moment *= np.sign(twice_area)
-    shell = np.r_[True, ring_part[1:] != ring_part[:-1]]
-    return np.bincount(owner[ring_part], weights=np.where(shell, moment, -moment), minlength=len(geoms))
+from ._moment_kernels import measure_cells, walk_cells
 
 
 @dataclass
@@ -105,6 +50,8 @@ class PowerFit:
         Power cells clipped to the boundary.
     areas : ndarray, shape (G,)
         Cell areas.
+    centroids : ndarray, shape (G, 2)
+        Centroid of each cell inside the boundary; the generator stands for the centroid of a cell without area.
     converged : bool
         ``True`` when every cell is within the relative tolerance of its target.
     """
@@ -112,26 +59,46 @@ class PowerFit:
     offsets: np.ndarray
     cells: np.ndarray
     areas: np.ndarray
+    centroids: np.ndarray
     converged: bool
 
 
 @dataclass
+class _Cells:
+    """The unclipped convex cells of a power diagram."""
+
+    vertices: np.ndarray  # corners of all cells, counterclockwise
+    start: np.ndarray  # corners of cell k are vertices[start[k]:start[k + 1]]; none for an empty cell
+    owner: np.ndarray  # cell of each corner
+    across: np.ndarray  # generator on the other side of the side that starts at each corner
+
+    def polygons(self) -> np.ndarray:
+        """The cells as shapely polygons, an empty one for an empty cell."""
+        counts = np.diff(self.start)
+        out = np.full(len(counts), sh.Polygon(), dtype=object)
+        full = np.flatnonzero(counts)
+        if len(full):
+            rings = sh.linearrings(self.vertices, indices=np.searchsorted(full, self.owner))
+            out[full] = sh.polygons(rings)
+        return out
+
+
+@dataclass
 class _Diagram:
-    raw: np.ndarray  # unclipped convex cells (empty Polygon for an empty cell)
+    cells: _Cells
     areas: np.ndarray  # areas inside the boundary
     edge_i: np.ndarray
     edge_j: np.ndarray
     edge_len: np.ndarray  # shared-edge lengths inside the boundary
-    moment: np.ndarray  # integral of |x - p_i|^2 over the part of cell i inside the boundary
+    moments: np.ndarray  # area and the integrals of x - p_i over the part of cell i inside the boundary
 
 
 class ClippedPowerDiagram:
     """Power diagrams of varying generators and offsets inside one fixed boundary.
 
-    Areas and edge lengths inside the boundary are measured on a grid of
-    boundary tiles, so a cell is only intersected with the few tiles it
-    overlaps; cells and edges that lie inside the boundary are measured
-    directly.
+    The boundary is cut into a grid of tiles once. Areas, centroids and the
+    lengths of shared edges are computed on the vertex coordinates of the cells
+    and of the tiles' rings (see :mod:`._moment_kernels`).
     """
 
     def __init__(self, boundary) -> None:
@@ -144,42 +111,28 @@ class ClippedPowerDiagram:
         xs = np.linspace(minx, maxx, k + 1)
         ys = np.linspace(miny, maxy, k + 1)
         tiles = [sh.clip_by_rect(boundary, xs[a], ys[b], xs[a + 1], ys[b + 1]) for a in range(k) for b in range(k)]
-        self._tiles = np.array([t for t in tiles if not t.is_empty and t.area > 0.0], dtype=object)
-        self._tree = sh.STRtree(self._tiles)
+        parts = sh.get_parts(np.array([t for t in tiles if not t.is_empty], dtype=object))
+        polygons = parts[(sh.get_type_id(parts) == 3) & (sh.area(parts) > 0.0)]
+        # The rings of the tiles, not closed: shells counterclockwise, holes clockwise.
+        rings = sh.get_rings(sh.orient_polygons(polygons))
+        xy, ring = sh.get_coordinates(rings, return_index=True)
+        closing = np.r_[ring[1:] != ring[:-1], True]
+        xy, ring = xy[~closing], ring[~closing]
+        start = np.searchsorted(ring, np.arange(len(rings) + 1)).astype(np.int64)
+        self._rings = (np.ascontiguousarray(xy), start, sh.bounds(rings))
 
     # -- geometry ---------------------------------------------------------
 
-    def _measure(self, geoms: np.ndarray, *measures, centers: np.ndarray | None = None) -> np.ndarray:
-        """Each measure of each geometry inside the boundary, shape (len(measures), n).
+    def _measure(
+        self, cells: _Cells, points: np.ndarray, which: np.ndarray | None = None, collect: bool = False
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """:func:`~._moment_kernels.measure_cells` of *cells* inside the boundary."""
+        if which is None:
+            which = np.ones(len(points), dtype=bool)
+        return measure_cells(cells.vertices, cells.start, np.ascontiguousarray(points), *self._rings, which, collect)
 
-        A measure maps geometries (and their ``centers``, the generator of each) to
-        values, e.g. area or length, or the second moment about the generator.
-        """
-        inside = sh.contains_properly(self.boundary, geoms)
-        out = np.array([np.where(inside, m(geoms, centers), 0.0) for m in measures])
-        idx = np.where(~inside)[0]
-        if len(idx):
-            gi, ti = self._tree.query(geoms[idx], predicate="intersects")
-            parts = sh.intersection(geoms[idx][gi], self._tiles[ti])
-            part_centers = None if centers is None else centers[idx][gi]
-            for k, m in enumerate(measures):
-                out[k, idx] += np.bincount(gi, weights=m(parts, part_centers), minlength=len(idx))
-        return out
-
-    def _diagram(self, points: np.ndarray, offsets: np.ndarray) -> _Diagram:
-        """Power diagram with the areas, moments and edge lengths inside the boundary."""
-        raw, a, b, ends = self._hull(points, offsets)
-        edge_len = self._measure(sh.linestrings(ends), _length)[0] if len(a) else np.zeros(0)
-        areas, moment = self._measure(raw, _area, _second_moment, centers=points)
-        return _Diagram(raw, areas, a, b, edge_len, moment)
-
-    def _areas_of(self, points: np.ndarray, offsets: np.ndarray, which: np.ndarray) -> np.ndarray:
-        """Areas inside the boundary of the power cells ``which`` only."""
-        raw = self._hull(points, offsets)[0]
-        return self._measure(raw[which], _area)[0]
-
-    def _hull(self, points: np.ndarray, offsets: np.ndarray):
-        """Unclipped cells and the generator pairs and end points of their shared edges, via the lower convex hull of the lifted generators."""
+    def _cells(self, points: np.ndarray, offsets: np.ndarray) -> _Cells:
+        """Unclipped cells, via the lower convex hull of the lifted generators."""
         n = len(points)
         s = self._scale
         p = (points - self._center) / s
@@ -195,58 +148,64 @@ class ClippedPowerDiagram:
         except QhullError:
             hull = ConvexHull(np.column_stack([allp, z]), qhull_options="QJ")
         eq = hull.equations
-        lower = eq[:, 2] < 0.0
-        simplices = hull.simplices
-        # Each lower facet is dual to a power-diagram vertex.
-        vertices = -eq[:, :2] / (2.0 * eq[:, 2:3]) * s + self._center
+        lower = np.flatnonzero(eq[:, 2] < 0.0)
+        # Each lower facet is dual to a vertex of the power diagram.
+        vertices = -eq[lower, :2] / (2.0 * eq[lower, 2:3]) * s + self._center
 
-        lower_idx = np.where(lower)[0]
-        owner = simplices[lower_idx].ravel()
-        facet = np.repeat(lower_idx, 3)
-        order = np.argsort(owner, kind="stable")
-        owner, facet = owner[order], facet[order]
-        starts = np.searchsorted(owner, np.arange(n + 1))
-        counts = np.diff(starts)
-        real_owner = owner < n
-        owner, facet = owner[real_owner], facet[real_owner]
-        v = vertices[facet]
-        mean = (
-            np.column_stack([np.bincount(owner, weights=v[:, k], minlength=n) for k in (0, 1)])
-            / np.maximum(counts, 1)[:, None]
+        # Around generator i, the facet (i, j, k), counterclockwise in the plane, is followed by the one on the other
+        # side of its edge (i, k); the side of cell i between their two vertices is the bisector of i and k.
+        triangles = hull.simplices[lower]
+        a, b, c = allp[triangles[:, 0]], allp[triangles[:, 1]], allp[triangles[:, 2]]
+        clockwise = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) < (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+        triangles = np.where(clockwise[:, None], triangles[:, [0, 2, 1]], triangles)
+        owner: NDArray = triangles.ravel()
+        here: NDArray = triangles[:, [1, 2, 0]].ravel()
+        across: NDArray = triangles[:, [2, 0, 1]].ravel()
+        facet: NDArray = np.repeat(np.arange(len(lower)), 3)
+        real = owner < n
+        owner, here, across, facet = owner[real], here[real], across[real], facet[real]
+        key = owner.astype(np.int64) * (n + 4) + here
+        order = np.argsort(key)
+        owner, across, facet, key = owner[order], across[order], facet[order], key[order]
+        following = np.minimum(np.searchsorted(key, owner.astype(np.int64) * (n + 4) + across), max(len(key) - 1, 0))
+        start = np.searchsorted(owner, np.arange(n + 1)).astype(np.int64)
+        walk = walk_cells(start, following.astype(np.int64))
+        owner, across, facet = owner[walk], across[walk], facet[walk]
+        return _Cells(np.ascontiguousarray(vertices[facet]), start, owner, across)
+
+    def _diagram(self, points: np.ndarray, offsets: np.ndarray) -> _Diagram:
+        """Power diagram with the areas, moments and edge lengths inside the boundary."""
+        cells = self._cells(points, offsets)
+        moments, side_length = self._measure(cells, points)[:2]
+        # Every shared edge once; a side towards a far-away generator lies outside the boundary.
+        shared = (cells.across < len(points)) & (cells.owner < cells.across)
+        return _Diagram(
+            cells,
+            np.maximum(moments[0], 0.0),
+            cells.owner[shared],
+            cells.across[shared],
+            np.maximum(side_length[shared], 0.0),
+            moments,
         )
-        angle = np.arctan2(v[:, 1] - mean[owner, 1], v[:, 0] - mean[owner, 0])
-        order = np.lexsort((angle, owner))
-        v, owner = v[order], owner[order]
-        keep = counts[owner] >= 3
-        raw = np.full(n, sh.Polygon(), dtype=object)
-        full = np.where(counts >= 3)[0]
-        if len(full):
-            raw[full] = sh.polygons(sh.linearrings(v[keep], indices=np.searchsorted(full, owner[keep])))
 
-        # Edge between generators a and b: the segment joining the vertices of
-        # the two lower facets that share the hull edge (a, b).
-        nb = hull.neighbors[lower_idx]  # (F, 3): facet opposite each vertex
-        f_idx = np.repeat(lower_idx, 3)
-        g_idx = nb.ravel()
-        k_idx = np.tile(np.arange(3), len(lower_idx))
-        keep = lower[g_idx] & (g_idx > f_idx)
-        f_idx, g_idx, k_idx = f_idx[keep], g_idx[keep], k_idx[keep]
-        tri = simplices[f_idx]
-        a = tri[np.arange(len(tri)), (k_idx + 1) % 3]
-        b = tri[np.arange(len(tri)), (k_idx + 2) % 3]
-        real = (a < n) & (b < n)
-        a, b, f_idx, g_idx = a[real], b[real], f_idx[real], g_idx[real]
-        return raw, a, b, np.stack([vertices[f_idx], vertices[g_idx]], axis=1)
+    @staticmethod
+    def _centroids(points: np.ndarray, moments: np.ndarray) -> np.ndarray:
+        """Centroid of each cell; the generator for a cell without area."""
+        centroids = points.copy()
+        sized = moments[0] > 0.0
+        centroids[sized] += (moments[1:, sized] / moments[0, sized]).T
+        return centroids
 
-    def _land_vertices(self, raw: np.ndarray) -> np.ndarray:
-        """Vertices of the cells inside the boundary (of the boundary tiles they overlap; every one lies on land)."""
-        inside = sh.contains_properly(self.boundary, raw)
-        out = [sh.get_coordinates(raw[inside])]
-        idx = np.where(~inside)[0]
-        if len(idx):
-            gi, ti = self._tree.query(raw[idx], predicate="intersects")
-            out.append(sh.get_coordinates(sh.intersection(raw[idx][gi], self._tiles[ti])))
-        return np.vstack(out)
+    def centroids(self, points: np.ndarray, offsets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Area and centroid of each power cell inside the boundary; the generator stands for the centroid of a cell
+        without area."""
+        points = self._separate_duplicates(points)
+        moments = self._measure(self._cells(points, offsets), points)[0]
+        return np.maximum(moments[0], 0.0), self._centroids(points, moments)
+
+    def cells(self, points: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+        """The power cells inside the boundary."""
+        return self._clip(self._cells(self._separate_duplicates(points), offsets).polygons())
 
     def _clip(self, raw: np.ndarray) -> np.ndarray:
         return clip_together(raw, np.arange(len(raw)), len(raw), self.boundary)
@@ -272,11 +231,6 @@ class ClippedPowerDiagram:
             seen[xy] = k + 1
         return points
 
-    @staticmethod
-    def _dual(lam: np.ndarray, targets: np.ndarray, d: _Diagram) -> float:
-        """The concave dual function ``F`` at ``lam`` (its gradient is ``targets - d.areas``)."""
-        return float(np.dot(lam - lam.mean(), targets - d.areas) + d.moment.sum())
-
     def _step(self, points: np.ndarray, d: _Diagram, residual: np.ndarray, damping: float) -> np.ndarray:
         """Damped Newton direction; the (negated) Hessian of ``F`` has the shared edge lengths inside the boundary."""
         n = len(points)
@@ -300,34 +254,42 @@ class ClippedPowerDiagram:
         target, so ``F`` increases.  Raising a cell can empty another one; the pass
         repeats a few times.
         """
+        # The passes only need the cells and their areas; the whole diagram is built once at the end.
+        cells, areas, start_lam = d.cells, d.areas, lam
         for _ in range(6):
-            empty = np.where(d.areas <= 0.0)[0]
+            empty = np.flatnonzero(areas <= 0.0)
             if not len(empty):
                 break
-            verts = self._land_vertices(d.raw)
-            others = np.setdiff1d(np.arange(len(points)), empty)
-            level = np.full(len(empty), np.inf)
-            centre = points.mean(axis=0)
-            shifted = points - centre
-            sq = (shifted**2).sum(axis=1)
-            for start in range(0, len(verts), 20000):
-                v = verts[start : start + 20000]
-                d2 = ((v - centre) ** 2).sum(axis=1)[:, None] + sq[None, :] - 2.0 * (v - centre) @ shifted.T
-                nearest = (d2[:, others] - lam[None, others]).min(axis=1)
-                level = np.minimum(level, (d2[:, empty] - nearest[:, None]).min(axis=0))
+            verts, cell, at_corner = self._measure(cells, points, collect=True)[2:]
+            # Where two sides of a cell meet, the clipping can leave a vertex that is off the land.
+            on_land = np.ones(len(verts), dtype=bool)
+            on_land[at_corner] = sh.intersects_xy(self.boundary, verts[at_corner, 0], verts[at_corner, 1])
+            verts, cell = verts[on_land], cell[on_land]
+            # The power of a vertex to the cell that it is a vertex of is the lowest of its powers to all cells.
+            nearest = ((verts - points[cell]) ** 2).sum(axis=1) - lam[cell]
+            level = np.empty(len(empty))
+            for start in range(0, len(empty), 64):
+                q = points[empty[start : start + 64]]
+                d2 = (verts[:, 0, None] - q[:, 0]) ** 2 + (verts[:, 1, None] - q[:, 1]) ** 2
+                level[start : start + 64] = (d2 - nearest[:, None]).min(axis=0)
             gap = level - lam[empty]
             frac = np.full(len(empty), 0.5)
+            which = np.zeros(len(points), dtype=bool)
+            which[empty] = True
             trial_lam = lam
             for _ in range(40):
                 trial_lam = lam.copy()
                 trial_lam[empty] = level + frac * gap
-                area = self._areas_of(points, trial_lam, empty)
+                area = self._measure(self._cells(points, trial_lam), points, which)[0][0, empty]
                 over = area > targets[empty]
                 if not over.any():
                     break
                 # A cell's area grows about quadratically with its offset above the level.
                 frac[over] *= np.minimum(0.5, 0.7 * np.sqrt(targets[empty][over] / area[over]))
             lam = trial_lam
+            cells = self._cells(points, lam)
+            areas = np.maximum(self._measure(cells, points)[0][0], 0.0)
+        if lam is not start_lam:
             d = self._diagram(points, lam)
         return lam, d
 
@@ -364,7 +326,7 @@ class ClippedPowerDiagram:
         offsets: np.ndarray | None = None,
         *,
         rtol: float = 0.01,
-        max_iter: int = 50,
+        max_iter: int = 500,
         want_cells: bool = True,
     ) -> PowerFit:
         """Solve the offsets whose clipped power cells have the target areas.
@@ -380,7 +342,8 @@ class ClippedPowerDiagram:
         rtol : float
             Stop once every cell is within this relative error of its target.
         max_iter : int
-            Maximum number of Newton steps.
+            Maximum number of Newton steps.  A start far from the solution, with many cells of very different
+            targets, needs about a hundred; the ascent ends earlier when no step is accepted.
 
         Returns
         -------
@@ -389,5 +352,6 @@ class ClippedPowerDiagram:
         lam = np.zeros(len(points)) if offsets is None else np.asarray(offsets, dtype=float).copy()
         points = self._separate_duplicates(points)
         lam, d, converged = self._solve(points, targets, lam, self._diagram(points, lam), rtol, max_iter)
-        cells = self._clip(d.raw) if want_cells else np.empty(0, dtype=object)
-        return PowerFit(offsets=lam, cells=cells, areas=d.areas, converged=converged)
+        cells = self._clip(d.cells.polygons()) if want_cells else np.empty(0, dtype=object)
+        centroids = self._centroids(points, d.moments)
+        return PowerFit(offsets=lam, cells=cells, areas=d.areas, centroids=centroids, converged=converged)

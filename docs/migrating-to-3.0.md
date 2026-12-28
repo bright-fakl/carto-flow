@@ -545,6 +545,30 @@ neighbors_of_0 = res.adjacency.indices[res.adjacency.indptr[0] : res.adjacency.i
 print(type(res.adjacency).__name__, neighbors_of_0)
 ```
 
+## Voronoi: area coefficient of variation
+
+The area coefficient of variation is gone. The cells of `RasterBackend` have their target areas after every iteration, and
+a result is judged by `metrics["mean_area_error_pct"]` and `metrics["max_area_error_pct"]`, for every backend.
+
+| 2.x | 3.0 | 2.x code left in place |
+|---|---|---|
+| `VoronoiOptions(area_cv_tol=x)` | remove it; `tol` sets how far the points may still move when a run stops | `TypeError` |
+| `metrics["initial_area_cv"]`, `metrics["final_area_cv"]` | `metrics["mean_area_error_pct"]` | `KeyError` |
+| `convergence_history` as area CV | largest step of each iteration, in CRS units | silently another quantity |
+| `VoronoiSnapshot.area_cv` | `VoronoiSnapshot.max_step` | `AttributeError` |
+
+```python
+# 2.x
+vor.create_voronoi_cartogram(states, options=vor.VoronoiOptions(area_cv_tol=0.05))
+```
+
+```python
+import carto_flow.voronoi_cartogram as vor
+
+result = vor.create_voronoi_cartogram(states)
+print(result.metrics["mean_area_error_pct"], result.convergence_history[-1])
+```
+
 ## New in 3.0
 
 ### GeoJSON export

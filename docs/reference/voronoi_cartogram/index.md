@@ -10,17 +10,18 @@ weight-proportional area, within the outer union boundary. The result is a set o
 collectively preserve the topology of the input while making cell areas
 proportional to a data variable.
 
-**Core Algorithm**: iteratively label pixels by nearest centroid → compute
-weighted centroid of each cell → over-relax toward centroid → repeat until
-area coefficient of variation drops below tolerance.
+**Core Algorithm**: give the cells their target areas → move every generator to
+the centroid of its cell → repeat until the generators have stopped moving. The
+[explanation](../../explanations/voronoi-cartogram-algorithm.md) describes how the
+backends differ.
 
 ```mermaid
 graph TD
     A[Input GeoDataFrame] --> B[Prescale components]
     B --> C[Initialize centroids]
-    C --> D[Label pixels / compute cells]
-    D --> E[Compute weighted centroids]
-    E --> F[Over-relaxed update]
+    C --> D[Compute cells with their target areas]
+    D --> E[Compute cell centroids]
+    E --> F[Move generators]
     F --> G[Convergence check]
     G -->|Not converged| D
     G -->|Converged| H[VoronoiCartogram]
@@ -133,7 +134,7 @@ result = vor.create_voronoi_cartogram(
     options=vor.VoronoiOptions(record_history=5),  # snapshot every 5 iters
 )
 for snap in result.history:
-    print(f"Iter {snap.iteration}: area_cv={snap.area_cv:.4f}")
+    print(f"Iter {snap.iteration}: max_step={snap.max_step:.4g}")
 ```
 
 ### Export

@@ -18,18 +18,13 @@ from shapely.geometry import Point
 
 from .._clip import clip_together
 from ._base import BaseField, _keep_polygonal, drop_sliver_holes
-from ._power import ClippedPowerDiagram, PowerFit, nonempty_offsets
+from ._power import ClippedPowerDiagram, PowerFit
 
-# Keep every power-diagram cell non-empty when extracting the final cells
-# (see ``RasterField._nonempty_offsets``).  Module-level constants rather than
-# options: set to False to restore the unguarded solver.
-ENSURE_NONEMPTY_POWER_CELLS = True
-
-# The power offsets of the relaxation leak at
-# ``area_equalizer_rate * min(1, WEIGHTED_OFFSET_LEAK * lag)`` per iteration,
-# where ``lag`` is the median generator-to-centroid distance in units of the
-# mean cell radius.
-WEIGHTED_OFFSET_LEAK = 5.0
+# Relative area tolerance of the offset solve of each relaxation step (or the
+# tolerance of the final cells, if that is tighter).  The positions that the
+# steps lead to depend on how far the areas are off: with 0.01 and more, start
+# points moved by a meter rearranged parts of a map.
+STEP_AREA_TOL = 1e-3
 
 # Default coverage_simplify distance tolerance for smoothing raster pixel
 # staircases, expressed in pixel units (multiples of sqrt(dx * dy)) rather
@@ -103,17 +98,11 @@ class RasterField(BaseField):
         ``boundary_elasticity > 0``).
     labeling : {"euclidean", "geodesic"}
         Pixel labeling algorithm.
-    area_eq_weight : float
-        Power-diagram offset learning rate.  Unweighted: leaky update toward
-        equal areas.  With ``weights``: update toward weight-proportional
-        areas that integrates the area error and leaks only while the
-        generators are still far from their cell centroids.
-    weight_ramp_iters : int
-        With ``weights``, iterations over which the relaxation's target
-        areas are ramped linearly from equal to weight-proportional.
+    equal_areas : bool
+        Without ``weights``, give the cells equal areas (power cells).  ``False`` gives plain Voronoi cells.  Cells of
+        ``weights`` always have areas in proportion to them.  Euclidean labeling only.
     area_tol : float
-        With ``weights`` and euclidean labeling, relative area tolerance of
-        the exact power-diagram solve in :meth:`get_cells`.
+        Relative area tolerance of the final power cells.
     geometries : sequence of shapely Geometry or None
         Input regions, one per generator.  Required with
         ``boundary_elasticity > 0``: the boundary is driven by their density
@@ -150,8 +139,7 @@ class RasterField(BaseField):
         density_smooth: float | None = None,
         min_boundary_points: int | None = None,
         labeling: str = "euclidean",
-        area_eq_weight: float = 0.0,
-        weight_ramp_iters: int = 0,
+        equal_areas: bool = False,
         debug_geodesic: bool = False,
         cell_smoothing_px: float = CELL_SMOOTHING_TOLERANCE_PX,
         adj_pairs=None,
@@ -182,8 +170,6 @@ class RasterField(BaseField):
         self._density_smooth = float(density_smooth) if density_smooth else None
         self._elastic_densify_verts = int(min_boundary_points) if min_boundary_points is not None else None
         self._geodesic_voronoi = labeling == "geodesic"
-        self._area_eq_weight = float(area_eq_weight)
-        self._weight_ramp_iters = int(weight_ramp_iters)
         if cell_smoothing_px < 0:
             raise ValueError(f"cell_smoothing_px must be >= 0, got {cell_smoothing_px}")
         self._cell_smoothing_px = float(cell_smoothing_px)
@@ -196,10 +182,9 @@ class RasterField(BaseField):
         # Anchor positions: the initial generators, carried along by an elastic
         # boundary's flow (see _deform_boundary).
         self._anchors = self.points.copy() if self._generator_anchor > 0.0 else None
-        # Euclidean runs use additive power offsets fitted to the target areas,
-        # equal ones without weights; the final cells are exact power cells.
-        # ``area_equalizer_rate=0`` without weights asks for plain Voronoi cells.
-        self._power_weighted = not self._geodesic_voronoi and (self._weights is not None or area_eq_weight > 0.0)
+        # Euclidean runs use additive power offsets solved for the target areas,
+        # equal ones without weights: the cells are power cells.
+        self._power_weighted = not self._geodesic_voronoi and (self._weights is not None or equal_areas)
         if self._power_weighted and self._weights is None:
             self._weights = np.ones(len(arr))
         self.power_fit: PowerFit | None = None
@@ -803,9 +788,9 @@ class RasterField(BaseField):
         # Geodesic cells at the computation resolution reflect the topology used during relaxation.
         if self._geodesic_voronoi:
             return self._build_cells_upsampled(self._raster_resolution)
-        return self._cells_of_offsets()
+        return self.get_cells()
 
-    # -- Power cells ----------------------------------------------------------
+    # -- Power diagrams -------------------------------------------------------
 
     def _diagram(self) -> ClippedPowerDiagram:
         """Power diagrams inside the current boundary."""
@@ -815,23 +800,27 @@ class RasterField(BaseField):
         return self._power_diagram
 
     def _cells_of_offsets(self) -> np.ndarray:
-        """Exact power cells of the current generators and offsets; a point for a cell without land."""
-        lam = self._nonempty_offsets() if ENSURE_NONEMPTY_POWER_CELLS else self._power_offsets
-        cells = self._diagram().cells(self.points, lam)
+        """Plain Voronoi cells of the current generators; a point for a cell without land."""
+        cells = self._diagram().cells(self.points, self._power_offsets)
         for i in np.flatnonzero(shapely.area(cells) == 0.0):
             cells[i] = Point(self.points[i])
         return cells
 
-    # -- Power-offset guard -------------------------------------------------
+    # -- Power cells ----------------------------------------------------------
 
-    def _nonempty_offsets(self, max_passes: int = 5) -> np.ndarray:
-        """Raise power offsets until every seed owns at least its own position.
+    def _targets(self) -> tuple[np.ndarray, np.ndarray]:
+        """Target area of each cell, a share of the current boundary, and the cells that have one (a generator of
+        weight zero has no cell)."""
+        weights = cast(np.ndarray, self._weights)
+        targets = weights / weights.sum() * float(self._current_boundary.area)
+        return targets, targets > 0.0
 
-        A seed whose power cell is empty degrades to a Point and, because a
-        pixel-less seed takes its own position as the Lloyd target, is frozen
-        there.  See :func:`~carto_flow.voronoi_cartogram.fields._power.nonempty_offsets`.
-        """
-        return nonempty_offsets(self.points, self._power_offsets, max_passes)
+    def _solve_offsets(self, rtol: float, want_cells: bool) -> PowerFit:
+        """Offsets of the cells with a target, from the current ones."""
+        targets, sized = self._targets()
+        return self._diagram().fit(
+            self.points[sized], targets[sized], self._power_offsets[sized], rtol=rtol, want_cells=want_cells
+        )
 
     # -- Lloyd step ---------------------------------------------------------
 
@@ -875,14 +864,18 @@ class RasterField(BaseField):
         centroids[counts == 0] = self.points[counts == 0]
         return counts * self._pixel_area, centroids
 
-    def _relax_raster(
+    def relax(
         self,
-        relaxation_factor: float,
-        topology_weight: float,
-        area_eq_weight: float = 0.0,
-        iteration: int = 0,
+        relaxation_factor: float = 1.0,
+        topology_weight: float = 0.0,
         intra_topology_weight: float = 0.0,
+        **_kwargs: Any,
     ) -> None:
+        """Run one Lloyd step: move every generator toward the centroid of its cell.
+
+        With power cells, the offsets are solved first, so that the cells whose
+        centroids are taken have their target areas.
+        """
         # Deform boundary first so that labeling and centroid updates use the
         # updated active region.  This eliminates the boundary-Lloyd ordering
         # mismatch that caused satellite pixel regions (cell-inside-cell).
@@ -891,51 +884,36 @@ class RasterField(BaseField):
         self._deform_boundary()
         self._apply_boundary_adhesion()
 
+        sized = np.ones(len(self.points), dtype=bool)
         if self._geodesic_voronoi:
             areas, target = self._geodesic_step()
+        elif self._power_weighted:
+            sized = self._targets()[1]
+            fit = self._solve_offsets(min(STEP_AREA_TOL, self._area_tol), want_cells=False)
+            self._power_offsets[sized] = fit.offsets
+            areas, target = np.zeros(len(self.points)), self.points.copy()
+            areas[sized], target[sized] = fit.areas, fit.centroids
         else:
             areas, target = self._diagram().centroids(self.points, self._power_offsets)
-        total = float(areas.sum())
+        centroids = target
         if self._anchors is not None:
             target = (1.0 - self._generator_anchor) * target + self._generator_anchor * self._anchors
 
-        if self._power_weighted:
-            # Offset update toward weight-proportional areas.  The
-            # offsets integrate the area error; while the generators are still
-            # far from their cell centroids they also leak, which damps the
-            # interplay between offsets and Lloyd moves (a pure integrator
-            # oscillates when many generators start clustered).  Once the
-            # generators settle the leak vanishes and the areas converge.
-            if self._weight_ramp_iters > 0:
-                ramp = min(iteration / self._weight_ramp_iters, 1.0)
-                shares = (1.0 - ramp) + ramp * self._weights
-            else:
-                shares = self._weights
-            target_areas = shares / shares.sum() * total
-            lag = float(np.median(np.linalg.norm(target - self.points, axis=1))) / self._cell_radius
-            leak = area_eq_weight * min(1.0, WEIGHTED_OFFSET_LEAK * lag)
-            self._power_offsets *= 1.0 - leak
-            self._power_offsets += area_eq_weight * 2.0 * (target_areas - areas)
+        before = self.points
         self.points = (
             self.points
             + relaxation_factor * (target - self.points)
             + self._topology_spring(topology_weight, intra_topology_weight)
         )
-
         self._last_areas = areas
         self._constrain_points()
 
-    def relax(
-        self,
-        relaxation_factor: float = 1.0,
-        topology_weight: float = 0.0,
-        area_eq_weight: float = 0.0,
-        iteration: int = 0,
-        intra_topology_weight: float = 0.0,
-        **_kwargs: Any,
-    ) -> None:
-        """Run one Lloyd step."""
-        self._relax_raster(relaxation_factor, topology_weight, area_eq_weight, iteration, intra_topology_weight)
+        if self._power_weighted:
+            # The offsets move with the generators: a generator keeps its power
+            # |x - p|^2 - lambda at the centroid of its cell, so the next solve
+            # starts close to its solution.
+            moved = ((centroids - self.points) ** 2).sum(axis=1) - ((centroids - before) ** 2).sum(axis=1)
+            self._power_offsets[sized] += moved[sized]
 
     def area_cv(self) -> float:
         if not hasattr(self, "_last_areas"):
@@ -949,30 +927,22 @@ class RasterField(BaseField):
         return 0.0 if mean == 0 else float(np.std(normalized) / mean)
 
     def _fit_power_cells(self) -> np.ndarray:
-        """Exact power cells whose areas match the weights (see :class:`ClippedPowerDiagram`).
+        """Exact power cells with the target areas (see :class:`ClippedPowerDiagram`).
 
-        Starts from the relaxation's offsets and fits them to the current
-        boundary; the relaxation state is not modified.  The fit is stored in
-        :attr:`power_fit`.
+        Starts from the relaxation's offsets and solves them to the tolerance of
+        the output; the relaxation state is not modified.  The solve is stored
+        in :attr:`power_fit`.
         """
-        boundary = self._current_boundary
-        diagram = self._diagram()
-        weights = cast(np.ndarray, self._weights)
-        targets = weights / weights.sum() * float(boundary.area)
-        # A generator of weight zero has no cell, so the diagram is fitted to the others.
-        sized = targets > 0.0
-        offsets = None if self._power_offsets is None else self._power_offsets[sized]
-        self.power_fit = diagram.fit(self.points[sized], targets[sized], offsets, rtol=self._area_tol)
+        sized = self._targets()[1]
+        self.power_fit = self._solve_offsets(self._area_tol, want_cells=True)
         if sized.all():
             return self.power_fit.cells
-        cells = np.full(len(targets), shapely.Polygon(), dtype=object)
+        cells = np.full(len(sized), shapely.Polygon(), dtype=object)
         cells[sized] = self.power_fit.cells
         return cells
 
     def in_transition(self, iteration: int) -> bool:
-        ramping = self._weights is not None and iteration < self._weight_ramp_iters
-        moving = self._boundary_elasticity > 0.0 and self._elastic_verts is not None and not self._elastic_done
-        return ramping or moving
+        return self._boundary_elasticity > 0.0 and self._elastic_verts is not None and not self._elastic_done
 
     def get_cells(self) -> np.ndarray:
         if self._power_weighted:

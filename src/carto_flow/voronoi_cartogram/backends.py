@@ -329,15 +329,14 @@ class RasterBackend:
     With ``distance_mode="euclidean"`` the areas and centroids of the cells are measured exactly on the cell polygons;
     ``"geodesic"`` labels a grid of land pixels.
 
-    With ``weights`` (and ``distance_mode="euclidean"``), the cells are power
-    cells: a point belongs to the generator that minimizes
-    ``|x - p_i|^2 - λᵢ``.  The per-generator offsets ``λᵢ`` are adapted
-    during relaxation so that cell areas follow the weights, and the final
-    cells are exact power-diagram polygons (convex before clipping to the
-    boundary, with straight shared edges) whose offsets are solved on the
-    exact cell areas until every cell is within
-    ``VoronoiOptions.area_error_tol`` of its weight-proportional share of the
-    (possibly deformed) boundary area.
+    With ``distance_mode="euclidean"`` the cells are power cells: a point
+    belongs to the generator that minimizes ``|x - p_i|^2 - λᵢ``, so the cells
+    are convex before clipping to the boundary and share straight edges.  At
+    every iteration the offsets ``λᵢ`` are solved so that the cells have their
+    target areas, equal ones or shares of the ``weights`` of the (possibly
+    deformed) boundary area, and each generator then moves to the centroid of
+    its cell.  The areas of the returned cells are within
+    ``VoronoiOptions.area_error_tol`` of the targets.
 
     Parameters
     ----------
@@ -375,34 +374,18 @@ class RasterBackend:
         Pixel-to-centroid distance algorithm.
 
         ``"euclidean"``
-            Straight-line distance, with exact cells (default).  Compatible with
-            ``area_equalizer_rate > 0``.
+            Straight-line distance, with exact cells (default).
         ``"geodesic"``
             Multi-source BFS; wavefront cannot cross inactive (water) pixels,
-            eliminating cross-bay assignments.  ``area_equalizer_rate`` is
-            ignored in this mode.  Weights are not supported in
+            eliminating cross-bay assignments.  Weights are not supported in
             geodesic mode: they are ignored with a warning, cell areas do
             not follow them, and the run is reported as not converged when
             the mean area error exceeds ``VoronoiOptions.area_error_tol``.
     area_equalizer_rate : float
-        Internal tuning setting (a non-default value is deprecated).  Learning rate for the power-diagram offsets ``λᵢ``
-        (``distance_mode="euclidean"`` only).  Each iteration the offsets
-        are moved in proportion to each cell's area deficit.  Without
-        ``weights`` the update is leaky and drives the cells toward equal
-        area.  With ``weights`` it drives them toward weight-proportional
-        areas: the offsets accumulate the deficit and leak only while the
-        generators are still far from their cell centroids, so the areas
-        converge once the generators settle.  With weights, rates above
-        about ``0.25`` can make the offsets oscillate.  ``0`` disables the
-        update (with weights, the final exact solve then starts from zero
-        offsets).  Default ``0.1``.  Ignored when
-        ``distance_mode="geodesic"``.
+        Internal tuning setting (a non-default value is deprecated).  ``0`` without ``weights`` gives plain Voronoi
+        cells of unequal areas; other values have no effect.
     weight_ramp_iters : int
-        Internal tuning setting (a non-default value is deprecated).  Number of iterations over which the target areas used during
-        relaxation are ramped linearly from equal to weight-proportional.
-        Avoids starving small cells early on when weight ratios are large
-        (e.g. US state populations).  The final cells always use the full
-        weights.  ``0`` = no ramp.  Default ``10``.
+        Internal tuning setting (a non-default value is deprecated).  It has no effect.
     output_resolution : int or None
         Internal tuning setting (a non-default value is deprecated).  Upsampled grid resolution used only for final cell extraction when
         ``distance_mode="geodesic"``; euclidean cells are exact polygons.  ``None`` = 4x
@@ -538,8 +521,7 @@ class RasterBackend:
             density_smooth=density_smooth,
             min_boundary_points=min_boundary_points,
             labeling=self.distance_mode,
-            area_eq_weight=self.area_equalizer_rate,
-            weight_ramp_iters=self.weight_ramp_iters,
+            equal_areas=self.area_equalizer_rate > 0,
             debug_geodesic=debug,
             cell_smoothing_px=self.cell_smoothing_px,
             adj_pairs=adj_pairs,
@@ -558,6 +540,4 @@ class RasterBackend:
             relaxation_factor=factor,
             topology_weight=self.adjacency_spring,
             intra_topology_weight=self.intra_group_spring or 0.0,
-            area_eq_weight=self.area_equalizer_rate,
-            iteration=iteration,
         )

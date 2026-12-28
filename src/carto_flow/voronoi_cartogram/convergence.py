@@ -6,7 +6,7 @@ import numpy as np
 DEFAULT_MAX_ITERATIONS = 2000
 # The points have settled when the largest step of an iteration stays below this
 # share of the square root of the mean cell area for SETTLED_ITERATIONS iterations.
-SETTLED_STEP = 3e-3
+SETTLED_STEP = 1e-2
 SETTLED_ITERATIONS = 10
 # The run has stalled when the median over STALL_WINDOW iterations of the largest
 # step has not fallen by STALL_GAIN for STALL_PATIENCE windows in a row.

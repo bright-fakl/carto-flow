@@ -770,7 +770,9 @@ def create_voronoi_cartogram(
             converged, stop_reason = True, "tol"
             break
 
-        if options.area_cv_tol is not None and cv < options.area_cv_tol:
+        # Power cells have their target areas after every step, so their spread says nothing about the run.
+        exact_areas = getattr(field, "_power_weighted", False)
+        if options.area_cv_tol is not None and not exact_areas and cv < options.area_cv_tol:
             if options.show_progress:
                 print(f"  converged at iter {i} (area_cv tol)")
             converged, stop_reason = True, "area_cv_tol"

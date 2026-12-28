@@ -400,11 +400,11 @@ class VoronoiCartogram:
           geometry areas before any relaxation (baseline for comparison)
         - ``"final_area_cv"``: coefficient of variation of cell areas at the
           last iteration (0 = perfect equal-area distribution).  For
-          ``RasterBackend`` it is computed from the areas of the relaxation
-          cells (divided by the weights when given; pixel counts with
-          geodesic distance), before the final cells are built; for
-          ``ExactBackend`` from the unweighted
-          Voronoi cell areas.  Use ``mean_area_error_pct`` to judge the
+          ``RasterBackend`` it is computed from the areas of the cells of
+          the iteration (divided by the weights when given; pixel counts
+          with geodesic distance); with euclidean distances those have their
+          target areas, so it is close to zero.  For ``ExactBackend`` it is
+          computed from the unweighted Voronoi cell areas.  Use ``mean_area_error_pct`` to judge the
           output cells.
         - ``"mean_area_error_pct"``: mean absolute area error (%) across all
           cells, where error = (actual_area / target_area - 1) x 100.  The

@@ -77,7 +77,7 @@ class VoronoiOptions:
         ``0`` moves no points.
     tol : float or None
         ``None`` (default): on flat maps the run stops by itself.  It has
-        *settled* when the largest step of an iteration stays below 0.3 % of
+        *settled* when the largest step of an iteration stays below 1 % of
         the square root of the mean cell area for 10 iterations
         (``stop_reason="settled"``, converged), and has *stalled* when the
         steps have stopped getting smaller for 300 iterations
@@ -86,12 +86,12 @@ class VoronoiOptions:
         step of one iteration, in CRS units, falls below it
         (``stop_reason="tol"``).  ``0`` runs ``n_iter`` iterations.
     area_cv_tol : float or None
-        Stop early when the area coefficient of variation of the relaxation
-        cells drops below this value (``stop_reason="area_cv_tol"``,
-        converged).  ``None`` = no such criterion.  It applies in addition to
-        the others; the first condition that fires wins.  It is no statement
-        about the final cells: their areas are solved after the relaxation,
-        and stopping early leaves their points further from where they settle.
+        Deprecated, to be removed in the next major release.  ``RasterBackend``
+        with euclidean distances ignores it: its cells have their target areas
+        after every iteration.  The other backend configurations stop early
+        when the area coefficient of variation of their cells drops below this
+        value (``stop_reason="area_cv_tol"``, converged).  ``None`` (default) =
+        no such criterion.
     simplify_tol : float or None
         Simplification tolerance for the outer boundary polygon before
         clipping.  Reduces per-iteration cost for complex coastlines.
@@ -198,6 +198,14 @@ class VoronoiOptions:
             raise ValueError(f"record_history as int must be >= 1, got {self.record_history}")
         if isinstance(self.fix_topology, int) and not isinstance(self.fix_topology, bool) and self.fix_topology < 1:
             raise ValueError(f"fix_topology as int must be >= 1, got {self.fix_topology}")
+        if self.area_cv_tol is not None:
+            warnings.warn(
+                "VoronoiOptions.area_cv_tol is deprecated and will be removed in the next major release; "
+                "RasterBackend with euclidean distances ignores it, as its cells have their target areas after every "
+                "iteration. Use tol to choose how precisely the points settle.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
         if self.adj_min_shared_length is not None:
             warnings.warn(
                 "VoronoiOptions.adj_min_shared_length is an internal tuning setting: a non-default value is "

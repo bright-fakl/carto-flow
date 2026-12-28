@@ -1,5 +1,6 @@
 """Tests for voronoi_cartogram module."""
 
+import warnings
 from typing import ClassVar
 
 import geopandas as gpd
@@ -123,12 +124,9 @@ class TestConvergence:
             assert key in result.metrics
 
     def test_early_stopping(self):
-        options = VoronoiOptions(n_iter=50, area_cv_tol=1e6)  # impossible tight tol → converges
-        result = create_voronoi_cartogram(
-            make_grid_gdf(2, 2),
-            backend=RasterBackend(resolution=50),
-            options=options,
-        )
+        with pytest.warns(DeprecationWarning, match="area_cv_tol"):
+            options = VoronoiOptions(n_iter=50, area_cv_tol=1e6)  # any spread is within it
+        result = create_voronoi_cartogram(make_grid_gdf(2, 2), backend=_FAST_EXACT, options=options)
         # Should stop before 50 iterations since tol is very lenient
         assert result.metrics["n_iterations"] <= 50
 
@@ -518,20 +516,16 @@ class TestDegenerateCells:
         assert [c.geom_type for c in cells] == ["MultiPolygon", "Point"]
         assert not any("coverage_simplify" in str(w.message) for w in caught)
 
-    def test_power_offset_floor_keeps_every_cell_non_empty(self):
-        """A far-below-neighbour power offset must be raised, not left empty."""
+    def test_a_cell_emptied_by_its_offset_gets_its_area_in_the_next_step(self):
         from carto_flow.voronoi_cartogram.fields._raster import RasterField
 
         points = np.array([[1.0, 2.0], [3.0, 2.0]])
-        field = RasterField(points, box(0, 0, 4, 4), resolution=8, area_eq_weight=0.1)
+        field = RasterField(points, box(0, 0, 4, 4), equal_areas=True)
         # Seed 0 sits 2 units from seed 1, so an offset gap larger than d^2 = 4
         # makes seed 0's power cell empty.
         field._power_offsets[:] = [-10.0, 0.0]
-        raised = field._nonempty_offsets()
-        assert raised[0] >= raised[1] - 4.0
-        assert raised[1] == 0.0
-        # Own position now wins: |p0 - p0|^2 - lam0 <= |p0 - p1|^2 - lam1
-        assert -raised[0] <= 4.0 - raised[1]
+        field.relax()
+        assert field._last_areas == pytest.approx([8.0, 8.0], rel=1e-2)
 
     def test_degenerate_cells_are_reported(self):
         """The API surfaces degenerate cells instead of silently dropping them."""
@@ -606,7 +600,7 @@ class TestDegenerateCells:
             warnings.simplefilter("ignore")
             result = create_voronoi_cartogram(
                 districts,
-                options=VoronoiOptions(n_iter=30, area_cv_tol=0.1),
+                options=VoronoiOptions(n_iter=30),
                 group_by="State Name",
             )
 
@@ -814,7 +808,7 @@ class TestWeightedPowerCells:
             weights="Population (Millions)",
             boundary=boundary,
             backend=RasterBackend(resolution=256),
-            options=VoronoiOptions(n_iter=300, area_cv_tol=0.05),
+            options=VoronoiOptions(n_iter=300),
         )
         err = _relative_errors(result, w)
         assert err.mean() <= VoronoiOptions().area_error_tol
@@ -879,7 +873,7 @@ class TestWeightedPowerCells:
             us_states,
             weights=w,
             backend=RasterBackend(resolution=256),
-            options=VoronoiOptions(n_iter=300, area_cv_tol=0.05),
+            options=VoronoiOptions(n_iter=300),
         )
         assert _relative_errors(result, w).mean() <= 0.01
         _assert_power_cells(result)
@@ -906,7 +900,7 @@ class TestWeightedPowerCells:
                 us_states,
                 weights=w,
                 backend=RasterBackend(resolution=64),
-                options=VoronoiOptions(n_iter=3, area_cv_tol=10.0),
+                options=VoronoiOptions(n_iter=3),
             )
         assert result.metrics["converged"] is False
         assert result.metrics["mean_area_error_pct"] > 1.0
@@ -964,25 +958,62 @@ class TestWeightedPowerCells:
         assert (fit.areas > 0).all()
         assert np.abs(fit.areas / targets - 1.0).max() <= 0.01
 
-    def test_second_moment_of_cells_gives_the_dual_gradient(self):
-        """The dual function increases by ``(target - area) * delta`` for a small change of one offset."""
-        from shapely.geometry import box as _box
-        from shapely.ops import unary_union
+    @pytest.mark.parametrize("layout", ["scattered", "lattice"])
+    def test_areas_centroids_and_shared_edges_match_shapely(self, layout):
+        """On a boundary with a notch, a hole and an island; a lattice has four cells meeting at every corner."""
+        import shapely as sh
 
         from carto_flow.voronoi_cartogram.fields._power import ClippedPowerDiagram
 
-        boundary = unary_union([_box(0, 0, 1, 1), _box(1.3, 0, 1.5, 0.2)]).difference(_box(0.4, 0.4, 0.6, 0.6))
-        points = np.array([[0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8], [0.5, 0.3], [1.4, 0.1]])
-        targets = np.full(6, boundary.area / 6)
+        boundary = sh.union_all([box(0, 0, 10, 3), box(0, 3, 2, 10), box(8, 3, 10, 10), box(12, 0, 13, 1)])
+        boundary = boundary.difference(box(1, 1, 5, 2))
+        grid = np.array([(x, y) for x in np.arange(0.5, 10) for y in np.arange(0.5, 10)])
+        rng = np.random.default_rng(1)
+        points = grid[::3] if layout == "lattice" else rng.uniform(0, 10, (40, 2))
+        offsets = np.zeros(len(points)) if layout == "lattice" else rng.normal(0, 0.5, len(points))
         diagram = ClippedPowerDiagram(boundary)
-        lam = np.zeros(6)
-        d = diagram._diagram(points, lam)
-        delta = 1e-5
-        lam2 = lam.copy()
-        lam2[1] += delta
-        d2 = diagram._diagram(points, lam2)
-        change = diagram._dual(lam2, targets, d2) - diagram._dual(lam, targets, d)
-        assert change == pytest.approx((targets[1] - d.areas[1]) * delta, rel=1e-3)
+
+        d = diagram._diagram(points, offsets)
+        polygons = d.cells.polygons()
+        on_land = sh.intersection(polygons, boundary)
+        np.testing.assert_allclose(d.areas, sh.area(on_land), atol=1e-9)
+        areas, centroids = diagram.centroids(points, offsets)
+        held = areas > 1e-6
+        np.testing.assert_allclose(centroids[held], sh.get_coordinates(sh.centroid(on_land[held])), atol=1e-9)
+        for i, j, length in zip(d.edge_i, d.edge_j, d.edge_len, strict=True):
+            near = polygons[j].buffer(1e-9)
+            shared = polygons[i].exterior.intersection(near).intersection(boundary)
+            assert length == pytest.approx(shared.length, abs=1e-6)
+
+    def test_cells_have_their_target_areas_after_every_step(self):
+        from carto_flow.voronoi_cartogram.fields._raster import RasterField
+
+        rng = np.random.default_rng(2)
+        weights = 10 ** rng.uniform(0, 2, 30)
+        field = RasterField(rng.uniform(0, 10, (30, 2)), box(0, 0, 10, 10), weights=weights)
+        for _ in range(4):
+            field.relax()
+            np.testing.assert_allclose(field._last_areas, weights / weights.sum() * 100.0, rtol=1e-3)
+
+    def test_area_cv_tol_is_ignored_by_runs_whose_areas_are_exact(self):
+        with pytest.warns(DeprecationWarning, match="area_cv_tol"):
+            options = VoronoiOptions(n_iter=5, tol=0.0, area_cv_tol=1e6)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = create_voronoi_cartogram(make_grid_gdf(3, 3), options=options)
+        assert result.metrics["n_iterations"] == 5
+        assert result.metrics["stop_reason"] == "step_limit"
+
+    def test_points_pushed_off_the_land_return_to_the_part_they_left(self):
+        import shapely as sh
+
+        from carto_flow.voronoi_cartogram.fields._raster import RasterField
+
+        boundary = sh.union_all([box(0, 0, 4, 4).difference(box(1, 1, 3, 3)), box(10, 0, 11, 1)])
+        field = RasterField(np.array([[-1.0, 2.0], [1.5, 2.0], [11.5, 0.5], [0.5, 0.5]]), boundary)
+        field._constrain_points()
+        np.testing.assert_allclose(field.points, [[0, 2], [1, 2], [11, 0.5], [0.5, 0.5]], atol=1e-5)
+        assert sh.contains_xy(boundary, field.points[:, 0], field.points[:, 1]).all()
 
     def test_countries_of_europe_reach_their_weights_on_the_union_outline(self):
         import shapely
@@ -1028,7 +1059,7 @@ class TestWeightedPowerCells:
 
     def test_unweighted_runs_solve_equal_areas(self, recwarn):
         gdf = make_grid_gdf(3, 3)
-        result = create_voronoi_cartogram(gdf, backend=_FAST_RASTER, options=VoronoiOptions(n_iter=5, area_cv_tol=10.0))
+        result = create_voronoi_cartogram(gdf, backend=_FAST_RASTER)
         assert result.metrics["converged"] is True
         assert result._field.power_fit.converged
         assert not [w for w in recwarn if _GATE_WARNING in str(w.message)]
@@ -1067,7 +1098,7 @@ class TestPremorphAndGeneratorAnchor:
             weights=w,
             premorph=True,
             backend=RasterBackend(resolution=256),
-            options=VoronoiOptions(n_iter=300, area_cv_tol=0.05),
+            options=VoronoiOptions(n_iter=300),
         )
         assert result.premorph is not None
         morphed = np.asarray(result.premorph.to_geodataframe().geometry, dtype=object)
@@ -1237,7 +1268,7 @@ class TestPrescaleComponents:
             gdf,
             weights=w,
             backend=RasterBackend(resolution=96),
-            options=VoronoiOptions(n_iter=60, area_cv_tol=0.05, prescale_components=prescale),
+            options=VoronoiOptions(n_iter=60, prescale_components=prescale),
         )
         return result, _relative_errors(result, w)
 

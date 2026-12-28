@@ -7,10 +7,10 @@ BaseField
     _constrain_points, _apply_boundary_adhesion, _topology_spring, get_points.
 
 ExactField(BaseField)
-    Exact scipy Voronoi + shapely clipping.
+    Lloyd relaxation of plain Voronoi cells.
 
 RasterField(BaseField)
-    Raster nearest-neighbor Lloyd, optionally with elastic boundary.
+    Lloyd relaxation of power cells (or of geodesic cells on a grid), optionally with an elastic boundary.
 """
 
 from ._base import BaseField, _extract_exact_cells

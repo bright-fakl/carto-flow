@@ -8,19 +8,25 @@ The vertex positions minimize
     (1 - strength) * anchor + strength * tension + coast_weight * coast
 
 subject to one area constraint per polygon part. ``anchor`` is the mean squared vertex displacement from the
-original positions and ``coast`` the mean squared distance of the coast vertices from the original outline, both in
-units of the local target region area. ``tension`` is the boundary length, with shared borders weighted by
+original positions, in units of the local target region area. ``coast`` is the squared distance of the coast from the
+original outline, integrated along the coast, in units of the target area of its region, and divided by the length of
+all boundaries at the start of the round. ``tension`` is the boundary length, with shared borders weighted by
 border_cost / 2 in each of their two regions, divided by the total perimeter of disks with the target areas.
 
 Terms:
 
 - *Anchor*: the original position of each vertex. The anchor term keeps the map from drifting.
+- *Coast*: the distance is integrated along the coast edges, not averaged over the vertices, so that moving vertices
+  along the coast cannot lower it while the lines between them stay away from the outline. It is evaluated with
+  Simpson's rule on every edge; an edge that has grown longer than ``COAST_STRETCH`` spacings is measured in several
+  such stretches (:meth:`Problem.refine_coast`). Dividing by the boundary length makes it an average over the
+  boundaries, like the position term, so that it does not grow with the size or number of regions.
 - *Tension*: the length of all boundaries. Shortening it makes shapes rounder, as in a soap film. Each ring edge is
   counted for the ring it belongs to, so a shared edge is counted twice, once for each region, with weight
   border_cost / 2 each, that is border_cost in all, and a coast edge once with weight 1.
 - *Normalization*: the tension is divided by the sum over regions of 2 * sqrt(pi * target area), the circumference of a
   disk of that area. A map of regions that are all disks that do not touch would have tension 1. The other terms
-  are divided by the target area at the vertex, so that all terms are dimensionless and the weights do not depend on
+  are divided by a target area, so that all terms are dimensionless and the weights do not depend on
   the units of the map.
 - *Constraint*: the area of each part is held at its target. The solver uses the Jacobian of the areas (how the
   area of a part changes when one vertex moves) to move only in directions that keep the areas.
@@ -54,6 +60,10 @@ from .obstacles import Obstacles
 
 # Weight of the coast floor penalty: the pull on a coast below its floor, relative to the tension of a coast edge.
 FLOOR_WEIGHT = 1.0
+
+
+# The longest stretch of coast, in mesh spacings, that Simpson's rule covers with its three points.
+COAST_STRETCH = 1.5
 
 
 # vertices whose pair candidates are searched and held at once
@@ -101,7 +111,7 @@ class Problem:
     anchor : ndarray
         Original position of each vertex.
     coast : ndarray of bool
-        Vertices pulled to the original outline.
+        Vertices that belong to the input coast. An unshared edge between two of them is pulled to the original outline.
     outline : tuple
         (STRtree, starts, ends) of the segments of the original outline.
     strength, coast_weight : float
@@ -134,6 +144,12 @@ class Problem:
         Sum over regions of the circumference of a disk with the target area; divides the tension.
     Av : ndarray
         Area unit at each vertex: the mean target area of the regions that use it.
+    coast_a, coast_b : ndarray
+        Start and end vertex of every coast edge that is pulled to the original outline.
+    coast_stretches : ndarray
+        Per coast edge, the number of stretches in which the coast term measures it.
+    boundary_length : float
+        Total length of all edges at the start of the round; divides the coast term.
     kind : list
         Per arc, ``None`` if it must stay, else the data that :mod:`surgery` needs to release it.
     release_length, arc_min : ndarray
@@ -190,16 +206,22 @@ class Problem:
         meshed = np.maximum(self.Tr - island_areas, np.minimum(0.05 * self.Tr, region_areas))
         self.Tp = meshed[mesh.part_region] * areas / region_areas[mesh.part_region]
         # Av: the target area of the regions at each vertex, the mean over the rings through it. It is the area unit of
-        # the position and coast terms.
+        # the position term.
         total, count_v = np.zeros(n), np.zeros(n)
         np.add.at(total, self.ei, self.Tr[mesh.part_region[self.ep]])
         np.add.at(count_v, self.ei, 1)
         self.Av = total / count_v  # target area scale at each vertex
 
-        # the coast pull: the original outline and the vertices that are pulled to it
+        # the coast pull: the original outline and the edges that are pulled to it
         self.outline = outline
-        self.coast_ids = np.where(coast)[0]
+        pulled = ~self.shared & coast[self.ei] & coast[self.ej]
+        self.coast_a, self.coast_b = self.ei[pulled], self.ej[pulled]
+        self.coast_area = self.Tr[mesh.part_region[self.ep[pulled]]]
+        self.boundary_length = float(np.linalg.norm(X0[self.ua] - X0[self.ub], axis=1).sum())
+        self.coast_stretches = np.zeros(len(self.coast_a), np.int64)
+        self._samples: tuple = ()
         self._candidates: tuple | None = None
+        self.refine_coast(X0)
         self._order: tuple | None = None
 
         # Borders: each arc is either releasable (kind is a tuple) or protected (kind is None). L0 is the arc length
@@ -288,23 +310,47 @@ class Problem:
         short = np.maximum(1.0 - self.arc_lengths(X) / np.maximum(2.0 * self.arc_min, 1e-300), 0.0)
         return 10.0 * short**2 / self.mesh.n_regions
 
+    def refine_coast(self, X: np.ndarray) -> bool:
+        """Raise the number of stretches of every coast edge so that none is longer than ``COAST_STRETCH`` spacings at
+        X. Returns whether the coast term has changed.
+
+        The numbers only grow, and the solver calls this between steps, so that the energies that a line search
+        compares are measured at the same points.
+        """
+        length = np.linalg.norm(X[self.coast_b] - X[self.coast_a], axis=1)
+        needed = np.maximum(np.ceil(length / (COAST_STRETCH * self.h)), 1).astype(np.int64)
+        if not np.any(needed > self.coast_stretches):
+            return False
+        self.coast_stretches = np.maximum(needed, self.coast_stretches)
+        # the samples of all edges: edge, position along it, and the weight of Simpson's rule (1 4 2 4 ... 4 1) / 6n
+        count = 2 * self.coast_stretches + 1
+        edge = np.repeat(np.arange(len(count)), count)
+        j = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
+        n = self.coast_stretches[edge]
+        weight = np.where(j % 2 == 1, 4.0, np.where((j == 0) | (j == 2 * n), 1.0, 2.0)) / (6 * n)
+        a, b = self.coast_a[edge], self.coast_b[edge]
+        self._samples = (a, b, j / (2 * n), weight / self.coast_area[edge])
+        # neighboring edges share the sample at their vertex: search its nearest point once
+        place = np.where(j == 0, a, np.where(j == 2 * n, b, self.n + np.arange(len(j))))
+        _, self._first, self._place = np.unique(place, return_index=True, return_inverse=True)
+        self._candidates = None
+        return True
+
     def coast_offset(self, X: np.ndarray) -> np.ndarray:
-        """Offset of each coast vertex from the nearest point of the original outline, so that vertices can slide
-        along it.
+        """Offset of every sample of the coast term from the nearest point of the original outline.
 
         The coast pull measures the distance to the original outline, not to the original vertex, so a coast vertex
         may move along the outline without cost. The nearest segments are found with a spatial index; the list of
-        candidate segments per vertex is cached until a vertex has moved by half the spacing, because the nearest
+        candidate segments per sample is cached until a sample has moved by half the spacing, because the nearest
         segment can only change by then.
         """
         tree, A, B = self.outline
-        out = np.zeros_like(X)
-        ids = self.coast_ids
-        if len(ids) == 0:
-            return out
-        P = X[ids]
+        if len(self.coast_a) == 0:
+            return np.empty((0, 2))
+        a, b, t = (values[self._first] for values in self._samples[:3])
+        P = X[a] + t[:, None] * (X[b] - X[a])
         margin = 0.5 * self.h
-        # The nearest outline segment of a vertex is searched among a candidate list that is kept until some vertex
+        # The nearest outline segment of a point is searched among a candidate list that is kept until some point
         # has moved by more than ``margin``; the list holds every segment within the nearest distance plus 2 margins,
         # so the true nearest segment cannot be missed in between.
         if self._candidates is None or K.max_norm(P - self._candidates[0]) > margin:
@@ -317,8 +363,7 @@ class Problem:
             order = np.argsort(i, kind="stable")
             start = np.concatenate([[0], np.cumsum(np.bincount(i, minlength=len(P)))])
             self._candidates = (P.copy(), start, j[order])
-        out[ids] = K.nearest_offset(P, self._candidates[1], self._candidates[2], A, B)
-        return out
+        return K.nearest_offset(P, self._candidates[1], self._candidates[2], A, B)[self._place]
 
     def energy(self, X: np.ndarray) -> tuple[float, np.ndarray]:
         """Energy and its gradient at X (see the module docstring). The energy includes a barrier that grows as an
@@ -329,13 +374,11 @@ class Problem:
         E, g = K.energy(
             X,
             self.anchor,
-            self.coast_offset(X),
             self.Av,
             self.ei,
             self.ej,
             self.tension,
             self.strength,
-            self.coast_weight,
             self.norm,
             self.arc_a,
             self.arc_b,
@@ -343,6 +386,11 @@ class Problem:
             self.arc_min,
             self.mesh.n_regions,
         )
+        if self.coast_weight and len(self.coast_a):
+            a, b, t, weight = self._samples
+            scale = self.coast_weight / self.boundary_length
+            Ec, gc = K.coast_energy(X, a, b, t, scale * weight, self.coast_offset(X))
+            E, g = E + Ec, g + gc
         if self.floor is not None and np.isfinite(E):
             Ef, gf, _ = K.floor_energy(
                 X,

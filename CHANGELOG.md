@@ -9,6 +9,14 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction: coasts are held along their whole length)
+
+- `compact_coverage` measures the distance of the coast from the input outline along the whole coast, not only at
+  the vertices. Vertices could slide away from a bay or headland and leave a long straight line across it that was
+  not measured, and a longer descent made this worse.
+- Results change for every map with a coast. The same `coast_weight` holds the coast more firmly, most visibly at
+  high `strength` and with `target_areas`; its default stays 30.
+
 ### Fixed (compaction of detailed coastlines)
 
 - `compact_coverage` needs far less memory and time on detailed coastlines. Where two pieces of the resampled mesh

@@ -10,7 +10,8 @@ Steps of :func:`solve`:
 2. Repeat: compute the energy gradient, turn it into an area-preserving direction (``Problem.tangent``), take a step
    against it, and project back onto the target areas (``Problem.project``). A step is accepted only if it is safe
    (``_Safety``), keeps every area, keeps protected borders long enough and lowers the energy. Otherwise the step size
-   is halved. After an accepted step the step size grows by a factor of 1.2.
+   is halved. After an accepted step the step size grows by a factor of 1.2, and coast edges that have grown long are
+   measured at more points from then on (``Problem.refine_coast``).
 3. Stop when the energy no longer falls, the vertices no longer move, or the iteration limit is reached. A border that
    tension shortens stops at the barrier of ``Problem.energy``; the engine decides afterwards whether to release it.
 
@@ -303,6 +304,8 @@ def solve(
             step_size *= 0.5
             continue
         X, energy, gradient = new, new_energy, new_gradient
+        if problem.refine_coast(X):  # coast edges have grown: measure them at more points from here on
+            energy, gradient = problem.energy(X)
         step_size = min(step_size * 1.2, 0.45)  # a successful step: try a larger one next time
         history.append(energy)
         k = len(history)

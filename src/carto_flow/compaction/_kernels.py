@@ -163,13 +163,11 @@ def arc_lengths(X, a, b, row, n_arcs):
 def energy(
     X,
     anchor,
-    offset,
     Av,
     ei,
     ej,
     fe,
     strength,
-    coast_weight,
     norm,
     arc_a,
     arc_b,
@@ -177,8 +175,8 @@ def energy(
     arc_min,
     n_regions,
 ):
-    """Energy of the mesh and its gradient: the pull to the original positions, the boundary tension,
-    the pull of the coast to the original outline (offset) and a barrier that keeps every arc longer than arc_min."""
+    """Energy of the mesh and its gradient: the pull to the original positions, the boundary tension and a barrier
+    that keeps every arc longer than arc_min. The pull of the coast is :func:`coast_energy`."""
     # Every term below is added to the value and to the gradient g (derivative with respect to each vertex).
     n = len(X)
     g = np.zeros_like(X)
@@ -197,22 +195,17 @@ def energy(
         g[i, 0] -= w * dx
         g[i, 1] -= w * dy
     Ec /= norm
-    # Position and coast terms: mean over all n vertices of the squared displacement from the anchor, and of the squared
-    # offset from the original outline (zero for vertices that are not on the coast), each divided by the target area
-    # scale Av at the vertex. ca and co are the factors that turn the values into gradients ((1 - strength) and
-    # coast_weight times 2 / n, the 2 from the derivative of a square).
+    # Position term: mean over all n vertices of the squared displacement from the anchor, divided by the area scale Av
+    # at the vertex. ca is the factor that turns the values into gradients ((1 - strength) times 2 / n, the 2 from the
+    # derivative of a square).
     Ea = 0.0
-    Eo = 0.0
     ca = (1 - strength) / n * 2
-    co = coast_weight / n * 2
     for v in range(n):
         dx, dy = X[v, 0] - anchor[v, 0], X[v, 1] - anchor[v, 1]
         Ea += (dx * dx + dy * dy) / Av[v]
-        Eo += (offset[v, 0] ** 2 + offset[v, 1] ** 2) / Av[v]
-        g[v, 0] += ca * dx / Av[v] + co * offset[v, 0] / Av[v]
-        g[v, 1] += ca * dy / Av[v] + co * offset[v, 1] / Av[v]
+        g[v, 0] += ca * dx / Av[v]
+        g[v, 1] += ca * dy / Av[v]
     Ea /= n
-    Eo /= n
     # Barrier: an arc shorter than twice its minimum length arc_min gets a penalty that grows with the square of the
     # shortfall, 10 * (1 - length / (2 * arc_min)) ** 2 per arc, divided by the number of regions. It keeps borders
     # that must stay from vanishing, and holds a border that may be released at its release length until the engine
@@ -235,7 +228,34 @@ def energy(
             g[b, 1] += c * dy / L
             g[a, 0] -= c * dx / L
             g[a, 1] -= c * dy / L
-    return (1 - strength) * Ea + strength * Ec + coast_weight * Eo + Eb, g
+    return (1 - strength) * Ea + strength * Ec + Eb, g
+
+
+@njit(cache=True)
+def coast_energy(X, a, b, t, weight, offset):
+    """Pull of the coast to the original outline and its gradient.
+
+    Sample k lies at the fraction t[k] of the coast edge from vertex a[k] to b[k], and offset[k] is its offset from the
+    outline. It adds weight[k] * length * |offset[k]|^2, with the length of its edge. With the weights of a quadrature
+    rule this is the integral of the squared distance along the coast, which does not depend on where the vertices lie
+    on it.
+    """
+    E = 0.0
+    g = np.zeros_like(X)
+    for k in range(len(a)):
+        i, j = a[k], b[k]
+        dx, dy = X[j, 0] - X[i, 0], X[j, 1] - X[i, 1]
+        L = np.sqrt(dx * dx + dy * dy)
+        square = offset[k, 0] ** 2 + offset[k, 1] ** 2
+        E += weight[k] * L * square
+        # the offset changes with the two ends, in the shares of the sample, and so does the length
+        along = weight[k] * square / max(L, 1e-300)
+        for d in range(2):
+            pull = 2 * weight[k] * L * offset[k, d]
+            u = dx if d == 0 else dy
+            g[i, d] += (1 - t[k]) * pull - along * u
+            g[j, d] += t[k] * pull + along * u
+    return E, g
 
 
 @njit(cache=True)

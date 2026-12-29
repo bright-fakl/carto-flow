@@ -14,7 +14,7 @@ from matplotlib.colors import LogNorm, Normalize, to_hex
 from carto_flow import Palettes, PlotStyle, set_style
 from carto_flow.proportional_cartogram import partition_geometries, plot_dot_density, plot_partitions
 from carto_flow.style import resolve_style, styled
-from carto_flow.voronoi_cartogram import RasterBackend, VoronoiOptions, create_voronoi_cartogram
+from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 from carto_flow.voronoi_cartogram.animation import animate_voronoi_history, save_animation
 from carto_flow.voronoi_cartogram.visualization import plot_compactness, plot_comparison
 
@@ -44,9 +44,7 @@ def gdf():
 
 @pytest.fixture(scope="module")
 def result(gdf):
-    return create_voronoi_cartogram(
-        gdf, backend=RasterBackend(resolution=50), options=VoronoiOptions(n_iter=5, record_history=True)
-    )
+    return create_voronoi_cartogram(gdf, options=VoronoiOptions(n_iter=5, record_history=True))
 
 
 @pytest.fixture(scope="module")

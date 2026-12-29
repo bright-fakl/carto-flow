@@ -33,7 +33,7 @@ carto-flow transforms geographic vector data into cartograms — maps where regi
 - Quadtree windows (`validity="repair-quadtree"`): the same guarantee from a piecewise-affine map, for input with long segments
 - Force-based symbol placement with overlap resolution and topology preservation
 - Isohedral tile support for custom symbol shapes, and tile-count maps (tiles layout)
-- Voronoi cartograms with exact and raster backends and topology repair
+- Voronoi cartograms with equal, weighted or plain cells, an elastic outline and topology repair
 - Non-contiguous (Olson) cartograms with a choice of reference density
 - Compaction: rounder regions at unchanged areas, for maps and finished cartograms
 - Grouped cartograms: a cartogram of groups with their members moved along, and shapes filled with their members

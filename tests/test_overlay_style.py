@@ -13,7 +13,7 @@ from matplotlib.colors import to_hex
 
 from carto_flow import Channel, PlotStyle, set_style
 from carto_flow.symbol_cartogram import PackingLayout, create_symbol_cartogram, plot_displacement
-from carto_flow.voronoi_cartogram import RasterBackend, VoronoiOptions, create_voronoi_cartogram
+from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 from carto_flow.voronoi_cartogram.visualization import plot_convergence
 from carto_flow.voronoi_cartogram.visualization import plot_displacement as voronoi_displacement
 
@@ -36,7 +36,7 @@ def gdf():
 
 @pytest.fixture(scope="module")
 def voronoi(gdf):
-    return create_voronoi_cartogram(gdf, backend=RasterBackend(resolution=50), options=VoronoiOptions(n_iter=5))
+    return create_voronoi_cartogram(gdf, options=VoronoiOptions(n_iter=5))
 
 
 @pytest.fixture(scope="module")

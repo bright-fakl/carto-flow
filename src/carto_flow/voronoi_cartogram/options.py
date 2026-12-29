@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -59,12 +58,10 @@ class TopologyRepair:
 class VoronoiOptions:
     """Run-control options for Voronoi cartogram generation.
 
-    Algorithm-specific parameters (relaxation schedule, resolution, boundary
-    treatment, distance mode, etc.) live on the backend objects
-    (:class:`~carto_flow.voronoi_cartogram.backends.ExactBackend`,
-    :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`).
-    These options control only iteration count, stopping criteria, output
-    recording, and topology repair.
+    What the cartogram shows (cell areas, outline, coordinates) is set by the arguments of
+    :func:`~carto_flow.voronoi_cartogram.create_voronoi_cartogram`. These options control iteration count, stopping
+    criteria, area accuracy, output recording, topology repair, the pulls on the generators and the grid of an elastic
+    outline.
 
     Parameters
     ----------
@@ -98,11 +95,9 @@ class VoronoiOptions:
         construction is expensive; disable when only centroid positions are
         needed.  Ignored when ``record_history=False``.
     show_progress : bool
-        Print per-iteration diagnostics (largest step, relaxation
-        factor).
+        Print the largest step of each iteration.
     debug : bool
-        Enable verbose diagnostic output from backend internals: topology
-        repair cycle details.
+        Print the details of each topology repair.
     prescale_components : bool
         If ``True``, detect connected-component groups (sets of geometries that
         touch or share a boundary) and uniformly scale each group to its target
@@ -122,32 +117,52 @@ class VoronoiOptions:
           ``max_passes=3``.
         * :class:`TopologyRepair` — full control over cadence, passes, and
           which stages are active.
-    adj_min_shared_length : float or None
-        Internal tuning setting (a non-default value is deprecated). Minimum shared border length for two cells to be considered adjacent
-        in topology repair.  Pairs whose shared border is shorter than this
-        value are not counted as adjacent.  ``None`` (default) = no extra
-        filter beyond :func:`~carto_flow.geo_utils.adjacency.contact_tolerance`
-        (the buffer and minimum length of
-        :func:`~carto_flow.geo_utils.adjacency.find_bordering_pairs`).
     area_error_tol : float
         Area accuracy of the cells, as a relative error (``0.01`` = 1 %).
-        :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`
-        returns exact power-diagram cells and solves
-        their offsets until every cell area is within this relative error of
-        its target: equal areas, or shares of the ``weights``.  For these
-        runs, and for every weighted run, the result reports
+        With ``area_control=True`` the offsets of the power cells are solved
+        until every cell area is within this relative error of its target:
+        equal areas, or shares of the ``weights``.  The result reports
         ``metrics["converged"] = False`` and a ``RuntimeWarning`` states the
         mean and maximum errors when the mean absolute relative area error of
         the output cells exceeds this value.  Default ``0.01``.
+    generator_anchor : float or None
+        Pull of each generator toward its starting position, in ``[0, 1]``.
+        Each relaxation step moves a generator toward
+        ``(1 - a) * cell_centroid + a * start``, so the generators settle
+        between the centroids of their cells and where they started (with an
+        elastic outline, the starting positions move with the outline
+        flow).  ``0`` is plain Lloyd relaxation, which makes cells compact
+        but can move regions far from their starting arrangement: a large
+        cell whose region is concave or reaches into a narrow part of the
+        outline (Texas on a population cartogram) cannot cover it with a
+        convex cell, and a neighbor whose generator slides into that part
+        takes it over.  Values above ``0`` keep regions near their starting
+        locations at the cost of less compact cells; cell areas are
+        unaffected.  Useful when the starting positions are already a good
+        layout, as with ``premorph``; on a fixed original outline, where cells
+        have to move to reach their areas, it does not keep regions closer to
+        their original locations.  ``None`` (default): ``0.25`` with
+        ``premorph`` and ``area_control=True``, else ``0``.  Plain cells
+        (``area_control=False``) are spaced evenly by the relaxation alone,
+        which an anchor stops short, leaving cells of uneven sizes.
+    adjacency_spring : float
+        Strength of a spring that pulls the generators of input-adjacent regions together in each step.  ``0``
+        (default) = none.  Values of 0.1-0.3 gently keep neighbors from drifting apart; with ``premorph`` the starting
+        layout already keeps them together and the spring has little effect.  Not supported on the sphere.
+    intra_group_spring : float or None
+        Spring strength for adjacent regions of the **same group** (``group_by`` of
+        :func:`~carto_flow.voronoi_cartogram.create_voronoi_cartogram`).  When set, ``adjacency_spring`` applies
+        only to adjacent pairs of different groups and ``intra_group_spring`` only to pairs within a group, for
+        example ``adjacency_spring=0.1, intra_group_spring=0.5`` to keep the districts of a state together.  ``None``
+        (default): ``adjacency_spring`` applies to all adjacent pairs.  Not supported on the sphere.
+    grid_resolution : int
+        Cells along the longer side of the grid on which the velocity field of an elastic outline is computed
+        (``elasticity > 0``); no effect on a rigid outline.  200-400 is a good range.  Default ``300``.
 
     Examples
     --------
-    >>> from carto_flow.voronoi_cartogram import create_voronoi_cartogram, RasterBackend, VoronoiOptions
-    >>> result = create_voronoi_cartogram(
-    ...     gdf,
-    ...     backend=RasterBackend(resolution=300),
-    ...     options=VoronoiOptions(n_iter=50),
-    ... )
+    >>> from carto_flow.voronoi_cartogram import create_voronoi_cartogram, VoronoiOptions
+    >>> result = create_voronoi_cartogram(gdf, options=VoronoiOptions(n_iter=50))
     >>> # Record history every 5 iterations
     >>> result = create_voronoi_cartogram(
     ...     gdf,
@@ -172,8 +187,19 @@ class VoronoiOptions:
     debug: bool = False
     prescale_components: bool = False
     fix_topology: int | TopologyRepair | None = None
-    adj_min_shared_length: float | None = None
     area_error_tol: float = 0.01
+    generator_anchor: float | None = None
+    adjacency_spring: float = 0.0
+    intra_group_spring: float | None = None
+    grid_resolution: int = 300
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> VoronoiOptions:
+        if "adj_min_shared_length" in kwargs:
+            raise TypeError(
+                "VoronoiOptions no longer takes adj_min_shared_length (removed in carto-flow 3.0.0); remove the "
+                "argument. analyze_topology() and repair_topology() take it for their own reports."
+            )
+        return super().__new__(cls)
 
     def __post_init__(self) -> None:
         if self.n_iter is not None and self.n_iter < 0:
@@ -188,13 +214,14 @@ class VoronoiOptions:
             raise ValueError(f"record_history as int must be >= 1, got {self.record_history}")
         if isinstance(self.fix_topology, int) and not isinstance(self.fix_topology, bool) and self.fix_topology < 1:
             raise ValueError(f"fix_topology as int must be >= 1, got {self.fix_topology}")
-        if self.adj_min_shared_length is not None:
-            warnings.warn(
-                "VoronoiOptions.adj_min_shared_length is an internal tuning setting: a non-default value is "
-                "deprecated and will no longer be accepted in the next major release.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
+        if self.generator_anchor is not None and not 0.0 <= self.generator_anchor <= 1.0:
+            raise ValueError(f"generator_anchor must be in [0, 1], got {self.generator_anchor}")
+        if self.adjacency_spring < 0:
+            raise ValueError(f"adjacency_spring must be >= 0, got {self.adjacency_spring}")
+        if self.intra_group_spring is not None and self.intra_group_spring < 0:
+            raise ValueError(f"intra_group_spring must be >= 0, got {self.intra_group_spring}")
+        if self.grid_resolution < 10:
+            raise ValueError(f"grid_resolution must be >= 10, got {self.grid_resolution}")
 
     def _topology_repair(self) -> TopologyRepair | None:
         """Return a resolved TopologyRepair, or None if disabled."""

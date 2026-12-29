@@ -136,8 +136,8 @@ cartogram = create_flow_cartogram(world, "pop_est")  # cartogram.projection == "
 - Compaction compacts each landmass in its own projection, one after the other, with the coasts of the others as fixed
   obstacles, so that landmasses do not move onto each other. Touching regions that together cover more than half of the
   earth raise a `ValueError`; compact them in a plane, after `to_crs(equal_area_crs())`.
-- Voronoi cells are computed on the sphere (see [`SphereBackend`][carto_flow.voronoi_cartogram.sphere.SphereBackend]
-  for its settings).
+- Voronoi cells are computed on the sphere (see the `projection` argument of
+  [`create_voronoi_cartogram`][carto_flow.voronoi_cartogram.api.create_voronoi_cartogram] for what it supports).
 - Voronoi and symbol cartograms take `landmarks=`: each region and its cell or symbol are mapped in equal-area
   projections centered on them. The landmarks of a region that covers more than half of the earth stay where they are.
 

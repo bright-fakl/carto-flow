@@ -1,4 +1,4 @@
-"""Voronoi cartograms on the sphere (``projection="sphere", backend=SphereBackend()``)."""
+"""Voronoi cartograms on the sphere (``projection="sphere"``)."""
 
 import matplotlib
 
@@ -20,7 +20,6 @@ from carto_flow.flow_cartogram import MorphOptions
 from carto_flow.geo_utils import equal_area_crs, geodesic_area
 from carto_flow.geo_utils.sphere import _unit_vectors
 from carto_flow.voronoi_cartogram import (
-    SphereBackend,
     VoronoiCartogram,
     VoronoiOptions,
     create_voronoi_cartogram,
@@ -108,26 +107,23 @@ def test_projected_input_zero_weight_and_drawing(world):
 
 
 def test_arguments(world):
-    backend = SphereBackend()
     with pytest.raises(ValueError, match="coordinate system"):
-        create_voronoi_cartogram(world.set_crs(None, allow_override=True), projection="sphere", backend=backend)
+        create_voronoi_cartogram(world.set_crs(None, allow_override=True), projection="sphere")
     with pytest.raises(ValueError, match="group_by"):
-        create_voronoi_cartogram(world, projection="sphere", backend=backend, group_by="continent")
+        create_voronoi_cartogram(world, projection="sphere", group_by="continent")
     with pytest.raises(ValueError, match="premorph option Dx/Dy"):
         premorph = MorphOptions(Dx=2.0)
-        create_voronoi_cartogram(world, projection="sphere", backend=backend, premorph=premorph)
+        create_voronoi_cartogram(world, projection="sphere", premorph=premorph)
     scaled = VoronoiOptions(prescale_components=True)
     for premorph in (None, MorphOptions(component_scaling="none")):
         with pytest.raises(ValueError, match="prescale_components"):
             create_voronoi_cartogram(world, projection="sphere", options=scaled, premorph=premorph)
     with pytest.raises(ValueError, match="generator_anchor"):
-        SphereBackend(generator_anchor=1.5)
+        VoronoiOptions(generator_anchor=1.5)
     with pytest.raises(ValueError, match="record_history"):
-        create_voronoi_cartogram(
-            world, projection="sphere", backend=backend, options=VoronoiOptions(record_history=True)
-        )
+        create_voronoi_cartogram(world, projection="sphere", options=VoronoiOptions(record_history=True))
     with pytest.raises(ValueError, match="boundary"):
-        create_voronoi_cartogram(world, projection="sphere", backend=backend, boundary="convex_hull")
+        create_voronoi_cartogram(world, projection="sphere", boundary="convex_hull")
 
 
 def test_globe_views_of_a_region_without_area():
@@ -250,7 +246,7 @@ def test_premorph_weights_prescaling_and_auto(landmasses, continents):
 
 
 def test_anchor_holds_the_generators(landmasses):
-    held = create_voronoi_cartogram(landmasses, projection="sphere", backend=SphereBackend(generator_anchor=1.0))
+    held = create_voronoi_cartogram(landmasses, projection="sphere", options=VoronoiOptions(generator_anchor=1.0))
     np.testing.assert_allclose(held.positions, shapely.get_coordinates(landmasses.centroid), atol=1.0)
 
 

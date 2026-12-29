@@ -49,9 +49,7 @@ def cartogram(states):
 
 @pytest.fixture(scope="module")
 def voronoi(states):
-    return vor.create_voronoi_cartogram(
-        states, weights="Population", backend=vor.RasterBackend(resolution=64), options=vor.VoronoiOptions(n_iter=5)
-    )
+    return vor.create_voronoi_cartogram(states, weights="Population", options=vor.VoronoiOptions(n_iter=5))
 
 
 def _colorbar_norm(fig):

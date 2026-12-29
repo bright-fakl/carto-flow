@@ -24,7 +24,8 @@ us_districts = simplify_coverage(us_districts, tolerance=1000, min_island_size=5
 # compute Voronoi cartogram
 result = vor.create_voronoi_cartogram(
     us_districts,
-    backend=vor.RasterBackend(resolution=512, boundary=vor.ElasticBoundary()),
+    elasticity=1.0,
+    options=vor.VoronoiOptions(grid_resolution=512),
     group_by="State Name",
 )
 

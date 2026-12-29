@@ -13,7 +13,7 @@ from shapely.geometry import box
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, create_flow_cartogram
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.symbol_cartogram import PackingLayout, create_symbol_cartogram
-from carto_flow.voronoi_cartogram import ExactBackend, VoronoiOptions, create_voronoi_cartogram
+from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
 
 def _gdf() -> gpd.GeoDataFrame:
@@ -40,7 +40,7 @@ def _noncontiguous():
 
 
 def _voronoi():
-    return create_voronoi_cartogram(_gdf(), backend=ExactBackend(), options=VoronoiOptions(n_iter=5))
+    return create_voronoi_cartogram(_gdf(), area_control=False, options=VoronoiOptions(n_iter=5))
 
 
 def _symbol():

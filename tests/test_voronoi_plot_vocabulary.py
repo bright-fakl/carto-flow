@@ -12,7 +12,7 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 
-from carto_flow.voronoi_cartogram import RasterBackend, VoronoiOptions, create_voronoi_cartogram
+from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 from carto_flow.voronoi_cartogram.animation import animate_voronoi_history
 from carto_flow.voronoi_cartogram.visualization import (
     plot_cartogram,
@@ -34,7 +34,6 @@ def gdf():
 def result(gdf):
     return create_voronoi_cartogram(
         gdf,
-        backend=RasterBackend(resolution=50),
         options=VoronoiOptions(n_iter=5, record_history=True),
     )
 
@@ -64,7 +63,7 @@ class TestFill:
 
     def test_column_that_is_also_a_color_is_the_column(self, gdf):
         renamed = gdf.rename(columns={"population": "wheat"})
-        res = create_voronoi_cartogram(renamed, backend=RasterBackend(resolution=50), options=VoronoiOptions(n_iter=5))
+        res = create_voronoi_cartogram(renamed, options=VoronoiOptions(n_iter=5))
         with pytest.warns(UserWarning, match="column and a color"):
             res.plot(facecolor="wheat")
 

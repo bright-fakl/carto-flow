@@ -33,22 +33,6 @@ def make_grid_gdf(rows: int = 3, cols: int = 3, seed: int = 42) -> gpd.GeoDataFr
     )
 
 
-def make_disconnected_gdf() -> gpd.GeoDataFrame:
-    """Two non-adjacent blobs — useful for geodesic-labeling tests."""
-    geoms = [
-        box(0, 0, 3, 3),  # left cluster
-        box(0, 0, 1, 1),
-        box(1, 0, 2, 1),
-        box(10, 0, 13, 3),  # right cluster (gap > 4 units)
-        box(10, 0, 11, 1),
-        box(11, 0, 12, 1),
-    ]
-    return gpd.GeoDataFrame(
-        {"population": np.ones(len(geoms), dtype=float)},
-        geometry=geoms,
-    )
-
-
 @pytest.fixture
 def gdf():
     return make_grid_gdf()
@@ -126,33 +110,39 @@ class TestConvergence:
 
 
 # ---------------------------------------------------------------------------
-# 3. Geodesic mode (raster)
+# 3. Removed land distance
 # ---------------------------------------------------------------------------
 
 
-class TestGeodesicMode:
-    """Geodesic labeling should assign pixels to the correct disconnected cluster."""
+class TestRemovedLandDistance:
+    """Old code that asks for land distance gets an error that says it was removed."""
 
-    def test_geodesic_runs(self):
-        gdf = make_disconnected_gdf()
-        result = create_voronoi_cartogram(
-            gdf,
-            backend=RasterBackend(resolution=50, distance_mode="geodesic"),
-            options=VoronoiOptions(n_iter=3),
-        )
-        assert len(result.cells) == len(gdf)
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            {"distance_mode": "geodesic"},
+            {"distance_mode": "euclidean"},
+            {"output_resolution": 200},
+            {"cell_smoothing_px": 1.0},
+        ],
+        ids=str,
+    )
+    def test_a_removed_argument_raises(self, arguments):
+        with pytest.raises(TypeError, match=rf"{next(iter(arguments))}.*removed in carto-flow 3\.0\.0"):
+            RasterBackend(resolution=50, **arguments)
 
-    def test_geodesic_cells_non_empty(self):
-        gdf = make_disconnected_gdf()
-        result = create_voronoi_cartogram(
-            gdf,
-            backend=RasterBackend(resolution=50, distance_mode="geodesic"),
-            options=VoronoiOptions(n_iter=3),
-        )
-        import shapely
+    @pytest.mark.parametrize("name", ["geodesic", "geodesic_label_active"])
+    def test_a_removed_name_raises(self, name):
+        import carto_flow.voronoi_cartogram as vor
 
-        areas = shapely.area(result.cells)
-        assert (areas > 0).all(), "Some cells have zero area in geodesic mode"
+        with pytest.raises(ImportError, match=r"removed in carto-flow 3\.0\.0"):
+            getattr(vor, name)
+
+    def test_an_unknown_name_is_an_attribute_error(self):
+        import carto_flow.voronoi_cartogram as vor
+
+        with pytest.raises(AttributeError):
+            _ = vor.no_such_name
 
 
 # ---------------------------------------------------------------------------
@@ -474,41 +464,6 @@ if __name__ == "__main__":
 class TestDegenerateCells:
     """Cells that collapse to a Point or a line must not leak downstream."""
 
-    def test_line_clip_result_becomes_a_point_placeholder(self):
-        """A label region that clips to lines only must not survive as a line.
-
-        A line-only cell used to be kept as the cell geometry and then fed to
-        ``shapely.coverage_simplify``, which raised and silently disabled
-        boundary smoothing for every cell of that run.
-        """
-
-        from carto_flow.voronoi_cartogram.fields._raster import RasterField
-
-        points = np.array([[0.5, 2.0], [2.5, 2.0]])
-        field = RasterField(points, box(0, 0, 4, 4), resolution=4)
-        # Boundary with a notch exactly over the pixel column labelled 1, so
-        # that column's clip result is a MultiLineString (the notch walls).
-        notched = box(0, 0, 4, 4).difference(box(1, 0, 2, 4))
-        label_2d = np.zeros((4, 4), dtype=np.int32)
-        label_2d[:, 1] = 1
-        coords = np.array([0.5, 1.5, 2.5, 3.5])
-
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            cells = field._label_2d_to_cell_polys(
-                label_2d,
-                nx=4,
-                ny=4,
-                dx=1.0,
-                dy=1.0,
-                x_coords=coords,
-                y_coords=coords,
-                boundary=notched,
-            )
-
-        assert [c.geom_type for c in cells] == ["MultiPolygon", "Point"]
-        assert not any("coverage_simplify" in str(w.message) for w in caught)
-
     def test_a_cell_emptied_by_its_offset_gets_its_area_in_the_next_step(self):
         from carto_flow.voronoi_cartogram.fields._raster import RasterField
 
@@ -616,52 +571,6 @@ class TestSliverHoleBoundary:
         (717132.65718104, 146796.34081068),
     ]
 
-    def _grid(self):
-        """A 4x4 label grid with a staircase-shaped cell 1 around the spike."""
-        dx = dy = 17000.0
-        x_coords = np.array([700000.0 + dx * (i + 0.5) for i in range(4)])
-        y_coords = np.array([120000.0 + dy * (j + 0.5) for j in range(4)])
-        label_2d = np.zeros((4, 4), dtype=np.int32)
-        label_2d[1:3, 1:3] = 1
-        label_2d[3, 2] = 1
-        points = np.array([[x_coords[0], y_coords[0]], [x_coords[2], y_coords[2]]])
-        return label_2d, points, x_coords, y_coords, dx, dy
-
-    def test_spike_ring_does_not_collapse_a_cell(self):
-        from shapely.geometry import Polygon
-
-        from carto_flow.voronoi_cartogram.fields._raster import RasterField
-
-        label_2d, points, x_coords, y_coords, dx, dy = self._grid()
-        outer = box(700000.0, 120000.0, 700000.0 + 4 * dx, 120000.0 + 4 * dy)
-        boundary = Polygon(outer.exterior, [Polygon(self.SPIKE).exterior])
-        assert boundary.is_valid
-
-        field = RasterField(points, boundary, resolution=4)
-        cells = field._label_2d_to_cell_polys(
-            label_2d,
-            nx=4,
-            ny=4,
-            dx=dx,
-            dy=dy,
-            x_coords=x_coords,
-            y_coords=y_coords,
-            boundary=boundary,
-        )
-        # Staircase smoothing (coverage_simplify) moves area between the two
-        # cells but, with a correctly-scaled (length, not area) tolerance,
-        # stays roughly close to each cell's raw pixel count; total coverage
-        # is exact. CELL_SMOOTHING_TOLERANCE_PX=2.0 (picked for visually
-        # smooth borders on real, much finer grids -- see the PR #27 sweep)
-        # is a large tolerance relative to this coarse 4x4 synthetic grid, so
-        # the per-cell bound is wider than it would need to be at the old
-        # 0.7 px value (measured ratios: cell 0 ~1.29x, cell 1 ~0.37x).
-        for i in (0, 1):
-            n_px = int((label_2d == i).sum())
-            assert cells[i].geom_type in ("Polygon", "MultiPolygon"), cells[i].geom_type
-            assert cells[i].area == pytest.approx(n_px * dx * dy, rel=0.7)
-        assert sum(c.area for c in cells) == pytest.approx(boundary.area, rel=1e-9)
-
     def test_field_strips_sliver_rings_from_the_boundary(self):
         from shapely.geometry import Polygon
 
@@ -679,48 +588,6 @@ class TestSliverHoleBoundary:
         field = RasterField(np.array([[710000.0, 130000.0]]), boundary, resolution=4)
         assert len(field.boundary.interiors) == 1
         assert len(field._current_boundary.interiors) == 1
-
-    def test_failed_clip_falls_back_to_the_pixel_union(self, monkeypatch):
-        """A collapsing clip must warn and keep the cell's area, not return a Point."""
-
-        import shapely as sh
-
-        from carto_flow.voronoi_cartogram.fields import _raster
-        from carto_flow.voronoi_cartogram.fields._raster import RasterField
-
-        label_2d, points, x_coords, y_coords, dx, dy = self._grid()
-        boundary = box(700000.0, 120000.0, 700000.0 + 4 * dx, 120000.0 + 4 * dy)
-        field = RasterField(points, boundary, resolution=4)
-
-        real_clip = _raster.clip_together
-
-        def collapsing_clip(*args, **kwargs):
-            cells = real_clip(*args, **kwargs)
-            # Collapse only the staircase cell (the smaller of the two).
-            cells[sh.area(cells) < 6 * dx * dy] = sh.Polygon()
-            return cells
-
-        monkeypatch.setattr(_raster, "clip_together", collapsing_clip)
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            cells = field._label_2d_to_cell_polys(
-                label_2d,
-                nx=4,
-                ny=4,
-                dx=dx,
-                dy=dy,
-                x_coords=x_coords,
-                y_coords=y_coords,
-                boundary=boundary,
-            )
-
-        assert cells[1].geom_type in ("Polygon", "MultiPolygon")
-        # Widened for the same reason as test_spike_ring_does_not_collapse_a_cell
-        # above (measured ratio ~0.30x at CELL_SMOOTHING_TOLERANCE_PX=2.0 on
-        # this coarse 4x4 grid).
-        assert cells[1].area == pytest.approx(5 * dx * dy, rel=0.75)
-        messages = [str(w.message) for w in caught]
-        assert any("extraction failed for seed 1" in m for m in messages), messages
 
     def test_near_zero_area_polygon_counts_as_degenerate(self):
         """A polygon with a sliver area is as degenerate as a Point."""
@@ -1023,16 +890,6 @@ class TestWeightedPowerCells:
             result = create_voronoi_cartogram(
                 gdf, weights=weights, backend=_FAST_EXACT, options=VoronoiOptions(n_iter=20)
             )
-        assert result.metrics["converged"] is False
-
-    def test_geodesic_labeling_with_weights_warns_and_not_converged(self):
-        gdf, weights = make_grid_gdf(2, 2), np.array([1.0, 1.0, 1.0, 20.0])
-        backend = RasterBackend(resolution=50, distance_mode="geodesic")
-        with (
-            pytest.warns(UserWarning, match="does not support weights"),
-            pytest.warns(RuntimeWarning, match=_GATE_WARNING),
-        ):
-            result = create_voronoi_cartogram(gdf, weights=weights, backend=backend, options=VoronoiOptions(n_iter=20))
         assert result.metrics["converged"] is False
 
     def test_unweighted_runs_solve_equal_areas(self, recwarn):

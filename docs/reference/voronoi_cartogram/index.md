@@ -42,7 +42,6 @@ graph TD
 | Sub-module | Description |
 |------------|-------------|
 | **[Field](field.md)** | `BaseField`, `RasterField`, `ExactField` — Lloyd relaxation engines |
-| **[Geodesic Labeling](geodesic.md)** | Topology-respecting pixel labeling via multi-source BFS |
 
 ## Analysis
 
@@ -93,19 +92,6 @@ result = vor.create_voronoi_cartogram(
         resolution=400,
         boundary=vor.ElasticBoundary(),
     ),
-)
-```
-
-### Geodesic Labeling
-
-For datasets with complex coastlines or water gaps (where Euclidean
-nearest-neighbor would incorrectly assign pixels across bays or straits).
-Geodesic labeling is equal-area only: `weights` are ignored with a warning.
-
-```python
-result = vor.create_voronoi_cartogram(
-    gdf,
-    backend=vor.RasterBackend(distance_mode="geodesic"),
 )
 ```
 

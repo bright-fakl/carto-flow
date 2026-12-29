@@ -449,7 +449,7 @@ class VoronoiCartogram:
         history on the sphere the points and borders of the
         cells and, after a run with ``premorph``, the flow cartogram as :meth:`Cartogram.save
         <carto_flow.flow_cartogram.Cartogram.save>` stores it. The diagnostic arrays of the solver
-        (:attr:`boundary_debug`, :attr:`geodesic_debug`) are not saved.
+        (:attr:`boundary_debug`) are not saved.
 
         Parameters
         ----------
@@ -617,15 +617,9 @@ class VoronoiCartogram:
     def degenerate_cells(self) -> list[Any]:
         """Index labels of cells that collapsed to a point or (near-)zero area.
 
-        A cell degenerates when it holds no land at the end of the run. With
-        ``distance_mode="geodesic"`` it can also be that the generator lost all
-        of its grid pixels, which a higher backend resolution usually remedies,
-        or that converting its pixels to a polygon failed, which emits its own
-        ``RuntimeWarning`` naming the seed.
-
-        Either way the cell has no area, so it contributes an area error of
-        -100%, is omitted from plots, and is exported by
-        :meth:`to_geodataframe` as a ``Point``.
+        A cell degenerates when it holds no land at the end of the run. It has
+        no area, so it contributes an area error of -100%, is omitted from
+        plots, and is exported by :meth:`to_geodataframe` as a ``Point``.
 
         A polygon counts as degenerate when its area is below ``1e-9`` of the
         mean cell area, which catches slivers that are not exactly zero.
@@ -694,45 +688,6 @@ class VoronoiCartogram:
             "vertex_disp": f._debug_vertex_disp,
             "vertex_disp_vec": f._debug_vertex_disp_vec,
         }
-
-    @property
-    def geodesic_debug(self) -> dict | None:
-        """Diagnostic dict from the last geodesic-labeling call.
-
-        Returns ``None`` when ``debug_geodesic=False`` (the default) or when
-        the field has not been labeled yet.
-
-        Requires ``RasterBackend(labeling="geodesic", debug_geodesic=True)``.
-
-        Keys
-        ----
-        seed_rows, seed_cols : (n_seeds,) int32
-            Grid row/column of every placed BFS seed.
-        seed_components : (n_seeds,) int32
-            scipy component id (1-based) of each seed.
-        centroid_components : (G,) int32
-            Component id of the nearest active pixel to each original centroid.
-        misplaced_mask : (G,) bool
-            True for centroids whose seed is in a different component than
-            their nearest active pixel.
-        n_misplaced : int
-            Number of misplaced seeds.
-        comp_2d : (ny, nx) int32
-            Full component label grid (0 = inactive, 1..n = components).
-        unseeded_comp_ids : (k,) int32
-            Component IDs that had no seed before the fix; non-empty means
-            the fix fired this call.
-        n_unseeded : int
-            Number of components that required an extra seed.
-        unseeded_pixel_mask : (ny, nx) bool
-            Active pixels that belonged to unseeded components.
-        seed_centroid_distances : (G,) float or None
-            Euclidean distance from each centroid to its seed's world
-            position.  ``None`` if grid coordinate arrays were not available.
-        """
-        if self._field is None:
-            return None
-        return getattr(self._field, "_debug_geodesic_last", None)
 
     def analyze_topology(
         self,

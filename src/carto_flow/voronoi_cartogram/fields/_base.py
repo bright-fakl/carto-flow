@@ -269,14 +269,6 @@ class BaseField:
         """Return clipped Voronoi cell polygons, shape (n,)."""
         raise NotImplementedError
 
-    def get_cells_for_contiguity(self) -> np.ndarray:
-        """Return cells for mid-loop adjacency/contiguity checks.
-
-        Defaults to ``get_cells()``.  Raster fields override this to use
-        computation-resolution raster cells (faster; topology-equivalent).
-        """
-        return self.get_cells()
-
     def _on_points_changed(self) -> None:
         """Called after generator positions are modified externally (e.g. repair swap).
 

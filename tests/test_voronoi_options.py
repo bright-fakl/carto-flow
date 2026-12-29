@@ -37,8 +37,6 @@ class TestInternalSettingsAreDeprecated:
             lambda: RasterBackend(relaxation="overrelax"),
             lambda: RasterBackend(area_equalizer_rate=0.2),
             lambda: RasterBackend(weight_ramp_iters=5),
-            lambda: RasterBackend(output_resolution=200),
-            lambda: RasterBackend(cell_smoothing_px=1.0),
             lambda: ExactBackend(relaxation=1.0),
             lambda: ElasticBoundary(step_scale=0.5),
             lambda: ElasticBoundary(density_smooth=1.0),
@@ -49,8 +47,6 @@ class TestInternalSettingsAreDeprecated:
             "relaxation",
             "area_equalizer_rate",
             "weight_ramp_iters",
-            "output_resolution",
-            "cell_smoothing_px",
             "exact relaxation",
             "step_scale",
             "density_smooth",
@@ -69,7 +65,7 @@ class TestInternalSettingsAreDeprecated:
             ExactBackend()
             ElasticBoundary()
             VoronoiOptions()
-            RasterBackend(relaxation="lloyd", area_equalizer_rate=0.1, weight_ramp_iters=10, cell_smoothing_px=3.0)
+            RasterBackend(relaxation="lloyd", area_equalizer_rate=0.1, weight_ramp_iters=10)
 
     def test_adhesive_boundary_is_deprecated(self):
         with pytest.warns(DeprecationWarning, match="AdhesiveBoundary is deprecated"):

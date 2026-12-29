@@ -9,6 +9,15 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (breaking: land distance of Voronoi cartograms is removed)
+
+- `RasterBackend` has no `distance_mode`, `output_resolution` and `cell_smoothing_px`; passing one raises `TypeError`.
+  All distances are straight lines, and there is no replacement for `distance_mode="geodesic"`: a cell can take land on
+  the other side of a bay or lake.
+- `VoronoiCartogram.geodesic_debug` and the module `carto_flow.voronoi_cartogram.geodesic` are removed.
+- Saved results load as before, including those of runs with land distance.
+- Results with other settings do not change.
+
 ### Fixed (Voronoi cartogram on flat maps: small differences of the input)
 
 - With `RasterBackend` and Euclidean distances, the cells have their target areas at every iteration: power cells are
@@ -26,9 +35,8 @@ Releases before 2.0.0 have no changelog entry; see the
   iterations). With a small `n_iter` the areas are still exact, but cells lie far from their points.
 - A generator of weight zero stays where it is.
 - `ExactBackend` measures its cells the same way, which makes its runs faster.
-- `RasterBackend.resolution`, `output_resolution` and `cell_smoothing_px` affect only geodesic distances and, for
-  `resolution`, the elastic boundary. `weight_ramp_iters` has no effect, and `area_equalizer_rate` only as `0`, which
-  without weights gives plain Voronoi cells.
+- `RasterBackend.resolution` affects only the elastic boundary. `weight_ramp_iters` has no effect, and
+  `area_equalizer_rate` only as `0`, which without weights gives plain Voronoi cells.
 - All results of `RasterBackend` change.
 
 ### Changed (breaking: the area coefficient of variation of Voronoi cartograms is removed)
@@ -320,8 +328,8 @@ Releases before 2.0.0 have no changelog entry; see the
 - The cells of a Voronoi cartogram are clipped to the boundary all at once, not one by one, and on the sphere a corner
   is computed the same way for every cell that has it. Neighbors share the points of their borders, so the cells form
   a coverage: before, they differed by rounding, with all cells on the sphere and, in the plane, cells of
-  `ExactBackend` and of `RasterBackend` without weights or with `distance_mode="geodesic"`.
-- With `RasterBackend` without weights or with `distance_mode="geodesic"`, the smoothing of the cell borders no longer
+  `ExactBackend` and of `RasterBackend` without weights.
+- With `RasterBackend` without weights, the smoothing of the cell borders no longer
   makes neighbors overlap. Cells next to such a border differ from before, by up to 2.3 % of their area for the world
   countries.
 
@@ -1207,7 +1215,7 @@ The breaking changes below make the next release 3.0.0. The
   0.04 % against 77.6 % before. Every weighted `RasterBackend` result changes;
   unweighted results are unchanged. A weighted run that misses the tolerance is
   reported as `converged=False` with a `RuntimeWarning`, which includes
-  `ExactBackend` and `distance_mode="geodesic"`, since both still ignore weights.
+  `ExactBackend`, which still ignores weights.
   ([#111](https://github.com/bright-fakl/carto-flow/pull/111))
 - **The weighted `ElasticBoundary`** is driven by the input density carried along by
   the boundary flow, keeps the boundary area at its initial value, and its step is
@@ -1244,8 +1252,8 @@ The breaking changes below make the next release 3.0.0. The
   | both `preview_modulator` functions | `show_colorbar`, `colorbar_kwargs`, `diff_colorbar_kwargs`, `heatmap_colorbar_kwargs` | `legend`, `legend_kwargs`, `diff_legend_kwargs`, `heatmap_legend_kwargs` |
   | `DensityPlotOptions`, `VelocityPlotOptions` | `colorbar`, `colorbar_kwargs` | `legend`, `legend_kwargs` |
 - **Voronoi tuning settings become internal.** A non-default value of
-  `RasterBackend.relaxation`, `area_equalizer_rate`, `weight_ramp_iters`,
-  `output_resolution` and `cell_smoothing_px`, `ExactBackend.relaxation`,
+  `RasterBackend.relaxation`, `area_equalizer_rate` and `weight_ramp_iters`,
+  `ExactBackend.relaxation`,
   `ElasticBoundary.step_scale`, `density_smooth` and `min_boundary_points`, and
   `VoronoiOptions.adj_min_shared_length` warns and will no longer be accepted in the
   next major release; the defaults are the tested values.

@@ -102,7 +102,7 @@ class VoronoiOptions:
         factor).
     debug : bool
         Enable verbose diagnostic output from backend internals: topology
-        repair cycle details and geodesic cross-water labeling warnings.
+        repair cycle details.
     prescale_components : bool
         If ``True``, detect connected-component groups (sets of geometries that
         touch or share a boundary) and uniformly scale each group to its target
@@ -132,7 +132,7 @@ class VoronoiOptions:
     area_error_tol : float
         Area accuracy of the cells, as a relative error (``0.01`` = 1 %).
         :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`
-        (euclidean distance) returns exact power-diagram cells and solves
+        returns exact power-diagram cells and solves
         their offsets until every cell area is within this relative error of
         its target: equal areas, or shares of the ``weights``.  For these
         runs, and for every weighted run, the result reports

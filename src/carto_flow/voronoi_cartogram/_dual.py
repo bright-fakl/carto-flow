@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 from scipy.sparse import identity as sparse_identity
 from scipy.sparse import issparse
-from scipy.sparse.linalg import spsolve
+from scipy.sparse.linalg import splu
 
 
 def damped_solve(hessian: Any, residual: np.ndarray, damping: float) -> np.ndarray:
@@ -30,10 +30,25 @@ def damped_solve(hessian: Any, residual: np.ndarray, damping: float) -> np.ndarr
     typical = float(np.median(diagonal[diagonal > 0.0])) if (diagonal > 0.0).any() else 1.0
     shift = (1e-12 + damping) * typical
     if issparse(hessian):
-        step = spsolve((hessian + shift * sparse_identity(n)).tocsc(), residual - residual.mean())
+        # the matrix is symmetric positive definite: no pivoting, and an ordering for a symmetric pattern
+        factor = splu(
+            (hessian + shift * sparse_identity(n)).tocsc(),
+            permc_spec="MMD_AT_PLUS_A",
+            diag_pivot_thresh=0.0,
+            options={"SymmetricMode": True},
+        )
+        step = factor.solve(residual - residual.mean())
     else:
         step = np.linalg.solve(hessian + shift * np.eye(n), residual - residual.mean())
     return step - step.mean()
+
+
+def _closer(target: np.ndarray, before: np.ndarray, after: np.ndarray, t: float) -> bool:
+    """Whether a fraction *t* of a Newton step reduced the area residual, without emptying another cell, by at least
+    half of what the linear model predicts."""
+    if np.count_nonzero(after <= 0.0) > np.count_nonzero(before <= 0.0):
+        return False
+    return bool(np.linalg.norm(target - after) <= (1.0 - 0.5 * t) * np.linalg.norm(target - before))
 
 
 def ascend(
@@ -50,6 +65,7 @@ def ascend(
     tries: int = 10,
     halvings: int = 0,
     admissible: Callable[[Any, Any], bool] = lambda s0, s1: True,
+    smaller_residual: bool = False,
 ) -> tuple[np.ndarray, Any, bool]:
     """Levenberg-Marquardt ascent from *w*; returns the offsets, their state and whether *done* said so.
 
@@ -58,7 +74,10 @@ def ascend(
     ``trial(w, step, t)`` to a new ``(w, state)``, *areas* giving the areas of a state, and keeps it if the gradient of the dual, ``target - areas(state_new)``, still points along the step; if no
     fraction is accepted the damping grows tenfold, up to *tries* times, and the ascent ends if none is. The damping
     starts at 1e-6, shrinks by 0.3 after a full step and is not reset. ``after`` may move the accepted offsets
-    further. A step to a state for which ``admissible(state, state_new)`` is false is not accepted. ``done(w, state)`` is asked at the start of every iteration and at the end.
+    further. A step to a state for which ``admissible(state, state_new)`` is false is not accepted. With
+    ``smaller_residual`` a step is also accepted if it reduces the norm of the gradient enough: close to the solution a
+    full Newton step ends at a gradient that is orders of magnitude smaller but of either sign, which the first test
+    rejects half of the time. ``done(w, state)`` is asked at the start of every iteration and at the end.
     """
     damping = 1e-6
     for _ in range(iterations):
@@ -70,8 +89,11 @@ def ascend(
             t = 1.0
             while accepted is None and t > 0.5**halvings * 0.99:
                 w_new, state_new = trial(w, step, t)
-                # F is larger at the end of the step if the gradient there still points along it
-                if admissible(state, state_new) and (target - areas(state_new)) @ (w_new - w) >= 0.0:
+                if admissible(state, state_new) and (
+                    # F is larger at the end of the step if the gradient there still points along it
+                    (target - areas(state_new)) @ (w_new - w) >= 0.0
+                    or (smaller_residual and _closer(target, areas(state), areas(state_new), t))
+                ):
                     accepted = (t, w_new, state_new)
                 else:
                     t *= 0.5

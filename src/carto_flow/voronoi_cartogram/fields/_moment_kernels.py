@@ -3,6 +3,9 @@
 Each ring of the land is clipped to a convex cell by the cell's sides one after the other (Sutherland-Hodgman). For a
 ring that is not convex, the result can have edges that run back and forth along a side of the cell. They cancel in the
 integrals and in the signed length along the side, which are therefore exact.
+
+A cell far from every ring needs no clipping: it is measured as it is. A grid over the land tells which cells these are
+(:func:`outside_counts`).
 """
 
 from __future__ import annotations
@@ -29,6 +32,30 @@ def walk_cells(order_start: NDArray, following: NDArray) -> NDArray:
 
 
 @njit(cache=True)
+def _widen(
+    land: NDArray, land_cell: NDArray, at_corner: NDArray, found: int, size: int
+) -> tuple[NDArray, NDArray, NDArray]:
+    """The arrays of the vertices on land with room for *size* more."""
+    wider = np.empty((2 * (found + size), 2))
+    owners = np.empty(len(wider), np.int64)
+    corners = np.empty(len(wider), np.bool_)
+    wider[:found] = land[:found]
+    owners[:found] = land_cell[:found]
+    corners[:found] = at_corner[:found]
+    return wider, owners, corners
+
+
+@njit(cache=True)
+def outside_counts(outside: NDArray) -> NDArray:
+    """Summed-area table: ``out[a, b]`` is the number of ``True`` in ``outside[:a, :b]``."""
+    out = np.zeros((outside.shape[0] + 1, outside.shape[1] + 1), np.int64)
+    for a in range(outside.shape[0]):
+        for b in range(outside.shape[1]):
+            out[a + 1, b + 1] = out[a, b + 1] + out[a + 1, b] - out[a, b] + outside[a, b]
+    return out
+
+
+@njit(cache=True)
 def measure_cells(
     vertices: NDArray,
     cell_start: NDArray,
@@ -38,6 +65,8 @@ def measure_cells(
     ring_box: NDArray,
     which: NDArray,
     collect: bool,
+    grid: NDArray,
+    counts: NDArray,
 ) -> tuple[NDArray, NDArray, NDArray, NDArray, NDArray]:
     """Area, first moments and side lengths of the part of every convex cell that lies on land.
 
@@ -55,6 +84,10 @@ def measure_cells(
         Cells to measure.
     collect : bool
         Also return the vertices of the parts on land.
+    grid : ndarray, shape (4,)
+        Lower left corner and number of grid cells per unit length in x and y of the grid of *counts*.
+    counts : ndarray
+        :func:`outside_counts` of the grid cells that are not entirely on land.
 
     Returns
     -------
@@ -96,6 +129,32 @@ def measure_cells(
             xmax = max(xmax, vertices[v, 0])
             ymin = min(ymin, vertices[v, 1])
             ymax = max(ymax, vertices[v, 1])
+        # grid cells that the bounding box of the cell touches
+        a0 = int(np.floor((xmin - grid[0]) * grid[2]))
+        a1 = int(np.floor((xmax - grid[0]) * grid[2]))
+        b0 = int(np.floor((ymin - grid[1]) * grid[3]))
+        b1 = int(np.floor((ymax - grid[1]) * grid[3]))
+        on_grid = a0 >= 0 and b0 >= 0 and a1 < counts.shape[0] - 1 and b1 < counts.shape[1] - 1
+        if on_grid and counts[a1 + 1, b1 + 1] - counts[a0, b1 + 1] - counts[a1 + 1, b0] + counts[a0, b0] == 0:
+            if collect:
+                size = last - first
+                if found + size > len(land):
+                    land, land_cell, at_corner = _widen(land, land_cell, at_corner, found, size)
+                land[found : found + size] = vertices[first:last]
+                land_cell[found : found + size] = k
+                at_corner[found : found + size] = False
+                found += size
+            x0, y0 = vertices[last - 1, 0] - cx, vertices[last - 1, 1] - cy
+            previous = last - 1
+            for v in range(first, last):
+                x1, y1 = vertices[v, 0] - cx, vertices[v, 1] - cy
+                cross = x0 * y1 - x1 * y0
+                moments[0, k] += cross / 2.0
+                moments[1, k] += cross * (x0 + x1) / 6.0
+                moments[2, k] += cross * (y0 + y1) / 6.0
+                side_length[previous] = np.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2)
+                x0, y0, previous = x1, y1, v
+            continue
         for r in range(len(ring_start) - 1):
             if ring_box[r, 0] > xmax or ring_box[r, 2] < xmin or ring_box[r, 1] > ymax or ring_box[r, 3] < ymin:
                 continue
@@ -145,13 +204,7 @@ def measure_cells(
                 continue
             if collect:
                 if found + size > len(land):
-                    wider = np.empty((2 * (found + size), 2))
-                    owners = np.empty(len(wider), np.int64)
-                    corners = np.empty(len(wider), np.bool_)
-                    wider[:found] = land[:found]
-                    owners[:found] = land_cell[:found]
-                    corners[:found] = at_corner[:found]
-                    land, land_cell, at_corner = wider, owners, corners
+                    land, land_cell, at_corner = _widen(land, land_cell, at_corner, found, size)
                 previous = along[size - 1]
                 for v in range(size):
                     land[found, 0] = subject[v, 0] + cx

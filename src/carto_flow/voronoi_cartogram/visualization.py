@@ -17,7 +17,7 @@ plot_topology_repair
     Before/after comparison of a topology repair operation.
 plot_compactness
     Per-cell inertia (distance to group centroid) as a choropleth — shows
-    which cells the compactness repair considers outliers.
+    which cells lie far from the rest of their group.
 
 Examples
 --------
@@ -1251,11 +1251,10 @@ def plot_compactness(
     norm: Any = None,
     style: Any = None,
 ) -> VoronoiPlotResult:
-    """Plot per-cell inertia — the compactness measure used by topology repair.
+    """Plot per-cell inertia, a measure of how compact each group is.
 
     For each district *d* in group *g* the inertia is
-    ``||cell_centroid[d] - group_centroid[g]||²``, matching the internal
-    measure used by ``_repair_compactness``.  By default the value is
+    ``||cell_centroid[d] - group_centroid[g]||²``.  By default the value is
     normalized within each group (divided by the group mean) so that cells
     in different-sized groups can be compared on the same scale: values above
     1 are outliers relative to their group, values below 1 are compact.

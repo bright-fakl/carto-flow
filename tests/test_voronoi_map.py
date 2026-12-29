@@ -1,5 +1,6 @@
 """A Voronoi cartogram on the sphere keeps a map of its cells, in which a following step continues."""
 
+import dataclasses
 import warnings
 
 import geopandas as gpd
@@ -69,7 +70,8 @@ def test_a_repair_of_the_topology_moves_the_regions_of_the_map(result, monkeypat
     from carto_flow.voronoi_cartogram import contiguity
 
     order = np.array([2, 0, 3, 1])
-    monkeypatch.setattr(contiguity, "_compose_permutation_without", lambda *args, **kwargs: (order, []))
+    result = dataclasses.replace(result, _weighted=False)  # the repair refuses weighted cartograms
+    monkeypatch.setattr(contiguity, "_repair_topology", lambda *args, **kwargs: (order, []))
     repaired = result.repair_topology().cartogram
     np.testing.assert_allclose(repaired._map.areas(), result._map.areas()[order])
 

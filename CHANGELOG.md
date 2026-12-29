@@ -9,6 +9,30 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (breaking: Voronoi topology repair keeps groups whole, and `group_by` acts by itself)
+
+- `group_by` now changes the cells without further settings. With equal areas, cells are exchanged between regions
+  after the points have settled, to join the pieces of each group, and the directions between neighbors are then
+  aligned. A group whose input geometries are in several pieces may stay as split as they are. Groups that could not be joined
+  are named in a `UserWarning`. With `weights`, `VoronoiOptions.intra_group_spring` defaults to `0.5`, which makes split
+  groups less likely. Neither guarantees that no group is split. Switch off with `fix_topology=False` or `intra_group_spring=0`.
+- The repair runs once, after the run. `VoronoiOptions.fix_topology` takes `True`, `False`, `None` (default) or a
+  `TopologyRepair`; a number raises a `TypeError`, and so does `TopologyRepair(every=...)`. `TopologyRepair` takes its
+  settings by name; `max_passes` defaults to `20` and `adjacency` to `None` (only without `group_by`). A saved result
+  with the old settings loads.
+- The repair refuses weighted maps, whose areas it does not keep: `fix_topology=True` or a `TopologyRepair` with
+  `weights` raise a `ValueError`, and so does `repair_topology()` on a weighted result.
+- Groups are joined by swaps and chains of swaps, the method of the symbol tile layout.
+  `geo_utils.repair_group_assignment` is removed.
+- The compactness stage, and `geo_utils.repair_compactness`, never split a group further. `TopologyRepair` takes
+  `compactness` (default: only with `group_by`).
+- A point that keeps reversing its move, as between the pull of the group spring and the relaxation, takes shorter
+  steps, so that the run settles instead of stopping as `"stalled"`.
+- `repair_topology()` aligns directions by default also with `group_by`.
+- `geo_utils.repair_contiguity` takes `cells`, `groups`, `geometries` and `min_shared_length`;
+  `make_groups_contiguous` takes `gdf` and `group_by`. Their other arguments raise a `TypeError`.
+- Fixed: the neighbor and direction stages could split groups.
+
 ### Changed (faster Voronoi cartograms of many regions)
 
 - Flat-map Voronoi cartograms are several times faster on maps with many regions: the 3108 US counties take about 40 s

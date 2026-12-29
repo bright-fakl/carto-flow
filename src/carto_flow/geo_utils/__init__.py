@@ -50,11 +50,9 @@ explode_geodataframe
 repair_adjacency
     Permute slots so that input-adjacent geometries stay output-adjacent.
 repair_compactness
-    Boundary swaps between adjacent groups to reduce inertia.
+    Exchange cells to make the region of each group more compact.
 repair_contiguity
     Permute slots so that each group's cells form a contiguous region.
-repair_group_assignment
-    Reassign group membership to satisfy a contiguity constraint.
 components_from_adjacency
     Derive connected components from a dense adjacency matrix.
 compute_connected_components
@@ -118,12 +116,7 @@ See Also
 from .adjacency import contact_tolerance, find_bordering_pairs, mean_region_diameter
 from .borders import join_borders
 from .components import components_from_adjacency, compute_connected_components
-from .contiguity import (
-    repair_adjacency,
-    repair_compactness,
-    repair_contiguity,
-    repair_group_assignment,
-)
+from .contiguity import repair_adjacency, repair_compactness, repair_contiguity
 from .crossings import find_crossing_pairs, find_crossing_segments
 from .explode import explode_geodataframe
 from .geometry import (
@@ -180,7 +173,6 @@ __all__ = [
     "repair_adjacency",
     "repair_compactness",
     "repair_contiguity",
-    "repair_group_assignment",
     "repair_polygons",
     "reproject",
     "simplify_coverage",
@@ -189,3 +181,11 @@ __all__ = [
     "unpack_geometry",
     "validate_geometries",
 ]
+
+
+def __getattr__(name: str):
+    if name == "repair_group_assignment":
+        from . import contiguity
+
+        return getattr(contiguity, name)  # raises an error that names the replacement
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

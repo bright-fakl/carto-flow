@@ -260,6 +260,20 @@ row.
 |---|---|
 | `cartogram.to_geodataframe()` | `cartogram.to_geodataframe().reset_index(drop=True)` for the numbering of 2.x |
 
+## Voronoi groups and topology repair
+
+`group_by` of `create_voronoi_cartogram` acts by itself. With equal areas, cells are exchanged between regions to join
+each group; with `weights`, `VoronoiOptions.intra_group_spring` is `0.5`. Neither guarantees that no group is split. In
+2.x, `group_by` alone had no effect on the cells; `fix_topology=False` and `intra_group_spring=0` give that behavior.
+
+| 2.x | 3.0 |
+|---|---|
+| `fix_topology=10` | `fix_topology=True`; the repair runs once, after the run |
+| `TopologyRepair(every=10, ...)` | `TopologyRepair(...)`, without `every` |
+| `fix_topology` or `repair_topology()` with `weights` | raises; use `group_by` or `intra_group_spring` |
+| `make_groups_contiguous(..., max_passes=, show_progress=, debug=)` | removed arguments |
+| `geo_utils.repair_group_assignment` | `geo_utils.repair_contiguity` |
+
 ## Splitting
 
 Every cut of `split` gives the requested area, so there is no tolerance to set. With two equal halves the left or lower

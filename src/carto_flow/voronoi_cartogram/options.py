@@ -5,51 +5,58 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
+import numpy as np
+
 __all__ = ["TopologyRepair", "VoronoiOptions"]
 
 
-@dataclass
+@dataclass(kw_only=True)
 class TopologyRepair:
-    """Settings for the periodic topology permutation pipeline.
+    """Settings of the topology repair, which runs once, after the points have settled.
 
-    The pipeline permutes which geometry each generator represents (without
-    moving generators); the next Lloyd step absorbs each swap.  Three stages
-    can be enabled independently:
+    The repair exchanges cells between regions; the cells themselves stay as they are, so it does not apply to
+    weighted cartograms.  Four stages run in this order:
 
-    1. **group_contiguity** — ensure each group's generators occupy adjacent
-       Voronoi cells (requires ``group_by`` in
-       :func:`~carto_flow.voronoi_cartogram.api.create_voronoi_cartogram`).
-    2. **adjacency** — permute slots so that input-adjacent geometry pairs have
-       adjacent Voronoi cells.
-    3. **orientation** — among already-adjacent pairs, align the relative
-       direction between cell centroids with the direction between input
-       centroids.
+    1. **group_contiguity** — each group (``group_by`` of
+       :func:`~carto_flow.voronoi_cartogram.api.create_voronoi_cartogram`) is joined into one connected region, or
+       into no more pieces than its input geometries have, where the stage finds a way to.
+    2. **compactness** — the region of each group gets a more compact shape.
+    3. **adjacency** — input-adjacent regions get adjacent cells.
+    4. **orientation** — among adjacent cells, the direction from one to the other follows the direction between the
+       input centroids.
+
+    Stages 2 to 4 exchange cells only where no group ends up in more pieces, or with more cells outside its largest
+    piece.
 
     Parameters
     ----------
-    every : int
-        Run the pipeline every *N* iterations.
     max_passes : int
-        Maximum repair passes per active stage per call.  Kept small (default
-        3) to avoid slowing down each iteration; the loop over all iterations
-        compensates.
+        Maximum passes of stages 2 to 4.  Default ``20``.
     group_contiguity : bool
         Enable stage 1.  Default ``True``.
-    adjacency : bool
-        Enable stage 2.  Default ``True``.
+    compactness : bool or None
+        Enable stage 2.  ``None`` (default): only with ``group_by``.
+    adjacency : bool or None
+        Enable stage 3.  ``None`` (default): only without ``group_by``.
     orientation : bool
-        Enable stage 3.  Default ``True``.
+        Enable stage 4.  Default ``True``.
     """
 
-    every: int = 5
-    max_passes: int = 3
+    max_passes: int = 20
     group_contiguity: bool = True
-    adjacency: bool = True
+    compactness: bool | None = None
+    adjacency: bool | None = None
     orientation: bool = True
 
+    def __new__(cls, *args: Any, **kwargs: Any) -> TopologyRepair:
+        if args or "every" in kwargs:
+            raise TypeError(
+                "TopologyRepair no longer takes every (removed in carto-flow 3.0.0): the repair runs once, after the "
+                "points have settled. Pass the other settings by name."
+            )
+        return super().__new__(cls)
+
     def __post_init__(self) -> None:
-        if self.every < 1:
-            raise ValueError(f"TopologyRepair.every must be >= 1, got {self.every}")
         if self.max_passes < 1:
             raise ValueError(f"TopologyRepair.max_passes must be >= 1, got {self.max_passes}")
 
@@ -97,7 +104,7 @@ class VoronoiOptions:
     show_progress : bool
         Print the largest step of each iteration.
     debug : bool
-        Print the details of each topology repair.
+        Print what the topology repair did.
     prescale_components : bool
         If ``True``, detect connected-component groups (sets of geometries that
         touch or share a boundary) and uniformly scale each group to its target
@@ -108,15 +115,17 @@ class VoronoiOptions:
         components too, unless the ``MorphOptions`` given as ``premorph`` sets
         ``component_scaling`` itself. After a ``premorph`` with ``component_scaling="flow"`` the components already have
         their sizes and are not scaled again.
-    fix_topology : int, TopologyRepair, or None
-        Periodic topology permutation pipeline.  With ``weights`` it makes the run much slower and can
-        move generators away from their weighted positions, so it suits unweighted runs.
+    fix_topology : bool, TopologyRepair or None
+        Topology repair after the points have settled: cells are exchanged between regions.
 
-        * ``None`` *(default)* — disabled.
-        * **int** *N* — enable all three stages, run every *N* iterations with
-          ``max_passes=3``.
-        * :class:`TopologyRepair` — full control over cadence, passes, and
-          which stages are active.
+        * ``None`` *(default)* — on with ``group_by`` and without ``weights``, else off.
+        * ``True`` — on.  With ``group_by`` it keeps each group in one region, then aligns the directions between
+          neighbors; without it, it restores input neighbors and aligns directions.
+        * ``False`` — off.
+        * :class:`TopologyRepair` — on, with the stages given.
+
+        The repair does not take the sizes of the cells into account, so ``True`` and :class:`TopologyRepair` raise a
+        ``ValueError`` with ``weights``.
     area_error_tol : float
         Area accuracy of the cells, as a relative error (``0.01`` = 1 %).
         With ``area_control=True`` the offsets of the power cells are solved
@@ -152,9 +161,10 @@ class VoronoiOptions:
     intra_group_spring : float or None
         Spring strength for adjacent regions of the **same group** (``group_by`` of
         :func:`~carto_flow.voronoi_cartogram.create_voronoi_cartogram`).  When set, ``adjacency_spring`` applies
-        only to adjacent pairs of different groups and ``intra_group_spring`` only to pairs within a group, for
-        example ``adjacency_spring=0.1, intra_group_spring=0.5`` to keep the districts of a state together.  ``None``
-        (default): ``adjacency_spring`` applies to all adjacent pairs.  Not supported on the sphere.
+        only to adjacent pairs of different groups and ``intra_group_spring`` only to pairs within a group.  ``None``
+        (default): ``0.5`` with ``group_by`` and ``weights``, which makes split groups less likely; otherwise
+        ``adjacency_spring`` applies to all adjacent pairs.  ``0`` = no pull within a group.  Not supported on the
+        sphere.
     grid_resolution : int
         Cells along the longer side of the grid on which the velocity field of an elastic outline is computed
         (``elasticity > 0``); no effect on a rigid outline.  200-400 is a good range.  Default ``300``.
@@ -168,13 +178,11 @@ class VoronoiOptions:
     ...     gdf,
     ...     options=VoronoiOptions(record_history=5),
     ... )
-    >>> # Topology repair every 10 iterations, adjacency stage only
+    >>> # Topology repair, input neighbors only
     >>> from carto_flow.voronoi_cartogram import TopologyRepair
     >>> result = create_voronoi_cartogram(
     ...     gdf,
-    ...     options=VoronoiOptions(
-    ...         fix_topology=TopologyRepair(every=10, group_contiguity=False, orientation=False)
-    ...     ),
+    ...     options=VoronoiOptions(fix_topology=TopologyRepair(adjacency=True, orientation=False)),
     ... )
     """
 
@@ -186,7 +194,7 @@ class VoronoiOptions:
     show_progress: bool = False
     debug: bool = False
     prescale_components: bool = False
-    fix_topology: int | TopologyRepair | None = None
+    fix_topology: bool | TopologyRepair | None = None
     area_error_tol: float = 0.01
     generator_anchor: float | None = None
     adjacency_spring: float = 0.0
@@ -212,8 +220,12 @@ class VoronoiOptions:
             and self.record_history < 1
         ):
             raise ValueError(f"record_history as int must be >= 1, got {self.record_history}")
-        if isinstance(self.fix_topology, int) and not isinstance(self.fix_topology, bool) and self.fix_topology < 1:
-            raise ValueError(f"fix_topology as int must be >= 1, got {self.fix_topology}")
+        if not (self.fix_topology is None or isinstance(self.fix_topology, (bool, np.bool_, TopologyRepair))):
+            raise TypeError(
+                "fix_topology must be True, False, None or a TopologyRepair, got "
+                f"{self.fix_topology!r}. It takes no number of iterations any more (removed in carto-flow 3.0.0): the "
+                "repair runs once, after the points have settled."
+            )
         if self.generator_anchor is not None and not 0.0 <= self.generator_anchor <= 1.0:
             raise ValueError(f"generator_anchor must be in [0, 1], got {self.generator_anchor}")
         if self.adjacency_spring < 0:
@@ -222,14 +234,6 @@ class VoronoiOptions:
             raise ValueError(f"intra_group_spring must be >= 0, got {self.intra_group_spring}")
         if self.grid_resolution < 10:
             raise ValueError(f"grid_resolution must be >= 10, got {self.grid_resolution}")
-
-    def _topology_repair(self) -> TopologyRepair | None:
-        """Return a resolved TopologyRepair, or None if disabled."""
-        if self.fix_topology is None or self.fix_topology is False:
-            return None
-        if isinstance(self.fix_topology, TopologyRepair):
-            return self.fix_topology
-        return TopologyRepair(every=int(self.fix_topology))
 
     def copy_with(self, **kwargs: Any) -> VoronoiOptions:
         """Return a new VoronoiOptions with specified fields overridden."""

@@ -11,10 +11,11 @@ import pytest
 from shapely.geometry import MultiPolygon, Point, box
 
 from carto_flow.data import load_us_census
+from carto_flow.geo_utils.contiguity import split_groups
 from carto_flow.symbol_cartogram import SquareTiling, TileLayout, TileLayoutOptions, create_symbol_cartogram
 from carto_flow.symbol_cartogram.layouts import TileLayoutResult, get_layout, group_by_layouts
 from carto_flow.symbol_cartogram.layouts.tiles._allocation import allocate_tiles, allocation_size, land_parts
-from carto_flow.symbol_cartogram.layouts.tiles._assignment import neighbor_lists, split_groups
+from carto_flow.symbol_cartogram.layouts.tiles._assignment import neighbor_lists
 
 
 def _grid(nx: int, ny: int, x0: float = 0.0, y0: float = 0.0) -> list:
@@ -30,7 +31,7 @@ def _tiles_per_region(result, n: int) -> np.ndarray:
 
 
 def _components(tiles, nbrs) -> int:
-    from carto_flow.symbol_cartogram.layouts.tiles._assignment import components_of
+    from carto_flow.geo_utils.contiguity import components_of
 
     return len(components_of(list(tiles), nbrs))
 

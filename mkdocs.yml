@@ -161,7 +161,7 @@ nav:
         - Tilegram Format: explanations/tilegram-format.md
     - Voronoi Cartogram:
         - Algorithm: explanations/voronoi-cartogram-algorithm.md
-        - Contiguity Repair: explanations/voronoi-cartogram-contiguity.md
+        - Topology Repair: explanations/voronoi-cartogram-contiguity.md
     - Compaction:
         - How Compaction Works: explanations/compaction.md
   - Performance:

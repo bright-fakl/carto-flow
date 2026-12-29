@@ -14,6 +14,7 @@ from shapely.ops import unary_union
 
 from carto_flow._history import History
 from carto_flow._result_input import read_input, state_polygons, uncrossed
+from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 from carto_flow.geo_utils.interior import central_points
 from carto_flow.geo_utils.landmark_sets import check_sets
 from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
@@ -26,16 +27,19 @@ from carto_flow.geo_utils.validity import (
     point_polygon,
 )
 
+from .contiguity import _repair_topology
 from .convergence import DEFAULT_MAX_ITERATIONS, ConvergenceMonitor
 from .fields._field import CellField
 from .fields._geometry import _keep_polygonal
 from .history import VoronoiSnapshot
-from .options import VoronoiOptions
+from .options import TopologyRepair, VoronoiOptions
 from .result import VoronoiCartogram
 from .sphere import _sphere_voronoi
 
 # Generator anchor used with ``premorph`` and area control when ``VoronoiOptions.generator_anchor`` is None.
 PREMORPH_GENERATOR_ANCHOR = 0.25
+# Spring within groups used with ``group_by`` and weights when ``VoronoiOptions.intra_group_spring`` is None.
+WEIGHTED_GROUP_SPRING = 0.5
 
 
 def _make_outer_boundary(geometries, spec, *, _union=None):
@@ -200,12 +204,42 @@ def _check_settings(weights, area_control, elasticity, premorph, options) -> Non
     if not 0.0 <= elasticity <= 1.0:
         raise ValueError(f"elasticity must be in [0, 1], got {elasticity}")
     prescaled = options is not None and options.prescale_components
+    if weights is not None and options is not None and options.fix_topology not in (None, False):
+        raise ValueError(
+            "fix_topology cannot be used with weights: the repair exchanges cells between regions without regard to "
+            "their sizes. Leave it out; group_by pulls the regions of a group together, see "
+            "VoronoiOptions.intra_group_spring."
+        )
     if weights is not None and not area_control and premorph in (None, False) and not prescaled:
         raise ValueError(
             "weights have no effect with area_control=False: plain Voronoi cells do not follow them. Leave out "
             "weights, set area_control=True, or size the regions first with premorph or "
             "VoronoiOptions(prescale_components=True)."
         )
+
+
+def _repair_at_end(cells: list, gdf: gpd.GeoDataFrame, group_by: str | None, topo: TopologyRepair) -> np.ndarray:
+    """Cell of each region of *gdf* after the topology repair: region *i* gets ``cells[slot_of[i]]``."""
+    geometries = list(gdf.geometry)
+    groups = None if group_by is None else list(gdf[group_by])
+    slot_of, _ = _repair_topology(
+        cells,
+        geometries,
+        groups,
+        _input_pairs(geometries),
+        group_contiguity=topo.group_contiguity and groups is not None,
+        compactness=topo.compactness,
+        adjacency=topo.adjacency,
+        orientation=topo.orientation,
+        max_passes=topo.max_passes,
+    )
+    return slot_of
+
+
+def _input_pairs(geometries: list) -> list[tuple[int, int]]:
+    """Pairs of geometries whose borders run alongside each other."""
+    tolerance = contact_tolerance(geometries)
+    return [(i, j) for i, j, _ in find_bordering_pairs(geometries, buffer=tolerance, min_length=tolerance)]
 
 
 def _result_landmarks(landmarks: Mapping[str, gpd.GeoDataFrame] | None) -> dict[str, gpd.GeoDataFrame] | None:
@@ -334,9 +368,14 @@ def create_voronoi_cartogram(
         recording, springs, anchor).  Defaults to :class:`VoronoiOptions` with all defaults.
     group_by : str or None
         Column in *gdf* identifying a grouping of rows (e.g. state for
-        congressional districts).  Topology repair (``options.fix_topology``) uses it for stage 1 (group
-        contiguity), and ``options.intra_group_spring`` for its pairs.  On its own it has no effect on the cells.
-        ``None`` = no grouping.
+        congressional districts).  Without ``weights``, cells are exchanged between regions after the points have
+        settled, to join the cells of each group (``options.fix_topology``), and then the directions between neighbors
+        are aligned.  With ``weights``, a spring pulls the regions of a group together
+        (``options.intra_group_spring``).  There is no guarantee that no group is split: the spring only makes splits
+        less likely and can leave many, and the exchange can leave a group split across separate parts of the outline
+        or where it finds no way to join it.  To keep groups together, above all with ``weights``, give each group one
+        cell with :func:`~carto_flow.create_grouped_cartogram` and fill it with
+        :func:`~carto_flow.subdivide`.  ``None`` = no grouping.
     premorph : bool, MorphOptions, or None
         Morph the regions with the flow cartogram
         (:func:`carto_flow.flow_cartogram.create_flow_cartogram`) by the same weights
@@ -446,8 +485,6 @@ def create_voronoi_cartogram(
 
     >>> result = create_voronoi_cartogram(gdf, elasticity=0.5, options=VoronoiOptions(grid_resolution=300))
     """
-    from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
-
     if removed:
         _reject_arguments(removed)
     computed, continued = None, None
@@ -555,14 +592,19 @@ def create_voronoi_cartogram(
 
     positions: np.ndarray = central_points(geometries)
 
-    topo = options._topology_repair()
-    if topo is not None and area_control and weights is not None:
-        warnings.warn(
-            "fix_topology with weights makes the run much slower and can move generators away from their "
-            "weighted positions; it suits unweighted runs.",
-            UserWarning,
-            stacklevel=2,
-        )
+    # With group_by, areas by weight are kept by a spring within each group, equal areas allow exchanging cells.
+    repair = options.fix_topology
+    if repair is None:
+        repair = group_by is not None and weights is None
+    topo = None
+    if isinstance(repair, TopologyRepair):
+        topo = repair
+    elif repair:
+        topo = TopologyRepair()
+    group_spring = options.intra_group_spring
+    if group_spring is None and group_by is not None and weights is not None:
+        group_spring = WEIGHTED_GROUP_SPRING
+
     # With area control, districts of weight zero end without a cell.
     zero = np.zeros(len(geometries), dtype=bool)
     if weights_arr is not None and area_control:
@@ -570,7 +612,7 @@ def create_voronoi_cartogram(
 
     adj_pairs: list[tuple[int, int]] | None = None
     intra_adj_pairs: list[tuple[int, int]] | None = None
-    need_adj = options.adjacency_spring > 0 or options.intra_group_spring is not None or topo is not None
+    need_adj = options.adjacency_spring > 0 or group_spring is not None
     if need_adj:
         tolerance = contact_tolerance(geometries)
         adj_pairs = [
@@ -580,7 +622,7 @@ def create_voronoi_cartogram(
         ]
     # Split adj_pairs into cross-group and intra-group when intra_group_spring is active.
     # adjacency_spring then applies only to cross-group pairs; intra_group_spring to same-group.
-    if group_by is not None and options.intra_group_spring is not None and adj_pairs:
+    if group_by is not None and group_spring is not None and adj_pairs:
         _grp = list(gdf[group_by])
         intra_adj_pairs = [(i, j) for i, j in adj_pairs if _grp[i] == _grp[j]]
         adj_pairs = [(i, j) for i, j in adj_pairs if _grp[i] != _grp[j]]
@@ -598,7 +640,7 @@ def create_voronoi_cartogram(
         adj_pairs=adj_pairs,
         intra_adj_pairs=intra_adj_pairs,
         adjacency_spring=options.adjacency_spring,
-        intra_group_spring=options.intra_group_spring or 0.0,
+        intra_group_spring=group_spring or 0.0,
         generator_anchor=anchor,
         elasticity=float(elasticity),
         geometries=geometries,
@@ -613,119 +655,9 @@ def create_voronoi_cartogram(
     stop_reason = "step_limit"
     max_iter = DEFAULT_MAX_ITERATIONS if options.n_iter is None else options.n_iter
 
-    _groups_array = list(gdf[group_by]) if group_by is not None else None
-    _gdf_labels = gdf.index.tolist()
-
     for i in range(max_iter):
         x_prev = field.get_points()
         field.relax()
-
-        if topo is not None and (i + 1) % topo.every == 0:
-            from .contiguity import _compose_permutation_without
-
-            _cells_list = list(field.get_cells())
-            _slot_of, _ = _compose_permutation_without(
-                zero,
-                _cells_list,
-                _groups_array,
-                adj_pairs,
-                group_contiguity=topo.group_contiguity,
-                adjacency=topo.adjacency,
-                orientation=topo.orientation,
-                max_passes=topo.max_passes,
-                geom_positions=positions,
-            )
-            # Rebuild _cells_list in permuted order for intersection-midpoint relocation.
-            _cells_list = [_cells_list[s] for s in _slot_of]
-
-            # Apply the composed permutation. For each cycle, relocate each district
-            # via intersection-midpoint mirroring to reduce overshoot on large↔small swaps.
-            changed = np.where(_slot_of != np.arange(len(_slot_of)))[0]
-            if len(changed) > 0:
-                import shapely as sh
-                from shapely.geometry import LineString
-
-                orig_pts = field.points.copy()
-                new_pts = field.points[_slot_of].copy()  # default: simple swap
-
-                _debug_cycles: list[list[int]] = []
-                relocated: set[int] = set()
-
-                visited = np.zeros(len(_slot_of), dtype=bool)
-                for start in changed:
-                    if visited[start]:
-                        continue
-                    cycle: list[int] = []
-                    cur = int(start)
-                    while not visited[cur]:
-                        visited[cur] = True
-                        cycle.append(cur)
-                        cur = int(_slot_of[cur])
-                    if options.debug:
-                        _debug_cycles.append(cycle)
-                    k = len(cycle)
-                    for ci, d in enumerate(cycle):
-                        prev_d = cycle[(ci - 1) % k]
-                        next_d = cycle[(ci + 1) % k]
-                        cell_d_old = _cells_list[prev_d]  # d's current cell
-                        cell_next_old = _cells_list[d]  # next_d's current cell
-                        pd = orig_pts[d]
-                        pnext = orig_pts[next_d]
-                        diff = pd - pnext
-                        dist = float(np.linalg.norm(diff))
-                        if dist < 1e-12:
-                            continue  # degenerate; keep simple swap
-                        dir_u = diff / dist
-                        scale = (
-                            max(
-                                cell_d_old.bounds[2] - cell_d_old.bounds[0],
-                                cell_d_old.bounds[3] - cell_d_old.bounds[1],
-                                cell_next_old.bounds[2] - cell_next_old.bounds[0],
-                                cell_next_old.bounds[3] - cell_next_old.bounds[1],
-                            )
-                            + dist
-                        )
-                        ray_d = LineString([
-                            (pd[0], pd[1]),
-                            (pd[0] + dir_u[0] * scale, pd[1] + dir_u[1] * scale),
-                        ])
-                        ray_n = LineString([
-                            (pnext[0], pnext[1]),
-                            (pnext[0] - dir_u[0] * scale, pnext[1] - dir_u[1] * scale),
-                        ])
-                        inter_d = sh.intersection(cell_d_old.boundary, ray_d)
-                        inter_n = sh.intersection(cell_next_old.boundary, ray_n)
-                        if sh.is_empty(inter_d) or sh.is_empty(inter_n):
-                            continue  # generator outside cell; keep simple swap
-                        pts_d = sh.get_coordinates(inter_d)
-                        pts_n = sh.get_coordinates(inter_n)
-                        fa = pts_d[np.argmax(pts_d @ dir_u - pnext @ dir_u)]
-                        fb = pts_n[np.argmax(pts_n @ -dir_u - pd @ -dir_u)]
-                        pivot = (fa + fb) / 2.0
-                        new_pts[d] = 2.0 * pivot - pd
-                        if options.debug:
-                            relocated.add(d)
-
-                field.points[:] = new_pts
-
-                if options.debug and _debug_cycles:
-                    print(f"[topology repair] iter {i + 1}: {len(changed)} districts in {len(_debug_cycles)} cycles")
-                    for cycle in _debug_cycles:
-                        k = len(cycle)
-                        lbls = [str(_gdf_labels[d]) for d in cycle]
-                        if k == 2:
-                            print(f"  2-cycle  [{lbls[0]} ↔ {lbls[1]}]")
-                        else:
-                            print(f"  {k}-chain  [{' → '.join(lbls)} → ...]")
-                        for d in cycle:
-                            ox, oy = orig_pts[d]
-                            nx, ny = new_pts[d]
-                            method = "intersection-midpoint" if d in relocated else "simple-swap (degenerate)"
-                            print(
-                                f"    {_gdf_labels[d]!s:<20s}  "
-                                f"({ox:+.4f}, {oy:+.4f}) → ({nx:+.4f}, {ny:+.4f})"
-                                f"  [{method}]"
-                            )
 
         curr = field.get_points()
         max_disp = float(np.linalg.norm(curr - x_prev, axis=1).max())
@@ -766,10 +698,28 @@ def create_voronoi_cartogram(
                 break
 
     cells = field.get_cells()
+    positions = field.get_points()
+    if topo is not None:
+        slot_of = _repair_at_end(list(cells), gdf, group_by, topo)
+        moved = int((slot_of != np.arange(len(slot_of))).sum())
+        if options.debug:
+            print(f"[topology repair] {moved} of {len(slot_of)} regions changed their cell")
+        if moved:
+            cells = cells[slot_of]
+            positions = positions[slot_of]
+            if history_obj is not None:
+                history_obj.add_snapshot(
+                    VoronoiSnapshot(
+                        iteration=len(steps),
+                        positions=positions.copy(),
+                        max_step=float("nan"),
+                        cells=cells.copy() if options.record_cells else None,
+                    )
+                )
     # A cell without area is returned as a point at its generator.
     for k in np.flatnonzero(zero):
         if cells[k].area == 0:
-            cells[k] = point_polygon(Point(field.points[k]))
+            cells[k] = point_polygon(Point(positions[k]))
 
     # Per-geometry signed area errors (% deviation from target).  The targets
     # are shares of the final boundary, which an elastic boundary may have
@@ -814,7 +764,7 @@ def create_voronoi_cartogram(
     }
 
     result = VoronoiCartogram(
-        positions=field.get_points(),
+        positions=positions,
         cells=cells,
         metrics=metrics,
         options=options,

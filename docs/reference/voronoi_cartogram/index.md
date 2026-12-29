@@ -31,7 +31,7 @@ graph TD
 | Sub-module | Description |
 |------------|-------------|
 | **[API](api.md)** | `create_voronoi_cartogram`, `make_groups_contiguous` |
-| **[Options](options.md)** | `VoronoiOptions`, `TopologyRepair` — iteration count, stopping criteria, topology repair schedule, springs, anchor, grid of the elastic outline |
+| **[Options](options.md)** | `VoronoiOptions`, `TopologyRepair` — iteration count, stopping criteria, topology repair, springs, anchor, grid of the elastic outline |
 | **[Result](result.md)** | `VoronoiCartogram`, `TopologyAnalysis`, `TopologyRepairReport` — positions, cells, metrics, plot & repair methods |
 | **[History](history.md)** | `VoronoiSnapshot` — per-iteration snapshot |
 
@@ -39,7 +39,7 @@ graph TD
 
 | Sub-module | Description |
 |------------|-------------|
-| **[Contiguity](contiguity.md)** | `make_groups_contiguous` — repair satellite Voronoi cells for grouped regions |
+| **[Contiguity](contiguity.md)** | `make_groups_contiguous` — join the cells of each group of an unweighted cartogram |
 
 ## Output
 
@@ -86,21 +86,26 @@ result = vor.create_voronoi_cartogram(
 result = vor.create_voronoi_cartogram(world, weights="pop_est", projection="sphere")
 ```
 
-### Topology Repair
+### Groups and Topology Repair
 
-When grouped regions (e.g. congressional districts by state) produce
-disconnected satellite cells, pass `group_by` to the main call and
-call `repair_topology()` on the result:
+`group_by` keeps the regions of a group together, such as the districts of a state.
+With equal areas cells are exchanged between regions after the points have settled.
+With `weights`, a spring pulls the regions of a group together. Neither guarantees
+that no group is split. A [grouped cartogram](../../how-to/grouped-cartograms.ipynb),
+which gives each group one cell and fills it with the members, keeps groups together
+better, with straight borders between them; a group can still be split where the
+outline cuts its cell apart.
 
 ```python
-result = vor.create_voronoi_cartogram(
-    gdf, weights="value",
-    group_by="state",
-)
-report = result.repair_topology("state")
-result = report.cartogram
+result = vor.create_voronoi_cartogram(districts, group_by="state")
+
+# the same repair on a result computed without it
+result = vor.create_voronoi_cartogram(states)
+report = result.repair_topology()
 print(report.after)
 ```
+
+See [Topology Repair](../../explanations/voronoi-cartogram-contiguity.md).
 
 ### Recording History
 

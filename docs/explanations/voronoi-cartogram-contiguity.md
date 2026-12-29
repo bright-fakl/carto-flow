@@ -1,205 +1,142 @@
-# Contiguity Repair in the Voronoi Cartogram
+# Topology Repair in the Voronoi Cartogram
 
 ## Overview
 
-When a dataset contains **grouped sub-regions** — for example, congressional
-districts grouped by state — the Voronoi relaxation may produce **satellite
-cells**: Voronoi cells that belong to a group but are geometrically
-disconnected from the rest of that group's cells. A satellite arises when a
-generator for district A drifts close enough to district B's territory that
-an intervening district C "clips" district A's cell in two.
+The Lloyd relaxation gives every region a cell of the wanted size, but it does not know which regions belong together.
+The districts of a state can end up in several separate pieces, and regions that touch in the input can end up apart.
+`group_by` names the column that says which regions belong together. It does not guarantee that no group is split.
+What it does depends on the cell areas:
 
-Contiguity repair detects these satellites and corrects them by permuting
-generator positions so that each group's cells form a contiguous region.
+| Cells | What keeps a group together | Guarantee |
+|---|---|---|
+| Equal areas (no `weights`) | After the points have settled, cells are exchanged between regions | None: the repair joins the groups it can, and a `UserWarning` names those it leaves split |
+| Areas by `weights` | A spring pulls the regions of a group together during the run | None: splits are less likely, and many groups can stay split |
 
-The implementation is in
-[`contiguity.py`](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/voronoi_cartogram/contiguity.py).
+Exchanging cells ignores their sizes, so it is not available with `weights`.
 
----
-
-## Problem Statement
-
-Given:
-- A set of Voronoi cells (one per district) partitioned into groups (states)
-- An adjacency graph on cells derived from shared edges
-
-A group has a **satellite** if its cells form more than one connected
-component in the adjacency graph. The satellite components are all
-components except the largest (the "main body").
-
-Naive approaches (e.g. re-initializing dislocated generators) tend to
-oscillate. The slot-permutation approach avoids this by operating directly
-on the assignment of generators to slots, preserving area balance.
-
----
-
-## Algorithm: Slot Permutation
-
-The repair works on a **slot** abstraction: slot $s$ holds a generator with
-a fixed position, and the group assignment of slot $s$ can be changed by
-swapping it with another slot.
-
-### Step 1 — Build the Adjacency Graph
-
-`find_bordering_pairs` (from `geo_utils/adjacency.py`) identifies
-pairs of cells whose boundaries run alongside each other (within a small tolerance). This gives
-a cell-level adjacency graph $G$.
-
-### Step 2 — Find Satellites
-
-For each group, run a BFS on $G$ restricted to that group's slots. Groups
-with more than one connected component have satellites.
-
-### Step 3 — Route a Swap Path
-
-For each satellite component, find a path in the full adjacency graph $G$
-from any cell in the satellite to any cell in the group's main body. The
-path traverses cells of **other** groups.
-
-Along this path, slots are swapped one by one, moving the satellite's label
-toward the main body. After each swap the group now occupies a different
-slot; the swap cascade terminates when the satellite merges with the main body.
-
-### Step 4 — Articulation-Point Guard
-
-Before performing a swap, the algorithm checks whether the swap would
-**disconnect** another group (i.e. whether the cell being vacated is an
-articulation point in the other group's subgraph). If so, the swap is
-skipped and an alternative path is tried.
-
-This guard prevents "solving" one satellite at the cost of creating a new
-one in a different group.
-
-### Step 4.5 — Compactness Enhancement
-
-After contiguity is restored, a second pass improves the spatial compactness of
-each group via boundary swaps between adjacent groups. Each candidate swap is
-accepted only when it reduces a combined inertia-plus-shared-edge-length metric
-**and** does not disconnect either involved group (articulation-point check
-applied again). This stage runs automatically whenever `group_by` is supplied;
-it has no separate flag in `TopologyRepair`.
-
-### Step 5 — Generator Relocation
-
-After permuting slots (which moves group assignments), the generator
-**positions** are also moved. For a 2-swap between slots $d$ and $d'$,
-the new position is computed via **intersection-midpoint mirroring**:
-
-1. Cast rays from $\mathbf{p}_d$ and $\mathbf{p}_{d'}$ toward each other's
-   cell boundary.
-2. Find the intersection points $f_a$, $f_b$ of the rays with those boundaries.
-3. Place the new generator at $2 \cdot \text{midpoint}(f_a, f_b) - \mathbf{p}_d$.
-
-This mirrors the generator across the shared boundary, reducing overshoot for
-large ↔ small cell swaps. For degenerate cases (rays miss the cell) it
-falls back to a simple position swap.
-
-### Iteration
-
-Passes repeat until no satellites remain or `max_passes` is reached.
-A "lock" set prevents re-swapping the same slot in the same pass, avoiding
-oscillation.
-
----
-
-## API
-
-### Automated Repair During Iteration
-
-Pass a `TopologyRepair` object to `VoronoiOptions.fix_topology`:
+To keep groups together, above all on weighted maps, make a
+[grouped cartogram](../how-to/grouped-cartograms.ipynb) instead: each group gets one cell, and its members fill it.
 
 ```python
-import carto_flow.voronoi_cartogram as vor
+from carto_flow import create_grouped_cartogram, subdivide
 
-options = vor.VoronoiOptions(
-    n_iter=100,
-    fix_topology=vor.TopologyRepair(
-        every=5,          # run repair every 5 iterations
-        max_passes=3,     # up to 3 swap passes per repair step
-        group_contiguity=True,  # fix satellite cells
-        adjacency=True,         # fix violated adjacency
-        orientation=True,       # fix misaligned generator orientation
-    ),
-)
+# a column of ones gives every member the same area
+result = create_grouped_cartogram("voronoi", districts.assign(count=1), by="state", size="count")
+cells, _ = subdivide(result.groups, result.members, by="state", size="count")
+```
 
-result = vor.create_voronoi_cartogram(
-    districts_gdf,
-    weights="population",
+The borders between groups are then straight. A group can still be split when the outline cuts its cell apart.
+
+## The repair
+
+The repair changes which region owns which cell. No cell changes its shape, so the areas stay as they are. It has
+four stages, in this order.
+
+### 1. Groups
+
+Two cells are neighbors when their borders run alongside each other. A group needs repair when its cells are split
+further than its input geometries: when its cells form more pieces than the input, or when a piece beside the largest
+holds more cells than the input has regions in the corresponding piece. A group on a mainland and an island in the
+input may stay in two such pieces. The repair then joins every group as far as it can.
+
+1. **Swaps.** Two neighboring groups exchange one cell each when that lowers the number of extra pieces, or leaves it
+   unchanged and brings the cells closer to where the groups lie on the map.
+2. **Chains.** A stray cell that no swap can fix changes group along a chain of up to three other groups. Each group of
+   the chain takes one cell from the next, and the group of the stray cell gains a cell next to its largest piece. A
+   stray piece of several cells moves this way one cell at a time.
+
+Every group keeps its number of cells. The regions of a group whose cells changed are then matched to its cells: the
+input centroids of the regions are moved and scaled onto the cells of the group, and each region takes the nearest.
+The [symbol tile layout](symbol-cartogram-tile-layout.md) repairs its groups with the same swaps and chains.
+
+### 2. Compactness
+
+Neighboring groups exchange cells, and an outlying cell of a group moves inward along a short cycle of cells, when that
+lowers the spread of the cells around the center of their group relative to the length of the borders inside the groups.
+A group counts as more compact the nearer its cells lie to its center. The gain is small for a group whose shape the
+outline sets.
+
+### 3. Neighbors
+
+Pairs of regions that touch in the input but not in the cartogram are brought together by swapping the cells of two
+regions, when that raises the number of touching input pairs.
+
+### 4. Directions
+
+Among touching cells, the direction from one to the other is compared with the direction between the input centroids.
+Two regions swap cells when that turns directions toward those of the input without separating touching pairs.
+
+Stages 2 to 4 make an exchange only if no group ends up in more pieces, or with more cells outside its largest piece.
+Keeping groups together comes before the aim of each of these stages.
+
+## Using it
+
+### With `group_by`
+
+With `group_by` and no `weights`, the run ends with stages 1, 2 and 4:
+
+```python
+from carto_flow.voronoi_cartogram import create_voronoi_cartogram
+
+result = create_voronoi_cartogram(districts, group_by="state")
+```
+
+`VoronoiOptions.fix_topology` turns the repair off (`False`), or on for a run without `group_by` (`True`), where it
+runs stages 3 and 4. A [`TopologyRepair`](../reference/voronoi_cartogram/options.md) chooses the stages:
+
+```python
+from carto_flow.voronoi_cartogram import TopologyRepair, VoronoiOptions
+
+# also bring input neighbors together
+result = create_voronoi_cartogram(
+    districts,
     group_by="state",
-    options=options,
+    options=VoronoiOptions(fix_topology=TopologyRepair(adjacency=True)),
 )
 ```
 
-When `fix_topology` is set, repair runs automatically at iteration multiples
-of `every`. Running repair periodically during iteration (rather than only at
-the end) allows the relaxation to recover from the permutation and reach a
-better final state.
+Stage 3 trades directions for neighbors.
 
-### Post-hoc Repair
+With `weights`, `group_by` sets `VoronoiOptions.intra_group_spring` to `0.5`; `intra_group_spring=0` switches it off. A
+run with the spring can stop as `"stalled"`, with exact areas, when the pull keeps the points moving.
 
-Call `repair_topology()` on the result after the main run:
+### On a result
+
+`repair_topology()` runs the same stages on an unweighted result and reports the state before and after:
 
 ```python
-result = vor.create_voronoi_cartogram(
-    districts_gdf,
-    weights="population",
-    group_by="state",
-)
-
 report = result.repair_topology("state")
-result = report.cartogram
-
-# Inspect what was fixed
-print(f"Discontiguous groups remaining: {report.after.n_discontiguous_groups}")
-print(f"Violated adjacency pairs: {report.after.n_violated_adjacency}")
+print(report.after)
 ```
 
-`TopologyRepairReport` contains:
-- `.cartogram` — the repaired `VoronoiCartogram`
-- `.before` — `TopologyAnalysis` snapshot taken before repair
-- `.after` — `TopologyAnalysis` snapshot taken after repair
+`make_groups_contiguous()` runs stage 1 on a GeoDataFrame of cells. It has no input geometries, so it makes every group
+one piece.
 
-### Standalone Function
+## Limits
 
-`make_groups_contiguous()` operates directly on a GeoDataFrame of Voronoi
-cells without going through the cartogram pipeline:
+Some groups cannot be joined by any exchange of cells:
 
-```python
-from carto_flow.voronoi_cartogram import make_groups_contiguous
+- A group cannot reach across a gap in the outline, such as between a mainland and an island.
+- Each part of an outline that is not connected to the rest holds as many cells as its area gives it. When that differs
+  from the number of regions of the groups that belong there, as it can with equal areas on a world map, cells of one
+  group lie on a part where they cannot reach the others. `premorph` sizes each part by the regions on it, which avoids
+  this.
 
-fixed_gdf, remaining_satellites = make_groups_contiguous(
-    voronoi_cells_gdf,
-    group_by="state",
-    max_passes=20,
-    show_progress=True,
-)
-print(f"Unresolved satellites: {len(remaining_satellites)}")
-```
-
-`remaining_satellites` is a list of `(group_id, row_indices)` tuples for
-any components that could not be merged (e.g. topological dead-ends).
-
----
+The repair is also a search over short chains, so it can leave a group split that a longer exchange would join. The
+remaining splits are named in a `UserWarning`. Groups that are scattered over the input map can only be joined by moving
+regions far from their neighbors.
 
 ## Topology Analysis
 
-`TopologyAnalysis` (from `result.py`) reports three types of topology issues:
+`analyze_topology()` reports three kinds of issues:
 
 | Issue | Attribute | Description |
 |---|---|---|
-| Discontiguous groups | `discontiguous_groups` | Groups with satellite cells |
-| Violated adjacency | `violated_adjacency` | Pairs that should be adjacent but share no edge |
-| Misaligned orientation | `misaligned_orientation` | Pairs where relative generator orientation does not match expected adjacency direction |
-
-All three can be repaired by `TopologyRepair` with the corresponding flags
-(`group_contiguity`, `adjacency`, `orientation`).
-
----
+| Discontiguous groups | `discontiguous_groups` | The pieces of a group beyond its largest one |
+| Violated adjacency | `violated_adjacency` | Input neighbors whose cells do not touch |
+| Misaligned orientation | `misaligned_orientation` | Touching pairs whose direction is reversed against the input |
 
 ## Source Reference
 
-- `_compose_topology_permutation()` — assembles the full permutation from satellite detection + path routing
-- `make_groups_contiguous()` — public standalone entry point
-- Both in [`src/carto_flow/voronoi_cartogram/contiguity.py`](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/voronoi_cartogram/contiguity.py)
-- `TopologyRepair` — [`src/carto_flow/voronoi_cartogram/options.py`](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/voronoi_cartogram/options.py)
-- `TopologyAnalysis`, `TopologyRepairReport` — [`src/carto_flow/voronoi_cartogram/result.py`](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/voronoi_cartogram/result.py)
+- [`geo_utils/contiguity.py`](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/geo_utils/contiguity.py): the group repair and the neighbor stage
+- [`voronoi_cartogram/contiguity.py`](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/voronoi_cartogram/contiguity.py): the direction stage and `make_groups_contiguous()`

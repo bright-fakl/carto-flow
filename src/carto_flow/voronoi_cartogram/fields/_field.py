@@ -23,6 +23,9 @@ from ._power import ClippedPowerDiagram, PowerFit
 # steps lead to depend on how far the areas are off: with 0.01 and more, start
 # points moved by a meter rearranged parts of a map.
 STEP_AREA_TOL = 1e-3
+#: Moves in a row that reverse a point's previous move after which its step is halved at each further reversal; after as
+#: many moves in a row that do not, it doubles again.
+BOUNCE_MOVES = 8
 
 
 class CellField:
@@ -76,6 +79,10 @@ class CellField:
         if not isinstance(points, np.ndarray) or points.ndim != 2 or points.shape[1] != 2:
             raise ValueError("points must be a numpy array of shape (n, 2)")
         self.points = points.astype(float).copy()
+        # share of its move that each point takes, and what decides it
+        self._step_size = np.ones(len(self.points))
+        self._last_move = np.zeros_like(self.points)
+        self._reversals: np.ndarray = np.zeros(len(self.points), dtype=np.int64)  # in a row; negative: not reversing
         n = len(points)
         # Degenerate interior rings left over from the coverage union break GEOS overlay at cell-clipping time (see
         # drop_sliver_holes).
@@ -209,8 +216,19 @@ class CellField:
             target = (1.0 - self._generator_anchor) * target + self._generator_anchor * self._anchors
 
         before = self.points
-        self.points = self.points + (target - self.points) + self._spring_displacement()
+        spring = self._spring_displacement()
+        move = (target - before) + spring
+        # A point that keeps reversing its move bounces between two spots without getting nearer to the one between
+        # them: its steps get shorter until it stops, and longer again once it moves on.
+        reversed_ = (move * self._last_move).sum(axis=1) < 0
+        self._reversals = np.where(reversed_, np.maximum(self._reversals, 0) + 1, np.minimum(self._reversals, 0) - 1)
+        lengthen = self._reversals <= -BOUNCE_MOVES
+        self._step_size[self._reversals >= BOUNCE_MOVES] /= 2.0
+        self._step_size[lengthen] = np.minimum(2.0 * self._step_size[lengthen], 1.0)
+        self._reversals[lengthen] = 0
+        self.points = before + (target - before) + spring - (1.0 - self._step_size)[:, None] * move
         self._constrain_points()
+        self._last_move = self.points - before
 
         if self.area_control:
             # The offsets move with the generators: a generator keeps its power

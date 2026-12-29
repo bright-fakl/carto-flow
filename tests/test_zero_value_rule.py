@@ -18,7 +18,7 @@ from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries, shrink, split
 from carto_flow.symbol_cartogram import create_symbol_cartogram
-from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
+from carto_flow.voronoi_cartogram import create_voronoi_cartogram
 
 POINT = Polygon([(1.5, 1.5)] * 4)
 
@@ -131,15 +131,6 @@ def test_voronoi_zero_weight_gives_a_point(geometry, premorph):
     assert result.area_errors[4] == 0 and np.abs(result.area_errors).max() < 2
     assert result.degenerate_cells == [] and result.metrics["mean_area_error_pct"] < 1
     assert is_point(result.to_geodataframe().geometry.iloc[4])
-
-
-def test_voronoi_zero_weight_keeps_its_place_in_topology_repair():
-    options = VoronoiOptions(n_iter=30, record_history=True, record_cells=True)
-    result = voronoi(grid(zero=True), options=options)
-    report = result.repair_topology()
-    assert is_point(report.cartogram.cells[4])
-    assert all(4 not in pair for pair in report.before.violated_adjacency)
-    result.plot()
 
 
 def test_voronoi_point_with_a_weight_gets_a_cell():

@@ -157,6 +157,10 @@ starting position (see [Flow Pre-morph and Generator Anchor](#flow-pre-morph-and
 
 **Boundary constraint**: any generator that drifts outside the outer boundary is hard-snapped back to the nearest boundary edge point.
 
+**Bouncing generators** (flat maps): a generator whose move reverses the one before it, eight times in a row, is
+bouncing between two spots, for example where a spring pulls against the relaxation. Its step is then halved at each
+further reversal, and doubles again after eight moves in a row that do not reverse.
+
 ---
 
 ## Cells with Target Areas: Power Diagrams
@@ -256,8 +260,8 @@ The areas are right after every iteration, so what takes time is settling the
 positions: tens of iterations for the US states, around a hundred for the
 congressional districts, and several hundred for the counties with population
 weights. A larger `tol` stops earlier, with cells that are a little less regular.
-A run stalls when something keeps moving the generators, such as
-`fix_topology` with weights.
+A run stalls when something keeps moving the generators, as
+`intra_group_spring` still can on a weighted map.
 
 On the sphere there is no such monitor: `n_iter` defaults to 30.
 
@@ -426,9 +430,9 @@ the outline (`simplify_tol`), choose a more compact outline (`boundary="convex_h
 ## Limitations
 
 **Fixed topology order.** Voronoi cells are assigned to generators by position;
-if two generators cross, their cell assignments may swap unexpectedly. Use
-`TopologyRepair` or `repair_topology()` to detect and fix this (see
-[Contiguity Repair](voronoi-cartogram-contiguity.md)).
+if two generators cross, their cell assignments may swap unexpectedly.
+`analyze_topology()` detects this, and on unweighted maps the
+[topology repair](voronoi-cartogram-contiguity.md) fixes it.
 
 **Boundary artifacts.** The outer boundary is treated as hard walls. Peripheral
 generators may cluster near the boundary if their target area is large compared

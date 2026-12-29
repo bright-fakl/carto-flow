@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
 import pyproj
@@ -523,8 +523,12 @@ class VoronoiCartogram:
         steps = [] if "final_area_cv" in metrics else data["convergence_history"]
         metrics.pop("initial_area_cv", None)
         metrics.pop("final_area_cv", None)
+        # files of development versions of 3.0 give a repair interval, which no longer exists
         if isinstance(saved.get("fix_topology"), dict):
+            saved["fix_topology"].pop("every", None)
             saved["fix_topology"] = TopologyRepair(**saved["fix_topology"])
+        elif saved.get("fix_topology") is not None:
+            saved["fix_topology"] = bool(saved["fix_topology"])
         options = VoronoiOptions(**saved)
         history: History | None = None
         if data["history"] is not None:
@@ -721,8 +725,7 @@ class VoronoiCartogram:
             Snapshot of the current topology state with GDF index labels.
         """
         from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
-
-        from .contiguity import _repair_contiguity
+        from carto_flow.geo_utils.contiguity import cell_neighbors, group_codes, group_pieces
 
         # Auto-resolve stage flags
         if group_contiguity is None:
@@ -741,9 +744,12 @@ class VoronoiCartogram:
         if group_contiguity and group_by is not None:
             if self._source_gdf is None or group_by not in self._source_gdf.columns:
                 raise RuntimeError(f"group_by column {group_by!r} not found in source GeoDataFrame")
-            _, satellites = _repair_contiguity(cells, list(self._source_gdf[group_by]), max_passes=0)
-            # Convert slot indices → GDF index labels
-            discontiguous_groups = [(grp_id, [labels[s] for s in slot_indices]) for grp_id, slot_indices in satellites]
+            names, codes = group_codes(list(self._source_gdf[group_by]))
+            discontiguous_groups = [
+                (names[g], [labels[s] for s in sorted(piece)])
+                for g, pieces in enumerate(group_pieces(codes, cell_neighbors(cells)))
+                for piece in pieces[1:]
+            ]
 
         # --- Stages 2 & 3: need Voronoi adjacency + input adjacency ---
         violated_adjacency: list[tuple[Any, Any]] = []
@@ -829,13 +835,18 @@ class VoronoiCartogram:
         adjacency: bool | None = None,
         orientation: bool | None = None,
         adj_min_shared_length: float | None = None,
+        **removed: NoReturn,
     ) -> TopologyRepairReport:
         """Return a new cartogram with topology issues repaired.
 
-        Applies the same three-stage permutation pipeline used during
-        Lloyd relaxation — group contiguity (stage 1), adjacency (stage 2),
-        and orientation (stage 3) — as a post-hoc operation.  No generator
-        positions are moved; only the cell-to-district mapping is permuted.
+        Exchanges cells between regions: first to join the cells of each group (stage 1), then to make the region of
+        each group more compact (stage 2), to bring input neighbors next to each other (stage 3) and to align the
+        directions between them with the input (stage 4).  Stage 1 can leave a group split; stages 2 to 4 split no group
+        further.  No cell changes its shape, and the sizes of the cells are not taken into account, so a weighted
+        cartogram raises a ``ValueError``.
+
+        :func:`~carto_flow.voronoi_cartogram.create_voronoi_cartogram` runs the same repair itself with ``group_by``
+        (see ``VoronoiOptions.fix_topology``).
 
         Parameters
         ----------
@@ -846,19 +857,18 @@ class VoronoiCartogram:
             Input-adjacent district index pairs.  ``None`` → auto-computed
             from the source GeoDataFrame geometries.
         max_passes : int
-            Maximum repair passes per active stage (default 20).
+            Maximum passes of stages 2 to 4 (default 20).
         group_contiguity : bool or None
             Run stage 1 (group contiguity repair).  ``None`` (default) →
             ``True`` when *group_by* is provided, ``False`` otherwise.
         compactness : bool or None
-            Run stage 1.5 (compactness enhancement).  ``None`` (default) →
+            Run stage 2 (more compact group regions).  ``None`` (default) →
             ``True`` when *group_by* is provided, ``False`` otherwise.
         adjacency : bool or None
-            Run stage 2 (adjacency permutation).  ``None`` (default) →
+            Run stage 3 (adjacency permutation).  ``None`` (default) →
             ``True`` when *group_by* is ``None``, ``False`` otherwise.
         orientation : bool or None
-            Run stage 3 (orientation alignment).  ``None`` (default) →
-            ``True`` when *group_by* is ``None``, ``False`` otherwise.
+            Run stage 4 (orientation alignment).  ``None`` (default) → ``True``.
         adj_min_shared_length : float or None
             Minimum shared border length for two cells to be considered
             adjacent.  ``None`` = no extra filter.
@@ -873,32 +883,32 @@ class VoronoiCartogram:
             :attr:`~TopologyRepairReport.reassigned` district labels.
         """
         import dataclasses
-        import warnings
 
         from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
-        from .contiguity import _compose_permutation_without
+        from .contiguity import _repair_topology
 
-        if self._weighted:
-            warnings.warn(
-                "repair_topology() permutes existing Voronoi cell geometries without "
-                "recomputing them. When weights are non-uniform the repaired cartogram "
-                "will not preserve the intended proportional cell areas. "
-                "Use in-loop topology repair (VoronoiOptions._topology_repair) instead, "
-                "or call repair_topology() only for visual/topological diagnostics.",
-                UserWarning,
-                stacklevel=2,
+        if removed:
+            raise TypeError(
+                f"repair_topology() no longer takes {', '.join(removed)} (removed in carto-flow 3.0.0); remove the "
+                "argument."
             )
+        if self._weighted:
+            raise ValueError(
+                "repair_topology() cannot be used on a weighted cartogram: it exchanges cells between regions without "
+                "regard to their sizes. Compute the cartogram with group_by instead, which pulls the regions of a group "
+                "together (VoronoiOptions.intra_group_spring)."
+            )
+        if self._source_gdf is None:
+            raise RuntimeError("repair_topology() needs the source data of the cartogram")
 
-        # Auto-resolve stage flags (same logic as analyze_topology)
+        # Auto-resolve stage flags
         if group_contiguity is None:
             group_contiguity = group_by is not None
-        if compactness is None:
-            compactness = group_by is not None
         if adjacency is None:
             adjacency = group_by is None
         if orientation is None:
-            orientation = group_by is None
+            orientation = True
 
         before = self.analyze_topology(
             group_by,
@@ -910,39 +920,25 @@ class VoronoiCartogram:
         )
 
         # Resolve adj_pairs for repair
+        geometries = list(self._source_gdf.geometry)
         _adj: list[tuple[int, int]] | None = adj_pairs
-        if _adj is None and self._source_gdf is not None:
-            _geoms = list(self._source_gdf.geometry)
-            _tol = contact_tolerance(_geoms)
+        if _adj is None:
+            _tol = contact_tolerance(geometries)
             _adj = [
                 (i, j)
                 for i, j, _ in find_bordering_pairs(
-                    _geoms, buffer=_tol, min_length=max(_tol, adj_min_shared_length or 0.0)
+                    geometries, buffer=_tol, min_length=max(_tol, adj_min_shared_length or 0.0)
                 )
             ]
 
         groups = (
-            list(self._source_gdf[group_by])
-            if group_by is not None and self._source_gdf is not None and group_by in self._source_gdf.columns
-            else None
+            list(self._source_gdf[group_by]) if group_by is not None and group_by in self._source_gdf.columns else None
         )
-        geom_positions: np.ndarray | None = None
-        if self._source_gdf is not None:
-            geom_positions = np.array(
-                [[g.centroid.x, g.centroid.y] for g in self._source_gdf.geometry],
-                dtype=np.float64,
-            )
 
         cells = list(self.cells)
-        # A district without an area error and without area has weight zero and keeps its (empty) place.
-        zero = np.array([c.area == 0 for c in cells])
-        if self.area_errors is not None:
-            zero &= self.area_errors == 0
-        else:
-            zero[:] = False
-        slot_of, stages_run = _compose_permutation_without(
-            zero,
+        slot_of, stages_run = _repair_topology(
             cells,
+            geometries,
             groups,
             _adj,
             group_contiguity=group_contiguity,
@@ -950,7 +946,6 @@ class VoronoiCartogram:
             adjacency=adjacency,
             orientation=orientation,
             max_passes=max_passes,
-            geom_positions=geom_positions,
             min_shared_length=adj_min_shared_length,
         )
 

@@ -9,7 +9,7 @@ initially placed at geometry centroids — until each point's cell has the
 correct target area. Without weights the result approximates a **Centroidal
 Voronoi Tessellation** (CVT): a tessellation of equal-area cells where every
 generator is the centroid of its own cell. With weights the cells are
-**power cells** (see [Weighted cells](#weighted-cells-power-diagrams)): convex
+**power cells** (see [Cells with target areas](#cells-with-target-areas-power-diagrams)): convex
 polygons with straight edges whose areas are proportional to the weights.
 
 The implementation lives in the

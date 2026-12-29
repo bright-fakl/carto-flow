@@ -14,8 +14,9 @@ from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
 from carto_flow.compaction import _kernels, api, islands, solver
+from carto_flow.compaction import problem as problem_module
 from carto_flow.compaction.engine import _outline_segments
-from carto_flow.compaction.mesh import _edge_counts, build_mesh, coast_share, joined_rings
+from carto_flow.compaction.mesh import _edge_counts, build_mesh, coast_share, joined_rings, resample_arcs
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
 
@@ -567,3 +568,63 @@ def test_borders_that_cross_in_the_input_are_not_divided_ever_finer():
     right = Polygon([(S, 0), (2 * S, 0), (2 * S, S), (0.8 * S, S)])
     mesh = build_mesh(read_polygons([left, right]))
     assert len(mesh.X) < 500
+
+
+def inlet_region():
+    """A square into which a narrow winding inlet cuts from the top: straight chords of its two walls would cross."""
+    y = np.linspace(S, 0.4 * S, 301)
+    x = 0.5 * S + 40 * np.sin((S - y) / 10)
+    walls = [np.column_stack([x + 2, y]), np.column_stack([x - 2, y])[::-1]]
+    return Polygon(np.vstack([[(0, 0), (S, 0), (S, S)], *walls, [(0, S)]]))
+
+
+def test_only_the_chords_that_cross_are_divided():
+    region = inlet_region()
+    mesh = build_mesh(read_polygons([region]))
+    ids = mesh.rings[0][2]
+    assert Polygon(mesh.X[ids]).is_valid
+    # the whole coast is one arc: away from the inlet it keeps the mesh spacing
+    edges = np.linalg.norm(mesh.X[np.roll(ids, -1)] - mesh.X[ids], axis=1)
+    assert np.median(edges) > 0.5 * mesh.spacing
+    assert len(ids) < 2 * region.length / mesh.spacing
+    # the same when the arcs are divided again
+    again, _, _ = resample_arcs(mesh, mesh.X.copy(), mesh.outline.copy())
+    assert Polygon(again.X[again.rings[0][2]]).is_valid
+    assert len(again.X) < 2 * region.length / mesh.spacing
+
+
+def test_near_pairs_are_the_same_for_every_chunk_size(monkeypatch):
+    mesh = build_mesh(read_polygons(irregular_coverage()))
+    targets = shapely.area(np.asarray(irregular_coverage(), dtype=object))
+    problem_ = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh), 0.3, 30.0, 1.0)
+    X, radius = mesh.X, 4 * mesh.spacing
+    # every vertex against every edge
+    a, b = problem_.ua, problem_.ub
+    p, e = (k.ravel() for k in np.meshgrid(np.arange(len(X)), np.arange(len(a)), indexing="ij"))
+    keep = (p != a[e]) & (p != b[e])
+    p, e = p[keep], e[keep]
+    keep = _kernels.pair_dist(X, p, a[e], b[e]) < radius
+    expected = p[keep], a[e[keep]], b[e[keep]]
+    assert len(expected[0]) > len(X)
+    for chunk in (7, problem_module.PAIR_CHUNK):
+        monkeypatch.setattr(problem_module, "PAIR_CHUNK", chunk)
+        for found, wanted in zip(problem_.near_pairs(X, radius), expected, strict=True):
+            np.testing.assert_array_equal(found, wanted)
+
+
+def test_rings_that_touch_in_one_point_keep_their_arcs_when_divided_again():
+    """Two regions that share only a corner, at which both closed coasts start."""
+    squares = [box(0, 0, S, S), box(S, S, 1.5 * S, 1.5 * S)]
+    mesh = build_mesh(read_polygons(squares))
+    again, _, _ = resample_arcs(mesh, mesh.X.copy(), mesh.outline.copy())
+    areas = [Polygon(again.X[ids]).area for *_, ids in again.rings]
+    np.testing.assert_allclose(areas, [S**2, S**2 / 4], rtol=0.01)
+
+
+def test_only_the_arcs_with_split_pieces_are_divided_again():
+    region = inlet_region()
+    mesh = build_mesh(read_polygons([region, box(2 * S, 0, 3 * S, S)]))
+    assert mesh.split is not None
+    again, _, _ = resample_arcs(mesh, mesh.X.copy(), mesh.outline.copy(), only=mesh.split)
+    # the coast of the square has no split piece and keeps its vertices
+    np.testing.assert_array_equal(again.X[again.rings[1][2]], mesh.X[mesh.rings[1][2]])

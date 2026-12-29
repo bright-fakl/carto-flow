@@ -56,6 +56,10 @@ from .obstacles import Obstacles
 FLOOR_WEIGHT = 1.0
 
 
+# vertices whose pair candidates are searched and held at once
+PAIR_CHUNK = 1024
+
+
 class Factorization:
     """Sparse LU factorization with compiled triangular solves. With q, the factors are those of A[q][:, q].
 
@@ -358,30 +362,29 @@ class Problem:
         """(vertex, segment start, segment end) of all vertex-edge pairs closer than radius.
 
         These are the pairs that could cross if the vertices moved: a vertex and an edge of the boundary that it is not
-        part of. Edges are bounded by boxes padded by radius / 2, a spatial index gives candidate pairs, and the exact
-        point-segment distance selects those below radius.
+        part of. Each edge is bounded by a box padded by radius, a spatial index gives the edges whose box holds a
+        vertex, and the exact point-segment distance selects those below radius. The vertices are searched in chunks,
+        so that the candidates of only one chunk are held at a time. The pairs are ordered by vertex, then by edge.
         """
         a, b = self.ua, self.ub
-        # a padded box per edge; two edges whose boxes overlap can have a vertex of one within radius of the other
-        lo = np.minimum(X[a], X[b]) - radius / 2
-        hi = np.maximum(X[a], X[b]) + radius / 2
-        boxes = shapely.box(lo[:, 0], lo[:, 1], hi[:, 0], hi[:, 1])
-        i, j = shapely.STRtree(boxes).query(boxes)
-        i, j = i[i < j], j[i < j]  # each pair of edges once
-        # for each pair of edges: both ends of the first against the second edge, and both ends of the second against
-        # the first; p is the vertex, (sa, sb) the edge
-        p = np.concatenate([a[i], b[i], a[j], b[j]])
-        sa = np.concatenate([a[j], a[j], a[i], a[i]])
-        sb = np.concatenate([b[j], b[j], b[i], b[i]])
-        edge = np.concatenate([j, j, i, i])
-        keep = (p != sa) & (p != sb)  # a vertex is not compared with an edge that it ends
-        p, sa, sb, edge = p[keep], sa[keep], sb[keep], edge[keep]
-        _, first = np.unique(
-            p.astype(np.int64) * len(a) + edge, return_index=True
-        )  # drop duplicate (vertex, edge) pairs
-        p, sa, sb = p[first], sa[first], sb[first]
-        keep = K.pair_dist(X, p, sa, sb) < radius
-        return p[keep], sa[keep], sb[keep]
+        lo = np.minimum(X[a], X[b]) - radius
+        hi = np.maximum(X[a], X[b]) + radius
+        tree = shapely.STRtree(shapely.box(lo[:, 0], lo[:, 1], hi[:, 0], hi[:, 1]))
+        vertices = np.unique(np.concatenate([a, b])).astype(np.int64)
+        found_p, found_edge = [], []
+        for start in range(0, len(vertices), PAIR_CHUNK):
+            chunk = vertices[start : start + PAIR_CHUNK]
+            i, edge = tree.query(shapely.points(X[chunk]))
+            p = chunk[i]
+            keep = (p != a[edge]) & (p != b[edge])  # a vertex is not compared with an edge that it ends
+            p, edge = p[keep], edge[keep]
+            keep = K.pair_dist(X, p, a[edge], b[edge]) < radius
+            p, edge = p[keep], edge[keep]
+            order = np.lexsort((edge, p))
+            found_p.append(p[order])
+            found_edge.append(edge[order])
+        p, edge = np.concatenate(found_p), np.concatenate(found_edge)
+        return p, a[edge], b[edge]
 
     # ---------------------------------------------------------------- linear system
     # The descent direction and the area projection solve the same sparse saddle-point system

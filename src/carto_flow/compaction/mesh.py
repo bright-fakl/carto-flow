@@ -28,7 +28,7 @@ Steps of :func:`build_mesh`:
 1. Join the neighbors of the map that touch without sharing points (:func:`joined_rings`,
    :mod:`carto_flow._map.join`).
 2. Separate islands.
-3. Find the arcs and resample each at an even spacing, finer where the chords of an arc would cross another arc.
+3. Find the arcs and resample each at an even spacing. A chord that would cross another one is split.
 
 Example: two squares of area 100 side by side (a 20 x 10 map) give three arcs (the shared border and two coast
 loops around the two squares: a coast arc runs from one end of the shared border around a square to its other end).
@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -51,6 +52,11 @@ from .sweep import Outlines, components
 
 WATER = -1
 """Phase of the space outside all regions."""
+
+# how often a chord that crosses is halved before it takes over the vertices of its stretch
+_HALVINGS = 12
+# a ring keeps about this many vertices: the arcs of a small ring are divided more finely than the spacing
+_MIN_RING_VERTICES = 24
 
 
 @dataclass
@@ -74,6 +80,9 @@ class Mesh:
         Target distance between neighboring vertices on an arc.
     islands : list
         ``(region, polygon)`` of the detached parts that are kept out of the mesh.
+    split : ndarray of bool, or None
+        Vertices inside the arcs that have pieces that were split because they would cross (:func:`_uncross`), so that
+        these arcs are not evenly divided. None if there is none.
     """
 
     X: np.ndarray  # (n, 2) vertex positions
@@ -85,6 +94,7 @@ class Mesh:
     outline: np.ndarray  # bool (n,): vertex on an edge that belongs to one ring only
     spacing: float  # target distance between vertices
     islands: list = field(default_factory=list)  # (region, polygon): small detached parts, not meshed
+    split: np.ndarray | None = None  # (n,) vertices inside arcs with pieces split where they would cross
 
 
 def signed_area(P: np.ndarray) -> float:
@@ -198,18 +208,25 @@ def mesh_from_rings(
 
 
 def resample_arcs(
-    mesh: Mesh, anchor: np.ndarray, coast: np.ndarray, obstacles: Obstacles | None = None
+    mesh: Mesh,
+    anchor: np.ndarray,
+    coast: np.ndarray,
+    obstacles: Obstacles | None = None,
+    only: np.ndarray | None = None,
 ) -> tuple[Mesh, np.ndarray, np.ndarray]:
     """The mesh with every arc divided into equal pieces of about the mesh spacing; junctions stay.
 
-    The engine calls it after a topology change, which leaves short and long edges near the changed arcs. Each arc of
+    The engine calls it after a topology change, which leaves short and long edges near the changed arcs. It also calls
+    it between two continuation steps with ``only=mesh.split``: then only the arcs with such an inner vertex are divided
+    again, the others keep their vertices, and the arcs of small rings are divided as finely as in :func:`build_mesh`,
+    so that a ring keeps its shape. Each arc of
     length L gets ``ceil(L / spacing)`` pieces (at least 2, at least 3 for a closed loop); the new vertices are placed
     at equal distances along the old polyline. Their anchors are interpolated along the anchors of the old vertices
     at the same parameters, and a new vertex is on the coast if an inner vertex of the old arc was (for an arc
     without inner vertices, if both ends were).
 
-    Arcs whose new pieces would cross another arc or an obstacle get twice as many; if they still do, they keep their
-    vertices. A piece that would pass over an outline not connected to the arc is divided further (:mod:`.sweep`).
+    A piece that would pass over an outline not connected to the arc is divided further (:mod:`.sweep`), and so is a
+    piece that would cross another one or an obstacle (:func:`_uncross`).
 
     Returns the new mesh with its anchors and coast marks.
     """
@@ -222,71 +239,52 @@ def resample_arcs(
     label = components(arcs, len(X))
     outlines = _outlines(X, np.unique(np.concatenate(arcs)), label, obstacles)
     lengths = [np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(X[ids], axis=0), axis=1))]) for ids in arcs]
-    # how finely each arc is divided: 0 into pieces of the spacing, 1 into twice as many, 2 not at all
-    level = np.zeros(len(arcs), int)
-    # pairs of arcs that cross as they are: finer pieces follow them, so they would cross as well
-    crossed = _crossing_arcs(X, arcs)
-    places: list = [None] * len(arcs)  # positions of the inner vertices along every arc
-    changed = list(range(len(arcs)))
-    while True:
-        for i in changed:
-            ids, s = arcs[i], lengths[i]
-            pieces = max(int(np.ceil(s[-1] / h)), 3 if ids[0] == ids[-1] else 2) * (2 if level[i] else 1)
-            if level[i] == 2:
-                places[i] = s[1:-1]
-                continue
-            t = np.linspace(0, s[-1], pieces + 1)[1:-1]
-            places[i] = outlines.refine(X[ids], s, t, label[ids[0]]) if outlines.several else t
-        # the pieces must cross neither each other nor an obstacle
-        points, chains = list(X), []
-        for i, ids in enumerate(arcs):
-            s, P, t = lengths[i], X[ids], places[i]
-            inner = range(len(points), len(points) + len(t))
-            points.extend(np.column_stack([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])]))
-            chains.append(np.array([ids[0], *inner, ids[-1]]))
-        Y = np.asarray(points)
-        bad = {i for pair in _crossing_arcs(Y, chains) - crossed for i in pair}
-        if obstacles is not None:
-            bad |= {i for i, c in enumerate(chains) if len(obstacles.hits(Y[c[:-1]], Y[c[1:]]))}
-        changed = []
-        for i in sorted(bad):
-            ids, P = arcs[i], X[arcs[i]]
-            if level[i] == 2:
-                continue
-            # an arc keeps its vertices only if they are enough for a ring, or do not cross an obstacle either
-            enough = len(P) >= (4 if ids[0] == ids[-1] else 3)
-            if level[i] == 1 and not enough and obstacles is not None and len(obstacles.hits(P[:-1], P[1:])):
-                continue
-            level[i] += 1
-            changed.append(i)
-        if not changed:
-            break
+    places: list = []  # positions of the inner vertices along every arc
+    inner: list = []  # and the points there
+    spacing = np.full(len(arcs), h)
+    if only is not None:
+        edge = {(min(a, b), max(a, b)): i for i, ids in enumerate(arcs) for a, b in pairwise(ids.tolist())}
+        for *_, ids in mesh.rings:
+            perimeter = np.linalg.norm(X[np.roll(ids, -1)] - X[ids], axis=1).sum()
+            for a, b in zip(ids.tolist(), np.roll(ids, -1).tolist(), strict=True):
+                i = edge[(min(a, b), max(a, b))]
+                spacing[i] = min(spacing[i], perimeter / _MIN_RING_VERTICES)
+    for i, ids in enumerate(arcs):
+        s = lengths[i]
+        if only is not None and not only[ids[1:-1]].any():
+            places.append(s[1:-1])
+            inner.append(X[ids[1:-1]])
+            continue
+        pieces = max(int(np.ceil(s[-1] / spacing[i])), 3 if ids[0] == ids[-1] else 2)
+        t = np.linspace(0, s[-1], pieces + 1)[1:-1]
+        if outlines.several:
+            t = outlines.refine(X[ids], s, t, label[ids[0]])
+        places.append(t)
+        inner.append(_at(X[ids], s, t))
+    # the pieces must cross neither each other nor an obstacle; pairs of arcs that cross as they are stay, as finer
+    # pieces follow them
+    split = _uncross(X, arcs, lengths, places, inner, _crossing_arcs(X, arcs), outlines, label, obstacles)
 
-    # the new vertices are numbered as in Y, arc by arc
+    # the new vertices are numbered after the old ones, arc by arc
+    points, chains = list(X), []
     anchors, marks = list(anchor), list(coast)
     for i, ids in enumerate(arcs):
         s, t, A = lengths[i], places[i], anchor[ids]
+        chains.append(np.array([ids[0], *range(len(points), len(points) + len(t)), ids[-1]]))
+        points.extend(inner[i])
         on_coast = bool(coast[ids[1:-1]].any()) if len(ids) > 2 else bool(coast[ids[0]] and coast[ids[-1]])
-        anchors.extend(np.column_stack([np.interp(t, s, A[:, 0]), np.interp(t, s, A[:, 1])]))
+        anchors.extend(_at(A, s, t))
         marks.extend([on_coast] * len(t))
+    Y = np.asarray(points)
     divided = [chain.tolist() for chain in chains]  # vertex ids of every arc after resampling
-    loop_of = {int(v): i for i, ids in enumerate(arcs) if ids[0] == ids[-1] for v in ids}
-    junctions = {int(v) for ids in arcs if ids[0] != ids[-1] for v in (ids[0], ids[-1])}
+    # the arc ends: junctions, and the vertex where a closed loop starts, which another loop can share. Every ring
+    # has one, and none is inside an arc.
+    nodes = {int(v) for ids in arcs for v in (ids[0], ids[-1])}
     rings = []
     for region, part, ring in mesh.rings:
         ids = [int(v) for v in ring]
-        starts = [k for k, v in enumerate(ids) if v in junctions]
-        if not starts:  # a ring without junctions is one closed arc
-            arc = loop_of.get(ids[0])
-            if arc is None:
-                rings.append((region, part, np.array(ids)))
-                continue
-            loop = [int(v) for v in arcs[arc][:-1]]
-            j = loop.index(ids[0])
-            same_direction = loop[(j + 1) % len(loop)] == ids[1]
-            rings.append((region, part, np.array(divided[arc][:-1] if same_direction else divided[arc][::-1][:-1])))
-            continue
-        ids = ids[starts[0] :] + ids[: starts[0]]
+        first = next(k for k, v in enumerate(ids) if v in nodes)
+        ids = ids[first:] + ids[:first]
         out: list = []
         k = 0
         while k < len(ids):
@@ -295,20 +293,46 @@ def resample_arcs(
             k += len(arcs[i]) - 1
         rings.append((region, part, np.array(out)))
     new_mesh, used = mesh_from_rings(Y, rings, mesh.n_regions, h, mesh.islands)
+    new_mesh.split = _split_vertices(len(Y), chains, split, used)
     return new_mesh, np.asarray(anchors)[used], np.asarray(marks)[used]
 
 
-def _divide(P: np.ndarray, spacing: float) -> np.ndarray:
+def _divide(P: np.ndarray, spacing: float) -> tuple[np.ndarray, np.ndarray]:
     """The polyline P with every segment longer than spacing divided into equal pieces.
 
     A segment of length 1.3 with spacing 0.5 becomes ceil(1.3 / 0.5) = 3 pieces of length 0.433. The original vertices
-    are kept.
+    are kept. Returns the points and their positions along P.
     """
-    pieces = np.maximum(np.ceil(np.linalg.norm(np.diff(P, axis=0), axis=1) / spacing), 1).astype(int)
-    out = [P[:1]]
-    for a, b, k in zip(P[:-1], P[1:], pieces, strict=False):
-        out.append(a + (b - a) * (np.arange(1, k + 1) / k)[:, None])
-    return np.concatenate(out)
+    segment = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    pieces = np.maximum(np.ceil(segment / spacing), 1).astype(int)
+    out, along, start = [P[:1]], [np.zeros(1)], 0.0
+    for a, b, k, length in zip(P[:-1], P[1:], pieces, segment, strict=False):
+        share = np.arange(1, k + 1) / k
+        out.append(a + (b - a) * share[:, None])
+        along.append(start + length * share)
+        start += length
+    return np.concatenate(out), np.concatenate(along)
+
+
+def _at(P: np.ndarray, s: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """The points at the positions t along the polyline P, whose vertices are at the positions s."""
+    return np.column_stack([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])])
+
+
+def _split_vertices(n: int, chains: list, split: set, used: np.ndarray | None = None) -> np.ndarray | None:
+    """Mask of the vertices inside the chains ``split``, of the vertices ``used`` of n; None if there is none."""
+    if not split:
+        return None
+    mask = np.zeros(n, bool)
+    for i in split:
+        mask[chains[i][1:-1]] = True
+    return mask if used is None else mask[used]
+
+
+def _crossing_segments(A: np.ndarray, B: np.ndarray) -> tuple:
+    """The pairs (i, j) of segments, from A[i] to B[i], that cross; each pair in both orders."""
+    segments = shapely.linestrings(np.stack([A, B], axis=1))
+    return tuple(shapely.STRtree(segments).query(segments, predicate="crosses"))
 
 
 def _crossing_arcs(X: np.ndarray, arcs: list) -> set:
@@ -316,9 +340,73 @@ def _crossing_arcs(X: np.ndarray, arcs: list) -> set:
     A = np.concatenate([ids[:-1] for ids in arcs])
     B = np.concatenate([ids[1:] for ids in arcs])
     arc = np.repeat(np.arange(len(arcs)), [len(ids) - 1 for ids in arcs])
-    segments = shapely.linestrings(np.stack([X[A], X[B]], axis=1))
-    i, j = shapely.STRtree(segments).query(segments, predicate="crosses")
+    i, j = _crossing_segments(X[A], X[B])
     return set(zip(arc[i].tolist(), arc[j].tolist(), strict=True))
+
+
+def _uncross(
+    X: np.ndarray,
+    arcs: list,
+    lengths: list,
+    places: list,
+    inner: list,
+    crossed: set,
+    outlines: Outlines,
+    label: np.ndarray,
+    obstacles: Obstacles | None,
+) -> set:
+    """Split the chords of the resampled arcs that cross each other or an obstacle; other chords stay.
+
+    Arc ``i`` is the polyline ``X[arcs[i]]`` with its vertices at the positions ``lengths[i]``; ``places[i]`` holds the
+    positions of its inner division points and ``inner[i]`` the points there. Both lists are changed in place.
+
+    A chord that crosses is split at the middle of its stretch of the polyline, and both halves are tested again. After
+    ``_HALVINGS`` rounds it takes over all vertices of its stretch instead, which makes it follow the polyline. A chord
+    without a vertex of the polyline between its ends already does and is left as it is. Pairs of arcs in ``crossed``
+    cross as polylines and are not split for each other. Returns the arcs that had a chord split.
+    """
+    # arcs that cross an obstacle as polylines: a finer resampling cannot help them
+    stuck: set = set()
+    if obstacles is not None:
+        stuck = {i for i, ids in enumerate(arcs) if len(obstacles.hits(X[ids][:-1], X[ids][1:]))}
+    halvings = 0
+    done: set = set()
+    while True:
+        chains = [np.vstack([X[ids[:1]], mid, X[ids[-1:]]]) for ids, mid in zip(arcs, inner, strict=True)]
+        A = np.concatenate([chain[:-1] for chain in chains])
+        B = np.concatenate([chain[1:] for chain in chains])
+        first = np.concatenate([[0], np.cumsum([len(chain) - 1 for chain in chains])])  # first segment of every arc
+        arc = np.repeat(np.arange(len(arcs)), np.diff(first))
+        i, j = _crossing_segments(A, B)
+        new = [k for k, pair in enumerate(zip(arc[i].tolist(), arc[j].tolist(), strict=True)) if pair not in crossed]
+        bad = set(i[new].tolist()) | set(j[new].tolist())
+        if obstacles is not None:
+            bad |= {int(k) for k in obstacles.hits(A, B) if int(arc[k]) not in stuck}
+        split: dict = defaultdict(list)
+        for k in sorted(bad):
+            split[int(arc[k])].append(k - first[arc[k]])
+        changed = False
+        for a, chords in split.items():
+            s, P = lengths[a], X[arcs[a]]
+            stops = np.concatenate([[0.0], places[a], [s[-1]]])
+            added: list = []
+            for k in chords:
+                low, high = stops[k], stops[k + 1]
+                between = s[np.searchsorted(s, low, side="right") : np.searchsorted(s, high, side="left")]
+                if len(between):
+                    added.extend([0.5 * (low + high)] if halvings < _HALVINGS else between)
+            if not added:
+                continue
+            t = np.union1d(places[a], added)
+            if outlines.several:  # the two halves of a chord may pass over an outline that the chord did not
+                t = outlines.refine(P, s, t, label[arcs[a][0]])
+            points = _at(P, s, t)
+            points[np.searchsorted(t, places[a])] = inner[a]  # the old points stay as they are
+            places[a], inner[a], changed = t, points, True
+            done.add(a)
+        if not changed:
+            return done
+        halvings += 1
 
 
 def _outlines(X: np.ndarray, used: np.ndarray, label: np.ndarray, obstacles: Obstacles | None) -> Outlines:
@@ -367,7 +455,7 @@ def coast_share(map_: Map) -> np.ndarray:
 def build_mesh(
     map_: Map,
     spacing_rel: float = 1 / 20,
-    min_ring_vertices: int = 24,
+    min_ring_vertices: int = _MIN_RING_VERTICES,
     snap_rel: float = 1e-7,
     island_rel: float = 0.01,
     obstacles: Obstacles | None = None,
@@ -388,10 +476,11 @@ def build_mesh(
         A part that shares no border and is smaller than this fraction of its region's area is an island: it is
         not meshed. The largest part of a region is always meshed.
     obstacles : Obstacles, optional
-        Fixed land; arcs whose resampled chords would cross it are resampled more finely.
+        Fixed land; resampled chords that would cross it are split.
 
-    A chord that would pass over an outline not connected to its arc, or over an obstacle, is divided further, so that
-    the mesh keeps them on the side that they are on in the input (:mod:`.sweep`).
+    A chord that would pass over an outline not connected to its arc is divided further (:mod:`.sweep`), and so is one
+    that would cross another chord or an obstacle (:func:`_uncross`), so that the mesh keeps them on the side that they
+    are on in the input.
     """
     geometries = shapely.orient_polygons(view(map_))  # exterior counterclockwise, holes clockwise
     polygons = [(r, poly) for r, g in enumerate(geometries) for poly in shapely.get_parts(g)]  # per polygon of the map
@@ -451,49 +540,39 @@ def build_mesh(
 
     # Resample each arc to its spacing: n equal pieces along the arc (at least 2, and 8 for a closed loop). If the
     # source has fewer vertices than that, its vertices are kept and its long segments divided. Straight chords
-    # between the new vertices can cut a corner and cross another arc; the arcs involved get half the spacing and all
-    # arcs are resampled again, at most 12 times.
+    # between the new vertices can cut a corner and cross another chord; those are split.
     node_ids = sorted(nodes)
     node_new = {v: k for k, v in enumerate(node_ids)}
-    # arcs that already cross an obstacle: a finer resampling cannot help them
-    stuck: set = set()
-    if obstacles is not None:
-        stuck = {ai for ai, a in enumerate(arcs) if len(obstacles.hits(pos[a][:-1], pos[a][1:]))}
     # pairs of arcs that already cross in the input, as where regions overlap: finer chords follow the input, so they
     # would cross as well
     crossed = _crossing_arcs(pos, arcs)
     # the outlines that a resampled arc must not pass over: those not connected to it, and the obstacles
     label = components(arcs, len(pos))
     outlines = _outlines(pos, np.unique(np.concatenate(arcs)), label, obstacles)
-    for _ in range(12):
-        points = [pos[v] for v in node_ids]
-        resampled, segment_arc = [], []
-        for ai, a in enumerate(arcs):
-            P = pos[a]
-            s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
-            length = s[-1]
-            n = max(int(np.ceil(length / max(arc_spacing[ai], 1e-12 * spacing))), 8 if a[0] == a[-1] else 2)
-            if n >= len(a) - 1:  # coarse source: keep its vertices and divide the long segments
-                mid = _divide(P, max(arc_spacing[ai], 1e-12 * spacing))[1:-1]
-            else:
-                t = np.linspace(0, length, n + 1)[1:-1]
-                if outlines.several:
-                    t = outlines.refine(P, s, t, label[a[0]])
-                mid = np.column_stack([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])])
-            chain = [node_new[a[0]], *range(len(points), len(points) + len(mid)), node_new[a[-1]]]
-            points.extend(mid)
-            resampled.append(np.array(chain))
-            segment_arc.extend([ai] * (len(chain) - 1))
-        X = np.array(points)
-        new = _crossing_arcs(X, resampled) - crossed
-        bad = {ai for pair in new for ai in pair}
-        if obstacles is not None:
-            A = np.concatenate([ids[:-1] for ids in resampled])
-            B = np.concatenate([ids[1:] for ids in resampled])
-            bad |= {segment_arc[k] for k in obstacles.hits(X[A], X[B])} - stuck
-        if not bad:
-            break
-        arc_spacing[list(bad)] *= 0.5
+    lengths, places, inner = [], [], []
+    for ai, a in enumerate(arcs):
+        P = pos[a]
+        s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        length = s[-1]
+        n = max(int(np.ceil(length / max(arc_spacing[ai], 1e-12 * spacing))), 8 if a[0] == a[-1] else 2)
+        if n >= len(a) - 1:  # coarse source: keep its vertices and divide the long segments
+            mid, t = _divide(P, max(arc_spacing[ai], 1e-12 * spacing))
+            mid, t = mid[1:-1], t[1:-1]
+        else:
+            t = np.linspace(0, length, n + 1)[1:-1]
+            if outlines.several:
+                t = outlines.refine(P, s, t, label[a[0]])
+            mid = _at(P, s, t)
+        lengths.append(s)
+        places.append(t)
+        inner.append(mid)
+    split = _uncross(pos, arcs, lengths, places, inner, crossed, outlines, label, obstacles)
+    points = [pos[v] for v in node_ids]
+    resampled = []
+    for a, mid in zip(arcs, inner, strict=True):
+        resampled.append(np.array([node_new[a[0]], *range(len(points), len(points) + len(mid)), node_new[a[-1]]]))
+        points.extend(mid)
+    X = np.array(points)
     # Rebuild each ring from the resampled arcs, reading an arc backward where the ring runs against it.
     new_rings = []
     for r, p, steps in ring_arcs:
@@ -502,7 +581,9 @@ def build_mesh(
             a = resampled[ai] if forward else resampled[ai][::-1]
             loop.extend(a[:-1])
         new_rings.append((r, p, np.array(loop)))
-    return _assemble(X, new_rings, len(geometries), len(keep), resampled, float(spacing), islands)
+    mesh = _assemble(X, new_rings, len(geometries), len(keep), resampled, float(spacing), islands)
+    mesh.split = _split_vertices(len(X), resampled, split)
+    return mesh
 
 
 def topology(mesh: Mesh) -> tuple[dict, list, dict, np.ndarray]:

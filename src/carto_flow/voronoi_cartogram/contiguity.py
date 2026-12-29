@@ -261,7 +261,7 @@ def _repair_topology(
     if orientation is None:
         orientation = True
 
-    slot_of = np.arange(len(cells), dtype=np.intp)
+    slot_of: np.ndarray = np.arange(len(cells), dtype=np.intp)
     stages_run: list[str] = []
 
     if group_contiguity and groups is not None:

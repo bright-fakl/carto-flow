@@ -3,7 +3,8 @@ Voronoi Districts
 =================
 
 A Voronoi tesselation cartogram of US Congressional Districts.
-Uses `carto_flow.voronoi_cartogram.create_voronoi_cartogram`.
+Uses `carto_flow.voronoi_cartogram.create_voronoi_cartogram`. The cells have equal
+areas, and `group_by` keeps the districts of each state together.
 """
 
 # %%
@@ -28,9 +29,6 @@ result = vor.create_voronoi_cartogram(
     options=vor.VoronoiOptions(grid_resolution=512),
     group_by="State Name",
 )
-
-# attempt to fix group contiguity issues
-result = result.repair_topology("State Name").cartogram
 
 # %%
 # Plot the cartogram.

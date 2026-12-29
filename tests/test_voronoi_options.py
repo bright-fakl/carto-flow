@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
-
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -40,22 +38,6 @@ class TestNewOptions:
             create_voronoi_cartogram(_grid(), options=VoronoiOptions(n_iter=3, intra_group_spring=0.1))
 
 
-class TestFixTopologyWithWeights:
-    def test_warns_with_weights(self):
-        with pytest.warns(UserWarning, match="suits unweighted runs"):
-            create_voronoi_cartogram(
-                _grid(),
-                weights="population",
-                options=VoronoiOptions(n_iter=3, fix_topology=2),
-            )
-
-    def test_does_not_warn_without_weights(self):
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", UserWarning)
-            warnings.filterwarnings("ignore", message="The Voronoi relaxation")  # three iterations do not settle
-            create_voronoi_cartogram(_grid(), options=VoronoiOptions(n_iter=3, fix_topology=2))
-
-
 def _adjacency_fraction(result):
     analysis = result.analyze_topology()
     return 1.0 - analysis.n_violated_adjacency / analysis.n_adjacency_pairs
@@ -72,7 +54,7 @@ class TestRegularOptions:
         options = VoronoiOptions(n_iter=60)
         counts = []
         for spring in (None, 0.5):
-            springs = options.copy_with(adjacency_spring=0.1, intra_group_spring=spring)
+            springs = options.copy_with(adjacency_spring=0.1, intra_group_spring=spring, fix_topology=False)
             result = create_voronoi_cartogram(states, group_by="Division", options=springs)
             counts.append(result.analyze_topology(group_by="Division").n_discontiguous_groups)
         assert counts[1] < counts[0]

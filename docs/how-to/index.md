@@ -79,7 +79,7 @@ Make regions rounder at unchanged areas: the effect of `strength`, `coast_weight
 Read `metrics`, plot convergence curves and area errors, visualize displacement, and tune `n_iter`, `tol`, and `component_scaling`.
 
 ### [Analyze and Fix Topology](voronoi_cartogram/topology.ipynb)
-Detect satellite cells in grouped datasets with `plot_topology()`, and repair them post-hoc with `repair_topology()` or automatically via `TopologyRepair` in `VoronoiOptions`.
+Keep the regions of a group together with `group_by`, detect satellite cells and lost neighbors with `plot_topology()`, and repair unweighted cartograms with `repair_topology()` or `VoronoiOptions.fix_topology`.
 
 ### [Customize the Boundary](voronoi_cartogram/boundaries.ipynb)
 Change the outer clipping shape (`"union"`, `"bbox"`, `"circle"`, custom geometry) choose between a rigid and an elastic outline (`elasticity`), and between cells of equal areas and plain cells.

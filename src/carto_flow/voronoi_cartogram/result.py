@@ -839,10 +839,11 @@ class VoronoiCartogram:
     ) -> TopologyRepairReport:
         """Return a new cartogram with topology issues repaired.
 
-        Exchanges cells between regions: first so that each group forms one connected region (stage 1), then so that
-        the region of each group gets more compact (stage 2), input neighbors are next to each other (stage 3) and the
-        directions between them follow the input (stage 4).  Stages 2 to 4 split no group further.  No cell changes its shape, and the sizes of the cells are not
-        taken into account, so a weighted cartogram raises a ``ValueError``.
+        Exchanges cells between regions: first to join the cells of each group (stage 1), then to make the region of
+        each group more compact (stage 2), to bring input neighbors next to each other (stage 3) and to align the
+        directions between them with the input (stage 4).  Stage 1 can leave a group split; stages 2 to 4 split no group
+        further.  No cell changes its shape, and the sizes of the cells are not taken into account, so a weighted
+        cartogram raises a ``ValueError``.
 
         :func:`~carto_flow.voronoi_cartogram.create_voronoi_cartogram` runs the same repair itself with ``group_by``
         (see ``VoronoiOptions.fix_topology``).

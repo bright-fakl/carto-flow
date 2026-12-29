@@ -12,10 +12,10 @@ Releases before 2.0.0 have no changelog entry; see the
 ### Changed (breaking: Voronoi topology repair keeps groups whole, and `group_by` acts by itself)
 
 - `group_by` now changes the cells without further settings. With equal areas, cells are exchanged between regions
-  after the points have settled, so that each group is in one piece, and the directions between neighbors are then
+  after the points have settled, to join the pieces of each group, and the directions between neighbors are then
   aligned. A group whose input geometries are in several pieces may stay as split as they are. Groups that could not be joined
-  are named in a `UserWarning`. With `weights`, `VoronoiOptions.intra_group_spring` defaults to `0.5`, which keeps
-  most groups together. Switch off with `fix_topology=False` or `intra_group_spring=0`.
+  are named in a `UserWarning`. With `weights`, `VoronoiOptions.intra_group_spring` defaults to `0.5`, which makes split
+  groups less likely. Neither guarantees that no group is split. Switch off with `fix_topology=False` or `intra_group_spring=0`.
 - The repair runs once, after the run. `VoronoiOptions.fix_topology` takes `True`, `False`, `None` (default) or a
   `TopologyRepair`; a number raises a `TypeError`, and so does `TopologyRepair(every=...)`. `TopologyRepair` takes its
   settings by name; `max_passes` defaults to `20` and `adjacency` to `None` (only without `group_by`). A saved result

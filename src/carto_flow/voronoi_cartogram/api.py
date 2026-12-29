@@ -368,10 +368,12 @@ def create_voronoi_cartogram(
         recording, springs, anchor).  Defaults to :class:`VoronoiOptions` with all defaults.
     group_by : str or None
         Column in *gdf* identifying a grouping of rows (e.g. state for
-        congressional districts).  Without ``weights``, the cells of each group form one connected region: after the
-        points have settled, cells are exchanged between regions (``options.fix_topology``), and then the directions
-        between neighbors are aligned.  With ``weights``, a spring pulls the regions of a group together
-        (``options.intra_group_spring``); it does not join every group.  ``None`` = no grouping.
+        congressional districts).  Without ``weights``, cells are exchanged between regions after the points have
+        settled, to join the cells of each group (``options.fix_topology``), and then the directions between neighbors
+        are aligned.  With ``weights``, a spring pulls the regions of a group together
+        (``options.intra_group_spring``).  There is no guarantee that no group is split: the spring only makes splits
+        less likely and can leave many, and the exchange can leave a group split across separate parts of the outline
+        or where it finds no way to join it.  ``None`` = no grouping.
     premorph : bool, MorphOptions, or None
         Morph the regions with the flow cartogram
         (:func:`carto_flow.flow_cartogram.create_flow_cartogram`) by the same weights

@@ -4,12 +4,13 @@
 
 The Lloyd relaxation gives every region a cell of the wanted size, but it does not know which regions belong together.
 The districts of a state can end up in several separate pieces, and regions that touch in the input can end up apart.
-`group_by` names the column that says which regions belong together. What it does depends on the cell areas:
+`group_by` names the column that says which regions belong together. It does not guarantee that no group is split.
+What it does depends on the cell areas:
 
 | Cells | What keeps a group together | Guarantee |
 |---|---|---|
-| Equal areas (no `weights`) | After the points have settled, cells are exchanged between regions | Each group is in one piece, or a `UserWarning` names those that are not |
-| Areas by `weights` | A spring pulls the regions of a group together during the run | None: most groups end up in one piece, some keep stray cells |
+| Equal areas (no `weights`) | After the points have settled, cells are exchanged between regions | None: the repair joins the groups it can, and a `UserWarning` names those it leaves split |
+| Areas by `weights` | A spring pulls the regions of a group together during the run | None: splits are less likely, and many groups can stay split |
 
 Exchanging cells ignores their sizes, so it is not available with `weights`.
 

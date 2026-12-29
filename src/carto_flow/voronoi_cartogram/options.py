@@ -18,8 +18,8 @@ class TopologyRepair:
     weighted cartograms.  Four stages run in this order:
 
     1. **group_contiguity** — each group (``group_by`` of
-       :func:`~carto_flow.voronoi_cartogram.api.create_voronoi_cartogram`) forms one connected region, or no more
-       pieces than its input geometries have.
+       :func:`~carto_flow.voronoi_cartogram.api.create_voronoi_cartogram`) is joined into one connected region, or
+       into no more pieces than its input geometries have, where the stage finds a way to.
     2. **compactness** — the region of each group gets a more compact shape.
     3. **adjacency** — input-adjacent regions get adjacent cells.
     4. **orientation** — among adjacent cells, the direction from one to the other follows the direction between the
@@ -162,7 +162,7 @@ class VoronoiOptions:
         Spring strength for adjacent regions of the **same group** (``group_by`` of
         :func:`~carto_flow.voronoi_cartogram.create_voronoi_cartogram`).  When set, ``adjacency_spring`` applies
         only to adjacent pairs of different groups and ``intra_group_spring`` only to pairs within a group.  ``None``
-        (default): ``0.5`` with ``group_by`` and ``weights``, which keeps most of each group together; otherwise
+        (default): ``0.5`` with ``group_by`` and ``weights``, which makes split groups less likely; otherwise
         ``adjacency_spring`` applies to all adjacent pairs.  ``0`` = no pull within a group.  Not supported on the
         sphere.
     grid_resolution : int

@@ -89,9 +89,9 @@ result = vor.create_voronoi_cartogram(world, weights="pop_est", projection="sphe
 ### Groups and Topology Repair
 
 `group_by` keeps the regions of a group together, such as the districts of a state.
-With equal areas each group ends up in one piece: after the points have settled,
-cells are exchanged between regions. With `weights`, a spring pulls the regions of
-a group together, which leaves some groups with stray cells.
+With equal areas cells are exchanged between regions after the points have settled.
+With `weights`, a spring pulls the regions of a group together. Neither guarantees
+that no group is split.
 
 ```python
 result = vor.create_voronoi_cartogram(districts, group_by="state")

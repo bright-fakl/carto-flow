@@ -262,9 +262,9 @@ row.
 
 ## Voronoi groups and topology repair
 
-`group_by` of `create_voronoi_cartogram` acts by itself. With equal areas, cells are exchanged between regions so that
-each group is in one piece; with `weights`, `VoronoiOptions.intra_group_spring` is `0.5`. In 2.x, `group_by` alone had
-no effect on the cells; `fix_topology=False` and `intra_group_spring=0` give that behavior.
+`group_by` of `create_voronoi_cartogram` acts by itself. With equal areas, cells are exchanged between regions to join
+each group; with `weights`, `VoronoiOptions.intra_group_spring` is `0.5`. Neither guarantees that no group is split. In
+2.x, `group_by` alone had no effect on the cells; `fix_topology=False` and `intra_group_spring=0` give that behavior.
 
 | 2.x | 3.0 |
 |---|---|

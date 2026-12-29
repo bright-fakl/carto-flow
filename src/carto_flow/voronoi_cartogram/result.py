@@ -831,6 +831,7 @@ class VoronoiCartogram:
         adj_pairs: list[tuple[int, int]] | None = None,
         max_passes: int = 20,
         group_contiguity: bool | None = None,
+        compactness: bool | None = None,
         adjacency: bool | None = None,
         orientation: bool | None = None,
         adj_min_shared_length: float | None = None,
@@ -839,8 +840,8 @@ class VoronoiCartogram:
         """Return a new cartogram with topology issues repaired.
 
         Exchanges cells between regions: first so that each group forms one connected region (stage 1), then so that
-        input neighbors are next to each other (stage 2) and the directions between them follow the input (stage 3).
-        Stages 2 and 3 leave no group in more pieces.  No cell changes its shape, and the sizes of the cells are not
+        the region of each group gets more compact (stage 2), input neighbors are next to each other (stage 3) and the
+        directions between them follow the input (stage 4).  Stages 2 to 4 split no group further.  No cell changes its shape, and the sizes of the cells are not
         taken into account, so a weighted cartogram raises a ``ValueError``.
 
         :func:`~carto_flow.voronoi_cartogram.create_voronoi_cartogram` runs the same repair itself with ``group_by``
@@ -855,15 +856,18 @@ class VoronoiCartogram:
             Input-adjacent district index pairs.  ``None`` → auto-computed
             from the source GeoDataFrame geometries.
         max_passes : int
-            Maximum passes of stages 2 and 3 (default 20).
+            Maximum passes of stages 2 to 4 (default 20).
         group_contiguity : bool or None
             Run stage 1 (group contiguity repair).  ``None`` (default) →
             ``True`` when *group_by* is provided, ``False`` otherwise.
+        compactness : bool or None
+            Run stage 2 (more compact group regions).  ``None`` (default) →
+            ``True`` when *group_by* is provided, ``False`` otherwise.
         adjacency : bool or None
-            Run stage 2 (adjacency permutation).  ``None`` (default) →
+            Run stage 3 (adjacency permutation).  ``None`` (default) →
             ``True`` when *group_by* is ``None``, ``False`` otherwise.
         orientation : bool or None
-            Run stage 3 (orientation alignment).  ``None`` (default) → ``True``.
+            Run stage 4 (orientation alignment).  ``None`` (default) → ``True``.
         adj_min_shared_length : float or None
             Minimum shared border length for two cells to be considered
             adjacent.  ``None`` = no extra filter.
@@ -937,6 +941,7 @@ class VoronoiCartogram:
             groups,
             _adj,
             group_contiguity=group_contiguity,
+            compactness=compactness,
             adjacency=adjacency,
             orientation=orientation,
             max_passes=max_passes,

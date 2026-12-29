@@ -22,8 +22,12 @@ Releases before 2.0.0 have no changelog entry; see the
   with the old settings loads.
 - The repair refuses weighted maps, whose areas it does not keep: `fix_topology=True` or a `TopologyRepair` with
   `weights` raise a `ValueError`, and so does `repair_topology()` on a weighted result.
-- Groups are joined by swaps and chains of swaps, the method of the symbol tile layout. The compactness stage is
-  removed, with `repair_topology(compactness=...)` and `geo_utils.repair_compactness` and `repair_group_assignment`.
+- Groups are joined by swaps and chains of swaps, the method of the symbol tile layout.
+  `geo_utils.repair_group_assignment` is removed.
+- The compactness stage, and `geo_utils.repair_compactness`, never split a group further. `TopologyRepair` takes
+  `compactness` (default: only with `group_by`).
+- A point that keeps reversing its move, as between the pull of the group spring and the relaxation, takes shorter
+  steps, so that the run settles instead of stopping as `"stalled"`.
 - `repair_topology()` aligns directions by default also with `group_by`.
 - `geo_utils.repair_contiguity` takes `cells`, `groups`, `geometries` and `min_shared_length`;
   `make_groups_contiguous` takes `gdf` and `group_by`. Their other arguments raise a `TypeError`.

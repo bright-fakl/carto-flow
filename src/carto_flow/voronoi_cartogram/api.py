@@ -228,6 +228,7 @@ def _repair_at_end(cells: list, gdf: gpd.GeoDataFrame, group_by: str | None, top
         groups,
         _input_pairs(geometries),
         group_contiguity=topo.group_contiguity and groups is not None,
+        compactness=topo.compactness,
         adjacency=topo.adjacency,
         orientation=topo.orientation,
         max_passes=topo.max_passes,

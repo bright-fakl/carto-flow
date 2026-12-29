@@ -15,31 +15,36 @@ class TopologyRepair:
     """Settings of the topology repair, which runs once, after the points have settled.
 
     The repair exchanges cells between regions; the cells themselves stay as they are, so it does not apply to
-    weighted cartograms.  Three stages run in this order:
+    weighted cartograms.  Four stages run in this order:
 
     1. **group_contiguity** — each group (``group_by`` of
        :func:`~carto_flow.voronoi_cartogram.api.create_voronoi_cartogram`) forms one connected region, or no more
        pieces than its input geometries have.
-    2. **adjacency** — input-adjacent regions get adjacent cells.
-    3. **orientation** — among adjacent cells, the direction from one to the other follows the direction between the
+    2. **compactness** — the region of each group gets a more compact shape.
+    3. **adjacency** — input-adjacent regions get adjacent cells.
+    4. **orientation** — among adjacent cells, the direction from one to the other follows the direction between the
        input centroids.
 
-    Stages 2 and 3 exchange cells only where no group ends up in more pieces.
+    Stages 2 to 4 exchange cells only where no group ends up in more pieces, or with more cells outside its largest
+    piece.
 
     Parameters
     ----------
     max_passes : int
-        Maximum passes of stages 2 and 3.  Default ``20``.
+        Maximum passes of stages 2 to 4.  Default ``20``.
     group_contiguity : bool
         Enable stage 1.  Default ``True``.
+    compactness : bool or None
+        Enable stage 2.  ``None`` (default): only with ``group_by``.
     adjacency : bool or None
-        Enable stage 2.  ``None`` (default): only without ``group_by``.
+        Enable stage 3.  ``None`` (default): only without ``group_by``.
     orientation : bool
-        Enable stage 3.  Default ``True``.
+        Enable stage 4.  Default ``True``.
     """
 
     max_passes: int = 20
     group_contiguity: bool = True
+    compactness: bool | None = None
     adjacency: bool | None = None
     orientation: bool = True
 

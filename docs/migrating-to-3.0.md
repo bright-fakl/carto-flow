@@ -271,9 +271,8 @@ no effect on the cells; `fix_topology=False` and `intra_group_spring=0` give tha
 | `fix_topology=10` | `fix_topology=True`; the repair runs once, after the run |
 | `TopologyRepair(every=10, ...)` | `TopologyRepair(...)`, without `every` |
 | `fix_topology` or `repair_topology()` with `weights` | raises; use `group_by` or `intra_group_spring` |
-| `repair_topology(compactness=...)` | removed |
 | `make_groups_contiguous(..., max_passes=, show_progress=, debug=)` | removed arguments |
-| `geo_utils.repair_compactness`, `repair_group_assignment` | `geo_utils.repair_contiguity`, `repair_adjacency` |
+| `geo_utils.repair_group_assignment` | `geo_utils.repair_contiguity` |
 
 ## Splitting
 

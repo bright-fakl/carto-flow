@@ -11,6 +11,7 @@ import numpy as np
 
 from ..geo_utils.contiguity import cell_neighbors, group_codes, swap_keeps_groups
 from ..geo_utils.contiguity import repair_adjacency as _repair_adjacency
+from ..geo_utils.contiguity import repair_compactness as _repair_compactness
 from ..geo_utils.contiguity import repair_contiguity as _repair_contiguity
 
 __all__ = ["make_groups_contiguous"]
@@ -117,9 +118,29 @@ def _repair_orientation(
                     ori_delta += _cosine(new_si, new_sj, k)
         return adj_gain, ori_delta
 
+    district_at = [0] * n  # inverse of slot_of
+    for d, slot in enumerate(slot_of):
+        district_at[slot] = d
+    partners = [{i + j - d for i, j in (adj_pairs[k] for k in district_pairs[d])} for d in range(n)]
+
+    def _candidates(a: int) -> list[int]:
+        """Districts whose swap with *a* can improve the directions without losing a touching pair.
+
+        Such a swap leaves at least one input pair of the two districts touching: a partner of *a* touches the slot
+        of the other district, or a partner of the other touches the slot of *a*, or the two are partners.
+        """
+        found = set(partners[a])
+        for p in partners[a]:
+            found.update(district_at[s] for s in nbrs[slot_of[p]])
+        for s in nbrs[slot_of[a]]:
+            found.update(partners[district_at[s]])
+        found.discard(a)
+        return sorted(found)
+
     def _do_swap(a: int, b: int) -> None:
         sa, sb = slot_of[a], slot_of[b]
         slot_of[a], slot_of[b] = sb, sa
+        district_at[sa], district_at[sb] = b, a
         if label is not None:
             label[sa], label[sb] = label[sb], label[sa]
 
@@ -140,8 +161,8 @@ def _repair_orientation(
             if d in locked:
                 continue
             best_ori, best_b = 0.0, -1
-            for b in range(n):
-                if b == d or b in locked:
+            for b in _candidates(d):
+                if b in locked:
                     continue
                 adj_gain, ori_delta = _delta_swap(d, b)
                 if adj_gain >= 0 and ori_delta > best_ori:
@@ -209,6 +230,7 @@ def _repair_topology(
     adj_pairs: list[tuple[int, int]] | None,
     *,
     group_contiguity: bool | None = None,
+    compactness: bool | None = None,
     adjacency: bool | None = None,
     orientation: bool | None = None,
     max_passes: int = 20,
@@ -232,12 +254,14 @@ def _repair_topology(
         Input-adjacent district index pairs.  Stages 2 and 3 are skipped without them.
     group_contiguity : bool or None
         Stage 1, groups in one piece.  ``None`` → ``True`` with *groups*.
+    compactness : bool or None
+        Stage 2, more compact group regions.  ``None`` → ``True`` with *groups*.
     adjacency : bool or None
-        Stage 2, input neighbors next to each other.  ``None`` → ``True`` without *groups*.
+        Stage 3, input neighbors next to each other.  ``None`` → ``True`` without *groups*.
     orientation : bool or None
-        Stage 3, directions between neighbors.  ``None`` → ``True``.
+        Stage 4, directions between neighbors.  ``None`` → ``True``.
     max_passes : int
-        Maximum passes of stages 2 and 3.
+        Maximum passes of stages 2 to 4.
     min_shared_length : float or None
         Shortest shared border for two cells to be neighbors.
 
@@ -247,7 +271,7 @@ def _repair_topology(
         District *d* gets ``cells[slot_of[d]]``.
     stages_run : list[str]
         Names of the stages that were executed (subset of
-        ``["group_contiguity", "adjacency", "orientation"]``).
+        ``["group_contiguity", "compactness", "adjacency", "orientation"]``).
 
     Warns
     -----
@@ -256,6 +280,8 @@ def _repair_topology(
     """
     if group_contiguity is None:
         group_contiguity = groups is not None
+    if compactness is None:
+        compactness = groups is not None
     if adjacency is None:
         adjacency = groups is None
     if orientation is None:
@@ -279,6 +305,13 @@ def _repair_topology(
                 UserWarning,
                 stacklevel=3,
             )
+
+    if compactness and groups is not None:
+        step = _repair_compactness(
+            [cells[s] for s in slot_of], groups, max_passes=max_passes, min_shared_length=min_shared_length
+        )
+        slot_of = slot_of[step]
+        stages_run.append("compactness")
 
     if adjacency and adj_pairs:
         step = _repair_adjacency(

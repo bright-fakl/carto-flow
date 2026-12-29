@@ -49,6 +49,8 @@ explode_geodataframe
     Force-based separation of overlapping/touching polygons in a GeoDataFrame.
 repair_adjacency
     Permute slots so that input-adjacent geometries stay output-adjacent.
+repair_compactness
+    Exchange cells to make the region of each group more compact.
 repair_contiguity
     Permute slots so that each group's cells form a contiguous region.
 components_from_adjacency
@@ -114,7 +116,7 @@ See Also
 from .adjacency import contact_tolerance, find_bordering_pairs, mean_region_diameter
 from .borders import join_borders
 from .components import components_from_adjacency, compute_connected_components
-from .contiguity import repair_adjacency, repair_contiguity
+from .contiguity import repair_adjacency, repair_compactness, repair_contiguity
 from .crossings import find_crossing_pairs, find_crossing_segments
 from .explode import explode_geodataframe
 from .geometry import (
@@ -169,6 +171,7 @@ __all__ = [
     "reconstruct_geometries",
     "reconstruct_geometry",
     "repair_adjacency",
+    "repair_compactness",
     "repair_contiguity",
     "repair_polygons",
     "reproject",
@@ -181,7 +184,7 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    if name in ("repair_compactness", "repair_group_assignment"):
+    if name == "repair_group_assignment":
         from . import contiguity
 
         return getattr(contiguity, name)  # raises an error that names the replacement

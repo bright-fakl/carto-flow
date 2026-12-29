@@ -10,8 +10,9 @@ the places tiles.
 
 from __future__ import annotations
 
+import heapq
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any, NoReturn
 
 import numpy as np
@@ -19,7 +20,7 @@ import shapely
 from numpy.typing import NDArray
 from scipy.optimize import linear_sum_assignment
 
-__all__ = ["repair_adjacency", "repair_contiguity"]
+__all__ = ["repair_adjacency", "repair_compactness", "repair_contiguity"]
 
 #: Cost of a tile that a group may not use (a tile of another land part).
 FORBIDDEN = 1.0e6
@@ -207,18 +208,27 @@ def swap_search(
 
 def _extend_chain(
     stray: int,
+    near: set[int],
     groups: list[int],
     tiles: list[int],
+    change: tuple[int, int],
     limit: int,
-    label: NDArray[np.intp],
+    label: list[int],
     nbrs: list[list[int]],
     price: Callable[[int, int], float],
-    out: list[tuple[int, list[int], list[int]]],
+    step: Callable[[int, int, int], tuple[int, int]],
+    reach: Callable[[int], list[int]],
+    out: list[tuple[tuple[int, int], int, list[int], list[int]]],
 ) -> None:
     """Collect the chains that start with *groups* and *tiles* and end by taking *stray*.
 
     ``tiles[i]`` is the tile that ``groups[i]`` takes; the last group takes
-    *stray*. A chain ends at the reserve or after *limit* groups.
+    *stray*. A chain ends at the reserve or after *limit* groups. *change* is
+    the change in the number of pieces, and in the number of tiles outside the
+    largest pieces, of the groups before the last one, and ``step(g, out, into)``
+    that of a group that gives up *out* and takes *into*.
+    A chain is dropped as soon as one of its groups would gain a piece. *near*
+    holds the groups next to *stray*.
 
     Example: the group A has a stray tile S. A chain ``[A, B]`` with tiles
     ``[t1]`` means A takes tile ``t1`` of B (next to A's main piece) and B takes
@@ -228,15 +238,23 @@ def _extend_chain(
     """
     last = groups[-1]
     if len(groups) - 1 == limit or last == RESERVE:
-        if last == RESERVE or (any(label[v] == last for v in nbrs[stray]) and price(last, stray) < FORBIDDEN / 2):
-            out.append((stray, list(groups), list(tiles)))
+        if last == RESERVE:
+            out.append((change, stray, list(groups), list(tiles)))
+        elif last in near and price(last, stray) < FORBIDDEN / 2:
+            own = step(last, tiles[-1], stray)
+            if own[0] <= 0:
+                out.append(((change[0] + own[0], change[1] + own[1]), stray, list(groups), list(tiles)))
         return
-    reach = sorted({x for t in np.flatnonzero(label == last).tolist() for x in nbrs[t]})
-    for u in reach:
-        h = int(label[u])
+    for u in reach(last):
+        h = label[u]
         if h == UNUSABLE or h in groups or u == stray or u in tiles or price(last, u) >= FORBIDDEN / 2:
             continue
-        _extend_chain(stray, [*groups, h], [*tiles, u], limit, label, nbrs, price, out)
+        if len(groups) == limit and h != RESERVE and h not in near:  # the chain ends at h, away from the stray tile
+            continue
+        own = step(last, tiles[-1], u)  # the last group gives up the tile it was entered by and takes u
+        if own[0] <= 0:
+            total = (change[0] + own[0], change[1] + own[1])
+            _extend_chain(stray, near, [*groups, h], [*tiles, u], total, limit, label, nbrs, price, step, reach, out)
 
 
 def chain_search(
@@ -246,6 +264,7 @@ def chain_search(
     nbrs: list[list[int]],
     depth: int = 3,
     max_iter: int = 20,
+    move_pieces: bool = False,
 ) -> NDArray[np.intp]:
     """Reconnect split groups by shifting tiles along a chain of up to *depth* groups.
 
@@ -270,6 +289,10 @@ def chain_search(
         Maximum number of groups after the split group. Default: 3.
     max_iter : int
         Upper bound on passes over all groups. Default: 20.
+    move_pieces : bool
+        When no chain lowers the number of components, also apply one that
+        lowers the number of tiles outside the largest pieces, which moves a
+        stray piece of several tiles tile by tile. Default: False.
 
     Returns
     -------
@@ -283,71 +306,93 @@ def chain_search(
         """Cost of tile *t* held by group *g* (the reserve for a negative *g*)."""
         return float(reserve_cost[t] if g < 0 else cost[g, t])
 
-    def tiles_of(g: int, lab: NDArray[np.intp] | None = None) -> list[int]:
-        """Tiles of group *g* in *lab* (the current labels by default)."""
-        return np.flatnonzero((label if lab is None else lab) == g).tolist()
+    held: list[int] = label.tolist()  # the labels as a list, faster to read one by one
+    members: dict[int, set[int]] = defaultdict(set)
+    for t, g in enumerate(held):
+        members[g].add(t)
+    # Kept until the labels change: the pieces of the groups, the effect of one group giving up a tile and taking
+    # another, and the tiles next to each group.
+    sizes: dict[int, tuple[int, int]] = {}
+    steps: dict[tuple[int, int, int], tuple[int, int]] = {}
+    borders: dict[int, list[int]] = {}
 
-    counts: dict[int, int] = {}  # pieces of the groups in the current labels
+    def measure(tiles: list[int]) -> tuple[int, int]:
+        """Number of pieces of *tiles*, and with *move_pieces* the tiles outside the largest one."""
+        pieces = [len(c) for c in components_of(tiles, nbrs)]
+        return len(pieces), len(tiles) - max(pieces, default=0) if move_pieces else 0
 
-    def count(g: int) -> int:
-        if g not in counts:
-            counts[g] = len(components_of(tiles_of(g), nbrs))
-        return counts[g]
+    def size(g: int) -> tuple[int, int]:
+        if g not in sizes:
+            sizes[g] = measure(list(members[g]))
+        return sizes[g]
+
+    def step(g: int, out: int, into: int) -> tuple[int, int]:
+        """Change of the two numbers of group *g* when it gives up tile *out* and takes tile *into*."""
+        key = (g, out, into)
+        if key not in steps:
+            new, old = measure([*(members[g] - {out}), into]), size(g)
+            steps[key] = new[0] - old[0], new[1] - old[1]
+        return steps[key]
+
+    def reach(g: int) -> list[int]:
+        if g not in borders:
+            borders[g] = sorted({x for t in members[g] for x in nbrs[t]})
+        return borders[g]
 
     for _ in range(max_iter):
         progress = False
         for a in range(n_groups):
-            pieces = components_of(tiles_of(a), nbrs)
+            pieces = components_of(sorted(members[a]), nbrs)
             if len(pieces) < 2:  # the group is in one piece
                 continue
             pieces.sort(key=len, reverse=True)
             main = set(pieces[0])  # the largest piece is the main body of the group
             strays = [t for piece in pieces[1:] for t in piece]
             # Tiles next to the main piece that belong to other groups: where the group could grow.
-            firsts = sorted({u for t in main for u in nbrs[t] if label[u] not in (a, UNUSABLE)})
-            found = None
-            # Try the shortest chains first; stop at the first length that gives an improvement.
+            firsts = sorted({u for t in main for u in nbrs[t] if held[u] not in (a, UNUSABLE)})
+            starts = [(s, t1, step(a, s, t1)) for s in strays for t1 in firsts if price(a, t1) < FORBIDDEN / 2]
+            found = shift = None
+            # Try the shortest chains first; stop at the first length that lowers the number of pieces.
             for limit in range(1, depth + 1):
-                candidates: list[tuple[int, list[int], list[int]]] = []
+                candidates: list[tuple[tuple[int, int], int, list[int], list[int]]] = []
 
-                for s in strays:
-                    for t1 in firsts:
-                        if price(a, t1) < FORBIDDEN / 2:
-                            _extend_chain(s, [a, int(label[t1])], [t1], limit, label, nbrs, price, candidates)
+                for s, t1, own in starts:
+                    if own[0] <= 0:
+                        near = {held[v] for v in nbrs[s]}
+                        _extend_chain(
+                            s, near, [a, held[t1]], [t1], own, limit, held, nbrs, price, step, reach, candidates
+                        )
                 best = None
-                for s, groups, tiles in candidates:
-                    # Apply the chain to a copy and count the pieces of every group it touches.
-                    new = label.copy()
-                    for g, t in zip(groups, tiles, strict=False):
-                        new[t] = g
-                    new[s] = groups[-1]
-                    # Keep it only if no group gains a piece and the total number of pieces falls.
-                    change = 0
-                    for g in groups:
-                        if g < 0:
-                            continue
-                        step = len(components_of(tiles_of(g, new), nbrs)) - count(g)
-                        if step > 0:
-                            break
-                        change += step
-                    else:
-                        step = 0
-                    if step > 0 or change >= 0:
+                for change, s, groups, tiles in candidates:
+                    # no group gains a piece; the pieces, or else the stray tiles, have to become fewer
+                    if change >= (0, 0):
                         continue
-                    d_cost = sum(price(g, t) - price(int(label[t]), t) for g, t in zip(groups, tiles, strict=False))
+                    d_cost = sum(price(g, t) - price(held[t], t) for g, t in zip(groups, tiles, strict=False))
                     d_cost += price(groups[-1], s) - price(a, s)
                     if best is None or (change, d_cost) < best[0]:
-                        best = ((change, d_cost), new)
+                        best = ((change, d_cost), s, groups, tiles)
                 if best is not None:
-                    found = best[1]
-                    break
+                    if best[0][0][0] < 0:
+                        found = best[1:]
+                        break
+                    shift = shift or best[1:]
+            found = found or shift
             if found is not None:
-                label = found
-                counts.clear()
+                s, groups, tiles = found
+                # every group takes a tile from the next one, and the last takes the stray tile from the split group
+                members[a].discard(s)
+                for g, t in zip(groups[1:], tiles, strict=True):
+                    members[g].discard(t)
+                for g, t in zip(groups, [*tiles, s], strict=True):
+                    members[g].add(t)
+                    held[t] = g
+                sizes.clear()
+                steps.clear()
+                borders.clear()
                 progress = True
         if not progress:
             break
-    return label
+    return np.array(held, dtype=np.intp)
 
 
 def repair_split_groups(
@@ -355,17 +400,28 @@ def repair_split_groups(
     cost: NDArray[np.floating],
     reserve_cost: NDArray[np.floating],
     nbrs: list[list[int]],
+    move_pieces: bool = False,
 ) -> NDArray[np.intp]:
     """Repeat swaps and chain moves while a round still reduces the number of split groups.
 
-    The arguments are those of :func:`swap_search`; the result is the new label array.
+    The arguments are those of :func:`swap_search` and *move_pieces* of :func:`chain_search`, with which a round also
+    counts when it lowers the number of tiles outside the largest pieces; the result is the new label array.
     """
     n_groups = cost.shape[0]
+
+    def unjoined(label: NDArray[np.intp]) -> tuple[tuple[int, int], int]:
+        stray = 0
+        if move_pieces:
+            for g in range(n_groups):
+                pieces = [len(c) for c in components_of(np.flatnonzero(label == g).tolist(), nbrs)]
+                stray += sum(pieces) - max(pieces, default=0)
+        return split_groups(label, n_groups, nbrs), stray
+
     for _ in range(REPAIR_ROUNDS):
-        before = split_groups(label, n_groups, nbrs)
+        before = unjoined(label)
         label = swap_search(label, cost, reserve_cost, nbrs)
-        label = chain_search(label, cost, reserve_cost, nbrs, depth=CHAIN_DEPTH)
-        if split_groups(label, n_groups, nbrs) >= before:
+        label = chain_search(label, cost, reserve_cost, nbrs, depth=CHAIN_DEPTH, move_pieces=move_pieces)
+        if unjoined(label) >= before:
             break
     return label
 
@@ -411,14 +467,22 @@ def split_further(pieces: list[list[int]], input_pieces: list[list[int]]) -> boo
     return any(len(have) > len(had) for have, had in zip(pieces[1:], input_pieces[1:], strict=False))
 
 
+def _stays_whole(before: set[int], after: set[int], nbrs: list[list[int]]) -> bool:
+    """Whether the places *after* form no more pieces than *before*, with no more places outside the largest one."""
+    old, new = ([len(c) for c in components_of(list(places), nbrs)] for places in (before, after))
+    return len(new) <= len(old) and sum(new) - max(new, default=0) <= sum(old) - max(old, default=0)
+
+
 def swap_keeps_groups(a: int, b: int, label: NDArray[np.intp], nbrs: list[list[int]]) -> bool:
-    """Whether exchanging the labels of the places *a* and *b* leaves no group in more pieces than before."""
+    """Whether exchanging the labels of the places *a* and *b* splits no group further.
+
+    No group may end up in more pieces, or with more places outside its largest piece.
+    """
     if label[a] == label[b]:
         return True
     for out, into in ((a, b), (b, a)):
-        places = np.flatnonzero(label == label[out]).tolist()
-        swapped = [into if p == out else p for p in places]
-        if len(components_of(swapped, nbrs)) > len(components_of(places, nbrs)):
+        places = set(np.flatnonzero(label == label[out]).tolist())
+        if not _stays_whole(places, places - {out} | {into}, nbrs):
             return False
     return True
 
@@ -483,7 +547,7 @@ def repair_contiguity(
     if too_split(codes):
         centers = np.array([home[codes == g].mean(axis=0) for g in range(len(names))])
         cost = ((centers[:, None, :] - xy[None]) ** 2).sum(-1) / (np.ptp(xy, axis=0) ** 2).sum()
-        label = repair_split_groups(codes, cost, np.zeros(n), nbrs)
+        label = repair_split_groups(codes, cost, np.zeros(n), nbrs, move_pieces=True)
         for g in range(len(names)):
             members = np.flatnonzero(codes == g)
             places = np.flatnonzero(label == g)
@@ -607,8 +671,14 @@ def repair_adjacency(
                         continue
                     best_gain, best_b = gain, b
             if best_gain <= 0:
+                # A swap with any other district gains only if that one moves next to a partner of its own.
+                gaining = {
+                    i + j - dist_at[s]
+                    for s in nbrs[slot_of[d]]
+                    for i, j in (adj_pairs[k] for k in district_pairs[dist_at[s]])
+                }
                 for b in violated_districts:
-                    if b == d or b in locked or b in desirable_candidates.get(d, ()):
+                    if b == d or b not in gaining or b in locked or b in desirable_candidates.get(d, ()):
                         continue
                     gain = _net_gain_swap(d, b)
                     if gain > best_gain:
@@ -626,8 +696,186 @@ def repair_adjacency(
     return slot_of
 
 
+def _short_paths(start: int, nbrs: list[list[int]], blocked: set[int]) -> Iterator[list[int]]:
+    """The first 20 paths of three to five places from *start* that avoid *blocked*, the shortest first."""
+    heap: list[tuple[int, tuple[int, ...]]] = [(1, (start,))]
+    found = 0
+    while heap and found < 20:
+        length, path = heapq.heappop(heap)
+        if length >= 3:
+            yield list(path)
+            found += 1
+        if length < 5:
+            for v in nbrs[path[-1]]:
+                if v not in path and v not in blocked:
+                    heapq.heappush(heap, (length + 1, (*path, v)))
+
+
+def repair_compactness(
+    cells: list,
+    groups: list,
+    *,
+    max_passes: int = 10,
+    min_shared_length: float | None = None,
+) -> np.ndarray:
+    """Permute slots to make the region of each group more compact, without splitting any group.
+
+    Neighboring cells of two groups are exchanged, and an outlying cell of a group moves inward along a short cycle of
+    cells. An exchange is made when it lowers the spread of the groups it touches (area-weighted squared distance to
+    the group centroid) relative to the length of the borders inside them, and leaves none of these groups in more
+    pieces or with more cells outside its largest piece.
+
+    Parameters
+    ----------
+    cells : list
+        Shapely geometry objects, district-indexed (``cells[d]`` is the cell of district *d*).
+    groups : list
+        Group of each district.
+    max_passes : int
+        Maximum improvement passes. Default: 10.
+    min_shared_length : float or None
+        Shortest shared border for two cells to be neighbors.
+
+    Returns
+    -------
+    slot_of : np.ndarray[int], shape (n,)
+        District *d* gets ``cells[slot_of[d]]``. The identity if no exchange was made.
+    """
+    from .adjacency import contact_tolerance, find_bordering_pairs
+
+    cells = list(cells)
+    n = len(cells)
+    slot_of = np.arange(n, dtype=np.intp)
+    if n == 0:
+        return slot_of
+    dist_at = list(range(n))
+
+    tolerance = contact_tolerance(cells)
+    nbrs: list[list[int]] = [[] for _ in range(n)]
+    border: dict[tuple[int, int], float] = {}
+    for i, j, length in find_bordering_pairs(
+        cells, buffer=tolerance, min_length=max(tolerance, min_shared_length or 0.0)
+    ):
+        nbrs[i].append(j)
+        nbrs[j].append(i)
+        border[i, j] = border[j, i] = length
+    nbrs = [sorted(x) for x in nbrs]
+
+    names, codes = group_codes(groups)
+    held = codes.tolist()  # group of the district in each slot
+    members: list[set[int]] = [set(np.flatnonzero(codes == g).tolist()) for g in range(len(names))]
+    xy = np.array([[c.centroid.x, c.centroid.y] for c in cells])
+    area = np.array([c.area for c in cells], dtype=np.float64)
+
+    def shared(g: int, slots: set[int], at: Iterable[int]) -> float:
+        """Length of the borders between *slots* that touch one of the slots *at*."""
+        return sum(border[a, b] for a in at for b in nbrs[a] if b in slots and (b not in at or b > a))
+
+    def spread(slots: set[int], center: NDArray[np.floating]) -> float:
+        at = list(slots)
+        return float(np.average(((xy[at] - center) ** 2).sum(axis=1), weights=area[at]))
+
+    totals: dict[int, float] = {}  # border length inside each group, kept until the group changes
+
+    def total(g: int) -> float:
+        if g not in totals:
+            totals[g] = shared(g, members[g], members[g])
+        return totals[g]
+
+    def apply(path: Sequence[int]) -> None:
+        """Move the district of each slot of *path* one slot back, and the first one to the last slot."""
+        moving = [dist_at[s] for s in path]
+        for s, d in zip(path, [*moving[1:], moving[0]], strict=True):
+            members[held[s]].discard(s)
+            totals.pop(held[s], None)
+            dist_at[s], slot_of[d] = d, s
+        for s in path:
+            held[s] = int(codes[dist_at[s]])
+            members[held[s]].add(s)
+            totals.pop(held[s], None)
+
+    for _ in range(max_passes):
+        centers = [np.average(xy[list(m)], axis=0, weights=area[list(m)]) for m in members]
+        spreads: dict[int, float] = {g: spread(members[g], centers[g]) for g in range(len(names))}
+        locked: set[int] = set()
+        improved = False
+
+        # exchange neighboring cells of two groups
+        for s1 in range(n):
+            if s1 in locked:
+                continue
+            for s2 in nbrs[s1]:
+                g1, g2 = held[s1], held[s2]
+                if s2 <= s1 or s2 in locked or g1 == g2:
+                    continue
+                gain_spread = 2.0 * float(np.dot(xy[s2] - xy[s1], centers[g2] - centers[g1]))
+                i0 = spreads[g1] + spreads[g2]
+                if i0 == 0.0:
+                    continue
+                new1, new2 = members[g1] - {s1} | {s2}, members[g2] - {s2} | {s1}
+                gain_border = (
+                    shared(g1, new1, [s2])
+                    - shared(g1, members[g1], [s1])
+                    + shared(g2, new2, [s1])
+                    - shared(g2, members[g2], [s2])
+                )
+                s0 = total(g1) + total(g2)
+                if gain_spread / i0 - (gain_border / s0 if s0 > 0.0 else 0.0) >= 0.0:
+                    continue
+                if not (_stays_whole(members[g1], new1, nbrs) and _stays_whole(members[g2], new2, nbrs)):
+                    continue
+                apply([s1, s2])
+                spreads[g1], spreads[g2] = spread(members[g1], centers[g1]), spread(members[g2], centers[g2])
+                locked.update((s1, s2))
+                improved = True
+                break
+
+        # move the cell that lies farthest out in each group inward
+        for g0 in range(len(names)):
+            if len(members[g0]) < 2:
+                continue
+            reach = {s: float(area[s] * ((xy[s] - centers[g0]) ** 2).sum()) for s in members[g0] - locked}
+            if not reach:
+                continue
+            start = max(sorted(reach), key=reach.__getitem__)
+            for path in _short_paths(start, nbrs, locked):
+                cycle = path[:-1]
+                end = cycle[-1]
+                if (
+                    any(held[s] == g0 for s in cycle[1:])
+                    or area[end] * ((xy[end] - centers[g0]) ** 2).sum() >= reach[start]
+                ):
+                    continue
+                new = {held[s]: set(members[held[s]]) for s in cycle}
+                for s in cycle:
+                    new[held[s]].discard(s)
+                for s, source in zip(cycle, [*cycle[1:], cycle[0]], strict=True):
+                    new[held[source]].add(s)
+                before = sum(spread(members[g], centers[g]) for g in new)
+                s0 = sum(total(g) for g in new)
+                if before == 0.0:
+                    continue
+                gain_spread = sum(spread(m, centers[g]) for g, m in new.items()) - before
+                gain_border = sum(shared(g, m, m) for g, m in new.items()) - s0
+                if gain_spread / before - (gain_border / s0 if s0 > 0.0 else 0.0) >= 0.0:
+                    continue
+                if not all(_stays_whole(members[g], m, nbrs) for g, m in new.items()):
+                    continue
+                apply(cycle)
+                for g in new:
+                    spreads[g] = spread(members[g], centers[g])
+                locked.update(cycle)
+                improved = True
+                break
+
+        if not improved:
+            break
+
+    return slot_of
+
+
 def __getattr__(name: str) -> NoReturn:
-    if name in ("repair_compactness", "repair_group_assignment"):
+    if name == "repair_group_assignment":
         raise AttributeError(
             f"{name} was removed in carto-flow 3.0.0; use repair_contiguity (keeps each group in one piece), followed "
             "by repair_adjacency if wanted."

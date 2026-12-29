@@ -16,7 +16,7 @@ Exchanging cells ignores their sizes, so it is not available with `weights`.
 ## The repair
 
 The repair changes which region owns which cell. No cell changes its shape, so the areas stay as they are. It has
-three stages, in this order.
+four stages, in this order.
 
 ### 1. Groups
 
@@ -28,29 +28,38 @@ input may stay in two such pieces. The repair then joins every group as far as i
 1. **Swaps.** Two neighboring groups exchange one cell each when that lowers the number of extra pieces, or leaves it
    unchanged and brings the cells closer to where the groups lie on the map.
 2. **Chains.** A stray cell that no swap can fix changes group along a chain of up to three other groups. Each group of
-   the chain takes one cell from the next, and the group of the stray cell gains a cell next to its largest piece.
+   the chain takes one cell from the next, and the group of the stray cell gains a cell next to its largest piece. A
+   stray piece of several cells moves this way one cell at a time.
 
 Every group keeps its number of cells. The regions of a group whose cells changed are then matched to its cells: the
 input centroids of the regions are moved and scaled onto the cells of the group, and each region takes the nearest.
 The [symbol tile layout](symbol-cartogram-tile-layout.md) repairs its groups with the same swaps and chains.
 
-### 2. Neighbors
+### 2. Compactness
+
+Neighboring groups exchange cells, and an outlying cell of a group moves inward along a short cycle of cells, when that
+lowers the spread of the cells around the center of their group relative to the length of the borders inside the groups.
+A group counts as more compact the nearer its cells lie to its center. The gain is small for a group whose shape the
+outline sets.
+
+### 3. Neighbors
 
 Pairs of regions that touch in the input but not in the cartogram are brought together by swapping the cells of two
 regions, when that raises the number of touching input pairs.
 
-### 3. Directions
+### 4. Directions
 
 Among touching cells, the direction from one to the other is compared with the direction between the input centroids.
 Two regions swap cells when that turns directions toward those of the input without separating touching pairs.
 
-Stages 2 and 3 make a swap only if no group ends up in more pieces.
+Stages 2 to 4 make an exchange only if no group ends up in more pieces, or with more cells outside its largest piece.
+Keeping groups together comes before the aim of each of these stages.
 
 ## Using it
 
 ### With `group_by`
 
-With `group_by` and no `weights`, the run ends with stages 1 and 3:
+With `group_by` and no `weights`, the run ends with stages 1, 2 and 4:
 
 ```python
 from carto_flow.voronoi_cartogram import create_voronoi_cartogram
@@ -59,7 +68,7 @@ result = create_voronoi_cartogram(districts, group_by="state")
 ```
 
 `VoronoiOptions.fix_topology` turns the repair off (`False`), or on for a run without `group_by` (`True`), where it
-runs stages 2 and 3. A [`TopologyRepair`](../reference/voronoi_cartogram/options.md) chooses the stages:
+runs stages 3 and 4. A [`TopologyRepair`](../reference/voronoi_cartogram/options.md) chooses the stages:
 
 ```python
 from carto_flow.voronoi_cartogram import TopologyRepair, VoronoiOptions
@@ -72,7 +81,7 @@ result = create_voronoi_cartogram(
 )
 ```
 
-Stage 2 trades directions for neighbors.
+Stage 3 trades directions for neighbors.
 
 With `weights`, `group_by` sets `VoronoiOptions.intra_group_spring` to `0.5`; `intra_group_spring=0` switches it off. A
 run with the spring can stop as `"stalled"`, with exact areas, when the pull keeps the points moving.
@@ -91,12 +100,17 @@ one piece.
 
 ## Limits
 
-- A group cannot be joined across a gap in the outline, such as between a mainland and an island, and the chains are too
-  short to move a large stray piece a long way. The remaining splits are named in a `UserWarning`.
-- Each part of an outline that is not connected to the rest holds as many cells as its area gives it. On a world map
-  with equal areas the Americas get more cells than they have countries, so cells of another continent lie there and
-  cannot be joined to it. `premorph` sizes each part by the regions on it, which avoids this.
-- Groups that are scattered over the input map can only be joined by moving regions far from their neighbors.
+Some groups cannot be joined by any exchange of cells:
+
+- A group cannot reach across a gap in the outline, such as between a mainland and an island.
+- Each part of an outline that is not connected to the rest holds as many cells as its area gives it. When that differs
+  from the number of regions of the groups that belong there, as it can with equal areas on a world map, cells of one
+  group lie on a part where they cannot reach the others. `premorph` sizes each part by the regions on it, which avoids
+  this.
+
+The repair is also a search over short chains, so it can leave a group split that a longer exchange would join. The
+remaining splits are named in a `UserWarning`. Groups that are scattered over the input map can only be joined by moving
+regions far from their neighbors.
 
 ## Topology Analysis
 

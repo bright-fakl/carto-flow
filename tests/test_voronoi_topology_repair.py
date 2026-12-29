@@ -12,6 +12,7 @@ from carto_flow.geo_utils.contiguity import (
     cell_neighbors,
     group_pieces,
     repair_adjacency,
+    repair_compactness,
     repair_contiguity,
     split_further,
 )
@@ -57,6 +58,45 @@ def test_direction_step_does_not_split_groups(halves):
     cells, groups, pairs, order = halves
     positions = np.array([cells[s].centroid.coords[0] for s in np.argsort(order)])
     slot_of = _repair_orientation(cells, positions, pairs, np.arange(16, dtype=np.intp), max_passes=20, groups=groups)
+    assert _extra_pieces(slot_of, groups, cells) == 0
+
+
+def _pieces_and_strays(label, nbrs):
+    return [(len(p), sum(len(piece) for piece in p[1:])) for p in group_pieces(label, nbrs)]
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("swaps", [0, 6, 64])
+def test_compactness_step_splits_no_group_further(seed, swaps):
+    # four blocks of cells, then a few or all cells exchanged, so that groups start whole, split or scattered
+    cells = _squares(8, 8)
+    groups = [x // 4 + 2 * (y // 4) for y in range(8) for x in range(8)]
+    rng = np.random.default_rng(seed)
+    held = np.arange(64)
+    for _ in range(swaps):
+        i, j = rng.choice(64, 2, replace=False)
+        held[[i, j]] = held[[j, i]]
+    cells = [cells[i] for i in held]
+    slot_of = repair_compactness(cells, groups, max_passes=20)
+    assert sorted(slot_of) == list(range(64))
+    label = np.empty(64, dtype=np.intp)
+    label[slot_of] = groups
+    before = np.array(groups, dtype=np.intp)
+    nbrs = cell_neighbors(cells)
+    for (pieces, stray), (had, had_stray) in zip(
+        _pieces_and_strays(label, nbrs), _pieces_and_strays(before, nbrs), strict=True
+    ):
+        assert pieces <= had
+        assert stray <= had_stray
+
+
+def test_compactness_step_shortens_an_arm():
+    # group 0 is an L along two sides of the map, 6 cells one way and 3 the other
+    cells = _squares(6, 6)
+    groups = [0 if x == 0 or (y == 0 and x < 3) else 1 for y in range(6) for x in range(6)]
+    slot_of = repair_compactness(cells, groups)
+    held = np.array([cells[slot_of[d]].centroid.coords[0] for d in range(36) if groups[d] == 0])
+    assert np.ptp(held, axis=0).max() < 4
     assert _extra_pieces(slot_of, groups, cells) == 0
 
 
@@ -164,15 +204,12 @@ def test_removed_settings_raise(regions):
         TopologyRepair(5)
     with pytest.raises(TypeError, match="no number of iterations"):
         VoronoiOptions(fix_topology=5)
-    with pytest.raises(TypeError, match="no longer takes compactness"):
-        create_voronoi_cartogram(regions, options=VoronoiOptions(n_iter=3)).repair_topology(compactness=True)
     with pytest.raises(TypeError, match="no longer takes max_passes"):
         make_groups_contiguous(regions, "g", max_passes=3)
     with pytest.raises(TypeError, match="no longer takes adjacency"):
         repair_contiguity(None, ["a"], adjacency=[set()])
-    for name in ("repair_compactness", "repair_group_assignment"):
-        with pytest.raises(AttributeError, match=r"removed in carto-flow 3\.0\.0"):
-            getattr(geo_utils, name)
+    with pytest.raises(AttributeError, match=r"removed in carto-flow 3\.0\.0"):
+        _ = geo_utils.repair_group_assignment
 
 
 @pytest.mark.parametrize(
@@ -194,3 +231,19 @@ def test_load_saved_repair_interval(regions, tmp_path, monkeypatch, saved, loade
 
     monkeypatch.setattr(_result_io, "read", old_file)
     assert VoronoiCartogram.load(tmp_path / "result").options.fix_topology == loaded
+
+
+def test_compactness_step_runs_by_default_with_groups_only(regions):
+    result = create_voronoi_cartogram(regions, options=VoronoiOptions(n_iter=3))
+    assert "compactness" in result.repair_topology("g").stages_run
+    assert "compactness" not in result.repair_topology("g", compactness=False).stages_run
+    assert "compactness" not in result.repair_topology().stages_run
+
+
+def test_bouncing_points_settle():
+    # the group spring and the relaxation push a coastal point back and forth
+    from carto_flow import data
+
+    districts = data.load_us_census(level="congressional_district", population=True)
+    result = create_voronoi_cartogram(districts, weights="Population", group_by="State Name", premorph=True)
+    assert result.metrics["stop_reason"] == "settled"

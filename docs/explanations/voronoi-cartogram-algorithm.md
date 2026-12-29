@@ -21,6 +21,40 @@ Two arguments set the cells and the outline: `area_control` (equal or weighted a
 `elasticity` (a rigid or an elastic outline). On the sphere (`projection="sphere"`) the areas are always controlled and
 the outline is rigid.
 
+## A Step at a Time
+
+The two animations run on the same toy map, an island with eleven regions, and start the points at the centroids of
+the regions. A run repeats one step until the points settle. The animations show the first steps as motions and the
+later ones as single frames; the motion between two states is drawn for the eye only.
+
+### Relaxation Only
+
+![Plain cells on an island: the cell sizes are very unequal at the start; step by step every point moves to the middle of its cell and the cells become evenly spread and of roughly equal size](../generated/diagrams/voronoi_relaxation.gif)
+
+With `area_control=False` every place belongs to the nearest point. A step builds these cells and moves every point to
+the middle (the centroid) of its cell. A moved point has other places nearest to it, so the next cells differ and have
+new middles. Repeating this spreads the points evenly. Large cells shrink and small cells grow, to roughly but not
+exactly equal sizes.
+
+### Relaxation and Resizing
+
+![Cells with unequal targets on an island: each step first resizes the cells to their target areas with the points at rest, then moves the points to the middle of their cells, which gives new cells that miss their targets until the next step](../generated/diagrams/voronoi_area_control.gif)
+
+With area control, here with unequal weights, each step has two halves.
+
+1. **Resize.** The points stay. Every cell has one number, its offset, and raising it moves the borders of the cell
+   outward. The offsets are solved until every cell has its target area. For any positions of the points there are
+   offsets that give these areas, so one step reaches them.
+2. **Move.** Every point moves to the middle of its cell. The cells now belong to other positions: their shapes change,
+   and with them their areas, so they miss their targets again.
+
+The next step solves the offsets once more. The moves get smaller from step to step, and so do the misses. The areas
+are right after the first half of every step; repeating is needed because the points and shapes settle only over many
+steps. The equations behind the offsets are in
+[Cells with Target Areas](#cells-with-target-areas-power-diagrams).
+
+---
+
 ## Mathematical Foundation
 
 ### CVT Condition

@@ -142,7 +142,9 @@ class VoronoiOptions:
         layout, as with ``premorph``; on a fixed original outline, where cells
         have to move to reach their areas, it does not keep regions closer to
         their original locations.  ``None`` (default): ``0.25`` with
-        ``premorph``, else ``0``.
+        ``premorph`` and ``area_control=True``, else ``0``.  Plain cells
+        (``area_control=False``) are spaced evenly by the relaxation alone,
+        which an anchor stops short, leaving cells of uneven sizes.
     adjacency_spring : float
         Strength of a spring that pulls the generators of input-adjacent regions together in each step.  ``0``
         (default) = none.  Values of 0.1-0.3 gently keep neighbors from drifting apart; with ``premorph`` the starting

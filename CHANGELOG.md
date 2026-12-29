@@ -28,8 +28,7 @@ class or argument raises an error that names the replacement.
   `prescale_components` uses them to size the regions. `area_errors` states how far the cells are from the targets, and
   `converged` does not depend on them. The sphere has no plain cells.
 - Plain cells differ from those of `ExactBackend`: each step moves a generator to the centroid of its cell instead of
-  past it, and with `premorph` the generators are anchored (strength `0.25`; `VoronoiOptions(generator_anchor=0)` turns
-  it off).
+  past it.
 - Removed without replacement: land distance (`distance_mode="geodesic"`, with `output_resolution`,
   `cell_smoothing_px`, `VoronoiCartogram.geodesic_debug` and the module `voronoi_cartogram.geodesic`; all distances are
   straight lines, so a cell can take land on the other side of a bay or lake), `AdhesiveBoundary` and
@@ -771,7 +770,7 @@ The breaking changes below make the next release 3.0.0. The
 - **`premorph` in Voronoi cartograms on the sphere.** `create_voronoi_cartogram(..., premorph=True)` and a
   `MorphOptions` work with `projection="sphere"` and with `"auto"` for data computed on the sphere: the flow cartogram
   runs on the sphere and the cells start from the morphed regions. `VoronoiOptions.prescale_components` works with it.
-  `VoronoiOptions.generator_anchor` holds the generators near their starting positions; `None` is 0.25 with `premorph` and 0 otherwise. A `premorph` whose flow
+  `VoronoiOptions.generator_anchor` holds the generators near their starting positions; `None` is 0.25 with `premorph` and area control, and 0 otherwise. A `premorph` whose flow
   cartogram does not converge, on the sphere or in a plane, warns and suggests more iterations or a
   `component_scaling`.
 - **Cartograms on the sphere.** With `projection="sphere"`, or with `"auto"` for data of the whole earth, the flow
@@ -1087,7 +1086,7 @@ The breaking changes below make the next release 3.0.0. The
   ([#112](https://github.com/bright-fakl/carto-flow/pull/112))
 - **`VoronoiOptions(generator_anchor=a)`** pulls each generator toward its
   starting position (strength in `[0, 1]`). The default is `0.25` with `premorph`
-  and `0` otherwise, so runs without `premorph` are unchanged.
+  and area control, and `0` otherwise.
   ([#112](https://github.com/bright-fakl/carto-flow/pull/112))
 - **`VoronoiOptions.area_error_tol`** (default `0.01`): the tolerance on weighted
   cell areas relative to their share of the boundary area.

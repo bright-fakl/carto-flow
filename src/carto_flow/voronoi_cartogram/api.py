@@ -34,7 +34,7 @@ from .options import VoronoiOptions
 from .result import VoronoiCartogram
 from .sphere import _sphere_voronoi
 
-# Generator anchor used with ``premorph`` when ``VoronoiOptions.generator_anchor`` is None.
+# Generator anchor used with ``premorph`` and area control when ``VoronoiOptions.generator_anchor`` is None.
 PREMORPH_GENERATOR_ANCHOR = 0.25
 
 
@@ -352,8 +352,9 @@ def create_voronoi_cartogram(
         ``options.prescale_components`` the morph also pre-scales the connected
         components, unless the ``MorphOptions`` sets ``component_scaling``
         itself (``"none"`` or ``"prescale"``).  With
-        ``options.generator_anchor=None`` the generators are anchored to their morphed starting positions with
-        strength ``0.25``, which keeps each region near its morphed location.  The flow-cartogram result is
+        ``options.generator_anchor=None`` and ``area_control=True`` the generators are anchored to their morphed
+        starting positions with strength ``0.25``, which keeps each region near its morphed location; plain cells have
+        no anchor unless one is set.  The flow-cartogram result is
         stored in ``result.premorph``; its ``to_geodataframe()`` has the
         columns of *gdf*.  A ``RuntimeWarning`` names the status and the remedies when the morph does not converge.
         On the sphere the morph runs on the sphere too, *boundary* ``"bbox"`` or a polygon is not
@@ -586,7 +587,8 @@ def create_voronoi_cartogram(
 
     anchor = options.generator_anchor
     if anchor is None:
-        anchor = PREMORPH_GENERATOR_ANCHOR if morph_result is not None else 0.0
+        # plain cells only get evenly spaced by the relaxation, which an anchor stops short
+        anchor = PREMORPH_GENERATOR_ANCHOR if morph_result is not None and area_control else 0.0
     field = CellField(
         positions,
         outer,

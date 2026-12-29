@@ -361,8 +361,9 @@ positions. The power offsets still give every cell its target area, because a
 power diagram can realize any target areas for any generator positions; the
 anchor only trades cell compactness for staying close to the starting layout.
 `a = 0` is plain Lloyd relaxation, `a = 1` keeps the generators at their
-starting positions. With `premorph`, `generator_anchor=None` (the default)
-uses `a = 0.25`; otherwise it uses 0, the plain relaxation. With an
+starting positions. With `premorph` and `area_control=True`, `generator_anchor=None` (the default)
+uses `a = 0.25`; otherwise it uses 0, the plain relaxation. Plain cells have no anchor by default: relaxation is all
+that spaces them evenly, and an anchor stops it short, leaving cells of uneven sizes. With an
 elastic outline the starting positions are moved with the boundary flow.
 
 The anchor keeps regions near their morphed locations at the cost of less

@@ -602,8 +602,8 @@ The outline shape, `boundary="union"`, `"bbox"`, `"convex_hull"`, `"circle"` or 
 when `premorph` or `VoronoiOptions(prescale_components=True)` uses them to size the regions before the run.
 
 Plain cells differ from those of `ExactBackend`: each step moves a generator to the centroid of its cell instead of past
-it, and with `premorph` the generators are anchored near their morphed positions;
-`VoronoiOptions(generator_anchor=0)` turns the anchor off.
+it. After a `premorph`, where the starting layout matters most, the cells can differ considerably while being about as
+even in size.
 
 ```python
 # 2.x

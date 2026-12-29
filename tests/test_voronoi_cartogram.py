@@ -1054,6 +1054,12 @@ class TestPremorphAndGeneratorAnchor:
         with pytest.raises(TypeError, match="premorph"):
             create_voronoi_cartogram(gdf, premorph="yes", options=_FAST_OPTIONS)
 
+    @pytest.mark.parametrize(("setting", "anchor"), [(None, 0.0), (0.5, 0.5)])
+    def test_plain_cells_are_anchored_only_when_asked(self, setting, anchor):
+        options = VoronoiOptions(n_iter=5, generator_anchor=setting)
+        result = create_voronoi_cartogram(make_grid_gdf(3, 3), premorph=True, area_control=False, options=options)
+        assert result._field._generator_anchor == anchor
+
     def test_anchor_is_off_by_default(self, gdf):
         result = create_voronoi_cartogram(gdf, weights="population", options=_FAST_OPTIONS)
         assert result._field._anchors is None

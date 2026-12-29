@@ -126,18 +126,31 @@ $$
 |------|---------|
 | $E_\text{tension}$ | Total boundary length, relative to the total circumference of disks with the target areas |
 | $E_\text{position}$ | Average squared distance of the vertices from their original positions |
-| $E_\text{coast}$ | Average squared distance of the coast vertices from the original outline |
+| $E_\text{coast}$ | Squared distance of the coast from the original outline, integrated along the coast, relative to the total boundary length |
 
-The weight $s$ is `strength` and $\mu$ is `coast_weight`. The distances are divided by the target
-area of the regions at the vertex, so that the weights do not depend on the units of the map.
+The weight $s$ is `strength` and $\mu$ is `coast_weight`. The squared distances are divided by a target
+area (of the regions at the vertex, or of the region of the coast), so that the weights do not depend on the
+units of the map.
 
 Each term does one job:
 
 - **Tension** shortens boundaries. It is the force that makes regions round.
 - **Position** keeps vertices near where they were, so that the map stays recognizable.
-- **Coast** keeps the outline of the map near the input. A vertex on the coast is pulled to the
+- **Coast** keeps the outline of the map near the input. A point on the coast is pulled to the
   nearest point of the original outline, not to its own original position, so it can slide along
   the outline at no cost.
+
+The coast term is the integral of the squared distance along the whole coast:
+
+$$
+E_\text{coast} = \frac{1}{L} \sum_{\text{coast edges } e} \frac{\ell_e}{T_e} \cdot \frac{d_a^2 + 4 d_m^2 + d_b^2}{6}
+$$
+
+Here $\ell_e$ is the length of the edge, $T_e$ the target area of its region, $d_a$, $d_m$ and $d_b$ the
+distances from the original outline at its start, middle and end (Simpson's rule), and $L$ the total length of
+all boundaries of the mesh. An edge longer than 1.5 mesh spacings is measured in several such stretches. The lines between the vertices count as much as the vertices themselves. Moving
+vertices along the coast therefore does not lower the term while a long straight line between them stays away
+from the outline, for example across a bay.
 
 For example, a region with a target area of 10,000 km² has a disk circumference of
 $2\sqrt{\pi \cdot 10000} = 354.5$ km. Three such regions drawn as separate disks have a total

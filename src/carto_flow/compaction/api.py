@@ -167,7 +167,9 @@ def compact_coverage(
     while every region keeps its target area. ``E_tension`` is the total boundary length relative to the total
     circumference of disks with the target areas (a stretch of coast counts once, a shared border counts
     ``1 - 0.8 * adhesion`` times; with ``coast_floor``, the coast that a region lacks below its floor is added). ``E_position`` is the mean squared distance of the boundary vertices from their
-    original positions. ``E_coast`` is the mean squared distance of the coast vertices from the original outline.
+    original positions. ``E_coast`` is the squared distance of the coast from the original
+    outline, integrated along the whole coast (the lines between the vertices count as well as the vertices), in units
+    of the target area of its region, and divided by the total length of all boundaries.
 
     The requested ``strength`` and ``adhesion`` are applied in five steps from the input: at step ``t`` (0.2, 0.4,
     ..., 1) the strength is ``t * strength`` and a shared border costs ``1 - 0.8 * t * adhesion``. Each step
@@ -188,8 +190,8 @@ def compact_coverage(
         the coast pull act, and the regions approach soap bubbles.
     coast_weight : float, default=30.0
         0 or more. Additional pull of the coast toward the original outline. Large values keep coastline detail and
-        limit compaction; 0 lets the coast move as freely as borders. A coast vertex is pulled to the nearest point
-        of the original outline, so it can slide along the outline.
+        limit compaction; 0 lets the coast move as freely as borders. Every point of the coast is pulled to the
+        nearest point of the original outline, so it can slide along the outline.
     adhesion : float, default=0.0
         Between -1 and 1. How much a shared border costs compared with a coast: ``1 - 0.8 * adhesion`` stretches of
         coast, which is 1.8 at -1, 1 at 0 and 0.2 at 1. Negative values shorten shared borders and lengthen the

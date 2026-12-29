@@ -282,6 +282,25 @@ def test_coast_floor_gradient():
             assert numeric == pytest.approx(total_gradient[v, c], abs=1e-5 * np.abs(total_gradient).max())
 
 
+def test_coast_is_measured_between_the_vertices():
+    # a square with a bay; moving the vertices of the bay along the coast to its mouth leaves a straight line across it
+    bay = Polygon([(0, 0), (S, 0), (S, S), (0.6 * S, S), (0.5 * S, 0.6 * S), (0.4 * S, S), (0, S)])
+    mesh = build_mesh(read_polygons([bay]))
+    args = (np.asarray([bay.area]), mesh.X, mesh.outline, _outline_segments(mesh), 0.3)
+    problem, free = Problem(mesh, *args, 30.0, 1.0), Problem(mesh, *args, 0.0, 1.0)
+    X = mesh.X.copy()
+    inside = (X[:, 1] < S - 1e-6) & (np.abs(X[:, 0] - 0.5 * S) < 0.15 * S) & (X[:, 1] > 0.5 * S)
+    X[inside] = np.column_stack([np.where(X[inside, 0] < 0.5 * S, 0.4 * S, 0.6 * S), np.full(inside.sum(), S)])
+    assert shapely.distance(shapely.points(X), bay.exterior).max() < 1e-6 * S  # every vertex is on the outline
+    assert problem.energy(mesh.X)[0] == pytest.approx(free.energy(mesh.X)[0])
+    assert problem.energy(X)[0] - free.energy(X)[0] > 1e-3
+    # the long line across the bay is then measured at more points, once
+    assert problem.refine_coast(X)
+    assert not problem.refine_coast(X)
+    assert problem.coast_stretches.max() > 1
+    assert problem.energy(X)[0] - free.energy(X)[0] > 1e-3
+
+
 def test_release_cuts_short_borders():
     # the border between regions 1 and 2 is 0.1 times the square root of their areas long
     gdf = frame(shifted_squares(0.1 * S))
@@ -465,8 +484,8 @@ def test_a_tiny_part_on_the_coast_does_not_stop_the_compaction(speck):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         result = compact_coverage(source, strength=0.8).to_geodataframe()
-    # without the triangle the regions move by 0.126, 0.126 and 0.165
-    assert np.all(np.array(moved_share(result, source)) > 0.11)
+    # without the triangle the regions move by 0.094, 0.094 and 0.110
+    assert np.all(np.array(moved_share(result, source)) > 0.085)
     assert shapely.is_valid(result.geometry.values).all()
 
 
@@ -489,7 +508,7 @@ def test_a_very_short_border_does_not_stall_the_descent(length):
         warnings.simplefilter("ignore", UserWarning)  # the three polygons overlap in the tiny triangle at the border
         result = compact_coverage(source, strength=0.3, projection=None).to_geodataframe()
     changed = shapely.area(shapely.symmetric_difference(source.geometry.values, result.geometry.values))
-    assert changed.sum() / source.area.sum() > 0.03
+    assert changed.sum() / source.area.sum() > 0.02
 
 
 def test_warns_when_a_very_short_border_stalls_the_descent(monkeypatch):

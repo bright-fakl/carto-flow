@@ -9,6 +9,16 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (faster Voronoi cartograms of many regions)
+
+- Flat-map Voronoi cartograms are several times faster on maps with many regions: the 3108 US counties take about 40 s
+  weighted by population and 15 s with equal areas on two threads, where they took 270 s and 80 s. Power diagrams are
+  built by compiled code (Qhull is used where rounding could decide the construction, as for points on a lattice), cells
+  away from the boundary are measured without clipping, and the area solve accepts a Newton step that brings the areas
+  much closer to their targets.
+- Results differ from the previous ones within the area tolerance. Large maps can settle in a somewhat different
+  arrangement of equal quality.
+
 ### Changed (breaking: one Voronoi method with plain settings; the backends are removed)
 
 `create_voronoi_cartogram` has no `backend=` argument, and `RasterBackend`, `ExactBackend` and `SphereBackend` are

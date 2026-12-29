@@ -18,9 +18,13 @@ cell area).  Newton's method gives the direction: the derivative of area *i*
 with respect to ``lambda_j`` is ``-L_ij / (2 |p_i - p_j|)``, where ``L_ij`` is
 the length of the shared edge inside the boundary.  The direction is damped
 (Levenberg-Marquardt) where the areas are nearly flat in a combination of
-offsets, and a step is accepted only if it increases ``F``.  This also holds
-for a boundary of separate parts (islands), where a cell that does not reach
-its own land or other land has no edge and no area to differentiate.
+offsets, and a step is accepted if it increases ``F`` or brings the areas much
+closer to their targets.  This also holds for a boundary of separate parts
+(islands), where a cell that does not reach its own land or other land has no
+edge and no area to differentiate.
+
+The cells are built by compiled code (:mod:`._diagram_kernels`), and by Qhull
+where rounding could decide that construction.
 """
 
 from __future__ import annotations
@@ -35,7 +39,8 @@ from scipy.spatial import ConvexHull, QhullError
 
 from .._clip import clip_together
 from .._dual import ascend, damped_solve
-from ._moment_kernels import measure_cells, walk_cells
+from ._diagram_kernels import insertion_order, lowest_powers, power_cells
+from ._moment_kernels import measure_cells, outside_counts, walk_cells
 
 
 @dataclass
@@ -120,8 +125,40 @@ class ClippedPowerDiagram:
         xy, ring = xy[~closing], ring[~closing]
         start = np.searchsorted(ring, np.arange(len(rings) + 1)).astype(np.int64)
         self._rings = (np.ascontiguousarray(xy), start, sh.bounds(rings))
+        self._grid: tuple[np.ndarray, np.ndarray] | None = None
+        self._order: tuple[np.ndarray, np.ndarray] | None = None  # points and their order of insertion
 
     # -- geometry ---------------------------------------------------------
+
+    def _land_grid(self, n: int) -> tuple[np.ndarray, np.ndarray]:
+        """The grid that tells :func:`~._moment_kernels.measure_cells` which of *n* cells need no clipping.
+
+        A grid cell is entirely on land if no edge of the boundary reaches it and its center is on land. The grid has
+        several cells across one of the *n* map cells.
+        """
+        if self._grid is None:
+            minx, miny, maxx, maxy = self.boundary.bounds
+            size = int(np.clip(6.0 * np.sqrt(n), 16, 512))
+            origin = np.array([minx, miny])
+            spacing = np.maximum(np.array([maxx - minx, maxy - miny]) / size, 1e-12 * self._scale)
+            rings = sh.get_rings(sh.get_parts(self.boundary))
+            # no edge longer than a grid cell, so that its bounding box marks no more cells than it has to
+            xy, ring = sh.get_coordinates(sh.segmentize(rings, spacing.min()), return_index=True)
+            same = ring[1:] == ring[:-1]
+            a, b = (xy[:-1][same] - origin) / spacing, (xy[1:][same] - origin) / spacing
+            low = np.clip(np.floor(np.minimum(a, b) - 1e-6).astype(np.intp), 0, size - 1)
+            high = np.clip(np.floor(np.maximum(a, b) + 1e-6).astype(np.intp), 0, size - 1)
+            outside = np.zeros((size, size), dtype=bool)
+            for dx in range(int((high - low)[:, 0].max()) + 1):
+                for dy in range(int((high - low)[:, 1].max()) + 1):
+                    cell = low + np.array([dx, dy])
+                    cell = cell[(cell <= high).all(axis=1)]
+                    outside[cell[:, 0], cell[:, 1]] = True
+            free = np.argwhere(~outside)
+            centers = origin + (free + 0.5) * spacing
+            outside[free[:, 0], free[:, 1]] = ~sh.contains_xy(self.boundary, centers[:, 0], centers[:, 1])
+            self._grid = np.r_[origin, 1.0 / spacing], outside_counts(outside)
+        return self._grid
 
     def _measure(
         self, cells: _Cells, points: np.ndarray, which: np.ndarray | None = None, collect: bool = False
@@ -129,11 +166,18 @@ class ClippedPowerDiagram:
         """:func:`~._moment_kernels.measure_cells` of *cells* inside the boundary."""
         if which is None:
             which = np.ones(len(points), dtype=bool)
-        return measure_cells(cells.vertices, cells.start, np.ascontiguousarray(points), *self._rings, which, collect)
+        return measure_cells(
+            cells.vertices,
+            cells.start,
+            np.ascontiguousarray(points),
+            *self._rings,
+            which,
+            collect,
+            *self._land_grid(len(points)),
+        )
 
     def _cells(self, points: np.ndarray, offsets: np.ndarray) -> _Cells:
-        """Unclipped cells, via the lower convex hull of the lifted generators."""
-        n = len(points)
+        """Unclipped convex cells."""
         s = self._scale
         p = (points - self._center) / s
         lam = offsets / (s * s)
@@ -142,7 +186,24 @@ class ClippedPowerDiagram:
         far = 10.0
         ghosts = np.array([[-far, -far], [far, -far], [far, far], [-far, far]])
         allp = np.vstack([p, ghosts])
-        z = np.einsum("ij,ij->i", allp, allp) - np.concatenate([lam, np.zeros(4)])
+        weight = np.concatenate([lam, np.zeros(4)])
+        # The order only affects how long the construction takes, and many offsets are tried for the same points.
+        if self._order is None or self._order[0] is not points:
+            self._order = points, insertion_order(p)
+        ok, vertices, start, owner, across = power_cells(allp[:, 0].copy(), allp[:, 1].copy(), weight, self._order[1])
+        if ok:
+            return _Cells(vertices * s + self._center, start, owner, across)
+        return self._cells_of_hull(allp, weight)
+
+    def _cells_of_hull(self, allp: np.ndarray, weight: np.ndarray) -> _Cells:
+        """:meth:`_cells` via the lower convex hull of the lifted generators, which Qhull builds.
+
+        For the degenerate inputs on which the compiled construction gives up. *allp* and *weight* are the scaled
+        generators with the four far-away ones at the end.
+        """
+        n = len(allp) - 4
+        s = self._scale
+        z = np.einsum("ij,ij->i", allp, allp) - weight
         try:
             hull = ConvexHull(np.column_stack([allp, z]))
         except QhullError:
@@ -267,11 +328,7 @@ class ClippedPowerDiagram:
             verts, cell = verts[on_land], cell[on_land]
             # The power of a vertex to the cell that it is a vertex of is the lowest of its powers to all cells.
             nearest = ((verts - points[cell]) ** 2).sum(axis=1) - lam[cell]
-            level = np.empty(len(empty))
-            for start in range(0, len(empty), 64):
-                q = points[empty[start : start + 64]]
-                d2 = (verts[:, 0, None] - q[:, 0]) ** 2 + (verts[:, 1, None] - q[:, 1]) ** 2
-                level[start : start + 64] = (d2 - nearest[:, None]).min(axis=0)
+            level = lowest_powers(verts, nearest, np.ascontiguousarray(points[empty]))
             gap = level - lam[empty]
             frac = np.full(len(empty), 0.5)
             which = np.zeros(len(points), dtype=bool)
@@ -317,6 +374,7 @@ class ClippedPowerDiagram:
             done=lambda lam, d: bool(np.max(np.abs(targets - d.areas) / targets) <= rtol),
             after=after,
             halvings=3,
+            smaller_residual=True,
         )
 
     def fit(

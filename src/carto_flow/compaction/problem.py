@@ -354,12 +354,16 @@ class Problem:
         # has moved by more than ``margin``; the list holds every segment within the nearest distance plus 2 margins,
         # so the true nearest segment cannot be missed in between.
         if self._candidates is None or K.max_norm(P - self._candidates[0]) > margin:
-            points = shapely.points(P)
-            (qi, _), d = tree.query_nearest(points, all_matches=False, return_distance=True)
-            nearest = np.empty(len(P))
-            nearest[qi] = d
-            i, j = tree.query(points, predicate="dwithin", distance=nearest + 2.001 * margin)
-            # candidates in compressed form: j[order][start[v]:start[v + 1]] are the segments for vertex v
+            if self._candidates is None:
+                (qi, _), d = tree.query_nearest(shapely.points(P), all_matches=False, return_distance=True)
+                reach = np.empty(len(P))
+                reach[qi] = d
+            else:  # the nearest of the old candidates is at least as far as the nearest segment, and cheap to find
+                reach = np.linalg.norm(K.nearest_offset(P, self._candidates[1], self._candidates[2], A, B), axis=1)
+            reach += 2.001 * margin
+            # the segments whose bounding box meets the square of that half width around the point
+            i, j = tree.query(shapely.box(*(P - reach[:, None]).T, *(P + reach[:, None]).T))
+            # candidates in compressed form: j[order][start[v]:start[v + 1]] are the segments for point v
             order = np.argsort(i, kind="stable")
             start = np.concatenate([[0], np.cumsum(np.bincount(i, minlength=len(P)))])
             self._candidates = (P.copy(), start, j[order])

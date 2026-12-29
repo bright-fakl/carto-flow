@@ -75,9 +75,6 @@ Make regions rounder at unchanged areas: the effect of `strength`, `coast_weight
 
 ## Voronoi Cartogram
 
-### [Choose the Right Backend](voronoi_cartogram/choose-backend.ipynb)
-Compare `RasterBackend` (default) and `ExactBackend` (exact Voronoi geometry, no weights support) with a timing and accuracy comparison and a decision table.
-
 ### [Inspect and Improve Convergence](voronoi_cartogram/inspect-convergence.ipynb)
 Read `metrics`, plot convergence curves and area errors, visualize displacement, and tune `n_iter`, `tol`, and `component_scaling`.
 
@@ -85,4 +82,4 @@ Read `metrics`, plot convergence curves and area errors, visualize displacement,
 Detect satellite cells in grouped datasets with `plot_topology()`, and repair them post-hoc with `repair_topology()` or automatically via `TopologyRepair` in `VoronoiOptions`.
 
 ### [Customize the Boundary](voronoi_cartogram/boundaries.ipynb)
-Change the outer clipping shape (`"union"`, `"bbox"`, `"circle"`, custom geometry) and choose between a fixed and an `ElasticBoundary` outline.
+Change the outer clipping shape (`"union"`, `"bbox"`, `"circle"`, custom geometry) choose between a rigid and an elastic outline (`elasticity`), and between cells of equal areas and plain cells.

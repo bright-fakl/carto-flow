@@ -12,8 +12,7 @@ proportional to a data variable.
 
 **Core Algorithm**: give the cells their target areas → move every generator to
 the centroid of its cell → repeat until the generators have stopped moving. The
-[explanation](../../explanations/voronoi-cartogram-algorithm.md) describes how the
-backends differ.
+[explanation](../../explanations/voronoi-cartogram-algorithm.md) describes the algorithm.
 
 ```mermaid
 graph TD
@@ -32,16 +31,9 @@ graph TD
 | Sub-module | Description |
 |------------|-------------|
 | **[API](api.md)** | `create_voronoi_cartogram`, `make_groups_contiguous` |
-| **[Options](options.md)** | `VoronoiOptions`, `TopologyRepair` — iteration count, stopping criteria, topology repair schedule |
-| **[Backends](backends.md)** | `RasterBackend` (default), `ExactBackend`, `RelaxationSchedule`, `AdhesiveBoundary` (deprecated), `ElasticBoundary` |
+| **[Options](options.md)** | `VoronoiOptions`, `TopologyRepair` — iteration count, stopping criteria, topology repair schedule, springs, anchor, grid of the elastic outline |
 | **[Result](result.md)** | `VoronoiCartogram`, `TopologyAnalysis`, `TopologyRepairReport` — positions, cells, metrics, plot & repair methods |
 | **[History](history.md)** | `VoronoiSnapshot` — per-iteration snapshot |
-
-## Computation
-
-| Sub-module | Description |
-|------------|-------------|
-| **[Field](field.md)** | `BaseField`, `RasterField`, `ExactField` — Lloyd relaxation engines |
 
 ## Analysis
 
@@ -73,26 +65,25 @@ result = vor.create_voronoi_cartogram(
 result.plot(facecolor="Population (Millions)", legend=True)
 ```
 
-### Choosing a Backend
+### Cell Areas and Outline
 
 ```python
-# Default: raster nearest-neighbor (10–50× faster than exact)
+# equal areas (default), or areas by a value
+result = vor.create_voronoi_cartogram(gdf)
 result = vor.create_voronoi_cartogram(gdf, weights="value")
 
-# Exact scipy Voronoi + shapely clipping (equal-area only: weights are ignored)
-result = vor.create_voronoi_cartogram(
-    gdf,
-    backend=vor.ExactBackend(),
-)
+# plain Voronoi cells of unequal areas
+result = vor.create_voronoi_cartogram(gdf, area_control=False)
 
-# Raster with elastic boundary — boundary vertices advected by area pressure
+# an outline that changes shape
 result = vor.create_voronoi_cartogram(
     gdf, weights="value",
-    backend=vor.RasterBackend(
-        resolution=400,
-        boundary=vor.ElasticBoundary(),
-    ),
+    elasticity=1.0,
+    options=vor.VoronoiOptions(grid_resolution=400),
 )
+
+# cells on the sphere
+result = vor.create_voronoi_cartogram(world, weights="pop_est", projection="sphere")
 ```
 
 ### Topology Repair

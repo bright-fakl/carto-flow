@@ -18,7 +18,7 @@ from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries, shrink, split
 from carto_flow.symbol_cartogram import create_symbol_cartogram
-from carto_flow.voronoi_cartogram import ExactBackend, VoronoiOptions, create_voronoi_cartogram
+from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
 POINT = Polygon([(1.5, 1.5)] * 4)
 
@@ -147,8 +147,8 @@ def test_voronoi_point_with_a_weight_gets_a_cell():
 
 
 @pytest.mark.filterwarnings("ignore")
-def test_voronoi_backend_without_weights_takes_a_point():
-    result = voronoi(grid(POINT, zero=True), backend=ExactBackend())
+def test_voronoi_plain_cells_take_a_point():
+    result = create_voronoi_cartogram(grid(POINT, zero=True), area_control=False)
     assert len(result.cells) == 9
 
 

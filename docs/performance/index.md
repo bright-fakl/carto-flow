@@ -16,7 +16,7 @@ A run replaces the stored results of the cases it runs and keeps all others. Eve
 Peak memory is the resident memory of the process, so it includes the memory of numpy, numba and GEOS. Every case is measured in a process of its own, apart from the timing. It is measured on Linux only.
 
 - [Flow cartogram](flow-cartogram.ipynb): grid size, parallelism, single and multi-resolution, vertex count.
-- [Voronoi cartogram](voronoi.ipynb): raster and exact backends on US states and congressional districts.
+- [Voronoi cartogram](voronoi.ipynb): weighted and plain cells on US states and congressional districts.
 - [Proportional cartogram](proportional.ipynb): partition by shrinking and by splitting.
 - [Noncontiguous cartogram](noncontiguous.ipynb): scaling the regions about their centers.
 - [Symbol cartogram](symbol-cartogram.ipynb): the centroid, packing, flow density and tiles layouts against the number of regions and symbols.

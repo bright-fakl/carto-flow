@@ -389,9 +389,9 @@ class VoronoiCartogram:
         - ``"converged"``: ``True`` if the points settled, or ``tol`` was
           reached, and the mean absolute relative area
           error of the output cells does not exceed
-          ``options.area_error_tol`` (checked for weighted runs and for the
-          equal-area cells of ``RasterBackend``).  On the sphere, a run
-          without ``tol`` is converged if the areas are
+          ``options.area_error_tol`` (checked for runs with
+          ``area_control=True``; plain cells have no target areas to miss).
+          On the sphere, a run without ``tol`` is converged if the areas are
           reached
         - ``"stop_reason"``: what ended the iterations: ``"settled"``,
           ``"stalled"``, ``"step_limit"`` or ``"tol"``
@@ -507,8 +507,6 @@ class VoronoiCartogram:
         -------
         VoronoiCartogram
         """
-        import warnings
-
         from carto_flow import _result_io as io
         from carto_flow.flow_cartogram.serialization import _cartogram_from, _resolution_from, _state_from
 
@@ -517,17 +515,17 @@ class VoronoiCartogram:
 
         data = io.read(path, "VoronoiCartogram")
         saved = data["options"]
-        # files of development versions of 3.0 stored the area CV in place of the largest step
+        # files of development versions of 3.0 stored the area CV in place of the largest step and an option that no
+        # longer exists
         saved.pop("area_cv_tol", None)
+        saved.pop("adj_min_shared_length", None)
         metrics = data["metrics"]
         steps = [] if "final_area_cv" in metrics else data["convergence_history"]
         metrics.pop("initial_area_cv", None)
         metrics.pop("final_area_cv", None)
         if isinstance(saved.get("fix_topology"), dict):
             saved["fix_topology"] = TopologyRepair(**saved["fix_topology"])
-        with warnings.catch_warnings():  # a deprecated option was warned about when the cartogram was computed
-            warnings.simplefilter("ignore", DeprecationWarning)
-            options = VoronoiOptions(**saved)
+        options = VoronoiOptions(**saved)
         history: History | None = None
         if data["history"] is not None:
             history = History()
@@ -649,8 +647,8 @@ class VoronoiCartogram:
     def boundary_debug(self) -> dict[str, np.ndarray] | None:
         """Diagnostic arrays from the last boundary-deformation step.
 
-        Returns ``None`` when ``boundary_elasticity == 0`` or when no
-        deformation step has run yet.
+        Returns ``None`` with a rigid outline or when no deformation step
+        has run yet.
 
         Keys
         ----
@@ -674,20 +672,10 @@ class VoronoiCartogram:
             (``current_position - original_position``).  Pass the x and y
             components directly to ``ax.quiver``.
         """
-        if self._field is None:
+        outline = None if self._field is None else self._field.outline
+        if outline is None or outline.debug is None:
             return None
-        f = self._field
-        if not hasattr(f, "_debug_area_pressure"):
-            return None
-        return {
-            "area_pressure": f._debug_area_pressure,
-            "rho": f._debug_rho,
-            "vx": f._debug_vx,
-            "vy": f._debug_vy,
-            "vertex_xy": f._debug_vertex_xy,
-            "vertex_disp": f._debug_vertex_disp,
-            "vertex_disp_vec": f._debug_vertex_disp_vec,
-        }
+        return dict(outline.debug)
 
     def analyze_topology(
         self,

@@ -18458,88 +18458,6 @@
         },
         {
             "group": null,
-            "name": "test_voronoi_exact_runtime[us_congressional_districts_gdf]",
-            "fullname": "benchmarks/test_voronoi_cartogram.py::test_voronoi_exact_runtime[us_congressional_districts_gdf]",
-            "params": {
-                "dataset": "us_congressional_districts_gdf"
-            },
-            "param": "us_congressional_districts_gdf",
-            "extra_info": {
-                "n_regions": 432,
-                "status": "None"
-            },
-            "options": {
-                "disable_gc": false,
-                "timer": "perf_counter",
-                "min_rounds": 1,
-                "max_time": 600.0,
-                "min_time": 5e-06,
-                "warmup": false
-            },
-            "stats": {
-                "min": 4.729388595000046,
-                "max": 4.908224288000156,
-                "mean": 4.812037901800022,
-                "stddev": 0.0709432388181244,
-                "rounds": 5,
-                "median": 4.829460494999921,
-                "iqr": 0.10532680100004654,
-                "q1": 4.749456758999997,
-                "q3": 4.854783560000044,
-                "iqr_outliers": 0,
-                "stddev_outliers": 2,
-                "outliers": "2;0",
-                "ld15iqr": 4.729388595000046,
-                "hd15iqr": 4.908224288000156,
-                "ops": 0.2078121620002065,
-                "total": 24.06018950900011,
-                "iterations": 1
-            },
-            "run": "2026-12-27T01:47:46.159162+00:00"
-        },
-        {
-            "group": null,
-            "name": "test_voronoi_exact_runtime[us_states_gdf]",
-            "fullname": "benchmarks/test_voronoi_cartogram.py::test_voronoi_exact_runtime[us_states_gdf]",
-            "params": {
-                "dataset": "us_states_gdf"
-            },
-            "param": "us_states_gdf",
-            "extra_info": {
-                "n_regions": 49,
-                "status": "None"
-            },
-            "options": {
-                "disable_gc": false,
-                "timer": "perf_counter",
-                "min_rounds": 1,
-                "max_time": 600.0,
-                "min_time": 5e-06,
-                "warmup": false
-            },
-            "stats": {
-                "min": 1.4906330979999893,
-                "max": 1.5172758180001438,
-                "mean": 1.5048119518000476,
-                "stddev": 0.010908413546766384,
-                "rounds": 5,
-                "median": 1.5082970939999996,
-                "iqr": 0.017574308750113232,
-                "q1": 1.4951466159999995,
-                "q3": 1.5127209247501128,
-                "iqr_outliers": 0,
-                "stddev_outliers": 2,
-                "outliers": "2;0",
-                "ld15iqr": 1.4906330979999893,
-                "hd15iqr": 1.5172758180001438,
-                "ops": 0.6645348601888799,
-                "total": 7.524059759000238,
-                "iterations": 1
-            },
-            "run": "2026-12-27T01:47:46.159162+00:00"
-        },
-        {
-            "group": null,
             "name": "test_voronoi_runtime[us_congressional_districts_gdf]",
             "fullname": "benchmarks/test_voronoi_cartogram.py::test_voronoi_runtime[us_congressional_districts_gdf]",
             "params": {
@@ -19492,16 +19410,6 @@
         "benchmarks/test_symbol_cartogram.py::test_symbol_tile_count_runtime[tiles_premorph-500]": {
             "peak_mb": 47.3,
             "process_peak_mb": 434.8,
-            "run": "2026-12-27T01:47:46.159162+00:00"
-        },
-        "benchmarks/test_voronoi_cartogram.py::test_voronoi_exact_runtime[us_congressional_districts_gdf]": {
-            "peak_mb": 9.6,
-            "process_peak_mb": 362.6,
-            "run": "2026-12-27T01:47:46.159162+00:00"
-        },
-        "benchmarks/test_voronoi_cartogram.py::test_voronoi_exact_runtime[us_states_gdf]": {
-            "peak_mb": 7.3,
-            "process_peak_mb": 346.2,
             "run": "2026-12-27T01:47:46.159162+00:00"
         },
         "benchmarks/test_voronoi_cartogram.py::test_voronoi_runtime[us_congressional_districts_gdf]": {

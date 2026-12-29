@@ -1,4 +1,4 @@
-"""Option behavior of the Voronoi cartogram: internal settings are deprecated, regular options have their documented effect."""
+"""Option behavior of the Voronoi cartogram: each option has its documented effect."""
 
 from __future__ import annotations
 
@@ -11,10 +11,6 @@ from shapely.geometry import box
 
 from carto_flow import data
 from carto_flow.voronoi_cartogram import (
-    AdhesiveBoundary,
-    ElasticBoundary,
-    ExactBackend,
-    RasterBackend,
     VoronoiOptions,
     create_voronoi_cartogram,
 )
@@ -30,56 +26,18 @@ def _grid():
     return gpd.GeoDataFrame({"population": np.arange(1.0, 10.0)}, geometry=geoms)
 
 
-class TestInternalSettingsAreDeprecated:
+class TestNewOptions:
     @pytest.mark.parametrize(
-        "factory",
-        [
-            lambda: RasterBackend(relaxation="overrelax"),
-            lambda: RasterBackend(area_equalizer_rate=0.2),
-            lambda: RasterBackend(weight_ramp_iters=5),
-            lambda: ExactBackend(relaxation=1.0),
-            lambda: ElasticBoundary(step_scale=0.5),
-            lambda: ElasticBoundary(density_smooth=1.0),
-            lambda: ElasticBoundary(min_boundary_points=100),
-            lambda: VoronoiOptions(adj_min_shared_length=0.1),
-        ],
-        ids=[
-            "relaxation",
-            "area_equalizer_rate",
-            "weight_ramp_iters",
-            "exact relaxation",
-            "step_scale",
-            "density_smooth",
-            "min_boundary_points",
-            "adj_min_shared_length",
-        ],
+        ("name", "value"),
+        [("generator_anchor", 1.5), ("adjacency_spring", -0.1), ("intra_group_spring", -0.1), ("grid_resolution", 5)],
     )
-    def test_a_non_default_value_warns(self, factory):
-        with pytest.warns(DeprecationWarning, match="internal tuning setting"):
-            factory()
+    def test_invalid_values(self, name, value):
+        with pytest.raises(ValueError, match=name):
+            VoronoiOptions(**{name: value})
 
-    def test_the_defaults_do_not_warn(self):
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            RasterBackend()
-            ExactBackend()
-            ElasticBoundary()
-            VoronoiOptions()
-            RasterBackend(relaxation="lloyd", area_equalizer_rate=0.1, weight_ramp_iters=10)
-
-    def test_adhesive_boundary_is_deprecated(self):
-        with pytest.warns(DeprecationWarning, match="AdhesiveBoundary is deprecated"):
-            AdhesiveBoundary(strength=0.3)
-
-    def test_adhesion_strength_is_deprecated(self):
-        with pytest.warns(DeprecationWarning, match="adhesion_strength is deprecated"):
-            ElasticBoundary(adhesion_strength=0.2)
-
-    def test_a_deprecated_setting_still_works(self):
-        with pytest.warns(DeprecationWarning):
-            backend = RasterBackend(resolution=40, relaxation="overrelax")
-        result = create_voronoi_cartogram(_grid(), backend=backend, options=VoronoiOptions(n_iter=3))
-        assert len(result.to_geodataframe()) == 9
+    def test_intra_group_spring_without_groups_warns(self):
+        with pytest.warns(UserWarning, match="intra_group_spring will be ignored"):
+            create_voronoi_cartogram(_grid(), options=VoronoiOptions(n_iter=3, intra_group_spring=0.1))
 
 
 class TestFixTopologyWithWeights:
@@ -88,7 +46,6 @@ class TestFixTopologyWithWeights:
             create_voronoi_cartogram(
                 _grid(),
                 weights="population",
-                backend=RasterBackend(resolution=40),
                 options=VoronoiOptions(n_iter=3, fix_topology=2),
             )
 
@@ -96,9 +53,7 @@ class TestFixTopologyWithWeights:
         with warnings.catch_warnings():
             warnings.simplefilter("error", UserWarning)
             warnings.filterwarnings("ignore", message="The Voronoi relaxation")  # three iterations do not settle
-            create_voronoi_cartogram(
-                _grid(), backend=RasterBackend(resolution=40), options=VoronoiOptions(n_iter=3, fix_topology=2)
-            )
+            create_voronoi_cartogram(_grid(), options=VoronoiOptions(n_iter=3, fix_topology=2))
 
 
 def _adjacency_fraction(result):
@@ -109,27 +64,23 @@ def _adjacency_fraction(result):
 class TestRegularOptions:
     def test_adjacency_spring_keeps_adjacent_regions_adjacent(self, states):
         options = VoronoiOptions(n_iter=60)
-        plain = create_voronoi_cartogram(states, backend=RasterBackend(resolution=150), options=options)
-        spring = create_voronoi_cartogram(
-            states, backend=RasterBackend(resolution=150, adjacency_spring=0.6), options=options
-        )
+        plain = create_voronoi_cartogram(states, options=options)
+        spring = create_voronoi_cartogram(states, options=options.copy_with(adjacency_spring=0.6))
         assert _adjacency_fraction(spring) > _adjacency_fraction(plain) + 0.05
 
     def test_intra_group_spring_keeps_groups_whole(self, states):
         options = VoronoiOptions(n_iter=60)
         counts = []
         for spring in (None, 0.5):
-            backend = RasterBackend(resolution=100, adjacency_spring=0.1, intra_group_spring=spring)
-            result = create_voronoi_cartogram(states, group_by="Division", backend=backend, options=options)
+            springs = options.copy_with(adjacency_spring=0.1, intra_group_spring=spring)
+            result = create_voronoi_cartogram(states, group_by="Division", options=springs)
             counts.append(result.analyze_topology(group_by="Division").n_discontiguous_groups)
         assert counts[1] < counts[0]
 
-    def test_elastic_boundary_changes_the_outline(self, states):
-        options = VoronoiOptions(n_iter=40)
-        rigid = create_voronoi_cartogram(states, backend=RasterBackend(resolution=120), options=options)
-        elastic = create_voronoi_cartogram(
-            states, backend=RasterBackend(resolution=120, boundary=ElasticBoundary()), options=options
-        )
+    def test_elasticity_changes_the_outline(self, states):
+        options = VoronoiOptions(n_iter=40, grid_resolution=120)
+        rigid = create_voronoi_cartogram(states, options=options)
+        elastic = create_voronoi_cartogram(states, elasticity=1.0, options=options)
         area = states.geometry.union_all().area
         assert rigid.to_geodataframe().geometry.union_all().area == pytest.approx(area, rel=5e-3)
         changed = elastic.to_geodataframe().geometry.union_all()
@@ -137,9 +88,7 @@ class TestRegularOptions:
 
     @pytest.mark.parametrize(("spec", "roundness"), [("bbox", 0.7), ("convex_hull", 0.8), ("circle", 0.95)])
     def test_boundary_spec_sets_the_outline(self, states, spec, roundness):
-        result = create_voronoi_cartogram(
-            states, boundary=spec, backend=RasterBackend(resolution=100), options=VoronoiOptions(n_iter=20)
-        )
+        result = create_voronoi_cartogram(states, boundary=spec, options=VoronoiOptions(n_iter=20))
         union = states.geometry.union_all()
         cells = result.to_geodataframe().geometry.union_all()
         # the outline is a bbox, hull or circle around the input: it covers the input and is much rounder than it
@@ -149,9 +98,7 @@ class TestRegularOptions:
 
     def test_simplify_tol_reduces_the_outline_vertices(self, states):
         def vertices(tol):
-            result = create_voronoi_cartogram(
-                states, backend=RasterBackend(resolution=120), options=VoronoiOptions(n_iter=10, simplify_tol=tol)
-            )
+            result = create_voronoi_cartogram(states, options=VoronoiOptions(n_iter=10, simplify_tol=tol))
             union = result.to_geodataframe().geometry.union_all()
             return sum(len(p.exterior.coords) for p in (union.geoms if hasattr(union, "geoms") else [union]))
 

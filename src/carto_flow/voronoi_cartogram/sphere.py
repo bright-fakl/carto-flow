@@ -36,7 +36,7 @@ from ._dual import ascend, damped_solve
 from .options import VoronoiOptions
 from .result import VoronoiCartogram
 
-__all__ = ["SphereBackend"]
+__all__: list[str] = []
 
 _WGS84 = "EPSG:4326"
 #: Longest edge of a cell polygon, in radians, before it is converted to longitude and latitude.
@@ -50,6 +50,8 @@ _PRECISION = 1e-9
 _SAME_POINT = 1e-3
 #: Largest difference of the components of a corner of a cell from the same corner computed from its planes.
 _SAME_CORNER = 1e-7
+#: The solve for the cell areas stops when its mean error has not fallen by 1 % in this many iterations.
+_STALL_ITERATIONS = 20
 #: Iterations of the area solve on the exact cell polygons.
 _EXACT_ITERATIONS = 200
 #: Relative error of the cell areas in each iteration of the relaxation.
@@ -67,71 +69,9 @@ _CHUNK = 20_000
 _SAMPLE_ROWS = 400
 
 
-@dataclass
-class SphereBackend:
-    """Voronoi cells on the sphere, for data that covers the whole earth or a large part of it.
-
-    The input needs a coordinate system (longitude and latitude, or any projection), and the cells come out in
-    longitude and latitude. With ``boundary="union"`` the cells are clipped to the union of the regions, with
-    ``boundary="bbox"`` they cover the whole earth; a polygon in longitude and latitude clips to that polygon.
-    ``group_by`` and, of the options, ``record_history``, ``record_cells``, ``fix_topology`` and ``simplify_tol`` are
-    not supported; ``prescale_components`` is supported with ``premorph``, whose morph then scales the components.
-    ``options.tol`` is a distance in meters.
-
-    The generator of a region starts at its area centroid on the sphere, or, where that lies outside the region, at a
-    point inside its largest part.
-
-    Edges of the input and of a boundary polygon in longitude and latitude that are longer than 1 degree are the
-    shortest paths between their end points, as for the other methods on the sphere (see
-    :func:`~carto_flow._map.read.read`), so a long edge along a parallel passes on the side of the nearer pole. Edges of
-    projected input are straight lines of its projection. A boundary edge that spans more than 180 degrees of longitude
-    raises a ``ValueError``; add points along it, for example with ``shapely.segmentize``.
-
-    The area error of a cell is that of the exact cell, bounded by great-circle arcs, clipped to the land, on the
-    authalic sphere (the sphere with the area of the ellipsoid). The polygons follow the arcs at points 0.1 degrees
-    apart, so the area of a polygon measured on its own differs from the reported one by about 1e-5 of the area of the
-    cell, and more for cells of a few thousandths of a percent of the earth near a pole, where the edges of the land
-    in longitude and latitude and the geodesics between its vertices differ.
-
-    Longitudes may be given from -180 to 180 or from 0 to 360. A cell is bounded by great circles, so it lies within one
-    hemisphere and cannot hold more than the share of the area of the boundary that a hemisphere holds. With
-    ``boundary="bbox"`` that is half of the earth, and a weight that asks for more raises a ``ValueError``.
-
-    A place more than 90 degrees from every generator but one goes to that generator whatever the factors are. Land
-    that only one region's generator reaches, such as a continent far from the generators of the others, cannot be
-    taken from it, so a region that has to shrink far below that land misses its area; the run warns and names the
-    rows. ``premorph`` places the generators at regions already resized by a flow cartogram and avoids this.
-
-    Parameters
-    ----------
-    stall_iterations : int or None, default 20
-        The solve for the cell areas stops when its mean error has not fallen by 1 % in this many iterations. A larger
-        number gives a slowly converging solve more time; ``None`` runs the solve until no step raises the dual function or
-        its 200 iterations are used. The iterations are counted only while every group of cells that shares a boundary on
-        the land holds the sum of its targets: a group on an island moves toward other land without changing the error.
-    generator_anchor : float or None, default None
-        Pull of each generator toward its starting position, in ``[0, 1]``: each relaxation step moves it toward
-        ``(1 - a) * middle of its cell + a * start``, so the generators settle between the two. ``0`` is plain Lloyd
-        relaxation. ``None`` is ``0.25`` with ``premorph``, which keeps each region near its morphed location, and ``0``
-        otherwise.
-    """
-
-    stall_iterations: int | None = 20
-    generator_anchor: float | None = None
-
-    def __post_init__(self) -> None:
-        stall = self.stall_iterations
-        if stall is not None and not (isinstance(stall, int) and stall >= 1):
-            raise ValueError(f"stall_iterations must be a whole number of 1 or more, or None, got {stall}")
-        anchor = self.generator_anchor
-        if anchor is not None and not 0.0 <= anchor <= 1.0:
-            raise ValueError(f"generator_anchor must be in [0, 1], got {anchor}")
-
-
 def _sphere_voronoi(
     gdf: Any,
     weights: str | NDArray | None,
-    backend: SphereBackend,
     options: VoronoiOptions,
     boundary: Any,
     validate: bool,
@@ -141,7 +81,7 @@ def _sphere_voronoi(
 ) -> VoronoiCartogram:
     """The cartogram on the sphere. *premorph* runs a flow cartogram and returns it with the morphed regions in
     longitude and latitude, from which the cells then start; *premorph_anchor* is then the generator anchor, unless
-    the backend sets one. With *from_result*, the regions are those of a cartogram result, which are not read into the
+    ``options.generator_anchor`` sets one. With *from_result*, the regions are those of a cartogram result, which are not read into the
     plane again for the check of the input."""
     if gdf.crs is None:
         raise ValueError("projection='sphere' needs input with a coordinate system")
@@ -185,7 +125,7 @@ def _sphere_voronoi(
     # regions with the same middle get different generators
     generators = _normalize(generators + 1e-6 * np.random.default_rng(0).standard_normal(generators.shape))
     offsets: NDArray = np.zeros(len(present))
-    anchor = backend.generator_anchor
+    anchor = options.generator_anchor
     if anchor is None:
         anchor = 0.0 if premorph is None else premorph_anchor
     anchors = generators.copy()
@@ -211,7 +151,7 @@ def _sphere_voronoi(
             False,
             target,
             _LOOP_TOLERANCE,
-            backend.stall_iterations,
+            _STALL_ITERATIONS,
         )
         offsets = solved.offsets
         middles = solved.moments
@@ -234,7 +174,7 @@ def _sphere_voronoi(
         converged = options.tol is None
 
     tolerance = options.area_error_tol
-    solved = _solve_exact(generators, offsets, home, prepared, False, target, tolerance, backend.stall_iterations)
+    solved = _solve_exact(generators, offsets, home, prepared, False, target, tolerance, _STALL_ITERATIONS)
     offsets, share, group = solved.offsets, solved.shares, solved.groups
     # The solve treats latitudes as those of a sphere, which leaves areas off by some tenths of a percent on the
     # ellipsoid. A solution is refined with the areas of the authalic sphere; the solve itself is sensitive to the
@@ -249,7 +189,7 @@ def _sphere_voronoi(
             True,
             target,
             min(tolerance / 4, _LOOP_TOLERANCE),
-            backend.stall_iterations,
+            _STALL_ITERATIONS,
         )
         refined_offsets, refined, refined_group = solved.offsets, solved.shares, solved.groups
         # the steps weigh the cells by their size, so a small cell can get worse

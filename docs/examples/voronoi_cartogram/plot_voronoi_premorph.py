@@ -25,7 +25,6 @@ result = vor.create_voronoi_cartogram(
     us_states,
     weights="Population (Millions)",
     premorph=True,
-    backend=vor.RasterBackend(resolution=256),
 )
 
 # %%

@@ -1,25 +1,5 @@
-"""Voronoi field backend implementations.
+"""Cells of the Voronoi cartogram on flat maps.
 
-Class hierarchy
----------------
-BaseField
-    Shared init (points, boundary, weights, topology springs, adhesion).
-    _constrain_points, _apply_boundary_adhesion, _topology_spring, get_points.
-
-ExactField(BaseField)
-    Lloyd relaxation of plain Voronoi cells.
-
-RasterField(BaseField)
-    Lloyd relaxation of power cells, optionally with an elastic boundary.
+:class:`~._field.CellField` relaxes the generators and builds the cells; :class:`~._outline.ElasticOutline` moves the
+boundary of an elastic run.
 """
-
-from ._base import BaseField, _extract_exact_cells
-from ._exact import ExactField
-from ._raster import RasterField
-
-__all__ = [
-    "BaseField",
-    "ExactField",
-    "RasterField",
-    "_extract_exact_cells",
-]

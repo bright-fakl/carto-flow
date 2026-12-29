@@ -91,7 +91,10 @@ result = vor.create_voronoi_cartogram(world, weights="pop_est", projection="sphe
 `group_by` keeps the regions of a group together, such as the districts of a state.
 With equal areas cells are exchanged between regions after the points have settled.
 With `weights`, a spring pulls the regions of a group together. Neither guarantees
-that no group is split.
+that no group is split. A [grouped cartogram](../../how-to/grouped-cartograms.ipynb),
+which gives each group one cell and fills it with the members, keeps groups together
+better, with straight borders between them; a group can still be split where the
+outline cuts its cell apart.
 
 ```python
 result = vor.create_voronoi_cartogram(districts, group_by="state")

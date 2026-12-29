@@ -14,6 +14,19 @@ What it does depends on the cell areas:
 
 Exchanging cells ignores their sizes, so it is not available with `weights`.
 
+To keep groups together, above all on weighted maps, make a
+[grouped cartogram](../how-to/grouped-cartograms.ipynb) instead: each group gets one cell, and its members fill it.
+
+```python
+from carto_flow import create_grouped_cartogram, subdivide
+
+# a column of ones gives every member the same area
+result = create_grouped_cartogram("voronoi", districts.assign(count=1), by="state", size="count")
+cells, _ = subdivide(result.groups, result.members, by="state", size="count")
+```
+
+The borders between groups are then straight. A group can still be split when the outline cuts its cell apart.
+
 ## The repair
 
 The repair changes which region owns which cell. No cell changes its shape, so the areas stay as they are. It has

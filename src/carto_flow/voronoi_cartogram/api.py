@@ -373,7 +373,9 @@ def create_voronoi_cartogram(
         are aligned.  With ``weights``, a spring pulls the regions of a group together
         (``options.intra_group_spring``).  There is no guarantee that no group is split: the spring only makes splits
         less likely and can leave many, and the exchange can leave a group split across separate parts of the outline
-        or where it finds no way to join it.  ``None`` = no grouping.
+        or where it finds no way to join it.  To keep groups together, above all with ``weights``, give each group one
+        cell with :func:`~carto_flow.create_grouped_cartogram` and fill it with
+        :func:`~carto_flow.subdivide`.  ``None`` = no grouping.
     premorph : bool, MorphOptions, or None
         Morph the regions with the flow cartogram
         (:func:`carto_flow.flow_cartogram.create_flow_cartogram`) by the same weights

@@ -6,7 +6,9 @@ import numpy as np
 import shapely
 from numpy.typing import NDArray
 
-from ._assignment import components_of, enclosed_tiles
+from carto_flow.geo_utils.contiguity import components_of
+
+from ._assignment import enclosed_tiles
 from ._single import covered_share
 
 

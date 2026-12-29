@@ -20,7 +20,7 @@ from carto_flow.geo_utils.validity import check_input
 from carto_flow.noncontiguous_cartogram import create_noncontiguous_cartogram
 from carto_flow.proportional_cartogram import generate_dot_density, partition_geometries
 from carto_flow.symbol_cartogram import SymbolCartogram, create_symbol_cartogram
-from carto_flow.voronoi_cartogram import SphereBackend, VoronoiOptions, create_voronoi_cartogram
+from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
 pytestmark = pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor")
 
@@ -125,8 +125,6 @@ def test_areas_are_those_on_the_earth():
 
 def test_voronoi_arguments():
     gdf = _blocks()
-    with pytest.raises(ValueError, match="sets up the method for the sphere"):
-        create_voronoi_cartogram(gdf, backend=SphereBackend())
     marks = gpd.GeoDataFrame(geometry=[Point(7, 44)], crs=gdf.crs)
     result = create_voronoi_cartogram(gdf, landmarks={"marks": marks})
     assert result.landmarks["marks"].crs == gdf.crs

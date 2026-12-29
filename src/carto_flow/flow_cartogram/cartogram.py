@@ -34,6 +34,7 @@ import shapely
 from .._plot_params import deprecated_params
 from ..geo_utils.landmark_sets import is_transient, set_slices
 from ..geo_utils.plane import RADIUS, from_plane, lonlat_to_plane, to_plane
+from ..geo_utils.reprojection import to_input
 from ..geo_utils.validity import invalid_indices, repair_polygons
 
 if TYPE_CHECKING:
@@ -783,7 +784,7 @@ class Cartogram:
                     # points are wrapped and lines are cut at longitude 180, unlike the polygons of the regions
                     series = gpd.GeoSeries(landmarks_from_plane(geometries), crs="EPSG:4326")
                     if input_crs is not None and not input_crs.is_geographic:
-                        series = series.to_crs(input_crs)
+                        series = to_input(series, input_crs)
                     series = series.set_crs(input_crs, allow_override=True)
                 else:
                     series = resolution.backward(gpd.GeoSeries(geometries, crs=resolution.crs))

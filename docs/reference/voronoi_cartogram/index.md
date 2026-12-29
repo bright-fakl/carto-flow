@@ -10,17 +10,17 @@ weight-proportional area, within the outer union boundary. The result is a set o
 collectively preserve the topology of the input while making cell areas
 proportional to a data variable.
 
-**Core Algorithm**: iteratively label pixels by nearest centroid → compute
-weighted centroid of each cell → over-relax toward centroid → repeat until
-area coefficient of variation drops below tolerance.
+**Core Algorithm**: give the cells their target areas → move every generator to
+the centroid of its cell → repeat until the generators have stopped moving. The
+[explanation](../../explanations/voronoi-cartogram-algorithm.md) describes the algorithm.
 
 ```mermaid
 graph TD
     A[Input GeoDataFrame] --> B[Prescale components]
     B --> C[Initialize centroids]
-    C --> D[Label pixels / compute cells]
-    D --> E[Compute weighted centroids]
-    E --> F[Over-relaxed update]
+    C --> D[Compute cells with their target areas]
+    D --> E[Compute cell centroids]
+    E --> F[Move generators]
     F --> G[Convergence check]
     G -->|Not converged| D
     G -->|Converged| H[VoronoiCartogram]
@@ -31,23 +31,15 @@ graph TD
 | Sub-module | Description |
 |------------|-------------|
 | **[API](api.md)** | `create_voronoi_cartogram`, `make_groups_contiguous` |
-| **[Options](options.md)** | `VoronoiOptions`, `TopologyRepair` — iteration count, stopping criteria, topology repair schedule |
-| **[Backends](backends.md)** | `RasterBackend` (default), `ExactBackend`, `RelaxationSchedule`, `AdhesiveBoundary` (deprecated), `ElasticBoundary` |
+| **[Options](options.md)** | `VoronoiOptions`, `TopologyRepair` — iteration count, stopping criteria, topology repair, springs, anchor, grid of the elastic outline |
 | **[Result](result.md)** | `VoronoiCartogram`, `TopologyAnalysis`, `TopologyRepairReport` — positions, cells, metrics, plot & repair methods |
 | **[History](history.md)** | `VoronoiSnapshot` — per-iteration snapshot |
-
-## Computation
-
-| Sub-module | Description |
-|------------|-------------|
-| **[Field](field.md)** | `BaseField`, `RasterField`, `ExactField` — Lloyd relaxation engines |
-| **[Geodesic Labeling](geodesic.md)** | Topology-respecting pixel labeling via multi-source BFS |
 
 ## Analysis
 
 | Sub-module | Description |
 |------------|-------------|
-| **[Contiguity](contiguity.md)** | `make_groups_contiguous` — repair satellite Voronoi cells for grouped regions |
+| **[Contiguity](contiguity.md)** | `make_groups_contiguous` — join the cells of each group of an unweighted cartogram |
 
 ## Output
 
@@ -73,56 +65,47 @@ result = vor.create_voronoi_cartogram(
 result.plot(facecolor="Population (Millions)", legend=True)
 ```
 
-### Choosing a Backend
+### Cell Areas and Outline
 
 ```python
-# Default: raster nearest-neighbor (10–50× faster than exact)
+# equal areas (default), or areas by a value
+result = vor.create_voronoi_cartogram(gdf)
 result = vor.create_voronoi_cartogram(gdf, weights="value")
 
-# Exact scipy Voronoi + shapely clipping (equal-area only: weights are ignored)
-result = vor.create_voronoi_cartogram(
-    gdf,
-    backend=vor.ExactBackend(),
-)
+# plain Voronoi cells of unequal areas
+result = vor.create_voronoi_cartogram(gdf, area_control=False)
 
-# Raster with elastic boundary — boundary vertices advected by area pressure
+# an outline that changes shape
 result = vor.create_voronoi_cartogram(
     gdf, weights="value",
-    backend=vor.RasterBackend(
-        resolution=400,
-        boundary=vor.ElasticBoundary(),
-    ),
+    elasticity=1.0,
+    options=vor.VoronoiOptions(grid_resolution=400),
 )
+
+# cells on the sphere
+result = vor.create_voronoi_cartogram(world, weights="pop_est", projection="sphere")
 ```
 
-### Geodesic Labeling
+### Groups and Topology Repair
 
-For datasets with complex coastlines or water gaps (where Euclidean
-nearest-neighbor would incorrectly assign pixels across bays or straits).
-Geodesic labeling is equal-area only: `weights` are ignored with a warning.
-
-```python
-result = vor.create_voronoi_cartogram(
-    gdf,
-    backend=vor.RasterBackend(distance_mode="geodesic"),
-)
-```
-
-### Topology Repair
-
-When grouped regions (e.g. congressional districts by state) produce
-disconnected satellite cells, pass `group_by` to the main call and
-call `repair_topology()` on the result:
+`group_by` keeps the regions of a group together, such as the districts of a state.
+With equal areas cells are exchanged between regions after the points have settled.
+With `weights`, a spring pulls the regions of a group together. Neither guarantees
+that no group is split. A [grouped cartogram](../../how-to/grouped-cartograms.ipynb),
+which gives each group one cell and fills it with the members, keeps groups together
+better, with straight borders between them; a group can still be split where the
+outline cuts its cell apart.
 
 ```python
-result = vor.create_voronoi_cartogram(
-    gdf, weights="value",
-    group_by="state",
-)
-report = result.repair_topology("state")
-result = report.cartogram
+result = vor.create_voronoi_cartogram(districts, group_by="state")
+
+# the same repair on a result computed without it
+result = vor.create_voronoi_cartogram(states)
+report = result.repair_topology()
 print(report.after)
 ```
+
+See [Topology Repair](../../explanations/voronoi-cartogram-contiguity.md).
 
 ### Recording History
 
@@ -133,7 +116,7 @@ result = vor.create_voronoi_cartogram(
     options=vor.VoronoiOptions(record_history=5),  # snapshot every 5 iters
 )
 for snap in result.history:
-    print(f"Iter {snap.iteration}: area_cv={snap.area_cv:.4f}")
+    print(f"Iter {snap.iteration}: max_step={snap.max_step:.4g}")
 ```
 
 ### Export

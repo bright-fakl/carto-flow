@@ -1,4 +1,4 @@
-"""Voronoi cartograms on the sphere (``projection="sphere", backend=SphereBackend()``)."""
+"""Voronoi cartograms on the sphere (``projection="sphere"``)."""
 
 import matplotlib
 
@@ -20,12 +20,10 @@ from carto_flow.flow_cartogram import MorphOptions
 from carto_flow.geo_utils import equal_area_crs, geodesic_area
 from carto_flow.geo_utils.sphere import _unit_vectors
 from carto_flow.voronoi_cartogram import (
-    SphereBackend,
     VoronoiCartogram,
     VoronoiOptions,
     create_voronoi_cartogram,
 )
-from carto_flow.voronoi_cartogram import _sphere_kernels as kernels
 
 pytestmark = pytest.mark.filterwarnings("ignore:Polygon overlaps a neighbor")
 
@@ -54,9 +52,7 @@ def world():
 
 @pytest.fixture(scope="module")
 def result(world):
-    return create_voronoi_cartogram(
-        world, projection="sphere", backend=SphereBackend(resolution=200), options=VoronoiOptions(n_iter=10)
-    )
+    return create_voronoi_cartogram(world, projection="sphere", options=VoronoiOptions(n_iter=10))
 
 
 def test_world(world, result):
@@ -79,9 +75,7 @@ def test_whole_earth_across_the_poles_and_longitude_180():
     regions = _regions(
         [(170, -10, 180, 10), (-180, -10, -170, 10), (0, -10, 10, 10), (40, 60, 50, 70)], [1.0, 1.0, 2.0, 4.0]
     )
-    result = create_voronoi_cartogram(
-        regions, weights="value", projection="sphere", backend=SphereBackend(resolution=200), boundary="bbox"
-    )
+    result = create_voronoi_cartogram(regions, weights="value", projection="sphere", boundary="bbox")
     frame = result.to_geodataframe()
     assert result.metrics["converged"]
     assert frame.geometry.is_valid.all()
@@ -98,7 +92,6 @@ def test_projected_input_zero_weight_and_drawing(world):
         projected,
         weights="v",
         projection="sphere",
-        backend=SphereBackend(resolution=200),
         options=VoronoiOptions(n_iter=10),
     )
     frame = result.to_geodataframe()
@@ -114,28 +107,23 @@ def test_projected_input_zero_weight_and_drawing(world):
 
 
 def test_arguments(world):
-    backend = SphereBackend()
     with pytest.raises(ValueError, match="coordinate system"):
-        create_voronoi_cartogram(world.set_crs(None, allow_override=True), projection="sphere", backend=backend)
+        create_voronoi_cartogram(world.set_crs(None, allow_override=True), projection="sphere")
     with pytest.raises(ValueError, match="group_by"):
-        create_voronoi_cartogram(world, projection="sphere", backend=backend, group_by="continent")
+        create_voronoi_cartogram(world, projection="sphere", group_by="continent")
     with pytest.raises(ValueError, match="premorph option Dx/Dy"):
         premorph = MorphOptions(Dx=2.0)
-        create_voronoi_cartogram(world, projection="sphere", backend=backend, premorph=premorph)
+        create_voronoi_cartogram(world, projection="sphere", premorph=premorph)
     scaled = VoronoiOptions(prescale_components=True)
     for premorph in (None, MorphOptions(component_scaling="none")):
         with pytest.raises(ValueError, match="prescale_components"):
             create_voronoi_cartogram(world, projection="sphere", options=scaled, premorph=premorph)
     with pytest.raises(ValueError, match="generator_anchor"):
-        SphereBackend(generator_anchor=1.5)
+        VoronoiOptions(generator_anchor=1.5)
     with pytest.raises(ValueError, match="record_history"):
-        create_voronoi_cartogram(
-            world, projection="sphere", backend=backend, options=VoronoiOptions(record_history=True)
-        )
+        create_voronoi_cartogram(world, projection="sphere", options=VoronoiOptions(record_history=True))
     with pytest.raises(ValueError, match="boundary"):
-        create_voronoi_cartogram(world, projection="sphere", backend=backend, boundary="convex_hull")
-    with pytest.raises(ValueError, match="resolution"):
-        SphereBackend(resolution=1)
+        create_voronoi_cartogram(world, projection="sphere", boundary="convex_hull")
 
 
 def test_globe_views_of_a_region_without_area():
@@ -153,7 +141,6 @@ def landmasses():
 
 
 def _premorphed(frame, weights="value", **kwargs):
-    kwargs.setdefault("backend", SphereBackend(resolution=200))
     return create_voronoi_cartogram(frame, weights=weights, projection="sphere", premorph=True, **kwargs)
 
 
@@ -168,14 +155,15 @@ def test_premorph_reaches_the_weights_of_the_continents(continents):
     assert result.metrics["converged"] and result.metrics["max_area_error_pct"] < 1
 
 
-def test_land_that_only_one_generator_reaches_is_named_when_the_areas_are_missed(continents):
-    # Oceania has to shrink to a twelfth of its land, but the land far from the other generators stays with it
-    with pytest.warns(RuntimeWarning, match=r"90 degrees from every generator but one.*row\(s\) 4.*premorph=True"):
-        result = create_voronoi_cartogram(
-            continents, weights="pop_est", projection="sphere", backend=SphereBackend(resolution=200)
-        )
+def test_land_that_only_one_generator_reaches_is_named_when_the_areas_are_missed():
+    # two regions on opposite sides of the earth: every place of one is more than 90 degrees from the other generator,
+    # so the large region keeps its four fifths of the land, whatever its weight
+    frame = _regions([(-10, -10, 10, 10), (140, -20, 220, 20)], [1.0, 1.0])
+    frame.geometry = [frame.geometry.iloc[0], shapely.union_all([box(140, -20, 180, 20), box(-180, -20, -140, 20)])]
+    with pytest.warns(RuntimeWarning, match=r"90 degrees from every generator but one.*row\(s\) 1.*premorph=True"):
+        result = create_voronoi_cartogram(frame, weights="value", projection="sphere")
     assert not result.metrics["converged"]
-    assert result.area_errors.argmax() == 4
+    assert result.area_errors.argmax() == 1
 
 
 def test_sole_claims_are_the_land_within_90_degrees_of_one_generator_only():
@@ -199,7 +187,10 @@ def test_premorph_warns_when_the_morph_does_not_converge(landmasses):
     unfinished = MorphOptions(grid=64, n_iter=2, show_progress=False)
     with pytest.warns(RuntimeWarning, match="premorph flow cartogram did not converge.*component_scaling"):
         create_voronoi_cartogram(
-            landmasses, weights="value", projection="sphere", premorph=unfinished, backend=SphereBackend(resolution=100)
+            landmasses,
+            weights="value",
+            projection="sphere",
+            premorph=unfinished,
         )
 
 
@@ -255,9 +246,7 @@ def test_premorph_weights_prescaling_and_auto(landmasses, continents):
 
 
 def test_anchor_holds_the_generators(landmasses):
-    held = create_voronoi_cartogram(
-        landmasses, projection="sphere", backend=SphereBackend(resolution=200, generator_anchor=1.0)
-    )
+    held = create_voronoi_cartogram(landmasses, projection="sphere", options=VoronoiOptions(generator_anchor=1.0))
     np.testing.assert_allclose(held.positions, shapely.get_coordinates(landmasses.centroid), atol=1.0)
 
 
@@ -283,7 +272,7 @@ def six_cells():
 def test_the_area_vector_is_the_gradient_of_a_concave_dual(six_cells):
     sphere, land, generators, w = six_cells
     samples = sphere._samples(land, 300)
-    owner = sphere._owners(samples, generators, 2.0 * w, kernels.sample_blocks(samples))
+    owner = _brute_owners(samples, generators * np.exp(w)[:, None])
     shares = np.bincount(owner, minlength=len(w)) / len(samples)
     target = np.full(len(w), 1.0 / len(w))
     # the gradient of the dual is target - area (exactly, for the points that stand for the land)
@@ -308,7 +297,7 @@ def test_the_area_vector_is_the_gradient_of_a_concave_dual(six_cells):
 def test_the_derivative_of_the_areas_is_a_laplacian_and_the_hessian_of_the_dual(six_cells):
     sphere, land, generators, w = six_cells
     prepared = sphere._Land(land)
-    _, jacobian = prepared.areas(generators, 2.0 * w, False)
+    jacobian = prepared.areas(generators, 2.0 * w, False)[1].toarray()
     scale = np.abs(jacobian).max()
     np.testing.assert_allclose(jacobian, jacobian.T, atol=1e-9 * scale)
     np.testing.assert_allclose(jacobian.sum(axis=1), 0.0, atol=1e-9 * scale)
@@ -332,7 +321,7 @@ def test_the_derivative_of_the_areas_covers_every_stretch_of_land(ellipsoid):
     rng = np.random.default_rng(0)
     generators = _unit_vectors(rng.uniform(-10, 10, 12), rng.uniform(-10, 10, 12))
     w = 1e-3 * rng.standard_normal(12)
-    _, jacobian = prepared.areas(generators, 2.0 * w, ellipsoid)
+    jacobian = prepared.areas(generators, 2.0 * w, ellipsoid)[1].toarray()
     step = 1e-7
     numeric = np.empty_like(jacobian)
     for j in range(len(w)):
@@ -363,9 +352,9 @@ def test_solve_reaches_targets_far_below_the_area_of_a_cell(six_cells):
     target = np.array([3e-8, 2e-6, 0.3, 0.25, 0.2, 0.0])
     target[-1] = 1.0 - target[:-1].sum()
     home = generators.copy()
-    _, share, _ = sphere._solve_exact(
+    share = sphere._solve_exact(
         generators, np.zeros(len(target)), home, sphere._Land(land), False, target, 0.01, 20
-    )
+    ).shares
     assert np.abs(share / target - 1.0).max() <= 0.01
 
 
@@ -517,57 +506,6 @@ def _brute_owners(samples, scaled):
     return value.argmax(axis=1)  # the first of equal values
 
 
-def _owner_cases():
-    rng = np.random.default_rng(3)
-    lon, lat = rng.uniform(-180, 180, 4000), np.degrees(np.arcsin(rng.uniform(-1, 1, 4000)))
-    ring = np.linspace(-180, 180, 600)
-    edge = np.concatenate([ring, 180.0 * np.ones(50), -180.0 * np.ones(50), np.zeros(10), np.zeros(10)])
-    edge_lat = np.concatenate([
-        np.zeros(600),
-        np.linspace(-90, 90, 50),
-        np.linspace(-90, 90, 50),
-        np.full(10, 90.0),
-        np.full(10, -90.0),
-    ])
-    samples = {
-        "random": _unit_vectors(lon, lat),
-        "seam and poles": _unit_vectors(edge, edge_lat),
-        "one pole": _unit_vectors(lon[:50], np.full(50, 90.0)),
-    }
-    gen = _unit_vectors(rng.uniform(-180, 180, 40), np.degrees(np.arcsin(rng.uniform(-1, 1, 40))))
-    poles = _unit_vectors(np.array([0.0, 90.0, 180.0, -180.0, 0.0]), np.array([90.0, 0.0, -90.0, 0.0, 0.0]))
-    return samples, {
-        "random weights": (gen, 1.5 * rng.standard_normal(40)),
-        "near the limit": (gen, np.where(np.arange(40) % 2, 12.0, -12.0) + rng.standard_normal(40)),
-        "equal weights": (gen, np.zeros(40)),
-        "duplicate generators": (np.vstack([gen, gen[:5]]), np.zeros(45)),
-        "poles and the seam": (poles, np.array([0.0, 0.3, -0.2, 0.0, 0.1])),
-        "a single region": (gen[:1], np.array([0.7])),
-        "two regions": (gen[:2], np.array([-2.0, 2.0])),
-        "a region without a cell": (gen, np.concatenate([[-30.0], rng.standard_normal(39)])),
-    }
-
-
-@pytest.mark.parametrize("name", list(_owner_cases()[1]))
-@pytest.mark.parametrize("points", list(_owner_cases()[0]))
-def test_the_pruned_owner_search_equals_the_brute_force_one(points, name):
-    samples = _owner_cases()[0][points]
-    generators, offsets = _owner_cases()[1][name]
-    scaled = generators * np.exp(offsets / 2.0)[:, None]
-    for size in (np.radians(8.0), np.radians(0.5), np.pi):  # also groups that are one point or the whole sphere
-        owner = kernels.owners(samples, scaled, *kernels.sample_blocks(samples, size))
-        np.testing.assert_array_equal(owner, _brute_owners(samples, scaled))
-
-
-def test_the_pruned_owner_search_on_a_dense_cover_of_the_earth():
-    lon, lat = np.meshgrid(np.linspace(-180, 180, 400), np.linspace(-90, 90, 200))
-    samples = _unit_vectors(lon.ravel(), lat.ravel())
-    generators, offsets = _owner_cases()[1]["random weights"]
-    scaled = generators * np.exp(offsets / 2.0)[:, None]
-    owner = kernels.owners(samples, scaled, *kernels.sample_blocks(samples))
-    np.testing.assert_array_equal(owner, _brute_owners(samples, scaled))
-
-
 @pytest.mark.parametrize("spacing", [None, 2.0, 0.2])
 @pytest.mark.parametrize(("lon", "weights"), [(60, [1e-6, 3e-6]), (70, [1e-4, 1e-4])])
 def test_tiny_cells_on_a_detached_island_reach_their_areas(lon, weights, spacing):
@@ -585,3 +523,34 @@ def test_tiny_cells_on_a_detached_island_reach_their_areas(lon, weights, spacing
         warnings.simplefilter("ignore", RuntimeWarning)
         result = create_voronoi_cartogram(frame, weights="value", projection="sphere")
     assert np.abs(result.area_errors).max() < 100 * result.options.area_error_tol
+
+
+def test_the_integrals_over_the_cells_give_their_middles(six_cells):
+    sphere, land, generators, w = six_cells
+    _, _, moments = sphere._Land(land).measure(generators, 2.0 * w, False, False)
+    samples = sphere._samples(land, 600)
+    owner = _brute_owners(samples, generators * np.exp(w)[:, None])
+    # the points stand for equal areas, so their sum for each cell is its integral per point
+    sums = np.zeros_like(generators)
+    np.add.at(sums, owner, samples)
+    point = sphere._Land(land).total(False) / len(samples)
+    np.testing.assert_allclose(moments, sums * point, atol=2e-3 * np.linalg.norm(moments, axis=1).max())
+
+
+@pytest.mark.parametrize("weights", [None, "pop_est"])
+def test_start_points_moved_by_a_kilometer_give_nearly_the_same_cells(monkeypatch, world, weights):
+    from carto_flow.voronoi_cartogram import sphere
+
+    america = world[world["continent"] == "South America"].reset_index(drop=True)
+    start = sphere._central_points_inside
+
+    def run():
+        return create_voronoi_cartogram(america, weights=weights, projection="sphere")
+
+    first = run()
+    moved_by = np.random.default_rng(1).standard_normal((len(america), 2)) / 111.0
+    monkeypatch.setattr(sphere, "_central_points_inside", lambda regions: start(regions) + moved_by)
+    second = run()
+    a, b = (np.asarray(result.cells, dtype=object) for result in (first, second))
+    changed = shapely.area(shapely.symmetric_difference(a, b, grid_size=1e-9)).sum() / 2.0
+    assert changed < 0.02 * shapely.area(a).sum()

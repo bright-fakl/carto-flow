@@ -7,7 +7,7 @@ plot_cartogram
 plot_comparison
     Side-by-side comparison of original geometries vs Voronoi cells.
 plot_convergence
-    Plot CV(area) over Lloyd iterations.
+    Plot the largest step of each Lloyd iteration.
 plot_displacement
     Centroids and displacement arrows on a single axis.
 plot_topology
@@ -17,7 +17,7 @@ plot_topology_repair
     Before/after comparison of a topology repair operation.
 plot_compactness
     Per-cell inertia (distance to group centroid) as a choropleth — shows
-    which cells the compactness repair considers outliers.
+    which cells lie far from the rest of their group.
 
 Examples
 --------
@@ -430,9 +430,9 @@ def plot_convergence(
     ax: Any | None = None,
     figsize: tuple[float, float] = (7, 3),
     title: str = "Lloyd relaxation convergence",
-    log_scale: bool = False,
+    log_scale: bool = True,
 ) -> VoronoiPlotResult:
-    """Plot CV(area) over Lloyd iterations.
+    """Plot the largest step of each Lloyd iteration.
 
     Parameters
     ----------
@@ -446,7 +446,7 @@ def plot_convergence(
     title : str
         Axis title.
     log_scale : bool
-        Use a log scale on the y-axis.  Default ``False``.
+        Use a log scale on the y-axis.  Default ``True``.
 
     Returns
     -------
@@ -465,9 +465,9 @@ def plot_convergence(
     iters = list(range(1, len(history) + 1))
     ax.plot(iters, history, color=st.pick("series_color", "#2c7bb6"), linewidth=1.5)
     ax.set_xlabel("Iteration", fontsize=9)
-    ax.set_ylabel("CV(area)", fontsize=9)
+    ax.set_ylabel("Largest step", fontsize=9)
     ax.set_title(title, fontsize=10)
-    if log_scale:
+    if log_scale and any(step > 0 for step in history):
         ax.set_yscale("log")
     ax.grid(True, linewidth=0.4, alpha=0.5)
 
@@ -477,7 +477,7 @@ def plot_convergence(
         ax.text(
             iters[-1],
             history[-1],
-            f"  {history[-1]:.4f}",
+            f"  {history[-1]:.3g}",
             va="bottom",
             ha="left",
             fontsize=8,
@@ -1251,11 +1251,10 @@ def plot_compactness(
     norm: Any = None,
     style: Any = None,
 ) -> VoronoiPlotResult:
-    """Plot per-cell inertia — the compactness measure used by topology repair.
+    """Plot per-cell inertia, a measure of how compact each group is.
 
     For each district *d* in group *g* the inertia is
-    ``||cell_centroid[d] - group_centroid[g]||²``, matching the internal
-    measure used by ``_repair_compactness``.  By default the value is
+    ``||cell_centroid[d] - group_centroid[g]||²``.  By default the value is
     normalized within each group (divided by the group mean) so that cells
     in different-sized groups can be compared on the same scale: values above
     1 are outliers relative to their group, values below 1 are compact.

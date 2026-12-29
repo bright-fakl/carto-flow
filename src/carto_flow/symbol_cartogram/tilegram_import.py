@@ -304,7 +304,7 @@ def _source_table(document: dict[str, Any], crs: str | None) -> gpd.GeoDataFrame
 
 def _split(units: list[tuple[list[int], int]], nbrs: list) -> tuple[int, int]:
     """Number of units ``(tiles, allowed pieces)`` in too many pieces, and the tiles outside the allowed pieces."""
-    from .layouts.tiles._assignment import components_of
+    from carto_flow.geo_utils.contiguity import components_of
 
     split = 0
     stray: set[int] = set()

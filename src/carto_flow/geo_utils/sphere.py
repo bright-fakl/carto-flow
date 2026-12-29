@@ -37,6 +37,15 @@ DEFAULT_DENSIFY = 25_000.0
 
 # Longitudes this close to the antimeridian (degrees) are moved onto it, to avoid slivers when splitting.
 _SEAM_SNAP = 1e-9
+# A vertex this close (meters in the projection) to the edge of a map that is cut elsewhere than at longitude 180 is on
+# it; the latitudes of two such vertices this close (degrees, about as far) are one.
+_EDGE_DISTANCE = 1.0
+_EDGE_LATITUDE = 1e-5
+# Longitude (degrees) from the edge at which its two sides are told apart, the longest step along it, and how far
+# (degrees) from their place the inverse of a projection can put the points on it.
+_EDGE_SIDE = 1e-9
+_EDGE_STEP = 0.2
+_EDGE_SNAP = 3e-5
 # A vertex closer than this to a pole, in degrees of latitude, is on it.
 _POLE_TOLERANCE = 1e-5
 # The share of the edge where the inverse does not give the pole itself: it is off within meters of the pole.
@@ -52,6 +61,11 @@ _POLE_SNAP = 1e-2
 _CUT_DEGREES = 1e-4
 _POLE_DISTANCE = 0.5
 _SEAM_DISTANCE = 1e-3
+
+# A projection puts a pole at infinity if a point this close to it (degrees, 11 cm) is farther from the origin than
+# any map of the whole earth is wide (meters), or has no coordinates.
+_BY_THE_POLE = 1e-6
+_AT_INFINITY = 5e7
 
 # Data that reaches farther than this from its center (degrees) gets no azimuthal projection centered on it.
 _LARGEST_LAEA = 150.0
@@ -241,11 +255,177 @@ def _central_points_inside(regions: NDArray) -> NDArray:
     return out
 
 
+def _map_edge(crs: pyproj.CRS) -> float | None:
+    """The longitude of the left and right edge of the map of *crs*, if that is a meridian other than 180."""
+    from .view import _central_meridian  # view imports this module
+
+    if not crs.is_projected:
+        return None
+    central = _central_meridian(crs)
+    geographic = crs.geodetic_crs
+    if central is None or central % 360.0 == 0.0 or geographic is None or geographic.axis_info[0].unit_name != "degree":
+        return None
+    return (central + 360.0) % 360.0 - 180.0
+
+
+def _from_edge(lon: NDArray, edge: float) -> NDArray:
+    """Degrees from the meridian *edge*, in [-180, 180)."""
+    return (lon - edge + 180.0) % 360.0 - 180.0
+
+
+def _along_map_edge(
+    geometries: NDArray, crs: pyproj.CRS, edge: float, longest: float = DEFAULT_DENSIFY
+) -> tuple[NDArray, NDArray]:
+    """Polygons with the edges that run along the edge of the map following it, the same on both of its sides.
+
+    The edge of the map is the meridian *edge*, a curve on most maps, so that the straight segments along its two sides
+    do not show the same places. A vertex within 1 m of it is put on it, at the latitude of any other vertex within
+    1 m. An edge with both ends on one side gets points along the meridian, among them the latitudes of all vertices on
+    either side. No step along the meridian is longer than *longest* meters in the plane, so that none is split later
+    on its straight line.
+
+    Returns the polygons and the sorted latitudes of the points on the edge, for :func:`_snap_to_edge`.
+    """
+    nothing = np.zeros(0)
+    xy = shapely.get_coordinates(geometries)
+    if not len(xy):
+        return geometries, nothing
+    lon, lat = _Inverse(crs).lonlat_as_read(xy).T
+    with np.errstate(invalid="ignore"):
+        near = np.flatnonzero(np.abs(_from_edge(lon, edge)) < 1.0)
+    if not len(near):
+        return geometries, nothing
+    forward = pyproj.Transformer.from_crs(crs.geodetic_crs, crs, always_xy=True)
+    unit = crs.axis_info[0].unit_conversion_factor
+
+    def place(side: int, latitude: NDArray) -> NDArray:
+        """Positions on the side of the map that begins (1) or ends (-1) at the edge."""
+        longitude = np.full(len(latitude), edge + side * _EDGE_SIDE)
+        # pyproj converts a single point through a scalar
+        x, y = forward.transform(
+            np.resize(longitude, max(len(longitude), 2)), np.resize(latitude, max(len(latitude), 2))
+        )
+        return np.column_stack([x, y])[: len(latitude)]
+
+    found, distance = [], []
+    for side in (1, -1):
+        # the latitude of the nearest point of the edge; some inverses are off by about a meter
+        at = np.clip(lat[near], -90.0, 90.0)
+        for _ in range(3):
+            here = place(side, at)
+            ahead = np.where(at > 0, -1e-5, 1e-5)
+            tangent = place(side, at + ahead) - here
+            length = (tangent**2).sum(axis=1)
+            along = ((xy[near] - here) * tangent).sum(axis=1)
+            at = np.clip(at + ahead * np.divide(along, length, out=np.zeros_like(along), where=length > 0), -90, 90)
+        # Robinson is off by about a meter next to the latitudes of its table, which are round numbers
+        tried = np.stack([at, np.round(at, 4)])
+        off = np.stack([np.hypot(*(place(side, t) - xy[near]).T) for t in tried]) * unit
+        best = np.argmin(off, axis=0)
+        found.append(tried[best, np.arange(len(near))])
+        distance.append(off.min(axis=0))
+    within = np.stack(distance) <= _EDGE_DISTANCE
+    on = np.flatnonzero(within.any(axis=0))
+    if not len(on):
+        return geometries, nothing
+    exact = np.where(within[0], found[0], found[1])[on]
+    latitudes = np.sort(exact)
+    latitudes = latitudes[np.diff(latitudes, prepend=-np.inf) > _EDGE_LATITUDE]
+    on_edge = {}  # position -> (side, latitude); side 0 where both sides are one point, as at a pole
+    for i, at in zip(on.tolist(), exact.tolist(), strict=True):
+        side = 0 if within[:, i].all() else (1 if within[0, i] else -1)
+        here = latitudes[max(np.searchsorted(latitudes, at, side="right") - 1, 0)]
+        on_edge[xy[near[i], 0], xy[near[i], 1]] = (side, float(here))
+    used = [latitudes]
+
+    def ring(sequence: NDArray) -> NDArray:
+        ends = [on_edge.get((x, y)) for x, y in sequence]
+        if not any(ends):
+            return sequence
+        out: list[NDArray] = []
+        for k, (point, here) in enumerate(zip(sequence, ends, strict=True)):
+            out.append(point if here is None or here[0] == 0 else place(here[0], np.array([here[1]]))[0])
+            there = ends[k + 1] if k + 1 < len(sequence) else None
+            if here is None or there is None or here[0] * there[0] < 0 or (here[0] == 0 and there[0] == 0):
+                continue
+            side = here[0] or there[0]
+            low, high = sorted((here[1], there[1]))
+            if high - low <= _EDGE_LATITUDE:
+                continue
+            others = latitudes[(latitudes > low) & (latitudes < high)]
+            step = _EDGE_STEP
+            while True:
+                # multiples of the step, so that both sides of the edge get the same latitudes
+                steps = step * np.arange(np.floor(low / step) + 1, np.ceil(high / step))
+                steps = steps[(steps - low > _EDGE_LATITUDE) & (high - steps > _EDGE_LATITUDE)]
+                steps = steps[~(np.abs(steps[:, None] - others[None, :]) <= _EDGE_LATITUDE).any(axis=1)]
+                between = np.sort(np.concatenate([steps, others]))
+                positions = place(side, np.concatenate([[low], between, [high]]))
+                if np.hypot(*np.diff(positions, axis=0).T).max() * unit <= longest:
+                    break
+                step /= 2.0
+            used.append(steps)
+            if len(between):
+                out += list(positions[1:-1] if here[1] < there[1] else positions[-2:0:-1])
+        return np.asarray(out)
+
+    out = geometries.copy()
+    for i, geometry in enumerate(geometries):
+        if not isinstance(geometry, (Polygon, MultiPolygon)) or geometry.area == 0:
+            continue
+        parts = [
+            Polygon(
+                ring(shapely.get_coordinates(p.exterior)),
+                [ring(shapely.get_coordinates(hole)) for hole in p.interiors],
+            )
+            for p in _polygons(geometry)
+        ]
+        out[i] = MultiPolygon(parts) if isinstance(geometry, MultiPolygon) else parts[0]
+    return out, np.unique(np.concatenate(used))
+
+
+def _snap_to_edge(lonlat: NDArray, edge: float, latitudes: NDArray) -> NDArray:
+    """*lonlat* with the points of :func:`_along_map_edge` exactly on the meridian *edge*, at its *latitudes*."""
+    out = np.array(lonlat, dtype=float)
+    if not len(latitudes):
+        return out
+    cosine = np.cos(np.radians(out[:, 1]))
+    off = np.abs(_from_edge(out[:, 0], edge))
+    # near a pole, where every longitude is close, only the longitude itself tells
+    on = np.flatnonzero((off * cosine <= _EDGE_SNAP) & (off <= 100.0 * _EDGE_SNAP))
+    above = np.clip(np.searchsorted(latitudes, out[on, 1]), 1, max(len(latitudes) - 1, 1))
+    above = np.minimum(above, len(latitudes) - 1)
+    below = np.maximum(above - 1, 0)
+    closer = np.abs(latitudes[below] - out[on, 1]) < np.abs(latitudes[above] - out[on, 1])
+    nearest = latitudes[np.where(closer, below, above)]
+    known = np.abs(nearest - out[on, 1]) <= _EDGE_SNAP
+    out[on[known], 0] = edge
+    out[on[known], 1] = nearest[known]
+    return out
+
+
+def _join_at_edge(geometry: BaseGeometry | None, edge: float, latitudes: NDArray) -> BaseGeometry | None:
+    """A polygon in longitude and latitude with the parts that meet along the meridian *edge* made one."""
+    if not isinstance(geometry, MultiPolygon):
+        return geometry
+    xy = shapely.get_coordinates(geometry)
+    snapped = _snap_to_edge(xy, edge, latitudes)
+    if not (snapped[:, 0] == edge).any():
+        return geometry
+    parts = shapely.get_parts(shapely.set_coordinates(np.array([geometry], dtype=object), snapped)[0])
+    joined = shapely.union_all(shapely.make_valid(parts, method="structure", keep_collapsed=False))
+    return shapely.orient_polygons(joined)
+
+
 def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DENSIFY, split: bool = True) -> Any:
     """Convert projected geometries to longitude and latitude, keeping their areas.
 
     A straight edge in a projection is a curve on the earth. Vertices are added along the edges in the plane before
-    the conversion, so that the converted polygon covers the same part of the earth. An edge between two vertices on
+    the conversion, so that the converted polygon covers the same part of the earth.
+
+    On a map whose edge is a meridian other than 180, as a map centered on the Pacific, *split* and *densify* also
+    join the parts of a polygon that meet at the edge: a vertex within 1 m of the edge is on it, and an edge between two
+    such vertices on one side follows the meridian. An edge between two vertices on
     the same pole gets none where the projection draws the pole as a curve, as a conic projection does: it runs along
     the pole.
 
@@ -273,7 +453,8 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
     ------
     ValueError
         If the coordinate system is missing or not projected, or a vertex lies outside the area that the projection
-        covers.
+        covers. Also, unless *densify* is None, if a vertex is on a pole that the projection puts at infinity, as the
+        south pole in a north polar stereographic or a Mercator projection.
     """
     source, geometries, crs = _unpack(data, crs)
     if crs is None:
@@ -284,15 +465,21 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
         raise ValueError(f"densify must be positive or None, got {densify!r}")
 
     inverse = _Inverse(crs)
+    meridian = None
     multi = [isinstance(g, MultiPolygon) for g in geometries]
+    labels = list(source.index) if hasattr(source, "crs") else list(range(len(geometries)))
     if densify is not None:
+        xy, row = shapely.get_coordinates(geometries, return_index=True)
+        inverse.check_finite_poles(xy, np.asarray(labels, dtype=object)[row])
         # A polygon collapsed to a point (a region of value zero) has no edges to add vertices to.
         edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
         geometries = geometries.copy()
+        meridian = _map_edge(crs) if split else None
+        if meridian is not None:
+            geometries, latitudes = _along_map_edge(geometries, crs, meridian, densify)
         longest = densify / crs.axis_info[0].unit_conversion_factor
         geometries[edges] = segmentize_exact_array(geometries[edges], longest, inverse.along_pole)
     # GeoDataFrame and GeoSeries rows are named by their index label, other input by position.
-    labels = list(source.index) if hasattr(source, "crs") else list(range(len(geometries)))
     result = np.empty(len(geometries), dtype=object)
     outside = []
     for i, geometry in enumerate(geometries):
@@ -312,6 +499,11 @@ def to_lonlat(data: Any, crs: Any = None, *, densify: float | None = DEFAULT_DEN
 
     # Holes wind against their outer ring; matplotlib and GeoJSON need this.
     result[:] = shapely.orient_polygons(result)
+    if meridian is not None:
+        for i, geometry in enumerate(result):
+            result[i] = _join_at_edge(geometry, meridian, latitudes)
+            if multi[i] and isinstance(result[i], Polygon):
+                result[i] = MultiPolygon([result[i]])
 
     geographic = crs.geodetic_crs
     if hasattr(source, "set_geometry"):  # GeoDataFrame
@@ -539,6 +731,7 @@ class _Inverse:
         self._inverse = pyproj.Transformer.from_crs(crs, crs.geodetic_crs, always_xy=True)
         self._forward = pyproj.Transformer.from_crs(crs.geodetic_crs, crs, always_xy=True)
         self._tolerance = 1.0 / crs.axis_info[0].unit_conversion_factor
+        self._name = crs.name
 
     def __call__(self, xy: NDArray[np.float64]) -> NDArray[np.float64]:
         lonlat, covered = self._solve(xy)
@@ -563,6 +756,29 @@ class _Inverse:
             middle, covered = self._solve(0.5 * (a[rows] + b[rows]))
             on[rows] = covered & (np.abs(middle[:, 1]) <= 90.0 - _POLE_TOLERANCE)
         return on
+
+    def check_finite_poles(self, xy: NDArray, labels: NDArray) -> None:
+        """Reject points on a pole that the projection puts at infinity: the edges to them cannot be followed.
+
+        *labels* are the names of the rows of the points *xy* (N, 2). Points without finite coordinates count as on such
+        a pole, where the projection has one.
+        """
+        x, y = self._forward.transform(np.zeros(2), np.array([-90.0 + _BY_THE_POLE, 90.0 - _BY_THE_POLE]))
+        with np.errstate(invalid="ignore"):
+            endless = ~(np.hypot(x, y) / self._tolerance <= _AT_INFINITY)
+        if not endless.any() or not len(xy):
+            return
+        lat = self._solve(xy)[0][:, 1]
+        bad = ~np.isfinite(xy).all(axis=1)
+        for pole, sign in zip(endless, (-1.0, 1.0), strict=True):
+            if pole:
+                bad |= sign * lat >= 90.0 - _POLE_TOLERANCE
+        if bad.any():
+            rows = list(dict.fromkeys(labels[bad].tolist()))
+            raise ValueError(
+                f"rows {rows[:10]!r} reach a pole that the projection {self._name!r} puts at infinity, so their edges "
+                "cannot be followed there. Pass the data as it was before the projection, in longitude and latitude."
+            )
 
     def covers(self, xy: NDArray[np.float64]) -> NDArray[np.bool_]:
         """Which points (N, 2) lie in the area that the projection covers."""

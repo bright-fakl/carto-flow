@@ -19,6 +19,7 @@ import shapely
 from numpy.typing import NDArray
 
 from .densify import segmentize_exact_array
+from .reprojection import cut_elsewhere, to_input, to_map
 from .sphere import DEFAULT_DENSIFY, _Inverse, _OutsideProjection, _unit_vectors, area_distortion, to_lonlat
 from .validity import _AREA_DISTORTION_WARNING
 
@@ -129,7 +130,13 @@ class Resolution:
     def _forward_polygons(self, data: Any) -> Any:
         """*data* in the coordinates of the computation, with points added along long edges."""
         assert self.crs is not None  # noqa: S101
-        out = _to_crs_joined(data, self.crs) if data.crs.is_geographic else data.to_crs(self.crs)
+        # polygons of the input or of the computation's map are cut elsewhere than at longitude 180
+        if cut_elsewhere(self.crs) or cut_elsewhere(data.crs):
+            out = to_map(data, self.crs)
+        elif data.crs.is_geographic:
+            out = _to_crs_joined(data, self.crs)
+        else:
+            out = data.to_crs(self.crs)
         geometries = np.asarray(out.geometry.values, dtype=object).copy()
         # a polygon collapsed to a point has no edges
         edges = ~((shapely.area(geometries) == 0) & (shapely.length(geometries) == 0))
@@ -141,10 +148,12 @@ class Resolution:
     def backward(self, data: Any, *, coverage: bool = True) -> Any:
         """A GeoDataFrame or GeoSeries in the coordinates of the computation, in the coordinate system of the input.
 
-        Polygons are split at longitude 180 where the input system is longitude and latitude. Into a projection, points
-        are added along the shortest paths of edges whose straight segments in it are far from the edge, both
-        as a shortest path and as a straight line in longitude and latitude, or would cross although the paths do not, and along edges on a pole that the projection draws as a curve. With
-        *coverage* False, for shapes that may overlap, as symbols do, no points are added for crossing edges.
+        Polygons are split at longitude 180 where the input system is longitude and latitude, and at the edge of the map
+        where it is a projection whose edge is a line of longitude (see :func:`~.reprojection.reproject`). Into a
+        projection, points are added along the shortest paths of edges whose straight segments in it are far from the
+        edge, both as a shortest path and as a straight line in longitude and latitude, or would cross although the paths
+        do not, and along edges on a pole that the projection draws as a curve. With *coverage* False, for shapes that
+        may overlap, as symbols do, no points are added for crossing edges.
 
         Raises
         ------
@@ -165,17 +174,17 @@ class Resolution:
                     pointed, marks = _points_where_crossing(given, data.crs, self.input_crs, data.index, computed=True)
                     if marks is not None:
                         data = _with_geometries(data, pointed)
-            return _with_coordinates(data.to_crs(self.input_crs))
+            return _with_coordinates(to_input(data, self.input_crs))
         if not self.reprojected:
             return data
         if data.geom_type.isin(["Point", "MultiPoint"]).all():
             return data.to_crs(self.input_crs)
         try:
-            lonlat = to_lonlat(data, densify=None)
+            lonlat = to_lonlat(data, densify=None, split=not cut_elsewhere(self.input_crs))
             if not self.input_crs.is_geographic:
                 _warn_around_antipode(lonlat, self.input_crs)
                 lonlat = _following_paths(lonlat, self.input_crs)
-            return _with_coordinates(lonlat.to_crs(self.input_crs))
+            return _with_coordinates(to_input(lonlat, self.input_crs))
         except _OutsideProjection as error:
             raise ValueError(f"{error}. {_NO_POSITION}") from None
 

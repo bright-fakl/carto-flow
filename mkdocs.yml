@@ -47,8 +47,6 @@ nav:
     - Compaction:
       - Compact the Regions of a Map: how-to/compact-regions.ipynb
     - Voronoi Cartogram:
-      - Choose the Right Backend: how-to/voronoi_cartogram/choose-backend.ipynb
-      - Coastal and Peninsula Regions: how-to/voronoi_cartogram/coastal-regions.ipynb
       - Inspect and Improve Convergence: how-to/voronoi_cartogram/inspect-convergence.ipynb
       - Analyze and Fix Topology: how-to/voronoi_cartogram/topology.ipynb
       - Customize the Boundary: how-to/voronoi_cartogram/boundaries.ipynb
@@ -112,13 +110,8 @@ nav:
         - Main Interface:
             - API: reference/voronoi_cartogram/api.md
             - Options: reference/voronoi_cartogram/options.md
-            - Backends: reference/voronoi_cartogram/backends.md
-            - Sphere backend: reference/voronoi_cartogram/sphere.md
             - Result: reference/voronoi_cartogram/result.md
             - History: reference/voronoi_cartogram/history.md
-        - Computation:
-            - Field: reference/voronoi_cartogram/field.md
-            - Geodesic Labeling: reference/voronoi_cartogram/geodesic.md
         - Analysis:
             - Contiguity: reference/voronoi_cartogram/contiguity.md
         - Output:
@@ -168,8 +161,7 @@ nav:
         - Tilegram Format: explanations/tilegram-format.md
     - Voronoi Cartogram:
         - Algorithm: explanations/voronoi-cartogram-algorithm.md
-        - Geodesic Labeling: explanations/voronoi-cartogram-geodesic-labeling.md
-        - Contiguity Repair: explanations/voronoi-cartogram-contiguity.md
+        - Topology Repair: explanations/voronoi-cartogram-contiguity.md
     - Compaction:
         - How Compaction Works: explanations/compaction.md
   - Performance:

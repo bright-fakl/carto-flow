@@ -15,6 +15,7 @@ from carto_flow.flow_cartogram import (
     create_flow_cartogram,
 )
 from carto_flow.flow_cartogram.resolution import warn_small_targets
+from carto_flow.flow_cartogram.stall import StallMonitor
 from carto_flow.geo_utils import densify_coverage
 from carto_flow.voronoi_cartogram import VoronoiOptions, create_voronoi_cartogram
 
@@ -118,3 +119,33 @@ def test_not_counted(target: float, error: float, abs_tol: float) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         warn_small_targets([error], [target], 1.0, 0.1, abs_tol, "Use a finer grid.", 2)
+
+
+def test_advice_names_auto_where_no_grid_resolves_the_target() -> None:
+    _, messages = _run(1e-9, MorphOptions(grid=64, n_iter=20, show_progress=False))
+    assert 'grid="auto" can bring' in messages[0]
+
+
+def _stall_message(options: MorphOptions, gdf=None, **kwargs) -> str:
+    workflow = CartogramWorkflow(_squares(1e-4) if gdf is None else gdf, "v", options=options, **kwargs)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        workflow.morph()
+    assert workflow.last.status == MorphStatus.STALLED
+    (message,) = [str(w.message) for w in record if "The morph stalled" in str(w.message)]
+    return message
+
+
+@pytest.mark.parametrize(
+    ("grid", "named"), [(64, True), (LadderSpec(min_resolution=32, levels=2), False), (2048, False)]
+)
+def test_stall_warning_names_auto_for_a_single_coarse_grid(grid, named, monkeypatch) -> None:
+    monkeypatch.setattr(StallMonitor, "update", lambda self, *args: True)
+    message = _stall_message(MorphOptions(grid=grid, show_progress=False))
+    assert ('grid="auto"' in message) == named
+
+
+def test_stall_warning_does_not_name_auto_on_the_sphere(monkeypatch) -> None:
+    monkeypatch.setattr(StallMonitor, "update", lambda self, *args: True)
+    message = _stall_message(MorphOptions(grid=64, show_progress=False), _pair(1e6), projection="sphere")
+    assert 'grid="auto"' not in message

@@ -1,5 +1,7 @@
 """``save`` and ``load`` of the Voronoi and noncontiguous results."""
 
+import json
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -8,7 +10,7 @@ import shapely
 from geopandas.testing import assert_geodataframe_equal
 
 from carto_flow.noncontiguous_cartogram import NoncontiguousCartogram, create_noncontiguous_cartogram
-from carto_flow.voronoi_cartogram import RasterBackend, VoronoiCartogram, VoronoiOptions, create_voronoi_cartogram
+from carto_flow.voronoi_cartogram import VoronoiCartogram, VoronoiOptions, create_voronoi_cartogram
 
 # An EPSG code, an ESRI system without one, and no coordinate system
 CRS_CASES = ["EPSG:6933", "ESRI:54009", None]
@@ -56,9 +58,7 @@ def test_noncontiguous_round_trip_on_the_sphere(tmp_path):
 
 @pytest.mark.parametrize("crs", CRS_CASES)
 def test_voronoi_round_trip(crs, tmp_path):
-    result = create_voronoi_cartogram(
-        _regions(crs), backend=RasterBackend(resolution=60), options=VoronoiOptions(n_iter=3)
-    )
+    result = create_voronoi_cartogram(_regions(crs), options=VoronoiOptions(n_iter=3))
     loaded = _round_trip(result, tmp_path)
     _assert_same_export(loaded, result)
     np.testing.assert_array_equal(loaded.positions, result.positions)
@@ -76,7 +76,6 @@ def test_voronoi_weights_landmarks_and_history(tmp_path):
         gdf,
         weights="value",
         landmarks={"marks": landmarks},
-        backend=RasterBackend(resolution=60),
         options=VoronoiOptions(n_iter=3, record_history=True, record_cells=True),
     )
     loaded = _round_trip(result, tmp_path)
@@ -88,7 +87,28 @@ def test_voronoi_weights_landmarks_and_history(tmp_path):
     for a, b in zip(loaded.history.snapshots, result.history.snapshots, strict=True):
         assert a.iteration == b.iteration
         np.testing.assert_array_equal(a.positions, b.positions)
+        assert a.max_step == b.max_step
         assert shapely.equals_exact(np.asarray(a.cells), np.asarray(b.cells)).all()
+
+
+def test_voronoi_file_that_stored_the_area_cv(tmp_path):
+    options = VoronoiOptions(n_iter=2, record_history=True)
+    result = create_voronoi_cartogram(_regions("EPSG:6933"), options=options)
+    path = tmp_path / "result.json"
+    result.save(path)
+    data = json.loads(path.read_text())
+    data["options"]["area_cv_tol"] = None
+    data["metrics"].update(initial_area_cv=0.5, final_area_cv=0.1)
+    data["convergence_history"] = [0.5, 0.1]
+    for snapshot in data["history"]:
+        snapshot["area_cv"] = snapshot.pop("max_step")
+    path.write_text(json.dumps(data))
+    loaded = VoronoiCartogram.load(path)
+    assert loaded.metrics == result.metrics
+    assert loaded.options == result.options
+    assert loaded.convergence_history == []
+    assert all(np.isnan(snapshot.max_step) for snapshot in loaded.history)
+    np.testing.assert_array_equal(loaded.positions, result.positions)
 
 
 def test_voronoi_premorph(tmp_path):
@@ -96,7 +116,6 @@ def test_voronoi_premorph(tmp_path):
         _regions("EPSG:6933"),
         weights="value",
         premorph=True,
-        backend=RasterBackend(resolution=60),
         options=VoronoiOptions(n_iter=2),
     )
     loaded = _round_trip(result, tmp_path)

@@ -21,9 +21,10 @@ class VoronoiSnapshot(BaseSnapshot):
         The iteration number this snapshot represents.
     positions : np.ndarray, shape (G, 2)
         Centroid positions after this iteration.
-    area_cv : float
-        Coefficient of variation of Voronoi cell areas at this iteration
-        (0 = perfect equal-area distribution).
+    max_step : float
+        Largest step of a generator in this iteration, in CRS units (meters on
+        the sphere).  It is what a run converges on.  ``nan`` for a snapshot
+        loaded from a file that did not store it.
     cells : np.ndarray of shapely.Geometry or None
         Clipped Voronoi cell polygons, shape (G,).  ``None`` when
         ``VoronoiOptions.record_cells=False`` (default) to save memory.
@@ -31,11 +32,9 @@ class VoronoiSnapshot(BaseSnapshot):
 
     iteration: int
     positions: np.ndarray
-    area_cv: float
+    max_step: float
     cells: np.ndarray | None = None
 
     def __repr__(self) -> str:
         cells_info = f"cells={len(self.cells)}" if self.cells is not None else "cells=None"
-        return (
-            f"VoronoiSnapshot(iter={self.iteration}, n={len(self.positions)}, area_cv={self.area_cv:.4f}, {cells_info})"
-        )
+        return f"VoronoiSnapshot(iter={self.iteration}, n={len(self.positions)}, max_step={self.max_step:.4g}, {cells_info})"

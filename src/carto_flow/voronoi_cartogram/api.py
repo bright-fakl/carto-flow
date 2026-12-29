@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping
 from functools import partial
-from typing import Any
+from typing import Any, NoReturn
 
 import geopandas as gpd
 import numpy as np
@@ -14,6 +14,7 @@ from shapely.ops import unary_union
 
 from carto_flow._history import History
 from carto_flow._result_input import read_input, state_polygons, uncrossed
+from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 from carto_flow.geo_utils.interior import central_points
 from carto_flow.geo_utils.landmark_sets import check_sets
 from carto_flow.geo_utils.projection import resolve_projection, warn_off_the_map
@@ -26,15 +27,19 @@ from carto_flow.geo_utils.validity import (
     point_polygon,
 )
 
-from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, _resolve_relaxation
+from .contiguity import _repair_topology
+from .convergence import DEFAULT_MAX_ITERATIONS, ConvergenceMonitor
+from .fields._field import CellField
+from .fields._geometry import _keep_polygonal
 from .history import VoronoiSnapshot
-from .options import VoronoiOptions
+from .options import TopologyRepair, VoronoiOptions
 from .result import VoronoiCartogram
-from .sphere import SphereBackend, _sphere_voronoi
+from .sphere import _sphere_voronoi
 
-# Generator anchor used with ``premorph`` when the backend leaves
-# ``generator_anchor`` unset.
+# Generator anchor used with ``premorph`` and area control when ``VoronoiOptions.generator_anchor`` is None.
 PREMORPH_GENERATOR_ANCHOR = 0.25
+# Spring within groups used with ``group_by`` and weights when ``VoronoiOptions.intra_group_spring`` is None.
+WEIGHTED_GROUP_SPRING = 0.5
 
 
 def _make_outer_boundary(geometries, spec, *, _union=None):
@@ -102,8 +107,6 @@ def _premorph(
 
     from carto_flow.flow_cartogram import MorphOptions, MorphStatus, create_flow_cartogram
 
-    from .fields._base import _keep_polygonal
-
     if premorph is True:
         morph_options = MorphOptions.preset_balanced().copy_with(
             n_iter=400, show_progress=False, component_scaling="prescale" if prescale else None
@@ -157,7 +160,7 @@ def _premorph(
     return morph, list(geoms)
 
 
-def _not_on_sphere(backend, options, group_by, premorph, boundary) -> list[str]:
+def _not_on_sphere(options, group_by, premorph, boundary, area_control, elasticity) -> list[str]:
     """Names of the given arguments and options that the method on the sphere does not support.
 
     ``options.prescale_components`` is supported through the pre-morph, which then scales the components; the sphere
@@ -171,7 +174,8 @@ def _not_on_sphere(backend, options, group_by, premorph, boundary) -> list[str]:
         name
         for name, given in (
             ("group_by", group_by is not None),
-            (f"{type(backend).__name__}", backend is not None and not isinstance(backend, SphereBackend)),
+            ("area_control=False", not area_control),
+            (f"elasticity={elasticity}", elasticity != 0),
             (f"boundary={boundary!r}", isinstance(boundary, str) and boundary not in ("union", "bbox")),
         )
         if given
@@ -179,11 +183,63 @@ def _not_on_sphere(backend, options, group_by, premorph, boundary) -> list[str]:
     if morph_options is not None:
         names += [f"the premorph option {name}" for name in morph_options._unsupported_on_sphere()]
     if options is not None:
-        unsupported = ["record_history", "record_cells", "fix_topology", "simplify_tol"]
+        unsupported = [
+            "record_history",
+            "record_cells",
+            "fix_topology",
+            "simplify_tol",
+            "adjacency_spring",
+            "intra_group_spring",
+        ]
         if not scaled_by_morph:
             unsupported.append("prescale_components")
-        names += [f"the option {name}" for name in unsupported if getattr(options, name) not in (None, False)]
+        names += [f"the option {name}" for name in unsupported if getattr(options, name) not in (None, False, 0)]
     return names
+
+
+def _check_settings(weights, area_control, elasticity, premorph, options) -> None:
+    """Reject values and combinations of settings that the run cannot honor."""
+    if not isinstance(area_control, (bool, np.bool_)):
+        raise TypeError(f"area_control must be True or False, got {area_control!r}")
+    if not 0.0 <= elasticity <= 1.0:
+        raise ValueError(f"elasticity must be in [0, 1], got {elasticity}")
+    prescaled = options is not None and options.prescale_components
+    if weights is not None and options is not None and options.fix_topology not in (None, False):
+        raise ValueError(
+            "fix_topology cannot be used with weights: the repair exchanges cells between regions without regard to "
+            "their sizes. Leave it out; group_by pulls the regions of a group together, see "
+            "VoronoiOptions.intra_group_spring."
+        )
+    if weights is not None and not area_control and premorph in (None, False) and not prescaled:
+        raise ValueError(
+            "weights have no effect with area_control=False: plain Voronoi cells do not follow them. Leave out "
+            "weights, set area_control=True, or size the regions first with premorph or "
+            "VoronoiOptions(prescale_components=True)."
+        )
+
+
+def _repair_at_end(cells: list, gdf: gpd.GeoDataFrame, group_by: str | None, topo: TopologyRepair) -> np.ndarray:
+    """Cell of each region of *gdf* after the topology repair: region *i* gets ``cells[slot_of[i]]``."""
+    geometries = list(gdf.geometry)
+    groups = None if group_by is None else list(gdf[group_by])
+    slot_of, _ = _repair_topology(
+        cells,
+        geometries,
+        groups,
+        _input_pairs(geometries),
+        group_contiguity=topo.group_contiguity and groups is not None,
+        compactness=topo.compactness,
+        adjacency=topo.adjacency,
+        orientation=topo.orientation,
+        max_passes=topo.max_passes,
+    )
+    return slot_of
+
+
+def _input_pairs(geometries: list) -> list[tuple[int, int]]:
+    """Pairs of geometries whose borders run alongside each other."""
+    tolerance = contact_tolerance(geometries)
+    return [(i, j) for i, j, _ in find_bordering_pairs(geometries, buffer=tolerance, min_length=tolerance)]
 
 
 def _result_landmarks(landmarks: Mapping[str, gpd.GeoDataFrame] | None) -> dict[str, gpd.GeoDataFrame] | None:
@@ -209,20 +265,52 @@ def _result_landmarks(landmarks: Mapping[str, gpd.GeoDataFrame] | None) -> dict[
     return usable or None
 
 
+def _warn_not_settled(stop_reason: str, iterations: int, mean_error: float, max_error: float) -> None:
+    """Warn that the run ended before its points settled, and what can change that."""
+    state = f"(mean area error {mean_error:.2g} %, max {max_error:.3g} %)"
+    if stop_reason == "stalled":
+        message = (
+            f"The Voronoi relaxation stalled after {iterations} iterations {state}: its points keep moving "
+            "without settling, and a small difference of the input can change their arrangement."
+        )
+    else:
+        message = (
+            f"The Voronoi relaxation reached its limit of {iterations} iterations before its points settled {state}. "
+            "Cells can have irregular shapes and lie away from their points. The default "
+            "VoronoiOptions(n_iter=None) runs until the points settle."
+        )
+    warnings.warn(message, UserWarning, stacklevel=3)
+
+
+def _reject_arguments(arguments: dict[str, Any]) -> None:
+    """Raise the ``TypeError`` for keyword arguments that :func:`create_voronoi_cartogram` does not take."""
+    if "backend" in arguments:
+        raise TypeError(
+            "create_voronoi_cartogram() takes no backend argument: the backends were removed in carto-flow 3.0.0. "
+            "Cells have equal or weighted areas by default. Use area_control=False for plain cells (ExactBackend), "
+            "projection='sphere' for the sphere (SphereBackend), elasticity for an elastic outline (ElasticBoundary), "
+            "and VoronoiOptions for grid_resolution, generator_anchor, adjacency_spring and intra_group_spring. "
+            "See the 3.0 migration guide."
+        )
+    raise TypeError(f"create_voronoi_cartogram() got an unexpected keyword argument {next(iter(arguments))!r}")
+
+
 def create_voronoi_cartogram(
     gdf: gpd.GeoDataFrame | Any,
     *,
     weights: str | np.ndarray | None = None,
-    backend: ExactBackend | RasterBackend | SphereBackend | None = None,
+    area_control: bool = True,
+    boundary: str | Any = "union",
+    elasticity: float = 0.0,
     options: VoronoiOptions | None = None,
     group_by: str | None = None,
-    boundary: str | Any = "union",
     premorph: bool | Any = None,
     landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     validate: bool = True,
     projection: Any = "auto",
+    **removed: NoReturn,
 ) -> VoronoiCartogram:
-    """Run Lloyd relaxation (or FFT flow) on GeoDataFrame centroids.
+    """Voronoi cartogram: Lloyd relaxation from the region centroids.
 
     Distributes the centroid of each geometry in *gdf* so that every point
     claims an equal-area (or proportionally weighted) Voronoi cell within the
@@ -244,42 +332,17 @@ def create_voronoi_cartogram(
         are used, where the result left them. A region of a result whose outline crosses itself is taken as the area
         inside the outline, with a warning.
     weights : str, array-like of float, or None
-        Per-geometry weights.  Pass a column name (str) to look up values
-        from *gdf*, or a numeric array-like of length ``len(gdf)``.  With
-        :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`
-        (euclidean distance), cell areas are proportional to the weights
-        within ``options.area_error_tol``, and the cells are power-diagram
-        polygons with straight edges.  ``None`` = uniform weights (plain
-        Voronoi cells).  A region with weight zero gets no area: its cell is a
-        polygon collapsed to a point, where its generator ends.  The ``geodesic``
-        mode and :class:`~carto_flow.voronoi_cartogram.backends.ExactBackend`
-        ignore weights, so there it gets a cell like any other region.
-    backend : ExactBackend, RasterBackend, or None
-        Algorithm backend.  Each backend class exposes only the parameters
-        relevant to its algorithm:
-
-        * :class:`~carto_flow.voronoi_cartogram.backends.RasterBackend`
-          (default) — raster NN Lloyd; 10-50x faster than exact.  Pass
-          ``boundary=ElasticBoundary(...)`` to let the outline adapt.
-        * :class:`~carto_flow.voronoi_cartogram.backends.ExactBackend`
-          — exact scipy Voronoi + shapely clipping.
-
-        * :class:`~carto_flow.voronoi_cartogram.sphere.SphereBackend`
-          — cells on the sphere, in longitude and latitude, for data that
-          covers the whole earth.
-
-        ``None`` → ``RasterBackend()`` (resolution=300).
-    options : VoronoiOptions or None
-        Run-control settings (iteration count, stopping criteria, history
-        recording).  Defaults to :class:`VoronoiOptions` with all defaults.
-    group_by : str or None
-        Column in *gdf* identifying a grouping of rows (e.g. state for
-        congressional districts).  When set, each group is expected to form a
-        contiguous region in the Voronoi tessellation.  Topology repair (if
-        enabled via ``options.fix_topology``) will use this grouping for stage
-        1 (group contiguity).  ``None`` = no contiguity tracking.
+        Per-geometry values that the cell areas follow.  Pass a column name (str) to look up values from *gdf*, or a
+        numeric array-like of length ``len(gdf)``.  Cell areas are proportional to the weights within
+        ``options.area_error_tol``.  ``None`` = equal areas.  A region with weight zero gets no area: its cell is a
+        polygon collapsed to a point, where its generator ends.  With ``area_control=False`` weights raise a
+        ``ValueError`` unless ``premorph`` or ``options.prescale_components`` uses them.
+    area_control : bool, default True
+        ``True``: the cells have equal areas, or areas in proportion to *weights*.  They are power-diagram polygons
+        with straight edges.  ``False``: plain Voronoi cells (every place belongs to the nearest generator), of
+        unequal areas.  Plain cells are not supported on the sphere.
     boundary : str or shapely Geometry
-        Outer clipping boundary for the Voronoi tessellation.  Accepted forms:
+        Outline of the map, inside which the cells lie.  Accepted forms:
 
         * ``"union"`` *(default)* — union of all input geometries.
         * ``"bbox"`` — axis-aligned bounding box of the union.
@@ -289,17 +352,37 @@ def create_voronoi_cartogram(
           approximation).
         * shapely Geometry — used directly as the outer boundary.
 
-        When using :class:`~carto_flow.voronoi_cartogram.backends.ElasticBoundary`,
-        simple shapes (e.g. ``"bbox"``) are automatically densified to roughly
-        ``backend.resolution`` vertices before the elastic deformation is
-        initialized, ensuring smooth FFT-driven boundary deformation.
+    elasticity : float, default 0.0
+        How far the outline changes its shape, in ``[0, 1]``.  ``0`` = rigid.  Above ``0`` the outline is deformed
+        by a velocity field driven by the density of the input regions (the weight per region area, weight 1 per
+        region without *weights*), carried along by the flow.  It moves outward next to regions whose weight share
+        exceeds their area share and inward next to the others, so without weights it deforms toward regions of equal
+        area.  The *mismatch* is the share of the map area that belongs to the wrong region: half the sum over the
+        regions of the absolute difference between area share and weight share.  The outline stops once the flow has
+        removed ``0.85 * elasticity`` of the mismatch of the input, or when the mismatch stops falling.  It takes one
+        step per iteration and needs more iterations the larger *elasticity* is; with too few
+        (``options.n_iter``, or a convergence tolerance that ends the run) it removes less.  The velocity field is
+        computed on a grid of ``options.grid_resolution``.  Not supported on the sphere.
+    options : VoronoiOptions or None
+        Run-control settings (iteration count, stopping criteria, history
+        recording, springs, anchor).  Defaults to :class:`VoronoiOptions` with all defaults.
+    group_by : str or None
+        Column in *gdf* identifying a grouping of rows (e.g. state for
+        congressional districts).  Without ``weights``, cells are exchanged between regions after the points have
+        settled, to join the cells of each group (``options.fix_topology``), and then the directions between neighbors
+        are aligned.  With ``weights``, a spring pulls the regions of a group together
+        (``options.intra_group_spring``).  There is no guarantee that no group is split: the spring only makes splits
+        less likely and can leave many, and the exchange can leave a group split across separate parts of the outline
+        or where it finds no way to join it.  To keep groups together, above all with ``weights``, give each group one
+        cell with :func:`~carto_flow.create_grouped_cartogram` and fill it with
+        :func:`~carto_flow.subdivide`.  ``None`` = no grouping.
     premorph : bool, MorphOptions, or None
         Morph the regions with the flow cartogram
         (:func:`carto_flow.flow_cartogram.create_flow_cartogram`) by the same weights
         before the Voronoi run, and run it on the morphed regions: the
         generators start at the morphed centroids and *boundary* is built
         from the morphed regions (``"union"``: their union, which stays rigid
-        unless the backend has an :class:`ElasticBoundary`).  Without weights
+        with ``elasticity=0``).  Without weights
         the morph equalizes the region areas.  Cells take the area and approximate
         position of the morphed regions, not their outlines.  Invalid morphed rings are
         repaired with ``make_valid``, keeping only polygonal parts.  ``True``
@@ -308,14 +391,12 @@ def create_voronoi_cartogram(
         ``options.prescale_components`` the morph also pre-scales the connected
         components, unless the ``MorphOptions`` sets ``component_scaling``
         itself (``"none"`` or ``"prescale"``).  With
-        :class:`RasterBackend` and ``generator_anchor=None``, the generators
-        are anchored to their morphed starting positions with strength
-        ``0.25``, which keeps each region near its morphed location (see
-        ``RasterBackend.generator_anchor``).  The flow-cartogram result is
+        ``options.generator_anchor=None`` and ``area_control=True`` the generators are anchored to their morphed
+        starting positions with strength ``0.25``, which keeps each region near its morphed location; plain cells have
+        no anchor unless one is set.  The flow-cartogram result is
         stored in ``result.premorph``; its ``to_geodataframe()`` has the
-        columns of *gdf*.  A ``RuntimeWarning`` names the status and the remedies when the morph does not converge.  On the sphere the morph runs on the sphere too,
-        ``SphereBackend.generator_anchor`` anchors the generators in the same
-        way, *boundary* ``"bbox"`` or a polygon is not
+        columns of *gdf*.  A ``RuntimeWarning`` names the status and the remedies when the morph does not converge.
+        On the sphere the morph runs on the sphere too, *boundary* ``"bbox"`` or a polygon is not
         changed by the morph, and a ``MorphOptions`` may not use an option that
         the flow cartogram does not support there. The morph grid covers the
         whole earth (256 cells around the equator by default), so data that
@@ -341,13 +422,33 @@ def create_voronoi_cartogram(
         The coordinates the cartogram is computed in. ``"auto"`` keeps data without a coordinate system or in an
         equal-area one as it is. Other data that fits in a cap of radius 80 degrees is computed in an equal-area
         projection centered on it, and larger data on the sphere. An equal-area CRS computes in that system, and None
-        on the coordinates as given. On the sphere the cells reach across longitude 180 and the poles, and
-        :class:`~carto_flow.voronoi_cartogram.sphere.SphereBackend` sets up the method. The sphere does not support
-        ``group_by``, another backend, a boundary other than ``"union"``, ``"bbox"`` or a polygon, or the options
-        ``record_history``, ``record_cells``, ``fix_topology`` and ``simplify_tol``; it supports
-        ``prescale_components`` only with a ``premorph`` whose ``component_scaling`` is not ``"none"``: with
-        ``"auto"`` and with ``"sphere"`` such a call raises an error. ``"auto"`` chooses from the
-        data alone and warns about its choice where that is not the coordinates as given.
+        on the coordinates as given.
+
+        On the sphere (``"sphere"``) the input needs a coordinate system, the cells come out in longitude and latitude
+        and reach across longitude 180 and the poles, and ``options.tol`` is a distance in meters.
+        ``boundary="union"`` clips the cells to the union of the regions, ``"bbox"`` covers the whole earth, and a
+        polygon in longitude and latitude clips to that polygon.  Longitudes may be given from -180 to 180 or from 0
+        to 360.  Edges longer than 1 degree of longitude and latitude input, and of such a boundary polygon, are the
+        shortest paths between their end points; edges of projected input are straight lines of its projection.  A
+        boundary edge that spans more than 180 degrees of longitude raises a ``ValueError``; add points along it, for
+        example with ``shapely.segmentize``.  A generator starts at the area centroid of its region on the sphere, or,
+        where that lies outside the region, at a point inside its largest part.  The area error of a cell is that of
+        the exact cell, bounded by great-circle arcs, clipped to the land, on the authalic sphere (the sphere with the
+        area of the ellipsoid); the polygons follow the arcs at points 0.1 degrees apart, so the area of a polygon
+        measured on its own differs from the reported one by about 1e-5 of the area of the cell, and more for cells of
+        a few thousandths of a percent of the earth near a pole.  A cell lies within one hemisphere and cannot hold
+        more than the share of the area of the boundary that a hemisphere holds; with ``boundary="bbox"`` that is half
+        of the earth, and a weight that asks for more raises a ``ValueError``.  A place more than 90 degrees from
+        every generator but one goes to that generator, so land that only one region's generator reaches cannot be
+        taken from it; a region that has to shrink far below that land misses its area, and the run warns and names
+        the rows.  ``premorph`` places the generators at regions already resized by a flow cartogram and avoids this.
+
+        The sphere does not support ``group_by``, ``area_control=False``, ``elasticity``, a boundary other than
+        ``"union"``, ``"bbox"`` or a polygon, or the options ``record_history``, ``record_cells``, ``fix_topology``,
+        ``simplify_tol``, ``adjacency_spring`` and ``intra_group_spring``; it supports ``prescale_components`` only
+        with a ``premorph`` whose ``component_scaling`` is not ``"none"``: with ``"auto"`` and with ``"sphere"`` such a
+        call raises an error. ``"auto"`` chooses from the data alone and warns about its choice where that is not the
+        coordinates as given.
 
         :meth:`~VoronoiCartogram.to_geodataframe`, ``to_geojson`` and ``landmarks`` are in the coordinate system of the
         input. ``cells``, ``positions`` and the distances in *options* are in the coordinates of the computation
@@ -361,7 +462,7 @@ def create_voronoi_cartogram(
         - ``positions`` — final centroid coordinates, shape ``(G, 2)``
         - ``cells`` — clipped Voronoi cell polygons, shape ``(G,)``
         - ``metrics`` — convergence summary
-        - ``convergence_history`` — list of area_cv values per iteration
+        - ``convergence_history`` — largest step of each iteration, in CRS units
         - ``history`` — per-iteration snapshots when
           ``options.record_history`` is set, else ``None``
         - ``to_geodataframe()`` — source GDF with Voronoi cells as geometry
@@ -369,46 +470,23 @@ def create_voronoi_cartogram(
 
     Examples
     --------
-    >>> import geopandas as gpd
-    >>> from carto_flow.voronoi_cartogram import (
-    ...     create_voronoi_cartogram,
-    ...     ExactBackend, RasterBackend, VoronoiOptions,
-    ...     RelaxationSchedule,
-    ... )
+    >>> from carto_flow.voronoi_cartogram import create_voronoi_cartogram, VoronoiOptions
 
-    Default (raster Lloyd, resolution=300):
+    Equal areas, and areas by a value:
 
     >>> result = create_voronoi_cartogram(gdf)
+    >>> result = create_voronoi_cartogram(gdf, weights="population")
 
-    Exact backend with custom schedule:
+    Plain Voronoi cells:
 
-    >>> result = create_voronoi_cartogram(
-    ...     gdf,
-    ...     backend=ExactBackend(relaxation=RelaxationSchedule(start=1.9, decay=0.95)),
-    ...     options=VoronoiOptions(n_iter=100),
-    ... )
+    >>> result = create_voronoi_cartogram(gdf, area_control=False)
 
-    Raster + geodesic distance:
+    Elastic outline:
 
-    >>> result = create_voronoi_cartogram(
-    ...     gdf, backend=RasterBackend(resolution=300, distance_mode="geodesic")
-    ... )
-
-    Pure FFT-flow (no Lloyd):
-
-    >>> from carto_flow.voronoi_cartogram import ElasticBoundary
-    >>> result = create_voronoi_cartogram(
-    ...     gdf,
-    ...     backend=RasterBackend(
-    ...         resolution=300,
-    ...         relaxation=0.0,
-    ...         boundary=ElasticBoundary(strength=0.5),
-    ...         distance_mode="geodesic",
-    ...     ),
-    ... )
+    >>> result = create_voronoi_cartogram(gdf, elasticity=0.5, options=VoronoiOptions(grid_resolution=300))
     """
-    from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
-
+    if removed:
+        _reject_arguments(removed)
     computed, continued = None, None
     state = None  # the map of a result of the sphere
     from_result = not isinstance(gdf, gpd.GeoDataFrame) and hasattr(gdf, "to_geodataframe")
@@ -419,7 +497,7 @@ def create_voronoi_cartogram(
         gdf, computed, continued, state = source.frame, source.computed, source.resolution, source.state
         gdf, computed = uncrossed("the Voronoi cartogram", gdf, computed)
     gdf = collections_to_polygons(gdf)
-    unsupported = _not_on_sphere(backend, options, group_by, premorph, boundary)
+    unsupported = _not_on_sphere(options, group_by, premorph, boundary, area_control, elasticity)
     if continued is not None and not (continued.sphere and unsupported):
         resolution = continued
     else:
@@ -430,11 +508,11 @@ def create_voronoi_cartogram(
     landmarks = check_sets(landmarks)
     for frame in (landmarks or {}).values():
         check_landmarks(frame, gdf, polygons=True)
+    _check_settings(weights, area_control, elasticity, premorph, options)
 
     if resolution.sphere:
         if not isinstance(boundary, str) and resolution.input_crs is not None and resolution.input_crs.is_projected:
             boundary = to_lonlat(boundary, resolution.input_crs)
-        sphere_backend = backend if isinstance(backend, SphereBackend) else SphereBackend()
         options = options or VoronoiOptions()
         if computed is not None:
             gdf = computed
@@ -444,7 +522,6 @@ def create_voronoi_cartogram(
         result = _sphere_voronoi(
             gdf,
             weights,
-            sphere_backend,
             options,
             boundary,
             validate,
@@ -457,11 +534,6 @@ def create_voronoi_cartogram(
             result._source_landmarks = landmarks
             result._place_landmarks()
         return result
-    if isinstance(backend, SphereBackend):
-        raise ValueError(  # noqa: TRY004
-            "SphereBackend sets up the method for the sphere, but this computation does not run on the sphere; "
-            "pass projection='sphere' or leave out the backend"
-        )
 
     # the computation runs in the coordinates of the resolution
     source_landmarks = landmarks
@@ -475,14 +547,12 @@ def create_voronoi_cartogram(
     if validate:
         check_input(gdf, weights, coverage=True, zero="ok")
 
-    if backend is None:
-        backend = RasterBackend()
     if options is None:
         options = VoronoiOptions()
 
     if group_by is not None and group_by not in gdf.columns:
         raise ValueError(f"group_by column {group_by!r} not found in GeoDataFrame")
-    if backend.intra_group_spring is not None and group_by is None:
+    if options.intra_group_spring is not None and group_by is None:
         warnings.warn(
             "intra_group_spring is set but group_by is None — intra_group_spring will be ignored",
             UserWarning,
@@ -503,8 +573,6 @@ def create_voronoi_cartogram(
     else:
         geometries = list(gdf.geometry)
     areas = np.array([g.area for g in geometries], dtype=np.float64)
-    _mean = areas.mean()
-    initial_cv: float = float(np.std(areas) / _mean) if _mean > 0 else 0.0
 
     # after a "flow" pre-morph the components already have their sizes
     sized = morph_result is not None and morph_result.options.component_scaling == "flow"
@@ -516,8 +584,7 @@ def create_voronoi_cartogram(
         target_density = float(np.sum(w_for_prescale)) / total_area if total_area > 0 else 1.0
         geometries = prescale_connected_components(geometries, w_for_prescale, target_density, overlap="limit")
 
-    union_boundary = unary_union(geometries)  # always the data union, for AdhesiveBoundary mask
-    outer_full = _make_outer_boundary(geometries, boundary, _union=union_boundary)
+    outer_full = _make_outer_boundary(geometries, boundary)
     if options.simplify_tol is not None:
         outer = outer_full.simplify(options.simplify_tol, preserve_topology=True)
     else:
@@ -525,203 +592,76 @@ def create_voronoi_cartogram(
 
     positions: np.ndarray = central_points(geometries)
 
-    topo = options._topology_repair()
-    if topo is not None and weights is not None:
-        warnings.warn(
-            "fix_topology with weights makes the run much slower and can move generators away from their "
-            "weighted positions; it suits unweighted runs.",
-            UserWarning,
-            stacklevel=2,
-        )
-    # Districts of weight zero end without a cell; only the power diagram of the raster backend knows weights.
+    # With group_by, areas by weight are kept by a spring within each group, equal areas allow exchanging cells.
+    repair = options.fix_topology
+    if repair is None:
+        repair = group_by is not None and weights is None
+    topo = None
+    if isinstance(repair, TopologyRepair):
+        topo = repair
+    elif repair:
+        topo = TopologyRepair()
+    group_spring = options.intra_group_spring
+    if group_spring is None and group_by is not None and weights is not None:
+        group_spring = WEIGHTED_GROUP_SPRING
+
+    # With area control, districts of weight zero end without a cell.
     zero = np.zeros(len(geometries), dtype=bool)
-    if weights_arr is not None and isinstance(backend, RasterBackend) and backend.distance_mode != "geodesic":
+    if weights_arr is not None and area_control:
         zero = np.asarray(weights_arr, dtype=float) == 0
 
     adj_pairs: list[tuple[int, int]] | None = None
     intra_adj_pairs: list[tuple[int, int]] | None = None
-    need_adj = backend.adjacency_spring > 0 or backend.intra_group_spring is not None or topo is not None
+    need_adj = options.adjacency_spring > 0 or group_spring is not None
     if need_adj:
         tolerance = contact_tolerance(geometries)
         adj_pairs = [
             (i, j)
-            for i, j, _ in find_bordering_pairs(
-                geometries, buffer=tolerance, min_length=max(tolerance, options.adj_min_shared_length or 0.0)
-            )
+            for i, j, _ in find_bordering_pairs(geometries, buffer=tolerance, min_length=tolerance)
             if not (zero[i] or zero[j])
         ]
     # Split adj_pairs into cross-group and intra-group when intra_group_spring is active.
     # adjacency_spring then applies only to cross-group pairs; intra_group_spring to same-group.
-    if group_by is not None and backend.intra_group_spring is not None and adj_pairs:
+    if group_by is not None and group_spring is not None and adj_pairs:
         _grp = list(gdf[group_by])
         intra_adj_pairs = [(i, j) for i, j in adj_pairs if _grp[i] == _grp[j]]
         adj_pairs = [(i, j) for i, j in adj_pairs if _grp[i] != _grp[j]]
 
-    boundary_mask: np.ndarray | None = None
-    adhesion_boundary = None
-    _is_adhesive = isinstance(backend.boundary, AdhesiveBoundary)
-    _is_elastic_adhesive = isinstance(backend.boundary, ElasticBoundary) and backend.boundary.adhesion_strength > 0
-    if _is_adhesive or _is_elastic_adhesive:
-        if _is_adhesive:
-            # Snap to data union regardless of the outer clipping boundary.
-            # A geometry touching only a bbox edge (not the data edge) should
-            # not be snapped.
-            snap_ref = union_boundary
-            adhesion_boundary = union_boundary
-        else:
-            # Elastic + adhesion: snap to outer (= initial elastic boundary).
-            # _boundary_line is updated dynamically in _deform_boundary() each
-            # step so centroids always track the current deformed shape.
-            snap_ref = outer
-            adhesion_boundary = None  # BaseField uses boundary (= outer) as snap target
-        boundary_mask = np.array([bool(g.intersects(snap_ref.boundary)) for g in geometries])
+    anchor = options.generator_anchor
+    if anchor is None:
+        # plain cells only get evenly spaced by the relaxation, which an anchor stops short
+        anchor = PREMORPH_GENERATOR_ANCHOR if morph_result is not None and area_control else 0.0
+    field = CellField(
+        positions,
+        outer,
+        weights=weights_arr,
+        area_control=bool(area_control),
+        area_tol=options.area_error_tol,
+        adj_pairs=adj_pairs,
+        intra_adj_pairs=intra_adj_pairs,
+        adjacency_spring=options.adjacency_spring,
+        intra_group_spring=group_spring or 0.0,
+        generator_anchor=anchor,
+        elasticity=float(elasticity),
+        geometries=geometries,
+        grid_resolution=options.grid_resolution,
+    )
 
-    build_kwargs: dict = {
-        "weights": weights_arr,
-        "adj_pairs": adj_pairs,
-        "intra_adj_pairs": intra_adj_pairs,
-        "boundary_mask": boundary_mask,
-        "adhesion_boundary": adhesion_boundary,
-    }
-    anchor = 0.0
-    if isinstance(backend, RasterBackend):
-        build_kwargs["debug"] = options.debug
-        build_kwargs["area_tol"] = options.area_error_tol
-        build_kwargs["geometries"] = geometries
-        declared_anchor = backend.generator_anchor
-        if declared_anchor is not None:
-            anchor = declared_anchor
-        elif morph_result is not None:
-            anchor = PREMORPH_GENERATOR_ANCHOR
-        build_kwargs["generator_anchor"] = anchor
-
-    field = backend.build_field(positions, outer, **build_kwargs)
-
-    _schedule = _resolve_relaxation(backend.relaxation)
-    errors: list[float] = []
+    steps: list[float] = []
     history_obj: History | None = History() if options.record_history is not False else None
     converged = False
+    # Without ``tol`` the run stops by itself once the points have settled or stopped settling.
+    monitor = ConvergenceMonitor(float(np.sqrt(outer.area / len(positions)))) if options.tol is None else None
+    stop_reason = "step_limit"
+    max_iter = DEFAULT_MAX_ITERATIONS if options.n_iter is None else options.n_iter
 
-    _groups_array = list(gdf[group_by]) if group_by is not None else None
-    _gdf_labels = gdf.index.tolist()
-
-    for i in range(options.n_iter):
+    for i in range(max_iter):
         x_prev = field.get_points()
-        factor = _schedule(i)
-        backend.relax_step(field, factor, i)  # type: ignore[arg-type]
-
-        if topo is not None and (i + 1) % topo.every == 0:
-            from .contiguity import _compose_permutation_without
-
-            _cells_list = list(field.get_cells_for_contiguity())
-            _slot_of, _ = _compose_permutation_without(
-                zero,
-                _cells_list,
-                _groups_array,
-                adj_pairs,
-                group_contiguity=topo.group_contiguity,
-                adjacency=topo.adjacency,
-                orientation=topo.orientation,
-                max_passes=topo.max_passes,
-                geom_positions=positions,
-            )
-            # Rebuild _cells_list in permuted order for intersection-midpoint relocation.
-            _cells_list = [_cells_list[s] for s in _slot_of]
-
-            # Apply the composed permutation. For each cycle, relocate each district
-            # via intersection-midpoint mirroring to reduce overshoot on large↔small swaps.
-            changed = np.where(_slot_of != np.arange(len(_slot_of)))[0]
-            if len(changed) > 0:
-                import shapely as sh
-                from shapely.geometry import LineString
-
-                orig_pts = field.points.copy()
-                new_pts = field.points[_slot_of].copy()  # default: simple swap
-
-                _debug_cycles: list[list[int]] = []
-                relocated: set[int] = set()
-
-                visited = np.zeros(len(_slot_of), dtype=bool)
-                for start in changed:
-                    if visited[start]:
-                        continue
-                    cycle: list[int] = []
-                    cur = int(start)
-                    while not visited[cur]:
-                        visited[cur] = True
-                        cycle.append(cur)
-                        cur = int(_slot_of[cur])
-                    if options.debug:
-                        _debug_cycles.append(cycle)
-                    k = len(cycle)
-                    for ci, d in enumerate(cycle):
-                        prev_d = cycle[(ci - 1) % k]
-                        next_d = cycle[(ci + 1) % k]
-                        cell_d_old = _cells_list[prev_d]  # d's current cell
-                        cell_next_old = _cells_list[d]  # next_d's current cell
-                        pd = orig_pts[d]
-                        pnext = orig_pts[next_d]
-                        diff = pd - pnext
-                        dist = float(np.linalg.norm(diff))
-                        if dist < 1e-12:
-                            continue  # degenerate; keep simple swap
-                        dir_u = diff / dist
-                        scale = (
-                            max(
-                                cell_d_old.bounds[2] - cell_d_old.bounds[0],
-                                cell_d_old.bounds[3] - cell_d_old.bounds[1],
-                                cell_next_old.bounds[2] - cell_next_old.bounds[0],
-                                cell_next_old.bounds[3] - cell_next_old.bounds[1],
-                            )
-                            + dist
-                        )
-                        ray_d = LineString([
-                            (pd[0], pd[1]),
-                            (pd[0] + dir_u[0] * scale, pd[1] + dir_u[1] * scale),
-                        ])
-                        ray_n = LineString([
-                            (pnext[0], pnext[1]),
-                            (pnext[0] - dir_u[0] * scale, pnext[1] - dir_u[1] * scale),
-                        ])
-                        inter_d = sh.intersection(cell_d_old.boundary, ray_d)
-                        inter_n = sh.intersection(cell_next_old.boundary, ray_n)
-                        if sh.is_empty(inter_d) or sh.is_empty(inter_n):
-                            continue  # generator outside cell; keep simple swap
-                        pts_d = sh.get_coordinates(inter_d)
-                        pts_n = sh.get_coordinates(inter_n)
-                        fa = pts_d[np.argmax(pts_d @ dir_u - pnext @ dir_u)]
-                        fb = pts_n[np.argmax(pts_n @ -dir_u - pd @ -dir_u)]
-                        pivot = (fa + fb) / 2.0
-                        new_pts[d] = 2.0 * pivot - pd
-                        if options.debug:
-                            relocated.add(d)
-
-                field.points[:] = new_pts
-                field._on_points_changed()
-
-                if options.debug and _debug_cycles:
-                    print(f"[topology repair] iter {i + 1}: {len(changed)} districts in {len(_debug_cycles)} cycles")
-                    for cycle in _debug_cycles:
-                        k = len(cycle)
-                        lbls = [str(_gdf_labels[d]) for d in cycle]
-                        if k == 2:
-                            print(f"  2-cycle  [{lbls[0]} ↔ {lbls[1]}]")
-                        else:
-                            print(f"  {k}-chain  [{' → '.join(lbls)} → ...]")
-                        for d in cycle:
-                            ox, oy = orig_pts[d]
-                            nx, ny = new_pts[d]
-                            method = "intersection-midpoint" if d in relocated else "simple-swap (degenerate)"
-                            print(
-                                f"    {_gdf_labels[d]!s:<20s}  "
-                                f"({ox:+.4f}, {oy:+.4f}) → ({nx:+.4f}, {ny:+.4f})"
-                                f"  [{method}]"
-                            )
+        field.relax()
 
         curr = field.get_points()
         max_disp = float(np.linalg.norm(curr - x_prev, axis=1).max())
-        cv = field.area_cv()
-        errors.append(cv)
+        steps.append(max_disp)
 
         if history_obj is not None:
             record = options.record_history
@@ -734,37 +674,57 @@ def create_voronoi_cartogram(
                     VoronoiSnapshot(
                         iteration=i,
                         positions=field.get_points(),
-                        area_cv=cv,
+                        max_step=max_disp,
                         cells=snap_cells,
                     )
                 )
 
         if options.show_progress:
-            print(f"  iter {i:3d}  max_disp={max_disp:.4g}  area_cv={cv:.4f}  factor={factor:.3f}")
+            print(f"  iter {i:3d}  max_disp={max_disp:.4g}")
 
         if options.tol is not None and max_disp < options.tol:
             if options.show_progress:
                 print(f"  converged at iter {i} (displacement tol)")
-            converged = True
+            converged, stop_reason = True, "tol"
             break
 
-        if options.area_cv_tol is not None and cv < options.area_cv_tol:
-            if options.show_progress:
-                print(f"  converged at iter {i} (area_cv tol)")
-            converged = True
-            break
+        # The steps say nothing while the outline moves.
+        if monitor is not None and not field.in_transition():
+            reason = monitor.update(max_disp)
+            if reason is not None:
+                if options.show_progress:
+                    print(f"  {reason} at iter {i}")
+                converged, stop_reason = reason == "settled", reason
+                break
 
-    final_cv = errors[-1] if errors else None
     cells = field.get_cells()
+    positions = field.get_points()
+    if topo is not None:
+        slot_of = _repair_at_end(list(cells), gdf, group_by, topo)
+        moved = int((slot_of != np.arange(len(slot_of))).sum())
+        if options.debug:
+            print(f"[topology repair] {moved} of {len(slot_of)} regions changed their cell")
+        if moved:
+            cells = cells[slot_of]
+            positions = positions[slot_of]
+            if history_obj is not None:
+                history_obj.add_snapshot(
+                    VoronoiSnapshot(
+                        iteration=len(steps),
+                        positions=positions.copy(),
+                        max_step=float("nan"),
+                        cells=cells.copy() if options.record_cells else None,
+                    )
+                )
     # A cell without area is returned as a point at its generator.
     for k in np.flatnonzero(zero):
         if cells[k].area == 0:
-            cells[k] = point_polygon(Point(field.points[k]))
+            cells[k] = point_polygon(Point(positions[k]))
 
-    # Per-geometry signed area errors (% deviation from target).  Weighted
-    # targets are shares of the final boundary, which an elastic boundary
-    # may have changed.
-    boundary_area = field._current_boundary.area if weights_arr is not None else outer.area
+    # Per-geometry signed area errors (% deviation from target).  The targets
+    # are shares of the final boundary, which an elastic boundary may have
+    # changed.
+    boundary_area = field.boundary.area
     _n = len(cells)
     _w = weights_arr
     _total_w = float(_w.sum()) if _w is not None else float(_n)
@@ -772,25 +732,23 @@ def create_voronoi_cartogram(
         _w / _total_w * boundary_area if _w is not None else np.full(_n, boundary_area / _n, dtype=np.float64)
     )
     actual_areas = np.array([c.area for c in cells], dtype=np.float64)
-    # Signed %, shape (G,). A target of zero is met by no area; a backend that ignores weights misses it entirely.
+    # Signed %, shape (G,). A target of zero is met by no area; a cell with area misses it entirely.
     area_errors = np.where(actual_areas > 0, np.inf, 0.0)
     sized = target_areas > 0
     area_errors[sized] = (actual_areas[sized] / target_areas[sized] - 1.0) * 100.0
 
     mean_error = float(np.mean(np.abs(area_errors)))
     max_error = float(np.max(np.abs(area_errors)))
-    if weights_arr is not None and mean_error > 100.0 * options.area_error_tol:
+    if not converged and steps and stop_reason in ("stalled", "step_limit"):
+        _warn_not_settled(stop_reason, len(steps), mean_error, max_error)
+    # Plain cells have no target areas to miss.
+    if area_control and mean_error > 100.0 * options.area_error_tol:
         converged = False
-        ignores_weights = isinstance(backend, ExactBackend) or backend.distance_mode == "geodesic"
-        cause = (
-            "this backend configuration ignores weights"
-            if ignores_weights
-            else "the power-diagram offset solve did not reach the tolerance"
-        )
-        if not ignores_weights and anchor > 0.0:
+        cause = "the power-diagram offset solve did not reach the tolerance"
+        if anchor > 0.0:
             cause += f"; generator_anchor={anchor:g} holds the generators near their starting positions"
         warnings.warn(
-            f"Voronoi cell areas deviate from their weight-proportional targets: mean error "
+            f"Voronoi cell areas deviate from their targets: mean error "
             f"{mean_error:.2f} %, max error {max_error:.1f} % (area_error_tol="
             f"{options.area_error_tol:g}; {cause}), so the result is reported as not converged.",
             RuntimeWarning,
@@ -798,21 +756,20 @@ def create_voronoi_cartogram(
         )
 
     metrics = {
-        "n_iterations": len(errors),
+        "n_iterations": len(steps),
         "converged": converged,
-        "initial_area_cv": initial_cv,
-        "final_area_cv": final_cv,
+        "stop_reason": stop_reason,
         "mean_area_error_pct": mean_error,
         "max_area_error_pct": max_error,
     }
 
     result = VoronoiCartogram(
-        positions=field.get_points(),
+        positions=positions,
         cells=cells,
         metrics=metrics,
         options=options,
         _source_gdf=gdf,
-        convergence_history=errors,
+        convergence_history=steps,
         history=history_obj,
         _field=field,
         area_errors=area_errors,
@@ -834,10 +791,7 @@ def create_voronoi_cartogram(
         warnings.warn(
             f"{len(degenerate)} Voronoi cell(s) collapsed to a point / zero area: "
             f"{shown}{more}. They count as -100% area error and are omitted from "
-            f"plots. A cell degenerates either because its generator lost all of "
-            f"its raster pixels (raise the backend resolution) or because polygon "
-            f"extraction failed for a generator that does own pixels (a separate "
-            f"warning names the seed; more resolution will not help) "
+            f"plots. Such a cell holds no land "
             f"(see VoronoiCartogram.degenerate_cells).",
             RuntimeWarning,
             stacklevel=2,

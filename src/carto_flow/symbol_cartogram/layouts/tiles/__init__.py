@@ -42,11 +42,12 @@ import numpy as np
 import shapely
 from numpy.typing import NDArray
 
+from carto_flow.geo_utils.contiguity import match_members
+
 from ....geo_utils.sphere import _Inverse
 from ..base import Layout, _apply_kwargs_to_options, _orient_tiling, _validate_lattice_options
 from ..data_prep import LayoutData
 from ..layout_result import AlgorithmMetrics, LayoutResult, TileLayoutResult
-from ._assignment import match_members
 from ._output import _build_geodataframes, _build_transforms, _tile_shares
 
 if TYPE_CHECKING:
@@ -180,7 +181,7 @@ class TileLayoutOptions:
         Recommended when region sizes differ widely. Default False. On the
         sphere the morph is the flow cartogram on the sphere.
     morph_options : MorphOptions or None
-        Options for the pre-morph. None gives ``MorphOptions(n_iter=100)``.
+        Options for the pre-morph. None gives ``MorphOptions()``.
     spacing : float
         Gap between drawn symbols as a fraction of tile size (0-1). It does
         not change the assignment. Default 0.05.
@@ -587,6 +588,8 @@ class TileLayout(Layout):
 
             return compute_on_sphere(self._options, data, show_progress)
 
+        from carto_flow.geo_utils.contiguity import split_groups
+
         from ...tiling import resolve_tiling
         from ._allocation import allocate_tiles, allocation_size, land_parts
         from ._assignment import (
@@ -596,7 +599,6 @@ class TileLayout(Layout):
             group_cost,
             hand_to_members,
             neighbor_lists,
-            split_groups,
             tile_step,
             warn_defects,
         )

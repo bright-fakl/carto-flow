@@ -6,25 +6,9 @@ Distributes geometry centroids so that each point claims an equal-area
 Main entry points
 -----------------
 create_voronoi_cartogram
-    Run Lloyd relaxation (or FFT flow) on a GeoDataFrame and return a
-    :class:`VoronoiCartogram`.
-
-Backend classes
----------------
-RasterBackend
-    Raster nearest-neighbor Lloyd (default; 10-50x faster than exact).
-ExactBackend
-    Exact scipy Voronoi + shapely clipping.
-
-Backend helper types
---------------------
-RelaxationSchedule
-    Decaying SOR schedule; also accepted as the ``relaxation`` argument to
-    either backend.
-AdhesiveBoundary
-    Snap boundary centroids toward the outer boundary.
-ElasticBoundary
-    FFT-driven elastic boundary deformation (RasterBackend only).
+    Voronoi cartogram of a GeoDataFrame; returns a :class:`VoronoiCartogram`.
+    ``weights`` and ``area_control`` set the cell areas, ``boundary`` and
+    ``elasticity`` the outline of the map, ``projection`` the coordinates.
 
 Other classes
 -------------
@@ -32,20 +16,20 @@ VoronoiCartogram
     Result object with final positions, clipped cells, convergence metrics,
     and ``to_geodataframe()`` / ``plot()`` methods.
 VoronoiOptions
-    Run-control options (iterations, stopping criteria, history recording).
+    Run-control options (iterations, stopping criteria, history recording,
+    springs, anchor, grid of the elastic outline).
 TopologyRepair
     Fine-grained control over the periodic topology permutation pipeline.
 """
 
+from typing import NoReturn
+
 from . import animation, visualization
 from .api import create_voronoi_cartogram
-from .backends import AdhesiveBoundary, ElasticBoundary, ExactBackend, RasterBackend, RelaxationSchedule
 from .contiguity import make_groups_contiguous
-from .fields import BaseField, ExactField, RasterField
 from .history import VoronoiSnapshot
 from .options import TopologyRepair, VoronoiOptions
 from .result import TopologyAnalysis, TopologyRepairReport, VoronoiCartogram
-from .sphere import SphereBackend
 from .visualization import (
     plot_cartogram,
     plot_comparison,
@@ -56,15 +40,6 @@ from .visualization import (
 )
 
 __all__ = [
-    "AdhesiveBoundary",
-    "BaseField",
-    "ElasticBoundary",
-    "ExactBackend",
-    "ExactField",
-    "RasterBackend",
-    "RasterField",
-    "RelaxationSchedule",
-    "SphereBackend",
     "TopologyAnalysis",
     "TopologyRepair",
     "TopologyRepairReport",
@@ -82,3 +57,26 @@ __all__ = [
     "plot_topology_repair",
     "visualization",
 ]
+
+# Names removed in 3.0.0; each maps to what to use in its place.
+_REMOVED_NAMES = {
+    "RasterBackend": "cells have equal or weighted areas by default",
+    "ExactBackend": "use create_voronoi_cartogram(area_control=False)",
+    "SphereBackend": "use create_voronoi_cartogram(projection='sphere')",
+    "ElasticBoundary": "use create_voronoi_cartogram(elasticity=...)",
+    "AdhesiveBoundary": "there is no replacement",
+    "RelaxationSchedule": "there is no replacement",
+    "BaseField": "there is no replacement",
+    "RasterField": "there is no replacement",
+    "ExactField": "there is no replacement",
+    "geodesic": "land distance (distance_mode='geodesic') has no replacement",
+    "geodesic_label_active": "land distance (distance_mode='geodesic') has no replacement",
+}
+
+
+def __getattr__(name: str) -> NoReturn:
+    if name in _REMOVED_NAMES:
+        raise ImportError(
+            f"{name} was removed in carto-flow 3.0.0; {_REMOVED_NAMES[name]}. See the 3.0 migration guide."
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

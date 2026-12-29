@@ -34,6 +34,8 @@ from scipy.sparse import csr_array
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from carto_flow.geo_utils.contiguity import FORBIDDEN, RESERVE, match_members, split_groups
+
 from ....geo_utils.plane import RADIUS
 from ....geo_utils.sphere import DEFAULT_DENSIFY, _convert, _unit_vectors
 from ..._tilegram_read import sphere_tile_vectors
@@ -41,12 +43,8 @@ from .._shapes import SphereShape, azimuthal, bordering_pairs, near_pairs, touch
 from ..layout_result import AlgorithmMetrics, Transform
 from ._allocation import Allocation, allocate_tiles, allocation_size
 from ._assignment import (
-    FORBIDDEN,
-    RESERVE,
     assign_groups,
     hand_to_members,
-    match_members,
-    split_groups,
     warn_defects,
 )
 from ._links import arrange_in_groups, link_strengths

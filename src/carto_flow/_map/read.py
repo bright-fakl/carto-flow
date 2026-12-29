@@ -12,7 +12,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from ..geo_utils.sphere import _Inverse
+from ..geo_utils.sphere import _along_map_edge, _Inverse, _map_edge, _snap_to_edge
 from . import plane, sphere
 from .layout import Layout
 from .map import Map
@@ -48,7 +48,7 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     -------
     Map
         Points with identical positions are one point; no other points are merged or moved. Cuts at longitude 180 and
-        along the poles are joined; a point that only a cut uses is not part of the map. Points are added, and marked,
+        along the poles are joined, on the sphere also the edge of a projected input map at another meridian; a point that only a cut uses is not part of the map. Points are added, and marked,
         on edges whose shape would otherwise be lost: on the sphere on longitude and latitude edges longer than 1
         degree; every 25 km where longitude and latitude are computed in a projection, along the shortest path; and
         every 25 km where another projection is computed on the sphere or in a different projection, along the straight
@@ -63,7 +63,7 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     ------
     ValueError
         For input without a coordinate system that needs one, rows without a polygon, coordinates that are not finite,
-        and longitude and latitude edges that span more than 180 degrees of longitude.
+        projected edges that run to a pole that their projection puts at infinity, and longitude and latitude edges that span more than 180 degrees of longitude.
     """
     geometries = np.asarray(gdf.geometry.values, dtype=object)
     _check_polygons(geometries, gdf.index)
@@ -76,6 +76,18 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     on_earth = source is not None and (on_sphere or (target is not None and target != source))
     geographic = source is not None and source.is_geographic
 
+    if source is not None and on_earth and not geographic:
+        # coordinates that are not finite may be a pole at infinity, which has a message of its own
+        coordinates, row = shapely.get_coordinates(geometries, return_index=True)
+        lost = ~np.isfinite(coordinates).all(axis=1)
+        if lost.any():
+            _Inverse(source).check_finite_poles(coordinates[lost], np.asarray(gdf.index, dtype=object)[row[lost]])
+    # on the sphere, the two sides of the edge of a map cut elsewhere than at longitude 180 are joined as at 180
+    meridian = None
+    if source is not None and on_sphere and not geographic:
+        meridian = _map_edge(source)
+        if meridian is not None:
+            geometries, latitudes = _along_map_edge(geometries, source, meridian)
     xy, ring_offsets, ring_polygon, polygon_region = _rings(shapely.orient_polygons(geometries))
     halves: NDArray[np.int64] = np.zeros(0, dtype=np.int64)
     before: NDArray[np.int64] = halves
@@ -87,9 +99,13 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
             xy, ring_offsets, halves = _split_antipodal(xy, ring_offsets)
             before, after = halves - 1, plane.following(ring_offsets)[halves]
         lonlat = _lonlat(xy, source)
+        if meridian is not None:
+            lonlat = _snap_to_edge(lonlat, meridian, latitudes)
         vertex, first = _identical(sphere.from_lonlat(lonlat))
         on_meridian = np.abs(lonlat[first, 0]) >= 180.0 - _ON_CUT
         on_pole = np.abs(lonlat[first, 1]) >= 90.0 - _ON_CUT
+        if meridian is not None:
+            on_meridian |= lonlat[first, 0] == meridian
     else:
         _, first, vertex = np.unique(xy, axis=0, return_index=True, return_inverse=True)
         vertex = vertex.ravel()
@@ -102,7 +118,7 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     # so the straight lines of its edges are those the rings give, not those between the positions kept for the points
     keys: NDArray = np.zeros(0, dtype=np.int64)
     lines: NDArray = np.zeros((2, 0, 2))
-    if on_earth and not geographic:
+    if source is not None and on_earth and not geographic:
         keys, lines = _lines(ring_vertices, ring_offsets, xy[corner], xy[given_next[corner]], len(first))
     # the cuts: edges along longitude 180 or a pole that a region walks in both directions
     ends = ring_vertices[plane.following(ring_offsets)]
@@ -117,6 +133,12 @@ def read(gdf: gpd.GeoDataFrame, computed: Any = None) -> Map:
     )
 
     n = len(first)
+    # a pole at infinity is left if it was not only on a cut: edges run to it that need their shape
+    if source is not None and on_earth and not geographic:
+        ring = np.repeat(np.arange(len(ring_offsets) - 1), np.diff(ring_offsets))
+        labels = np.asarray(gdf.index, dtype=object)[polygon_region[ring_polygon[ring]]]
+        _Inverse(source).check_finite_poles(file_xy[ring_vertices], labels)
+
     added_from, added_to = np.full(n, -1), np.full(n, -1)
     added_at = np.zeros(n)
     # the middles of edges between opposite points of the sphere are points added to those edges

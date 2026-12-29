@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
 import pyproj
@@ -386,20 +386,16 @@ class VoronoiCartogram:
         Scalar summary of the run:
 
         - ``"n_iterations"``: number of iterations completed
-        - ``"converged"``: ``True`` if the displacement tolerance (``tol``)
-          or the area-CV tolerance (``area_cv_tol``) was reached before
-          ``n_iter`` was exhausted and, for weighted runs, the mean absolute
-          relative area error of the output cells does not exceed
-          ``options.area_error_tol``
-        - ``"initial_area_cv"``: coefficient of variation of the **input**
-          geometry areas before any relaxation (baseline for comparison)
-        - ``"final_area_cv"``: coefficient of variation of cell areas at the
-          last iteration (0 = perfect equal-area distribution).  For
-          ``RasterBackend`` it is computed from the pixel counts of the
-          relaxation grid (divided by the weights when given), before the
-          final cells are built; for ``ExactBackend`` from the unweighted
-          Voronoi cell areas.  Use ``mean_area_error_pct`` to judge the
-          output cells.
+        - ``"converged"``: ``True`` if the points settled, or ``tol`` was
+          reached, and the mean absolute relative area
+          error of the output cells does not exceed
+          ``options.area_error_tol`` (checked for runs with
+          ``area_control=True``; plain cells have no target areas to miss).
+          On the sphere, a run without ``tol`` is converged if the areas are
+          reached
+        - ``"stop_reason"``: what ended the iterations: ``"settled"``,
+          ``"stalled"``, ``"step_limit"`` or ``"tol"``
+          (see :class:`~carto_flow.voronoi_cartogram.options.VoronoiOptions`)
         - ``"mean_area_error_pct"``: mean absolute area error (%) across all
           cells, where error = (actual_area / target_area - 1) x 100.  The
           target is an equal share of the boundary area, or with weights a
@@ -413,8 +409,10 @@ class VoronoiCartogram:
     options : VoronoiOptions
         Options used for this run.
     convergence_history : list of float
-        Area CV recorded after each completed iteration, in order.
-        Length equals ``metrics["n_iterations"]``.
+        Largest step of each completed iteration, in order, in CRS units
+        (meters on the sphere).  Length equals ``metrics["n_iterations"]``,
+        except for a result loaded from a file that did not store the steps,
+        where it is empty.
     history : History or None
         Per-iteration snapshots (:class:`~carto_flow.voronoi_cartogram.history.VoronoiSnapshot`)
         captured when ``options.record_history=True``.  ``None`` otherwise.
@@ -451,7 +449,7 @@ class VoronoiCartogram:
         history on the sphere the points and borders of the
         cells and, after a run with ``premorph``, the flow cartogram as :meth:`Cartogram.save
         <carto_flow.flow_cartogram.Cartogram.save>` stores it. The diagnostic arrays of the solver
-        (:attr:`boundary_debug`, :attr:`geodesic_debug`) are not saved.
+        (:attr:`boundary_debug`) are not saved.
 
         Parameters
         ----------
@@ -470,7 +468,7 @@ class VoronoiCartogram:
                 {
                     "iteration": int(s.iteration),
                     "positions": np.asarray(s.positions).tolist(),
-                    "area_cv": float(s.area_cv),
+                    "max_step": float(s.max_step),
                     "cells": None if s.cells is None else io.geometries_data(s.cells),
                 }
                 for s in self.history.snapshots
@@ -509,8 +507,6 @@ class VoronoiCartogram:
         -------
         VoronoiCartogram
         """
-        import warnings
-
         from carto_flow import _result_io as io
         from carto_flow.flow_cartogram.serialization import _cartogram_from, _resolution_from, _state_from
 
@@ -519,25 +515,36 @@ class VoronoiCartogram:
 
         data = io.read(path, "VoronoiCartogram")
         saved = data["options"]
+        # files of development versions of 3.0 stored the area CV in place of the largest step and an option that no
+        # longer exists
+        saved.pop("area_cv_tol", None)
+        saved.pop("adj_min_shared_length", None)
+        metrics = data["metrics"]
+        steps = [] if "final_area_cv" in metrics else data["convergence_history"]
+        metrics.pop("initial_area_cv", None)
+        metrics.pop("final_area_cv", None)
+        # files of development versions of 3.0 give a repair interval, which no longer exists
         if isinstance(saved.get("fix_topology"), dict):
+            saved["fix_topology"].pop("every", None)
             saved["fix_topology"] = TopologyRepair(**saved["fix_topology"])
-        with warnings.catch_warnings():  # a deprecated option was warned about when the cartogram was computed
-            warnings.simplefilter("ignore", DeprecationWarning)
-            options = VoronoiOptions(**saved)
+        elif saved.get("fix_topology") is not None:
+            saved["fix_topology"] = bool(saved["fix_topology"])
+        options = VoronoiOptions(**saved)
         history: History | None = None
         if data["history"] is not None:
             history = History()
             for s in data["history"]:
                 cells = None if s["cells"] is None else io.geometries_from(s["cells"])
-                history.add_snapshot(VoronoiSnapshot(s["iteration"], np.array(s["positions"]), s["area_cv"], cells))
+                max_step = s.get("max_step", float("nan"))
+                history.add_snapshot(VoronoiSnapshot(s["iteration"], np.array(s["positions"]), max_step, cells))
         state = _state_from(data.get("map"))
         return cls(
             positions=np.array(data["positions"], dtype=float).reshape(-1, 2),
             cells=io.geometries_from(data["cells"]),
-            metrics=data["metrics"],
+            metrics=metrics,
             options=options,
             _source_gdf=io.frame_from(data["source"]),
-            convergence_history=data["convergence_history"],
+            convergence_history=steps,
             history=history,
             area_errors=None if data["area_errors"] is None else np.array(data["area_errors"], dtype=float),
             _weighted=data["weighted"],
@@ -612,20 +619,9 @@ class VoronoiCartogram:
     def degenerate_cells(self) -> list[Any]:
         """Index labels of cells that collapsed to a point or (near-)zero area.
 
-        A cell degenerates for one of two reasons:
-
-        * **starved generator** -- the generator lost all of its raster pixels,
-          typically because the grid resolution is too coarse for the smallest
-          target areas.  Raising the backend resolution is the usual remedy.
-        * **extraction failure** -- the generator owns pixels, but converting
-          them to a polygon failed (e.g. the clip against a boundary carrying
-          degenerate rings collapsed the cell).  This emits its own
-          ``RuntimeWarning`` naming the seed; raising the resolution does not
-          help.
-
-        Either way the cell has no area, so it contributes an area error of
-        -100%, is omitted from plots, and is exported by
-        :meth:`to_geodataframe` as a ``Point``.
+        A cell degenerates when it holds no land at the end of the run. It has
+        no area, so it contributes an area error of -100%, is omitted from
+        plots, and is exported by :meth:`to_geodataframe` as a ``Point``.
 
         A polygon counts as degenerate when its area is below ``1e-9`` of the
         mean cell area, which catches slivers that are not exactly zero.
@@ -655,8 +651,8 @@ class VoronoiCartogram:
     def boundary_debug(self) -> dict[str, np.ndarray] | None:
         """Diagnostic arrays from the last boundary-deformation step.
 
-        Returns ``None`` when ``boundary_elasticity == 0`` or when no
-        deformation step has run yet.
+        Returns ``None`` with a rigid outline or when no deformation step
+        has run yet.
 
         Keys
         ----
@@ -680,59 +676,10 @@ class VoronoiCartogram:
             (``current_position - original_position``).  Pass the x and y
             components directly to ``ax.quiver``.
         """
-        if self._field is None:
+        outline = None if self._field is None else self._field.outline
+        if outline is None or outline.debug is None:
             return None
-        f = self._field
-        if not hasattr(f, "_debug_area_pressure"):
-            return None
-        return {
-            "area_pressure": f._debug_area_pressure,
-            "rho": f._debug_rho,
-            "vx": f._debug_vx,
-            "vy": f._debug_vy,
-            "vertex_xy": f._debug_vertex_xy,
-            "vertex_disp": f._debug_vertex_disp,
-            "vertex_disp_vec": f._debug_vertex_disp_vec,
-        }
-
-    @property
-    def geodesic_debug(self) -> dict | None:
-        """Diagnostic dict from the last geodesic-labeling call.
-
-        Returns ``None`` when ``debug_geodesic=False`` (the default) or when
-        the field has not been labeled yet.
-
-        Requires ``RasterBackend(labeling="geodesic", debug_geodesic=True)``.
-
-        Keys
-        ----
-        seed_rows, seed_cols : (n_seeds,) int32
-            Grid row/column of every placed BFS seed.
-        seed_components : (n_seeds,) int32
-            scipy component id (1-based) of each seed.
-        centroid_components : (G,) int32
-            Component id of the nearest active pixel to each original centroid.
-        misplaced_mask : (G,) bool
-            True for centroids whose seed is in a different component than
-            their nearest active pixel.
-        n_misplaced : int
-            Number of misplaced seeds.
-        comp_2d : (ny, nx) int32
-            Full component label grid (0 = inactive, 1..n = components).
-        unseeded_comp_ids : (k,) int32
-            Component IDs that had no seed before the fix; non-empty means
-            the fix fired this call.
-        n_unseeded : int
-            Number of components that required an extra seed.
-        unseeded_pixel_mask : (ny, nx) bool
-            Active pixels that belonged to unseeded components.
-        seed_centroid_distances : (G,) float or None
-            Euclidean distance from each centroid to its seed's world
-            position.  ``None`` if grid coordinate arrays were not available.
-        """
-        if self._field is None:
-            return None
-        return getattr(self._field, "_debug_geodesic_last", None)
+        return dict(outline.debug)
 
     def analyze_topology(
         self,
@@ -778,8 +725,7 @@ class VoronoiCartogram:
             Snapshot of the current topology state with GDF index labels.
         """
         from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
-
-        from .contiguity import _repair_contiguity
+        from carto_flow.geo_utils.contiguity import cell_neighbors, group_codes, group_pieces
 
         # Auto-resolve stage flags
         if group_contiguity is None:
@@ -798,9 +744,12 @@ class VoronoiCartogram:
         if group_contiguity and group_by is not None:
             if self._source_gdf is None or group_by not in self._source_gdf.columns:
                 raise RuntimeError(f"group_by column {group_by!r} not found in source GeoDataFrame")
-            _, satellites = _repair_contiguity(cells, list(self._source_gdf[group_by]), max_passes=0)
-            # Convert slot indices → GDF index labels
-            discontiguous_groups = [(grp_id, [labels[s] for s in slot_indices]) for grp_id, slot_indices in satellites]
+            names, codes = group_codes(list(self._source_gdf[group_by]))
+            discontiguous_groups = [
+                (names[g], [labels[s] for s in sorted(piece)])
+                for g, pieces in enumerate(group_pieces(codes, cell_neighbors(cells)))
+                for piece in pieces[1:]
+            ]
 
         # --- Stages 2 & 3: need Voronoi adjacency + input adjacency ---
         violated_adjacency: list[tuple[Any, Any]] = []
@@ -886,13 +835,18 @@ class VoronoiCartogram:
         adjacency: bool | None = None,
         orientation: bool | None = None,
         adj_min_shared_length: float | None = None,
+        **removed: NoReturn,
     ) -> TopologyRepairReport:
         """Return a new cartogram with topology issues repaired.
 
-        Applies the same three-stage permutation pipeline used during
-        Lloyd relaxation — group contiguity (stage 1), adjacency (stage 2),
-        and orientation (stage 3) — as a post-hoc operation.  No generator
-        positions are moved; only the cell-to-district mapping is permuted.
+        Exchanges cells between regions: first to join the cells of each group (stage 1), then to make the region of
+        each group more compact (stage 2), to bring input neighbors next to each other (stage 3) and to align the
+        directions between them with the input (stage 4).  Stage 1 can leave a group split; stages 2 to 4 split no group
+        further.  No cell changes its shape, and the sizes of the cells are not taken into account, so a weighted
+        cartogram raises a ``ValueError``.
+
+        :func:`~carto_flow.voronoi_cartogram.create_voronoi_cartogram` runs the same repair itself with ``group_by``
+        (see ``VoronoiOptions.fix_topology``).
 
         Parameters
         ----------
@@ -903,19 +857,18 @@ class VoronoiCartogram:
             Input-adjacent district index pairs.  ``None`` → auto-computed
             from the source GeoDataFrame geometries.
         max_passes : int
-            Maximum repair passes per active stage (default 20).
+            Maximum passes of stages 2 to 4 (default 20).
         group_contiguity : bool or None
             Run stage 1 (group contiguity repair).  ``None`` (default) →
             ``True`` when *group_by* is provided, ``False`` otherwise.
         compactness : bool or None
-            Run stage 1.5 (compactness enhancement).  ``None`` (default) →
+            Run stage 2 (more compact group regions).  ``None`` (default) →
             ``True`` when *group_by* is provided, ``False`` otherwise.
         adjacency : bool or None
-            Run stage 2 (adjacency permutation).  ``None`` (default) →
+            Run stage 3 (adjacency permutation).  ``None`` (default) →
             ``True`` when *group_by* is ``None``, ``False`` otherwise.
         orientation : bool or None
-            Run stage 3 (orientation alignment).  ``None`` (default) →
-            ``True`` when *group_by* is ``None``, ``False`` otherwise.
+            Run stage 4 (orientation alignment).  ``None`` (default) → ``True``.
         adj_min_shared_length : float or None
             Minimum shared border length for two cells to be considered
             adjacent.  ``None`` = no extra filter.
@@ -930,32 +883,32 @@ class VoronoiCartogram:
             :attr:`~TopologyRepairReport.reassigned` district labels.
         """
         import dataclasses
-        import warnings
 
         from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
 
-        from .contiguity import _compose_permutation_without
+        from .contiguity import _repair_topology
 
-        if self._weighted:
-            warnings.warn(
-                "repair_topology() permutes existing Voronoi cell geometries without "
-                "recomputing them. When weights are non-uniform the repaired cartogram "
-                "will not preserve the intended proportional cell areas. "
-                "Use in-loop topology repair (VoronoiOptions._topology_repair) instead, "
-                "or call repair_topology() only for visual/topological diagnostics.",
-                UserWarning,
-                stacklevel=2,
+        if removed:
+            raise TypeError(
+                f"repair_topology() no longer takes {', '.join(removed)} (removed in carto-flow 3.0.0); remove the "
+                "argument."
             )
+        if self._weighted:
+            raise ValueError(
+                "repair_topology() cannot be used on a weighted cartogram: it exchanges cells between regions without "
+                "regard to their sizes. Compute the cartogram with group_by instead, which pulls the regions of a group "
+                "together (VoronoiOptions.intra_group_spring)."
+            )
+        if self._source_gdf is None:
+            raise RuntimeError("repair_topology() needs the source data of the cartogram")
 
-        # Auto-resolve stage flags (same logic as analyze_topology)
+        # Auto-resolve stage flags
         if group_contiguity is None:
             group_contiguity = group_by is not None
-        if compactness is None:
-            compactness = group_by is not None
         if adjacency is None:
             adjacency = group_by is None
         if orientation is None:
-            orientation = group_by is None
+            orientation = True
 
         before = self.analyze_topology(
             group_by,
@@ -967,39 +920,25 @@ class VoronoiCartogram:
         )
 
         # Resolve adj_pairs for repair
+        geometries = list(self._source_gdf.geometry)
         _adj: list[tuple[int, int]] | None = adj_pairs
-        if _adj is None and self._source_gdf is not None:
-            _geoms = list(self._source_gdf.geometry)
-            _tol = contact_tolerance(_geoms)
+        if _adj is None:
+            _tol = contact_tolerance(geometries)
             _adj = [
                 (i, j)
                 for i, j, _ in find_bordering_pairs(
-                    _geoms, buffer=_tol, min_length=max(_tol, adj_min_shared_length or 0.0)
+                    geometries, buffer=_tol, min_length=max(_tol, adj_min_shared_length or 0.0)
                 )
             ]
 
         groups = (
-            list(self._source_gdf[group_by])
-            if group_by is not None and self._source_gdf is not None and group_by in self._source_gdf.columns
-            else None
+            list(self._source_gdf[group_by]) if group_by is not None and group_by in self._source_gdf.columns else None
         )
-        geom_positions: np.ndarray | None = None
-        if self._source_gdf is not None:
-            geom_positions = np.array(
-                [[g.centroid.x, g.centroid.y] for g in self._source_gdf.geometry],
-                dtype=np.float64,
-            )
 
         cells = list(self.cells)
-        # A district without an area error and without area has weight zero and keeps its (empty) place.
-        zero = np.array([c.area == 0 for c in cells])
-        if self.area_errors is not None:
-            zero &= self.area_errors == 0
-        else:
-            zero[:] = False
-        slot_of, stages_run = _compose_permutation_without(
-            zero,
+        slot_of, stages_run = _repair_topology(
             cells,
+            geometries,
             groups,
             _adj,
             group_contiguity=group_contiguity,
@@ -1007,7 +946,6 @@ class VoronoiCartogram:
             adjacency=adjacency,
             orientation=orientation,
             max_passes=max_passes,
-            geom_positions=geom_positions,
             min_shared_length=adj_min_shared_length,
         )
 

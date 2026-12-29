@@ -58,7 +58,7 @@ def test_landmarks_enclave_island_sea_and_zero_weight():
 def test_landmarks_follow_topology_repair():
     gdf = squares()
     marks, region = landmarks(gdf, 100)
-    result = create_voronoi_cartogram(gdf, weights="v", landmarks={"marks": marks})
+    result = create_voronoi_cartogram(gdf, landmarks={"marks": marks})
     repaired = result.repair_topology(orientation=True).cartogram
     assert holds(repaired.cells, region, repaired.landmarks["marks"])
 

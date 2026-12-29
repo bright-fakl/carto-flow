@@ -1,23 +1,22 @@
-"""Group-contiguity repair for Voronoi cartogram results."""
+"""Topology repair of Voronoi cartograms: groups in one piece, neighbors and directions of the input."""
 
 from __future__ import annotations
 
+import warnings
 from collections import defaultdict
-from typing import Any
+from typing import Any, NoReturn
 
 import geopandas as gpd
 import numpy as np
 
-__all__ = ["make_groups_contiguous"]
-
-# _compose_topology_permutation is intentionally private (leading underscore)
-# but imported by api.py and result.py.
-
-
-from ..geo_utils.contiguity import _swap_preserves_contiguity
+from ..geo_utils.contiguity import cell_neighbors, group_codes, swap_keeps_groups
 from ..geo_utils.contiguity import repair_adjacency as _repair_adjacency
 from ..geo_utils.contiguity import repair_compactness as _repair_compactness
 from ..geo_utils.contiguity import repair_contiguity as _repair_contiguity
+
+__all__ = ["make_groups_contiguous"]
+
+# _repair_topology is intentionally private (leading underscore) but imported by api.py and result.py.
 
 
 def _repair_orientation(
@@ -50,6 +49,8 @@ def _repair_orientation(
     slot_of : np.ndarray[int], shape (G,)
         Current permutation array (district → slot), typically from
         ``_repair_adjacency()``.  Modified in-place and returned.
+    groups : list or None
+        Group of each district.  A swap is made only if it leaves no group in more pieces.
     max_passes : int
         Maximum repair passes.
 
@@ -58,30 +59,20 @@ def _repair_orientation(
     slot_of : np.ndarray[int], shape (G,)
         Updated permutation array.
     """
-    from carto_flow.geo_utils.adjacency import contact_tolerance, find_bordering_pairs
-
     n = len(cells)
-    dist_at = list(np.argsort(slot_of))  # slot → district (inverse of slot_of)
-    # Recompute dist_at from slot_of (slot_of may differ from identity)
-    dist_at = [-1] * n
-    for d, s in enumerate(slot_of):
-        dist_at[s] = d
-
     if not adj_pairs:
         return slot_of
 
-    # Build Voronoi adjacency set and dict (for contiguity guard)
-    tolerance = contact_tolerance(cells)
-    raw = find_bordering_pairs(cells, buffer=tolerance, min_length=max(tolerance, min_shared_length or 0.0))
-    voronoi_adj: set[tuple[int, int]] = set()
-    voronoi_adj_dict: dict[int, set[int]] = defaultdict(set)
-    for s1, s2, _ in raw:
-        voronoi_adj.add((min(s1, s2), max(s1, s2)))
-        voronoi_adj_dict[s1].add(s2)
-        voronoi_adj_dict[s2].add(s1)
+    nbrs = cell_neighbors(cells, min_shared_length)
+    voronoi_adj = [set(x) for x in nbrs]
+    # group of the district in each slot
+    label = None
+    if groups is not None:
+        label = np.empty(n, dtype=np.intp)
+        label[slot_of] = group_codes(groups)[1]
 
     def _v_adj(s1: int, s2: int) -> bool:
-        return (min(s1, s2), max(s1, s2)) in voronoi_adj
+        return s2 in voronoi_adj[s1]
 
     # Precompute cell centroids (slot-indexed) and input direction vectors
     cell_xy = np.array([[c.centroid.x, c.centroid.y] for c in cells])
@@ -127,13 +118,31 @@ def _repair_orientation(
                     ori_delta += _cosine(new_si, new_sj, k)
         return adj_gain, ori_delta
 
+    district_at = [0] * n  # inverse of slot_of
+    for d, slot in enumerate(slot_of):
+        district_at[slot] = d
+    partners = [{i + j - d for i, j in (adj_pairs[k] for k in district_pairs[d])} for d in range(n)]
+
+    def _candidates(a: int) -> list[int]:
+        """Districts whose swap with *a* can improve the directions without losing a touching pair.
+
+        Such a swap leaves at least one input pair of the two districts touching: a partner of *a* touches the slot
+        of the other district, or a partner of the other touches the slot of *a*, or the two are partners.
+        """
+        found = set(partners[a])
+        for p in partners[a]:
+            found.update(district_at[s] for s in nbrs[slot_of[p]])
+        for s in nbrs[slot_of[a]]:
+            found.update(partners[district_at[s]])
+        found.discard(a)
+        return sorted(found)
+
     def _do_swap(a: int, b: int) -> None:
         sa, sb = slot_of[a], slot_of[b]
         slot_of[a], slot_of[b] = sb, sa
-        dist_at[sa], dist_at[sb] = b, a
-
-    # Working copy of groups for contiguity guard
-    cur_groups = list(groups) if groups is not None else None
+        district_at[sa], district_at[sb] = b, a
+        if label is not None:
+            label[sa], label[sb] = label[sb], label[sa]
 
     for _ in range(max_passes):
         # Find pairs with negative cosine that are currently adjacent
@@ -152,18 +161,16 @@ def _repair_orientation(
             if d in locked:
                 continue
             best_ori, best_b = 0.0, -1
-            for b in range(n):
-                if b == d or b in locked:
+            for b in _candidates(d):
+                if b in locked:
                     continue
                 adj_gain, ori_delta = _delta_swap(d, b)
                 if adj_gain >= 0 and ori_delta > best_ori:
-                    if cur_groups is not None and not _swap_preserves_contiguity(d, b, cur_groups, voronoi_adj_dict):
+                    if label is not None and not swap_keeps_groups(slot_of[d], slot_of[b], label, nbrs):
                         continue
                     best_ori, best_b = ori_delta, b
             if best_b >= 0:
                 _do_swap(d, best_b)
-                if cur_groups is not None:
-                    cur_groups[d], cur_groups[best_b] = cur_groups[best_b], cur_groups[d]
                 locked.add(d)
                 locked.add(best_b)
                 improved = True
@@ -176,43 +183,13 @@ def _repair_orientation(
 def make_groups_contiguous(
     gdf: gpd.GeoDataFrame,
     group_by: str,
-    *,
-    max_passes: int = 20,
-    show_progress: bool = False,
-    debug: bool = False,
+    **removed: NoReturn,
 ) -> tuple[gpd.GeoDataFrame, list[tuple[Any, list[int]]]]:
-    """Permute rows of *gdf* so that each group forms a contiguous Voronoi region.
+    """Exchange the cells of *gdf* between rows so that each group forms one connected region.
 
-    After lloyd relaxation, rows belonging to the same group (e.g. congressional
-    districts within a state) may occupy non-adjacent Voronoi slots.  This
-    function permutes the row-to-slot mapping — without moving any cell geometry
-    — so that each group's slots form a connected subgraph of the Voronoi
-    adjacency graph.
-
-    The returned GeoDataFrame has the same rows as *gdf* but reordered:
-    ``result.iloc[i]`` is the row that should be placed at slot *i* (i.e. the
-    geometry at ``gdf.geometry.iloc[i]`` is now owned by a potentially different
-    original row).
-
-    Algorithm
-    ---------
-    1. Build a slot-adjacency graph from ``gdf.geometry`` using
-       :func:`carto_flow.geo_utils.adjacency.find_bordering_pairs`.
-    2. Maintain a permutation ``slot_of[d]`` (district → slot) and its inverse
-       ``dist_at[s]`` (slot → district).
-    3. Repeat up to *max_passes* times:
-
-       a. For each multi-district group, find connected components of its
-          current slots (BFS restricted to that group's slots).
-       b. For each satellite component (all but the largest), BFS through
-          other-group slots to find the shortest path to the main body.
-          Slots that changed hands earlier in the same pass are forbidden,
-          preventing within-pass oscillation.
-       c. Walk the path: swap each intermediate district with the one moving
-          forward along the path.  Before each swap, check that the swap would
-          not disconnect the displaced district's group (articulation-point
-          check).  If it would, skip this path.
-       d. Stop when all groups are contiguous or no swaps were made in a pass.
+    Pairs of neighboring groups swap cells, then stray cells move along chains of up to three other groups. Every
+    group keeps its number of cells; no cell changes its shape. The sizes of the cells are not taken into account, so
+    cells sized by a value end up with rows of other values.
 
     Parameters
     ----------
@@ -221,14 +198,6 @@ def make_groups_contiguous(
         cell per row).  All other columns are carried along unchanged.
     group_by : str
         Column in *gdf* that identifies which group each row belongs to.
-    max_passes : int
-        Maximum number of repair passes (default 20).
-    show_progress : bool
-        If True, print a summary of discontiguous groups before the first pass
-        and a status line after each pass.
-    debug : bool
-        If True, print one line per satellite repair attempt showing the group,
-        satellite slots, and outcome (SWAPPED / REJECTED / NO PATH).
 
     Returns
     -------
@@ -239,54 +208,24 @@ def make_groups_contiguous(
     list[tuple[Any, list[int]]]
         One entry per remaining satellite component: ``(group_id, row_indices)``
         where *group_id* is the value from the *group_by* column and *row_indices*
-        is the sorted list of original gdf row indices belonging to that satellite.
-        The main body of each group is excluded.  Empty when fully converged.
+        is the sorted list of positions of the cells of that satellite in *gdf*.
+        The main body of each group is excluded.  Empty when every group is in one piece.
     """
+    if removed:
+        raise TypeError(
+            f"make_groups_contiguous() no longer takes {', '.join(removed)} (removed in carto-flow 3.0.0); remove the "
+            "argument."
+        )
     cells = list(gdf.geometry)
-    groups = list(gdf[group_by])
-    slot_of, discontiguous = _repair_contiguity(
-        cells,
-        groups,
-        max_passes=max_passes,
-        show_progress=show_progress,
-        debug=debug,
-    )
+    slot_of, remaining = _repair_contiguity(cells, list(gdf[group_by]))
     result = gdf.copy()
     result = result.set_geometry([cells[s] for s in slot_of])
-    return result, discontiguous
+    return result, remaining
 
 
-def _compose_permutation_without(
-    zero: np.ndarray,
+def _repair_topology(
     cells: list,
-    groups: list | None,
-    adj_pairs: list[tuple[int, int]] | None,
-    **kwargs,
-) -> tuple[np.ndarray, list[str]]:
-    """:func:`_compose_topology_permutation` over the districts that have a cell.
-
-    The districts in the boolean mask ``zero`` (weight zero) keep their slot: swapping one with another district would
-    give it a cell and take the cell of the other away.
-    """
-    if not zero.any():
-        return _compose_topology_permutation(cells, groups, adj_pairs, **kwargs)
-    keep = np.flatnonzero(~zero)
-    position = {int(old): new for new, old in enumerate(keep)}
-    if kwargs.get("geom_positions") is not None:
-        kwargs["geom_positions"] = kwargs["geom_positions"][keep]
-    pairs = None
-    if adj_pairs is not None:
-        pairs = [(position[i], position[j]) for i, j in adj_pairs if i in position and j in position]
-    sub_slot, stages = _compose_topology_permutation(
-        [cells[i] for i in keep], None if groups is None else [groups[i] for i in keep], pairs, **kwargs
-    )
-    slot_of = np.arange(len(cells), dtype=np.intp)
-    slot_of[keep] = keep[sub_slot]
-    return slot_of, stages
-
-
-def _compose_topology_permutation(
-    cells: list,
+    geometries: list,
     groups: list | None,
     adj_pairs: list[tuple[int, int]] | None,
     *,
@@ -294,55 +233,51 @@ def _compose_topology_permutation(
     compactness: bool | None = None,
     adjacency: bool | None = None,
     orientation: bool | None = None,
-    max_passes: int = 3,
-    geom_positions: np.ndarray | None = None,
+    max_passes: int = 20,
     min_shared_length: float | None = None,
 ) -> tuple[np.ndarray, list[str]]:
-    """Run topology repair stages and return the composed permutation.
+    """Run the topology repair stages and return the composed permutation.
 
-    This is the shared core used by both the online ``api.py`` pipeline and
-    the post-hoc :meth:`~carto_flow.voronoi_cartogram.result.VoronoiCartogram.repair_topology`
-    method.
+    Used at the end of a run by ``api.py`` and by
+    :meth:`~carto_flow.voronoi_cartogram.result.VoronoiCartogram.repair_topology`.  The groups come first; the later
+    stages swap cells only where no group ends up in more pieces.
 
     Parameters
     ----------
     cells : list
-        Voronoi cell geometries (one per district/slot).
+        Voronoi cell geometries, ``cells[d]`` the cell of district *d*.
+    geometries : list
+        Input geometry of each district.
     groups : list or None
-        Group label for each district.  Required for stage 1; ignored when
-        ``group_contiguity=False`` or ``None``.
+        Group of each district.
     adj_pairs : list of (i, j) or None
-        Input-adjacent district index pairs.  Required for stages 2 & 3;
-        those stages are skipped when ``None``.
-    group_contiguity : bool
-        Enable stage 1 (group contiguity repair).
+        Input-adjacent district index pairs.  Stages 2 and 3 are skipped without them.
+    group_contiguity : bool or None
+        Stage 1, groups in one piece.  ``None`` → ``True`` with *groups*.
     compactness : bool or None
-        Enable stage 1.5 (compactness enhancement).  ``None`` → ``True`` when
-        *groups* is not ``None``, ``False`` otherwise.
+        Stage 2, more compact group regions.  ``None`` → ``True`` with *groups*.
     adjacency : bool or None
-        Enable stage 2 (adjacency permutation).  ``None`` → ``True`` when
-        *groups* is ``None``, ``False`` otherwise.
+        Stage 3, input neighbors next to each other.  ``None`` → ``True`` without *groups*.
     orientation : bool or None
-        Enable stage 3 (orientation alignment).  ``None`` → ``True`` when
-        *groups* is ``None``, ``False`` otherwise.
+        Stage 4, directions between neighbors.  ``None`` → ``True``.
     max_passes : int
-        Maximum repair passes per active stage.
-    geom_positions : np.ndarray of shape (n, 2) or None
-        Input geometry centroids (x, y), district-indexed.  Required for
-        stage 3; stage 3 is skipped when ``None``.
+        Maximum passes of stages 2 to 4.
+    min_shared_length : float or None
+        Shortest shared border for two cells to be neighbors.
 
     Returns
     -------
     slot_of : np.ndarray[int], shape (n,)
-        Composed permutation across all active stages.
-        ``slot_of[d]`` is the original slot whose cell district *d* should
-        now occupy.  Identity array when no stages were run or no swaps
-        were made.
+        District *d* gets ``cells[slot_of[d]]``.
     stages_run : list[str]
-        Names of stages that were executed (subset of
+        Names of the stages that were executed (subset of
         ``["group_contiguity", "compactness", "adjacency", "orientation"]``).
+
+    Warns
+    -----
+    UserWarning
+        When stage 1 leaves a group in more pieces than its input geometries have.
     """
-    # Auto-resolve stage flags
     if group_contiguity is None:
         group_contiguity = groups is not None
     if compactness is None:
@@ -350,49 +285,56 @@ def _compose_topology_permutation(
     if adjacency is None:
         adjacency = groups is None
     if orientation is None:
-        orientation = groups is None
+        orientation = True
 
-    n = len(cells)
-    slot_of = np.arange(n, dtype=np.intp)
+    slot_of: np.ndarray = np.arange(len(cells), dtype=np.intp)
     stages_run: list[str] = []
 
-    # Stage 1: group contiguity
     if group_contiguity and groups is not None:
-        _s, _ = _repair_contiguity(cells, groups, max_passes=max_passes, min_shared_length=min_shared_length)
-        slot_of = slot_of[_s]
-        cells = [cells[s] for s in _s]
+        slot_of, remaining = _repair_contiguity(
+            cells, groups, geometries=geometries, min_shared_length=min_shared_length
+        )
         stages_run.append("group_contiguity")
+        if remaining:
+            names = list(dict.fromkeys(str(g) for g, _ in remaining))
+            shown = ", ".join(names[:5]) + (f" (+{len(names) - 5} more)" if len(names) > 5 else "")
+            n_cells = sum(len(piece) for _, piece in remaining)
+            warnings.warn(
+                f"The topology repair could not join every group: {len(names)} group(s) stay split, with {n_cells} "
+                f"cell(s) outside their largest piece ({shown}).",
+                UserWarning,
+                stacklevel=3,
+            )
 
-    # Stage 1.5: compactness enhancement — boundary swaps between adjacent groups
-    # to reduce inertia without introducing satellites.  Runs on the already-permuted
-    # (district-indexed) cells produced by stage 1.
     if compactness and groups is not None:
-        _s = _repair_compactness(cells, groups, max_passes=max_passes, min_shared_length=min_shared_length)
-        slot_of = slot_of[_s]
-        cells = [cells[s] for s in _s]
+        step = _repair_compactness(
+            [cells[s] for s in slot_of], groups, max_passes=max_passes, min_shared_length=min_shared_length
+        )
+        slot_of = slot_of[step]
         stages_run.append("compactness")
 
-    # Stage 2: adjacency
     if adjacency and adj_pairs:
-        _s = _repair_adjacency(
-            cells, adj_pairs, max_passes=max_passes, groups=groups, min_shared_length=min_shared_length
+        step = _repair_adjacency(
+            [cells[s] for s in slot_of],
+            adj_pairs,
+            max_passes=max_passes,
+            groups=groups,
+            min_shared_length=min_shared_length,
         )
-        slot_of = slot_of[_s]
-        cells = [cells[s] for s in _s]
+        slot_of = slot_of[step]
         stages_run.append("adjacency")
 
-    # Stage 3: orientation
-    if orientation and adj_pairs and geom_positions is not None:
-        _s = _repair_orientation(
-            cells,
-            geom_positions,
+    if orientation and adj_pairs:
+        step = _repair_orientation(
+            [cells[s] for s in slot_of],
+            np.array([[g.centroid.x, g.centroid.y] for g in geometries], dtype=np.float64),
             adj_pairs,
             np.arange(len(cells), dtype=np.intp),
             max_passes=max_passes,
             groups=groups,
             min_shared_length=min_shared_length,
         )
-        slot_of = slot_of[_s]
+        slot_of = slot_of[step]
         stages_run.append("orientation")
 
     return slot_of, stages_run

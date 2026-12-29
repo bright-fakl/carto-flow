@@ -20,6 +20,135 @@ Releases before 2.0.0 have no changelog entry; see the
 - A region could lose most of its area where two outlines touch in one point and the borders were divided again
   after a change of neighbors.
 
+### Changed (breaking: Voronoi topology repair keeps groups whole, and `group_by` acts by itself)
+
+- `group_by` now changes the cells without further settings. With equal areas, cells are exchanged between regions
+  after the points have settled, to join the pieces of each group, and the directions between neighbors are then
+  aligned. A group whose input geometries are in several pieces may stay as split as they are. Groups that could not be joined
+  are named in a `UserWarning`. With `weights`, `VoronoiOptions.intra_group_spring` defaults to `0.5`, which makes split
+  groups less likely. Neither guarantees that no group is split. Switch off with `fix_topology=False` or `intra_group_spring=0`.
+- The repair runs once, after the run. `VoronoiOptions.fix_topology` takes `True`, `False`, `None` (default) or a
+  `TopologyRepair`; a number raises a `TypeError`, and so does `TopologyRepair(every=...)`. `TopologyRepair` takes its
+  settings by name; `max_passes` defaults to `20` and `adjacency` to `None` (only without `group_by`). A saved result
+  with the old settings loads.
+- The repair refuses weighted maps, whose areas it does not keep: `fix_topology=True` or a `TopologyRepair` with
+  `weights` raise a `ValueError`, and so does `repair_topology()` on a weighted result.
+- Groups are joined by swaps and chains of swaps, the method of the symbol tile layout.
+  `geo_utils.repair_group_assignment` is removed.
+- The compactness stage, and `geo_utils.repair_compactness`, never split a group further. `TopologyRepair` takes
+  `compactness` (default: only with `group_by`).
+- A point that keeps reversing its move, as between the pull of the group spring and the relaxation, takes shorter
+  steps, so that the run settles instead of stopping as `"stalled"`.
+- `repair_topology()` aligns directions by default also with `group_by`.
+- `geo_utils.repair_contiguity` takes `cells`, `groups`, `geometries` and `min_shared_length`;
+  `make_groups_contiguous` takes `gdf` and `group_by`. Their other arguments raise a `TypeError`.
+- Fixed: the neighbor and direction stages could split groups.
+
+### Changed (faster Voronoi cartograms of many regions)
+
+- Flat-map Voronoi cartograms are several times faster on maps with many regions: the 3108 US counties take about 40 s
+  weighted by population and 15 s with equal areas on two threads, where they took 270 s and 80 s. Power diagrams are
+  built by compiled code (Qhull is used where rounding could decide the construction, as for points on a lattice), cells
+  away from the boundary are measured without clipping, and the area solve accepts a Newton step that brings the areas
+  much closer to their targets.
+- Results differ from the previous ones within the area tolerance. Large maps can settle in a somewhat different
+  arrangement of equal quality.
+
+### Changed (breaking: one Voronoi method with plain settings; the backends are removed)
+
+`create_voronoi_cartogram` has no `backend=` argument, and `RasterBackend`, `ExactBackend` and `SphereBackend` are
+removed. The cell areas, the outline and the coordinates are set by arguments of the function; code that names a removed
+class or argument raises an error that names the replacement.
+
+| 2.x | 3.0 |
+|---|---|
+| `RasterBackend()` | nothing to pass; `weights=` as before |
+| `ExactBackend()` | `area_control=False` |
+| `SphereBackend()` | `projection="sphere"` |
+| `RasterBackend(boundary=ElasticBoundary(strength=s))` | `elasticity=s` (`ElasticBoundary()` is `1.0`) |
+| `RasterBackend(resolution=n)` | `VoronoiOptions(grid_resolution=n)`, used by an elastic outline only |
+| `generator_anchor`, `adjacency_spring`, `intra_group_spring` of a backend | the same names in `VoronoiOptions` |
+
+- `area_control=False` gives plain Voronoi cells. `weights` with it raise a `ValueError` unless `premorph` or
+  `prescale_components` uses them to size the regions. `area_errors` states how far the cells are from the targets, and
+  `converged` does not depend on them. The sphere has no plain cells.
+- Plain cells differ from those of `ExactBackend`: each step moves a generator to the centroid of its cell instead of
+  past it.
+- Removed without replacement: land distance (`distance_mode="geodesic"`, with `output_resolution`,
+  `cell_smoothing_px`, `VoronoiCartogram.geodesic_debug` and the module `voronoi_cartogram.geodesic`; all distances are
+  straight lines, so a cell can take land on the other side of a bay or lake), `AdhesiveBoundary` and
+  `adhesion_strength`, `RelaxationSchedule` and `relaxation`, `area_equalizer_rate`, `weight_ramp_iters`, `step_scale`,
+  `density_smooth`, `min_boundary_points`, `stall_iterations`, `VoronoiOptions.adj_min_shared_length`, and the exported
+  engine classes `BaseField`, `RasterField` and `ExactField`.
+- Saved results load as before.
+
+### Fixed (Voronoi cartogram on flat maps: small differences of the input)
+
+- On flat maps, the cells have their target areas at every iteration: power cells are
+  solved for equal areas, or for shares of the weights, before each step, and each generator then moves to the centroid
+  of its cell. Areas and centroids are measured on the cell polygons instead of being counted on a grid of pixels. Start
+  points moved by a meter no longer rearrange a part of the map. Larger differences can still lead to another
+  arrangement; this comes from the relaxation itself.
+- Each generator moves to the centroid of its cell instead of stepping past it,
+  which enlarged small differences.
+- Runs without weights give every cell an equal area, with straight edges like the cells of weighted runs.
+  `metrics["converged"]` is `False`, with a warning, if the areas miss `area_error_tol`.
+- A run stops when its points have settled. `VoronoiOptions.n_iter` defaults to `None`: at most 2000 iterations on
+  flat maps (30 on the sphere). `metrics["stop_reason"]` names what ended the run, and a run that reaches the limit or
+  stops making progress warns and is not converged. A `tol` replaces the automatic rules (`tol=0` runs `n_iter`
+  iterations). With a small `n_iter` the areas are still exact, but cells lie far from their points.
+- A generator of weight zero stays where it is.
+- `VoronoiOptions.grid_resolution` affects only the elastic outline.
+- All results on flat maps change.
+
+### Changed (breaking: the area coefficient of variation of Voronoi cartograms is removed)
+
+- `VoronoiOptions.area_cv_tol`, `metrics["initial_area_cv"]` and `metrics["final_area_cv"]` are removed, on flat maps and
+  on the sphere. `mean_area_error_pct` and `max_area_error_pct` judge the areas.
+- `convergence_history` holds the largest step of each iteration, in CRS units (meters on the sphere), and
+  `VoronoiSnapshot.max_step` replaces `VoronoiSnapshot.area_cv`. `plot_convergence` and the title of the history
+  animation show the step, and `plot_convergence` has a log scale by default.
+- A file saved by a development version that stored the area CV loads with an empty `convergence_history` and with
+  `max_step` as `nan`.
+
+### Changed (warnings of the flow cartogram, tile pre-morph)
+
+- The warning for a stalled morph names `MorphOptions(grid="auto")` when the run used a single grid coarser than 2048
+  cells in the plane. So does the warning about regions below a grid cell when no grid up to 2048 cells resolves them.
+  Runs on the sphere and ladders of grids are not given this advice.
+- `TileLayout(pre_morph=True)` without `morph_options` runs the pre-morph with `MorphOptions()`, which allows 500
+  iterations instead of 100. A pre-morph that reached 100 iterations far from its targets now continues, so the layout
+  can differ. A pre-morph that converged within 100 iterations is unchanged.
+
+### Fixed (results on maps whose edge is not at longitude 180)
+
+- Results returned in the projection of the input are cut at the edge of its map. Flow, symbol and the other cartograms
+  of input centered on the Pacific, for example, returned polygons stretched across the whole map.
+- A computation in another projection than that of such input, or in a projection whose edge is not at longitude 180,
+  cuts the polygons of the input the same way. `projection="EPSG:8857"` rejected Pacific-centered input as invalid.
+- On the sphere, the parts of a region on the two sides of the edge of the input map are read as one, and so is a
+  border that two regions share there. `to_lonlat` joins them too. Results could show an outline along the former edge,
+  and move or cut the two parts separately. This applies to vertices within 1 m of the edge.
+
+### Added (reprojection without torn polygons)
+
+- `carto_flow.geo_utils.reproject(data, crs)` reprojects to longitude and latitude or to a map whose edge is a line of
+  longitude. It reads the central meridian from `crs`, cuts polygons and lines at the edge of the map and joins the
+  parts that the edge of the old map had cut. Input of the cartogram functions must not be torn; use this function
+  instead of `to_crs` to change the central meridian.
+
+### Fixed (small differences of the input no longer rearrange Voronoi cells on the sphere)
+
+- The Voronoi cartogram with `projection="sphere"` solves for the cell areas on the exact cells in every iteration and
+  moves each generator to the exact middle of its cell. Before, moving the start points by 1 m could change which region
+  holds several percent of the land, and by 1 km a quarter to three quarters of it. Now 1 m changes nothing visible, and
+  1 km changes less than 5 percent on the US states and the countries of the world. Where the cells are small compared
+  with the move, as for congressional districts and counties, or the weights differ by orders of magnitude, a small
+  change can still lead the relaxation to another arrangement. Cell areas follow the weights also in cases that missed
+  them before, such as the continents by population. Runs on large inputs are faster. All sphere results change.
+- `area_cv` of an iteration, in `convergence_history` and for `area_cv_tol`, is that of the cells before their areas are
+  solved.
+
 ### Fixed (results near the far pole of a projection)
 
 - Results on the sphere returned in the projection of the input follow their edges where the projection stretches a
@@ -29,6 +158,15 @@ Releases before 2.0.0 have no changelog entry; see the
   computations returned in another projection are converted the same way. Other results gain at most a few points.
 - A result with no coordinates in the projection raises a `ValueError`, and one that lies around the point opposite the
   center of an azimuthal projection gives a `UserWarning`.
+
+### Changed (input that reaches a pole at infinity)
+
+- `to_lonlat` and the methods on the sphere raise a `ValueError` that names the rows for projected input with edges to a
+  pole that the projection puts at infinity, as the south pole in a north polar stereographic, Mercator or Lambert
+  conformal conic projection. Before, the errors were "negative dimensions are not allowed", "vertices outside the
+  area that the projection covers" or "coordinates that are not finite". The flow and symbol cartograms still read a
+  region that reaches such a pole only along a cut at longitude 180, as Antarctica of the world does. They no longer
+  accept a Mercator region with other edges to the pole. `to_lonlat` with `densify=None` is not affected.
 
 ### Fixed (conic input that reaches a pole)
 
@@ -163,19 +301,19 @@ Releases before 2.0.0 have no changelog entry; see the
   changed much less than it should.
 - Results of most maps differ slightly from before, as the compaction reacts to small differences.
 
-### Changed (Voronoi elastic boundary: `strength` is the share of area mismatch removed)
+### Changed (Voronoi elastic outline: `elasticity` is the share of area mismatch removed)
 
-- `ElasticBoundary.strength` p now sets how far the boundary goes: it stops once it has removed the share 0.85 p of the
-  area mismatch of the input regions (the share of the map area that belongs to the wrong region). Before, it set the
-  size of one step, and the outline kept moving with every iteration.
-- The default `strength` is 1.0 (before 0.3), which keeps a weighted run about as far deformed as the old default. Smaller
-  values deform much less than the same values did before.
-- Without weights the boundary is driven by the input regions, with weight 1 each, and no longer by the areas of the
-  Voronoi cells: it deforms toward regions of equal area. Results with an elastic boundary differ from before.
+- `elasticity` p (`ElasticBoundary.strength` in 2.x) sets how far the outline goes: it stops once it has removed the
+  share 0.85 p of the area mismatch of the input regions (the share of the map area that belongs to the wrong region). In
+  2.x it set the size of one step, and the outline kept moving with every iteration.
+- `elasticity=1.0` keeps a weighted run about as far deformed as the default `ElasticBoundary()` of 2.x. Smaller values
+  deform much less than the same strength did in 2.x.
+- Without weights the outline is driven by the input regions, with weight 1 each, and no longer by the areas of the
+  Voronoi cells: it deforms toward regions of equal area. Results with an elastic outline differ from 2.x.
 
 ### Fixed (spikes of the Voronoi elastic boundary)
 
-- `ElasticBoundary`: the outline no longer grows long spikes, and long runs no longer raise `GEOSException`. The boundary
+- The elastic outline no longer grows long spikes, and long runs no longer raise `GEOSException`. The boundary
   takes small steps and keeps vertices at most one grid cell apart, and the flow is applied in substeps that keep it
   one-to-one.
 
@@ -251,11 +389,7 @@ Releases before 2.0.0 have no changelog entry; see the
 
 - The cells of a Voronoi cartogram are clipped to the boundary all at once, not one by one, and on the sphere a corner
   is computed the same way for every cell that has it. Neighbors share the points of their borders, so the cells form
-  a coverage: before, they differed by rounding, with all cells on the sphere and, in the plane, cells of
-  `ExactBackend` and of `RasterBackend` without weights or with `distance_mode="geodesic"`.
-- With `RasterBackend` without weights or with `distance_mode="geodesic"`, the smoothing of the cell borders no longer
-  makes neighbors overlap. Cells next to such a border differ from before, by up to 2.3 % of their area for the world
-  countries.
+  a coverage: before, they differed by rounding, with all cells on the sphere and, in the plane, plain cells.
 
 ### Fixed (Voronoi cartogram of a table of cells on the sphere)
 
@@ -334,6 +468,7 @@ Releases before 2.0.0 have no changelog entry; see the
   keyframes on a globe, seen from a fixed point (`view=(lon, lat)` or geometries) or turning between two
   (`view=(start, end)`). Landmarks and displacement coordinates are drawn as in the map animations. A gallery example
   shows both views.
+
 ### Fixed (compaction next to very small or thin parts)
 
 - `compact_coverage`: a part far smaller than the map that touches other land (for example a triangle of 1 m2 at a
@@ -660,8 +795,7 @@ The breaking changes below make the next release 3.0.0. The
   region ends in its cell, with the orientation of the region kept; positions are approximate.
 - **`create_voronoi_cartogram` accepts a weight of zero.** The region ends as a polygon collapsed to a point where its
   generator ends, and the other cells share the area by their weights; before, a `ValueError` was raised. A point
-  polygon is accepted as input. At least one weight must be positive. The `geodesic` mode and `ExactBackend` ignore
-  weights, as for any other value.
+  polygon is accepted as input. At least one weight must be positive.
 - **Tilegram documents: hand-edited tiles go back into a tile map.** `SymbolCartogram.to_tilegram()` writes the tiles of
   `layout="tiles"` as a JSON document, `apply_tilegram(document)` returns a new cartogram with the edited assignment and
   recomputed metrics, and `SymbolCartogram.from_tilegram(document)` builds a cartogram from a document of any producer.
@@ -681,8 +815,7 @@ The breaking changes below make the next release 3.0.0. The
 - **`premorph` in Voronoi cartograms on the sphere.** `create_voronoi_cartogram(..., premorph=True)` and a
   `MorphOptions` work with `projection="sphere"` and with `"auto"` for data computed on the sphere: the flow cartogram
   runs on the sphere and the cells start from the morphed regions. `VoronoiOptions.prescale_components` works with it.
-  `SphereBackend.generator_anchor` holds the generators near their starting positions, as
-  `RasterBackend.generator_anchor` does; `None` is 0.25 with `premorph` and 0 otherwise. A `premorph` whose flow
+  `VoronoiOptions.generator_anchor` holds the generators near their starting positions; `None` is 0.25 with `premorph` and area control, and 0 otherwise. A `premorph` whose flow
   cartogram does not converge, on the sphere or in a plane, warns and suggests more iterations or a
   `component_scaling`.
 - **Cartograms on the sphere.** With `projection="sphere"`, or with `"auto"` for data of the whole earth, the flow
@@ -996,9 +1129,9 @@ The breaking changes below make the next release 3.0.0. The
   relaxation on the morphed regions; the flow result is kept in
   `result.premorph`. Without weights the morph equalizes the region areas.
   ([#112](https://github.com/bright-fakl/carto-flow/pull/112))
-- **`RasterBackend(generator_anchor=a)`** pulls each generator toward its
+- **`VoronoiOptions(generator_anchor=a)`** pulls each generator toward its
   starting position (strength in `[0, 1]`). The default is `0.25` with `premorph`
-  and `0` otherwise, so runs without `premorph` are unchanged.
+  and area control, and `0` otherwise.
   ([#112](https://github.com/bright-fakl/carto-flow/pull/112))
 - **`VoronoiOptions.area_error_tol`** (default `0.01`): the tolerance on weighted
   cell areas relative to their share of the boundary area.
@@ -1131,16 +1264,13 @@ The breaking changes below make the next release 3.0.0. The
   is now 58.6 % (it was 4.5 % while the true mean error was 58.5 %). `0` disables
   the floor.
   ([#121](https://github.com/bright-fakl/carto-flow/pull/121))
-- **Weighted Voronoi cells follow their weights.** With `weights` and euclidean
-  labeling, `RasterBackend` builds power diagrams (straight, convex-before-clipping
+- **Weighted Voronoi cells follow their weights.** With `weights`, the cells are power diagrams (straight, convex-before-clipping
   cells) and solves the final areas exactly, so every cell is within
   `area_error_tol` of its weight share; on the 49 states the mean area error is
-  0.04 % against 77.6 % before. Every weighted `RasterBackend` result changes;
-  unweighted results are unchanged. A weighted run that misses the tolerance is
-  reported as `converged=False` with a `RuntimeWarning`, which includes
-  `ExactBackend` and `distance_mode="geodesic"`, since both still ignore weights.
+  0.04 % against 77.6 % before. Every weighted result changes. A weighted run that misses the tolerance is
+  reported as `converged=False` with a `RuntimeWarning`.
   ([#111](https://github.com/bright-fakl/carto-flow/pull/111))
-- **The weighted `ElasticBoundary`** is driven by the input density carried along by
+- **The weighted elastic outline** is driven by the input density carried along by
   the boundary flow, keeps the boundary area at its initial value, and its step is
   about twice as fast.
   ([#111](https://github.com/bright-fakl/carto-flow/pull/111))
@@ -1174,17 +1304,6 @@ The breaking changes below make the next release 3.0.0. The
   | `Cartogram.plot`, `plot_cartogram` | `legend_kwds` | `legend_kwargs` |
   | both `preview_modulator` functions | `show_colorbar`, `colorbar_kwargs`, `diff_colorbar_kwargs`, `heatmap_colorbar_kwargs` | `legend`, `legend_kwargs`, `diff_legend_kwargs`, `heatmap_legend_kwargs` |
   | `DensityPlotOptions`, `VelocityPlotOptions` | `colorbar`, `colorbar_kwargs` | `legend`, `legend_kwargs` |
-- **Voronoi tuning settings become internal.** A non-default value of
-  `RasterBackend.relaxation`, `area_equalizer_rate`, `weight_ramp_iters`,
-  `output_resolution` and `cell_smoothing_px`, `ExactBackend.relaxation`,
-  `ElasticBoundary.step_scale`, `density_smooth` and `min_boundary_points`, and
-  `VoronoiOptions.adj_min_shared_length` warns and will no longer be accepted in the
-  next major release; the defaults are the tested values.
-  ([#126](https://github.com/bright-fakl/carto-flow/pull/126))
-- **`AdhesiveBoundary` and `ElasticBoundary.adhesion_strength`** are deprecated and
-  will be removed in the next major release; use `ElasticBoundary` (strength 0.02 to
-  0.05), or `generator_anchor` with `premorph`.
-  ([#126](https://github.com/bright-fakl/carto-flow/pull/126))
   | `SymbolCartogram.plot`, `plot_symbols` | `column`, `label` | `facecolor`, `labels` |
   | `SymbolCartogram.plot`, `plot_symbols` | `legend_kwds`, `edge_legend_kwds`, `hatch_legend_kwds`, `linewidth_legend_kwds`, `alpha_legend_kwds`, `label_legend_kwds` | the same with `_kwargs` |
   | `plot_comparison` (symbol) | `column` | `facecolor` |
@@ -1270,10 +1389,10 @@ The breaking changes below make the next release 3.0.0. The
   near them. For the 177 countries with a population, `premorph=True` gave 21 cells more than 10 % off, and now gives
   none; without `premorph` the solve also reaches the targets. A solve that already converged takes about as long as
   before, and one that has to resolve tiny targets takes longer. Weights that no cells can follow
-  (see `SphereBackend`) are still reported with a warning. The offset solve of `RasterBackend` on an outline and the one on the sphere now use the same ascent; a step of the first is accepted when the gradient of the dual function still points along it, so its areas differ slightly from before (within `area_error_tol`).
+  are still reported with a warning. The offset solve on flat maps and the one on the sphere now use the same ascent; a step of the first is accepted when the gradient of the dual function still points along it, so its areas differ slightly from before (within `area_error_tol`).
 - **Weighted Voronoi cartograms fit their areas on an outline of separate parts.** With the default `boundary="union"`
   and an outline of several landmasses (countries of the world, the United States with Alaska and Hawaii, Europe), the
-  offset solve of `RasterBackend` stalled for weights that differ by orders of magnitude: dozens of cells collapsed and
+  offset solve stalled for weights that differ by orders of magnitude: dozens of cells collapsed and
   the mean area error ran to thousands of percent, while `boundary="bbox"` converged. The solve now maximizes the dual
   function of the areas, which has no such stall, and every cell reaches its area within `area_error_tol`. Results that
   converged before stay within the same tolerance; the run is up to about 2 times slower on them.
@@ -1336,8 +1455,7 @@ The breaking changes below make the next release 3.0.0. The
   suggests adding the regions between the parts, morphing first, or a boundary in one piece such as `boundary="bbox"`.
   A result that does not converge because its cells fall into groups with no shared boundary on the land says so. The
   exact area solve stops when its error no longer falls, instead of after 200 iterations: a result that does not
-  converge takes seconds instead of minutes. `SphereBackend(stall_iterations=...)` sets after how many
-  iterations, or turns this off with `None`.
+  converge takes seconds instead of minutes.
 - **Run time of the Voronoi cartogram on the sphere.** The sample areas, the cell polygons and their derivatives are
   computed in compiled loops, and a cell is intersected only with the parts of the land it can meet. The world takes
   about 3 times less time with `boundary="union"` and 6 times less with `boundary="bbox"`; the cells are unchanged.
@@ -1435,7 +1553,7 @@ The breaking changes below make the next release 3.0.0. The
   although its signed area was negative, so the region got negative coverage and
   was clipped to zero. Rings are now oriented by their signed area.
   ([#124](https://github.com/bright-fakl/carto-flow/pull/124))
-- **Long `ElasticBoundary` runs could drop the mainland and collapse the
+- **Long runs with an elastic outline could drop the mainland and collapse the
   boundary:** when a rebuilt ring was self-intersecting, `make_valid` returned a
   geometry collection and only items of type `Polygon` were kept.
   ([#111](https://github.com/bright-fakl/carto-flow/pull/111))

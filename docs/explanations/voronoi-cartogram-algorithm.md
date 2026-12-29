@@ -9,14 +9,51 @@ initially placed at geometry centroids — until each point's cell has the
 correct target area. Without weights the result approximates a **Centroidal
 Voronoi Tessellation** (CVT): a tessellation of equal-area cells where every
 generator is the centroid of its own cell. With weights the cells are
-**power cells** (see [Weighted cells](#weighted-cells-power-diagrams)): convex
+**power cells** (see [Cells with target areas](#cells-with-target-areas-power-diagrams)): convex
 polygons with straight edges whose areas are proportional to the weights.
 
-The implementation lives in
-[`backends.py`](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/voronoi_cartogram/backends.py)
-and the `fields/` package.
+The implementation lives in the
+[`fields/`](https://github.com/bright-fakl/carto-flow/tree/main/src/carto_flow/voronoi_cartogram/fields) package.
 The entry point is `create_voronoi_cartogram()`
 ([`api.py`](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/voronoi_cartogram/api.py)).
+
+Two arguments set the cells and the outline: `area_control` (equal or weighted areas, or plain Voronoi cells) and
+`elasticity` (a rigid or an elastic outline). On the sphere (`projection="sphere"`) the areas are always controlled and
+the outline is rigid.
+
+## A Step at a Time
+
+The two animations run on the same toy map, an island with eleven regions, and start the points at the centroids of
+the regions. A run repeats one step until the points settle. The animations show the first steps as motions and the
+later ones as single frames; the motion between two states is drawn for the eye only.
+
+### Relaxation Only
+
+![Plain cells on an island: the cell sizes are very unequal at the start; step by step every point moves to the middle of its cell and the cells become evenly spread and of roughly equal size](../generated/diagrams/voronoi_relaxation.gif)
+
+With `area_control=False` every place belongs to the nearest point. A step builds these cells and moves every point to
+the middle (the centroid) of its cell. A moved point has other places nearest to it, so the next cells differ and have
+new middles. Repeating this spreads the points evenly. Large cells shrink and small cells grow, to roughly but not
+exactly equal sizes.
+
+### Relaxation and Resizing
+
+![Cells with unequal targets on an island: each step first resizes the cells to their target areas with the points at rest, then moves the points to the middle of their cells, which gives new cells that miss their targets until the next step](../generated/diagrams/voronoi_area_control.gif)
+
+With area control, here with unequal weights, each step has two halves.
+
+1. **Resize.** The points stay. Every cell has one number, its offset, and raising it moves the borders of the cell
+   outward. The offsets are solved until every cell has its target area. For any positions of the points there are
+   offsets that give these areas, so one step reaches them.
+2. **Move.** Every point moves to the middle of its cell. The cells now belong to other positions: their shapes change,
+   and with them their areas, so they miss their targets again.
+
+The next step solves the offsets once more. The moves get smaller from step to step, and so do the misses. The areas
+are right after the first half of every step; repeating is needed because the points and shapes settle only over many
+steps. The equations behind the offsets are in
+[Cells with Target Areas](#cells-with-target-areas-power-diagrams).
+
+---
 
 ## Mathematical Foundation
 
@@ -36,32 +73,28 @@ of its cell.
 
 ### Error Metric
 
-During relaxation, convergence is tracked by the **area coefficient of
-variation** (area CV) of the relaxation cells:
-
-$$
-\text{area\_cv} = \frac{\sigma(a_i / a_i^{\text{target}})}{\bar{a} / \bar{a}^{\text{target}}}
-$$
-
-where $a_i$ is the current cell area and $a_i^{\text{target}} \propto w_i$.
-Lower is better; zero means perfect proportionality.
-
 The output cells are judged by the **mean area error**
 `metrics["mean_area_error_pct"]`, the mean of $|a_i / a_i^{\text{target}} - 1|$
 over the final polygons (and `max_area_error_pct`, its maximum).
 
+`convergence_history` records the **largest step** of every iteration, the
+distance that the generator that moved furthest has moved, in CRS units (meters
+on the sphere). It is what a run converges on (see
+[Convergence Criteria](#convergence-criteria)).
+
 ### Lloyd Relaxation Update
 
-Each iteration applies one step of **Lloyd relaxation** with
-successive over-relaxation (SOR):
+Each iteration moves every generator toward the centroid of its cell, a step of
+**Lloyd relaxation**:
 
 $$
-\mathbf{p}_i^{\text{new}} = \mathbf{p}_i + \alpha \left(\mathbf{c}_i - \mathbf{p}_i\right)
+\mathbf{p}_i^{\text{new}} = \mathbf{c}_i
 $$
 
-where $\mathbf{c}_i$ is the weighted centroid of cell $V_i$ and $\alpha > 1$
-is the over-relaxation factor (SOR accelerates convergence compared to
-$\alpha = 1$).
+where $\mathbf{c}_i$ is the centroid of cell $V_i$. With area control the cells are power cells whose offsets are
+solved before every step, so that they have their target areas (see
+[Cells with target areas](#cells-with-target-areas-power-diagrams)). Springs and the generator anchor, both off by
+default, change the target of a step.
 
 ---
 
@@ -84,13 +117,13 @@ flowchart LR
 
     subgraph Loop[ITERATION LOOP]
         direction TB
-        L1[Label pixels / compute cells<br/>euclidean or geodesic BFS]
-        L1 --> L2[Compute weighted centroid<br/>of each cell]
-        L2 --> L3[Over-relaxed update<br/>p ← p + α·c − α·p]
+        L1[Solve offsets for the target areas<br/>power cells, with area control]
+        L1 --> L2[Compute centroid<br/>of each cell]
+        L2 --> L3[Move generators<br/>to the centroids]
         L3 --> L4[Constrain points<br/>inside boundary]
         L4 --> L5[Optional: topology repair]
-        L5 --> L6[Compute area CV]
-        L6 --> L7{Converged<br/>or max_iter?}
+        L5 --> L6[Largest step of a generator]
+        L6 --> L7{Settled, stalled<br/>or max_iter?}
         L7 -->|No| L1
         L7 -->|Yes| L8[Return VoronoiCartogram]
     end
@@ -109,30 +142,32 @@ flowchart LR
 
 ### Per-Iteration Steps
 
-**Pixel labeling / cell computation** differs by backend (see [Backends](#the-two-backends)).
+**Cell computation**: the cells are computed as polygons clipped to the outer boundary, and measured exactly. With
+`area_control=True` they are power cells with solved offsets; with `area_control=False` all offsets are zero, which
+gives plain Voronoi cells.
 
-**Centroid**: For the raster backend, the centroid of cell $i$ is the mean
-position of the pixels $k$ assigned to it:
+**Centroid**: the centroid $\mathbf{c}_i$ of cell $i$ is the area centroid of the
+part of the cell inside the outer boundary, computed from the cell polygon. Distances
+are straight lines: a cell can reach across water to land on the other side of a bay or lake.
 
-$$
-\mathbf{c}_i = \frac{1}{|V_i|} \sum_{k \in V_i} \mathbf{x}_k
-$$
-
-**Over-relaxed update**: $\mathbf{p}_i \leftarrow \mathbf{p}_i + \alpha(\mathbf{c}_i - \mathbf{p}_i)$.
-With `RasterBackend(generator_anchor=a)` the target $\mathbf{c}_i$ is replaced by
-$(1 - a)\,\mathbf{c}_i + a\,\mathbf{s}_i$, where $\mathbf{s}_i$ is the
-generator's starting position (see [Flow Pre-morph and Generator Anchor](#flow-pre-morph-and-generator-anchor)).
+**Update**: $\mathbf{p}_i \leftarrow \mathbf{c}_i$. With `VoronoiOptions(generator_anchor=a)` the target
+$\mathbf{c}_i$ is replaced by $(1 - a)\,\mathbf{c}_i + a\,\mathbf{s}_i$, where $\mathbf{s}_i$ is the generator's
+starting position (see [Flow Pre-morph and Generator Anchor](#flow-pre-morph-and-generator-anchor)). With
+`adjacency_spring` or `intra_group_spring`, a pull toward input neighbors that have drifted apart is added.
 
 **Boundary constraint**: any generator that drifts outside the outer boundary is hard-snapped back to the nearest boundary edge point.
 
+**Bouncing generators** (flat maps): a generator whose move reverses the one before it, eight times in a row, is
+bouncing between two spots, for example where a spring pulls against the relaxation. Its step is then halved at each
+further reversal, and doubles again after eight moves in a row that do not reverse.
+
 ---
 
-## Weighted Cells: Power Diagrams
+## Cells with Target Areas: Power Diagrams
 
 Plain Voronoi cells of centroidal generators have roughly equal areas, so
-they cannot represent weights by themselves. With weights, `RasterBackend`
-(euclidean distance) assigns each point $\mathbf{x}$ to the generator that
-minimizes the **power distance**
+they cannot represent weights by themselves. With `area_control=True`, each point $\mathbf{x}$ belongs to the
+generator that minimizes the **power distance**
 
 $$
 |\mathbf{x} - \mathbf{p}_i|^2 - \lambda_i,
@@ -144,117 +179,91 @@ intersection of half-planes: a convex polygon (before clipping to the outer
 boundary) that shares its edges exactly with its neighbors. Raising
 $\lambda_i$ grows cell $i$.
 
-**During relaxation** the offsets are adapted on the raster: each iteration
-moves $\lambda_i$ by `area_equalizer_rate` $\cdot\, 2 (a_i^{\text{target}} - a_i)$,
-so the offsets accumulate each cell's area deficit, and the generators move to
-the centroids of their power cells. While the generators are still far from
-their centroids the offsets also decay slightly each iteration; this damps the
-interplay between offset and generator updates, which otherwise oscillates when
-many generators start clustered. The target areas are ramped from equal to
-weight-proportional over `weight_ramp_iters` iterations.
+**Every iteration** has two halves. First, with the generators fixed, the
+offsets are solved until every cell is within 0.1 % of its target area. Then,
+with the cells as they are, every generator moves to the centroid of its cell.
+The offsets move along: each is changed so that the generator has the same power
+distance to that centroid as before, which keeps the next solve short. The
+areas are therefore right at every iteration, and the iterations only settle
+where the cells lie and what shape they have. Without weights the targets are
+equal.
 
-**A weight of zero** gives a target area of zero. The generator takes part in the relaxation, where its offset falls
-until it holds no pixels, and is left out of the final cells. Its cell is a polygon collapsed to a point at the
-generator.
+**A weight of zero** gives a target area of zero. The generator takes no part in the cells and stays where it is. Its
+cell is a polygon collapsed to a point at the generator.
 
-**Final cells** are computed exactly. For fixed generators, offsets that give
-every cell its target area exist and are unique up to a common constant; they
-maximize a concave function whose gradient is the area deficit and whose
-Hessian has the entries
+**The solve.** For fixed generators, offsets that give every cell its target
+area exist and are unique up to a common constant; they maximize a concave
+function whose gradient is the area deficit and whose Hessian has the entries
 
 $$
 \frac{\partial a_i}{\partial \lambda_j} = -\frac{L_{ij}}{2\,|\mathbf{p}_i - \mathbf{p}_j|}, \qquad
 \frac{\partial a_i}{\partial \lambda_i} = \sum_{j \ne i} \frac{L_{ij}}{2\,|\mathbf{p}_i - \mathbf{p}_j|},
 $$
 
-where $L_{ij}$ is the length of the shared edge inside the boundary. Starting
-from the relaxation's offsets, a damped Newton method on the exact clipped
-polygon areas solves for these offsets until every cell is within
-`VoronoiOptions.area_error_tol` (default 1 %) of its target, usually in two to
-five steps. The power diagram itself comes from the lower convex hull of the
-lifted points $(\mathbf{p}_i, |\mathbf{p}_i|^2 - \lambda_i)$. The targets are
-weight-proportional shares of the final boundary area, which an
-`ElasticBoundary` may have changed.
+where $L_{ij}$ is the length of the shared edge inside the boundary. A damped
+Newton method solves for the offsets. A cell that a step leaves without land
+gets its offset raised until it holds some again. The power diagram comes from
+the lower convex hull of the lifted points
+$(\mathbf{p}_i, |\mathbf{p}_i|^2 - \lambda_i)$, and areas, centroids and edge
+lengths are computed from the vertices of the cells clipped to the boundary. The
+targets are weight-proportional shares of the current boundary area, which an
+elastic outline may change. The returned cells are solved until every one is
+within `VoronoiOptions.area_error_tol` (default 1 %) of its target.
 
 The run reports `converged=False`, with a warning that states the mean and
-maximum errors, whenever the mean area error of a weighted result exceeds
+maximum errors, whenever the mean area error of the result exceeds
 `area_error_tol`.
 
-**Limits.** The Newton step keeps the generators fixed, so it fixes the areas
-but not the shapes: when the relaxation has not settled (too few iterations, or
-target cells only a few pixels large at the chosen `resolution`), some
-generators end up far from the centroid of their cell, and small cells can
-become thin slivers. A convex cell clipped to a non-convex boundary can also
-split into several parts across a bay or lake. `ExactBackend` and
-`distance_mode="geodesic"` ignore weights.
+**Limits.** The areas are right whatever the positions, but the shapes are not:
+when the positions have not settled (a small `n_iter`), many generators lie far
+from the centroid of their cell or outside it, and small cells can become thin
+slivers. A convex cell clipped to a non-convex boundary can also split into
+several parts across a bay or lake.
 
 ---
 
-## The Two Backends
+## Plain Cells
 
-### RasterBackend (default)
-
-Labels a raster grid of `resolution × resolution` pixels by the nearest
-generator. The weighted centroid of each label region is then computed as
-a pixel average.
-
-**Speed**: 10–50× faster than the exact backend because centroid computation reduces to array indexing (no geometric intersection).
-
-Key parameters:
-
-| Parameter | Default | Description |
-|---|---|---|
-| `resolution` | 300 | Pixel grid size (longer axis) |
-| `distance_mode` | `"euclidean"` | `"euclidean"` or `"geodesic"` (unweighted only; see [Geodesic Labeling](voronoi-cartogram-geodesic-labeling.md)) |
-| `boundary` | `None` | `None` (rigid) or `ElasticBoundary` |
-| `adjacency_spring` | 0.0 | Spring strength preserving adjacency; little effect with `premorph` |
-| `intra_group_spring` | `None` | Spring strength between adjacent regions of the same `group_by` group; keeps groups whole on a fixed or elastic outline |
-| `generator_anchor` | `None` | Pull of the generators toward their starting positions; `None` = 0.25 with `premorph`, else 0 |
-
-The relaxation schedule, the power-diagram offset rate and ramp, the output resolution and the cell smoothing are internal tuning settings; passing a non-default value is deprecated (see [Internal and deprecated settings](#internal-and-deprecated-settings)).
-
-### ExactBackend
-
-Computes `scipy.spatial.Voronoi` on the generator points augmented with
-mirror points at the boundary, then clips each infinite/bounded cell to the
-outer boundary using shapely intersection.
-
-**Accuracy**: geometrically exact cells. Useful for small datasets or when
-precise cell shapes matter for downstream analysis.
-
-**Limitation**: does not support `ElasticBoundary`.
+With `area_control=False` all offsets are zero: every place belongs to the nearest generator. The areas are not
+controlled. Relaxation makes them roughly, not exactly, equal, and the run is not judged by its area errors.
+`metrics["mean_area_error_pct"]` still states how far the areas are from equal shares, or from shares of the `weights`.
+`weights` size the regions before the run through `premorph` or `prescale_components`; without either, they raise a
+`ValueError`. The sphere has no plain cells.
 
 ---
 
-## Relaxation Schedule
+## Sensitivity to the Input
 
-The relaxation schedule is an internal setting (see [Internal and deprecated settings](#internal-and-deprecated-settings)). The over-relaxation factor $\alpha$ controls step size. A value $\alpha > 1$
-(SOR) converges faster than plain Lloyd ($\alpha = 1$) but can overshoot if
-too large.
-
-`RelaxationSchedule(start, decay, minimum)` decays the factor geometrically:
-
-$$
-\alpha_i = \max(\text{minimum},\ \text{start} \times \text{decay}^i)
-$$
-
-The default `"overrelax"` is `RelaxationSchedule(start=1.9, decay=0.98, minimum=1.0)`.
+Cells that share no border with each other can often be arranged in more than one stable way. Where two arrangements
+are close, a small difference of the input (start points or weights) can grow over the iterations until another
+arrangement is reached. Differences of some meters leave the result unchanged; differences that are not small compared
+with the cells can rearrange a part of the map. `generator_anchor` holds the generators nearer to where they started.
 
 ---
 
 ## Convergence Criteria
 
-The algorithm stops at the first satisfied condition:
+On flat maps the run stops at the first satisfied condition:
 
-| Criterion | Parameter | Description |
+| `stop_reason` | Condition | `converged` |
 |---|---|---|
-| Area CV tolerance | `area_cv_tol` | Stop when `area_cv < area_cv_tol` |
-| Displacement tolerance | `tol` | Stop when max centroid displacement per iter < `tol` (in CRS units) |
-| Iteration limit | `n_iter` | Hard stop after `n_iter` iterations (default 30) |
+| `"settled"` | the largest step of an iteration stays below 1 % of the square root of the mean cell area for 10 iterations (`tol=None`) | `True` |
+| `"stalled"` | the median over 100 iterations of the largest step has not fallen by 10 % for 300 iterations (`tol=None`) | `False`, with a warning |
+| `"tol"` | the largest step of one iteration is below `tol`, in CRS units | `True` |
+| `"step_limit"` | `n_iter` iterations are done (default 2000) | `False`, with a warning |
 
-`metrics["converged"]` is `True` when `area_cv_tol` or `tol` stopped the run.
-For weighted runs it is additionally `False` when the mean area error of the
-output cells exceeds `area_error_tol`.
+Both rules of `tol=None` wait until an elastic outline has stopped. A number as
+`tol` replaces them, so `tol=0` runs `n_iter` iterations. `converged` is also
+`False` when the mean area error of the result exceeds `area_error_tol`.
+
+The areas are right after every iteration, so what takes time is settling the
+positions: tens of iterations for the US states, around a hundred for the
+congressional districts, and several hundred for the counties with population
+weights. A larger `tol` stops earlier, with cells that are a little less regular.
+A run stalls when something keeps moving the generators, as
+`intra_group_spring` still can on a weighted map.
+
+On the sphere there is no such monitor: `n_iter` defaults to 30.
 
 ---
 
@@ -268,8 +277,8 @@ the Lloyd iteration starts. This is the same routine used by the flow cartogram
 
 A group that shrinks is scaled fully; a group that grows stops before it overlaps another group.
 
-Prescaling reduces initial area CV, allowing faster convergence with fewer
-iterations. It is particularly effective when some regions are far from their
+Prescaling brings the areas closer to their targets at the start, allowing faster
+convergence with fewer iterations. It is particularly effective when some regions are far from their
 target areas at the start.
 
 With `premorph`, the flow cartogram morph pre-scales its components too (it
@@ -288,19 +297,19 @@ components already have their sizes, and the Voronoi run does not pre-scale.
 By default the outer boundary is **fixed**: generators are constrained inside
 it and the boundary polygon does not change.
 
-**`ElasticBoundary(strength)`**: the boundary vertices are advected by an
+**`elasticity=e`**, with $e \in (0, 1]$: the boundary vertices are advected by an
 FFT-derived velocity field, so the outline flexes to accommodate large area
-changes. Available on `RasterBackend` only.
+changes. The field is computed on a grid of `VoronoiOptions.grid_resolution` cells along its longer side.
 The field is driven by the input density: every pixel of the initial boundary
 carries the density of the input region it lies in (weight divided by region
 area, with weight 1 per region without weights), and these values move with the
 same flow as the boundary. The boundary therefore moves outward next to regions
 whose weight share exceeds their area share (for population, the dense
 northeastern states) and inward next to the others. Without weights it deforms
-toward regions of equal area, the common target of the cells. Inside the
+toward regions of equal area, the common target of the cells with area control. Inside the
 boundary the carried density is scaled to hold the total weight, and outside it
 keeps the initial mean, so the boundary changes shape but keeps its initial
-area. The cells inside still match the weights exactly.
+area. With area control the cells inside still match their targets.
 
 The outlines of the input regions move with the flow too. Their areas give the
 *mismatch*, the share of the map area that belongs to the wrong region:
@@ -308,22 +317,12 @@ The outlines of the input regions move with the flow too. Their areas give the
 $$D = \tfrac12 \sum_i \left| \frac{a_i}{\sum_j a_j} - \frac{w_i}{\sum_j w_j} \right|$$
 
 with `a_i` the area of carried region `i` and `w_i` its weight. The boundary
-stops once `D` has fallen by the share `0.85 * strength` of its value on the
+stops once `D` has fallen by the share `0.85 * elasticity` of its value on the
 input, or when it stops falling. A boundary takes one step per iteration and
-needs more iterations the larger `strength` is; a run with too few of them
+needs more iterations the larger `elasticity` is; a run with too few of them
 removes less. Once the boundary has stopped, the remaining iterations only
 relax the generators. It gets vertices at most one grid cell apart, and the
 flow is applied in substeps small enough to keep it one-to-one.
-
----
-
-## Internal and deprecated settings
-
-These settings are tuned internally; the defaults are the tested values. Passing a non-default value works but warns, and will no longer be accepted in the next major release: `relaxation` (`RasterBackend`, `ExactBackend`), `RasterBackend.area_equalizer_rate`, `RasterBackend.weight_ramp_iters`, `RasterBackend.output_resolution`, `RasterBackend.cell_smoothing_px`, `ElasticBoundary.step_scale`, `ElasticBoundary.density_smooth`, `ElasticBoundary.min_boundary_points` and `VoronoiOptions.adj_min_shared_length`.
-
-Deprecated, to be removed in the next major release: `AdhesiveBoundary` and `ElasticBoundary.adhesion_strength`. Use `ElasticBoundary`, or `generator_anchor` with `premorph`, instead.
-
-`VoronoiOptions.fix_topology` stays a regular option; with `weights` it makes the run much slower and can move generators away from their weighted positions, so it suits unweighted runs (the run warns).
 
 ---
 
@@ -340,7 +339,7 @@ and their areas exact; it usually needs far fewer iterations than on the
 original outline. Without weights the morph equalizes the region areas. A
 `MorphOptions` can be passed instead of `True`. Morphed rings that are not
 valid polygons are repaired with `make_valid`, keeping only the polygonal
-parts. The boundary stays rigid unless the backend has an `ElasticBoundary`.
+parts. The outline is rigid unless `elasticity` is above 0.
 
 **Cells and region shapes.** A cell takes its region's area and, approximately,
 its position, not its outline. It is built from one generator and is convex
@@ -352,8 +351,15 @@ morphed region then belongs to the cells of its neighbors. A higher
 them follow thin shapes. Where outlines matter, use the flow cartogram.
 
 On the sphere (`projection="sphere"`) the flow cartogram runs on the sphere, and
-`SphereBackend.generator_anchor` is the anchor described below; `boundary="bbox"`
+`VoronoiOptions.generator_anchor` is the anchor described below; `boundary="bbox"`
 (the whole earth) and a polygon are not changed by the morph.
+
+On the sphere the cells are bounded by great circles, and every iteration has two steps. The factor of each generator
+(the sphere counterpart of the power offset) is solved for with a damped Newton method on the exact cells, until every
+cell holds its target area within 0.01 %. Then each generator moves to the middle of its cell, the direction of the
+integral of the unit vector over the part of the cell on the land. Both are exact, so a small change of the input makes
+a small change of each step. The relaxation itself can still amplify a difference over the iterations: where two
+arrangements of the cells are both stable, a small change can decide between them.
 
 On the sphere, a longitude and latitude edge of the input or of a boundary
 polygon that is longer than 1 degree is the shortest path between its end points
@@ -368,7 +374,7 @@ flow cartogram, which the straight lines of the exported polygons only
 approximate; with another `projection` the exported polygons are used. Without
 `landmarks=`, the landmarks of the result are placed in the cells, from the
 positions the result gave them; `landmarks={}` leaves them out. No anchor
-is applied unless the backend sets `generator_anchor`: with
+is applied unless `VoronoiOptions.generator_anchor` is set: with
 `generator_anchor=0.25`, passing a flow result in the plane gives the same cells
 as `premorph` with the options of that flow. Self-intersecting regions of a
 result raise the same error as in a GeoDataFrame; pass
@@ -382,20 +388,21 @@ moves toward its centroid and takes it over. In the US population cartogram,
 Texas' morphed region reaches south along the Gulf coast to the Mexican border.
 In the first iterations the offsets have not grown yet, so Texas' cell is far
 smaller than its target while Louisiana's is larger than its own and includes
-south Texas, and the over-relaxed steps carry Louisiana's generator into south
+south Texas, so that Louisiana's generator moves into south
 Texas. Once the offsets have caught up, the cells form a centroidal power
 diagram and stay that way: Louisiana's cell sits on the Texas coast.
 
-**Anchor.** With `RasterBackend(generator_anchor=a)` or `SphereBackend(generator_anchor=a)`, $a \in [0, 1]$, each step
+**Anchor.** With `VoronoiOptions(generator_anchor=a)`, $a \in [0, 1]$, each step
 moves a generator toward $(1 - a)\,\mathbf{c}_i + a\,\mathbf{s}_i$, so the
 generators settle between the centroids of their cells and their starting
 positions. The power offsets still give every cell its target area, because a
 power diagram can realize any target areas for any generator positions; the
 anchor only trades cell compactness for staying close to the starting layout.
 `a = 0` is plain Lloyd relaxation, `a = 1` keeps the generators at their
-starting positions. With `premorph`, `generator_anchor=None` (the default)
-uses `a = 0.25`; otherwise it uses 0, the plain relaxation. With an
-`ElasticBoundary` the starting positions are moved with the boundary flow.
+starting positions. With `premorph` and `area_control=True`, `generator_anchor=None` (the default)
+uses `a = 0.25`; otherwise it uses 0, the plain relaxation. Plain cells have no anchor by default: relaxation is all
+that spaces them evenly, and an anchor stops it short, leaving cells of uneven sizes. With an
+elastic outline the starting positions are moved with the boundary flow.
 
 The anchor keeps regions near their morphed locations at the cost of less
 compact cells, with generators further from their cell centroids. On the
@@ -414,28 +421,25 @@ outline is cut into two or more parts, and small islands become separate
 parts of the cell that owns them. The areas stay exact (the area of a cell is
 the sum of its parts), but a region can appear in more than one piece. This is
 more frequent with `premorph`, whose morphed outline has narrow necks and
-bays (432 congressional districts: 43 cells with a second part above 1 % of
-their area, against 15 to 23 on the original outline). To reduce it, simplify
+bays. To reduce it, simplify
 the outline (`simplify_tol`), choose a more compact outline (`boundary="convex_hull"`,
-`"bbox"` or `"circle"`), or use an `ElasticBoundary`. Geodesic labeling avoids
-assignments across bays but is available only without weights.
+`"bbox"` or `"circle"`), or use `elasticity`.
 
 ---
 
 ## Limitations
 
 **Fixed topology order.** Voronoi cells are assigned to generators by position;
-if two generators cross, their cell assignments may swap unexpectedly. Use
-`TopologyRepair` or `repair_topology()` to detect and fix this (see
-[Contiguity Repair](voronoi-cartogram-contiguity.md)).
+if two generators cross, their cell assignments may swap unexpectedly.
+`analyze_topology()` detects this, and on unweighted maps the
+[topology repair](voronoi-cartogram-contiguity.md) fixes it.
 
 **Boundary artifacts.** The outer boundary is treated as hard walls. Peripheral
 generators may cluster near the boundary if their target area is large compared
-to available boundary-adjacent space. `ElasticBoundary` mitigates this.
+to available boundary-adjacent space. An elastic outline (`elasticity`) mitigates this.
 
-**Resolution trade-off (RasterBackend).** Higher `resolution` gives smoother
-cell boundaries and more accurate centroids but increases memory and compute
-time quadratically. Values of 300–512 are typical.
+**Grid resolution.** `grid_resolution` affects the elastic outline only; memory and time grow quadratically with it.
+Values of 300-512 are typical.
 
 ## Landmarks
 

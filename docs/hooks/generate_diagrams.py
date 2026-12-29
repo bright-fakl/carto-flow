@@ -2,15 +2,16 @@
 
 ``docs/diagrams/make_flow_algorithm_figures.py`` draws the figures of the flow cartogram algorithm explanation and
 ``docs/diagrams/make_validity_figures.py`` those of the output validity explanation and
-``docs/diagrams/make_compaction_figures.py`` those of the compaction explanation, with the colors of the default
-plot style. They are written to ``docs/generated/diagrams``, which is not committed, like the output of the gallery,
+``docs/diagrams/make_compaction_figures.py`` those of the compaction explanation and
+``docs/diagrams/make_voronoi_figures.py`` the animations of the Voronoi algorithm explanation, with the colors of the
+default plot style. They are written to ``docs/generated/diagrams``, which is not committed, like the output of the gallery,
 so they follow the style when it changes.
 """
 
 import importlib.util
 from pathlib import Path
 
-SCRIPTS = ("make_flow_algorithm_figures", "make_validity_figures", "make_compaction_figures")
+SCRIPTS = ("make_flow_algorithm_figures", "make_validity_figures", "make_compaction_figures", "make_voronoi_figures")
 
 
 def on_pre_build(config):

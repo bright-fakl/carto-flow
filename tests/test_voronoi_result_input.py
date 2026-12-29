@@ -10,8 +10,6 @@ from carto_flow import compact_coverage
 from carto_flow.data import load_world
 from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, create_flow_cartogram
 from carto_flow.voronoi_cartogram import (
-    RasterBackend,
-    SphereBackend,
     VoronoiCartogram,
     VoronoiOptions,
     create_voronoi_cartogram,
@@ -75,7 +73,7 @@ def test_result_in_the_plane_equals_its_polygons(plane, projection):
 
 def test_result_with_the_anchor_equals_premorph(plane):
     frame, flow = plane
-    chained = _voronoi(flow, backend=RasterBackend(generator_anchor=0.25))
+    chained = create_voronoi_cartogram(flow, weights="value", options=OPTIONS.copy_with(generator_anchor=0.25))
     assert _difference(chained, _voronoi(frame, premorph=MORPH)) == 0
 
 
@@ -95,19 +93,17 @@ def test_other_projection_uses_the_exported_polygons(projected):
 
 def test_result_in_the_plane_on_the_sphere_is_its_polygons(projected):
     _, flow = projected
-    backend = SphereBackend(resolution=100)
-    a = _voronoi(flow, projection="sphere", backend=backend)
-    assert _difference(a, _voronoi(flow.to_geodataframe(), projection="sphere", backend=backend)) == 0
+    a = _voronoi(flow, projection="sphere")
+    assert _difference(a, _voronoi(flow.to_geodataframe(), projection="sphere")) == 0
 
 
 def test_result_on_the_sphere(sphere):
     _, flow = sphere
-    backend = SphereBackend(resolution=200)
-    result = _voronoi(flow, backend=backend)
+    result = _voronoi(flow)
     assert result.projection == "sphere" and result.metrics["converged"]
     # the polygons with points along the shortest paths give the same cells; those without do not cover the same land
     curved = flow.to_geodataframe(line_tolerance=100.0)
-    assert _difference(result, _voronoi(curved, projection="sphere", backend=backend)) < 1e-2
+    assert _difference(result, _voronoi(curved, projection="sphere")) < 1e-2
     land = shapely.union_all(curved.geometry.values)
     cells = shapely.union_all(_cells(result))
     straight = shapely.union_all(flow.to_geodataframe().geometry.values)
@@ -172,15 +168,13 @@ def test_the_landmarks_of_a_result_are_used_where_it_left_them(west, south, size
     given = _landmarks(frame)
     flow = create_flow_cartogram(frame, "value", options=MORPH, landmarks=given, **kwargs)
     assert _apart(flow.landmarks, given) > 0.01 * size
-    backend = SphereBackend(resolution=200) if kwargs else None
-
-    result = _voronoi(flow, backend=backend)
+    result = _voronoi(flow)
     assert list(result.landmarks) == ["cities", "parks"]
     assert list(result.landmarks["cities"]["name"]) == list("abcd")
     polygons = flow.to_geodataframe(line_tolerance=100.0) if kwargs else flow.to_geodataframe()
-    same = _voronoi(polygons, backend=backend, projection=flow.projection, landmarks=flow.landmarks)
+    same = _voronoi(polygons, projection=flow.projection, landmarks=flow.landmarks)
     assert _apart(result.landmarks, same.landmarks) < 1e-2 * size
-    original = _voronoi(polygons, backend=backend, projection=flow.projection, landmarks=given)
+    original = _voronoi(polygons, projection=flow.projection, landmarks=given)
     assert _apart(result.landmarks, original.landmarks) > 10 * _apart(result.landmarks, same.landmarks)
     cells = result.to_geodataframe().geometry
     assert all(
@@ -189,8 +183,8 @@ def test_the_landmarks_of_a_result_are_used_where_it_left_them(west, south, size
     )
 
     # given landmarks replace those of the result, and an empty dict takes none
-    assert list(_voronoi(flow, backend=backend, landmarks={"own": given["cities"]}).landmarks) == ["own"]
-    assert _voronoi(flow, backend=backend, landmarks={}).landmarks is None
+    assert list(_voronoi(flow, landmarks={"own": given["cities"]}).landmarks) == ["own"]
+    assert _voronoi(flow, landmarks={}).landmarks is None
 
 
 def test_the_landmarks_of_a_voronoi_result_and_of_a_flow_result_on_another_surface(projected):
@@ -202,9 +196,8 @@ def test_the_landmarks_of_a_voronoi_result_and_of_a_flow_result_on_another_surfa
     assert _apart(again.landmarks, same.landmarks) < 1e-3
 
     flow = create_flow_cartogram(frame, "value", options=MORPH, landmarks=given)
-    backend = SphereBackend(resolution=200)
-    result = _voronoi(flow, projection="sphere", backend=backend)
-    expected = _voronoi(flow.to_geodataframe(), projection="sphere", backend=backend, landmarks=flow.landmarks)
+    result = _voronoi(flow, projection="sphere")
+    expected = _voronoi(flow.to_geodataframe(), projection="sphere", landmarks=flow.landmarks)
     assert _apart(result.landmarks, expected.landmarks) == 0
 
 

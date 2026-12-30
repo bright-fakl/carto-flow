@@ -55,6 +55,8 @@ from .sweep import Outlines, components
 WATER = -1
 """Phase of the space outside all regions."""
 
+# a detached part below this share of its region's area is an island
+ISLAND_SHARE = 0.01
 # how often a chord that crosses is halved before it takes over the vertices of its stretch
 _HALVINGS = 12
 # a ring keeps about this many vertices: the arcs of a small ring are divided more finely than the spacing
@@ -486,7 +488,7 @@ def build_mesh(
     spacing_rel: float = 1 / 20,
     min_ring_vertices: int = _MIN_RING_VERTICES,
     snap_rel: float = 1e-7,
-    island_rel: float = 0.01,
+    island_rel: float = ISLAND_SHARE,
     obstacles: Obstacles | None = None,
 ) -> Mesh:
     """Mesh of the borders of a map in the plane with the arcs resampled to a uniform spacing.

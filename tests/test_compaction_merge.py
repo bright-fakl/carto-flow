@@ -202,3 +202,40 @@ def test_a_distance_on_the_sphere():
 def test_contact_distance_of_another_type(value):
     with pytest.raises(TypeError, match="merge_parts"):
         parse_contact(value)
+
+
+def mainland_and_islands(*corners, size=20, other=()):
+    """A square of 1000 and small square islands at the given lower left corners."""
+    islands = [box(x, y, x + size, y + size) for x, y in corners]
+    return [MultiPolygon([box(0, 0, 1000, 1000), *islands]), *other]
+
+
+def test_islands_within_the_contact_distance_join():
+    # a chain of three, far from the mainland: each gap is within the distance, the ends are not
+    geometries = mainland_and_islands((1500, 0), (1550, 0), (1600, 0))
+    result = run(*geometries, merge="40 m")
+    check(result, geometries)
+    assert len(shapely.get_parts(result[0])) == 2
+    assert len(shapely.get_parts(run(*geometries, merge="10 m")[0])) == 4
+
+
+def test_joined_islands_of_one_percent_become_a_part():
+    geometries = mainland_and_islands(*[(1500 + 90 * k, 0) for k in range(6)], size=60)
+    result = run(*geometries, merge="40 m")
+    check(result, geometries)
+    assert len(shapely.get_parts(result[0])) == 2
+
+
+def test_islands_are_not_joined_across_other_land():
+    wall = box(1530, -200, 1540, 200)
+    geometries = mainland_and_islands((1500, 0), (1550, 0), other=[wall])
+    result = run(*geometries, merge="40 m")
+    check(result, geometries)
+    assert len(shapely.get_parts(result[0])) == 3
+
+
+def test_a_joined_island_near_the_land_is_absorbed():
+    geometries = mainland_and_islands((1030, 0), (1080, 0))
+    result = run(*geometries, merge="40 m")
+    check(result, geometries)
+    assert len(shapely.get_parts(result[0])) == 1

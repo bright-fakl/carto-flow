@@ -383,11 +383,23 @@ The merged part counts as one [landmass](#terms-used-on-this-page) for the pull 
 do not separate again. A part does not merge with itself: where the same two parts come close in a
 second place, a narrow inlet or a lake remains.
 
-A [small detached part](#small-detached-parts) has no mesh of its own to join. When the land of its
-region is within the contact distance, it stops being an island: it is not drawn any more, and the
-meshed parts of the region take its area. Only the distance counts here: there is no energy test,
-and the island also disappears when wide water or land of other regions lies between it and its
-region.
+A [small detached part](#small-detached-parts), or island, has no mesh of its own to join. Islands
+are handled twice, both times on the distance:
+
+1. **Islands with each other, once, before the compaction.** Two islands of one region within the
+   contact distance are bridged by the convex hull of the two, if that hull meets no other region, no
+   large part of their own region and no bridge of another region. The pairs are taken from the
+   nearest on, and only where the two are not yet connected, so a chain of islands stays a chain.
+   What the bridges connect becomes one shape, which is then treated by its size like any part:
+   meshed from 1% of the region's area, otherwise one island. The bridges add to the shape, not to
+   the region's area. A bridge between very small islands is very narrow.
+2. **Islands with their land.** When the meshed land of its region is within the contact distance of
+   an island, it stops being an island: it is not drawn any more, and the meshed parts of the region
+   take its area. Only the distance counts here: there is no energy test, and the island also
+   disappears when wide water or land of other regions lies between it and its region.
+
+On the sphere, islands are joined where they are compacted together. A chain of islands that reaches
+larger land is; islands that are close only to each other stay separate.
 
 ### Order and rounds
 

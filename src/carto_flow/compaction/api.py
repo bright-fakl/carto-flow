@@ -248,10 +248,14 @@ def compact_coverage(
         and compaction then shapes the merged part. How much coast is removed follows ``release``, not the contact
         distance: at least 1.5 release lengths where the coasts go on that far. A merge is made only if the area that
         it adds is water and the energy does not rise, so parts that are far apart compared with that stretch usually
-        stay apart, because the two new edges would be longer than the coast that they replace. A small detached part
-        (see Notes) within the contact distance of the land of its region stops being a part of its own: it disappears
-        and its area goes to the meshed parts of the region. This depends on the distance alone, also across wide water
-        or land of other regions. Merged parts count as one landmass, and they do not separate again. Parts of
+        stay apart, because the two new edges would be longer than the coast that they replace.
+
+        Small detached parts (see Notes) are not meshed. Once, before the first step, those of one region within the
+        contact distance of each other are joined into one shape by bridges over water (the convex hull of each
+        pair, where it meets nothing else); the shape is meshed if it reaches 1 % of the region's area. Then a small
+        part within the contact distance of the meshed land of its region stops being a part of its own: it
+        disappears and its area goes to the meshed parts of the region. This depends on the distance alone, also
+        across wide water or land of other regions. Merged parts count as one landmass, and they do not separate again. Parts of
         different regions never merge, and a part does not merge with itself, so a second place where the same two
         parts come close remains a narrow inlet. Every region keeps its area.
     landmarks : dict of str to GeoDataFrame, optional
@@ -491,7 +495,7 @@ def compact_coverage(
             result.vertices,
             0.03 * np.sqrt(areas[~point].mean()),  # size of the triangles, below the vertex spacing of the mesh
             absorbed=result.absorbed,
-            merged=result.merges > 0,
+            merged=result.merges > 0 or result.joined,
         )
         output[point] = [shapely.Polygon([xy] * 4) for xy in moved[: len(rows)]]
     carried = None

@@ -22,7 +22,8 @@ Steps of :func:`compact`:
    new vertices are anchored where they are created.
    With ``merge``, what touches in the input is merged before step 2. In each round the plan also has the
    pairs of parts of one region that touch, which are joined after the releases and zips (``merge``), and has the
-   islands that touch their region, which stop being islands.
+   islands that touch their region, which stop being islands. Islands that touch each other are joined before the mesh
+   is built.
 6. A step ends when no change is pending, after the second round of the step in which no change could be applied, or
    after ``MAX_ROUNDS`` rounds; in the last case one more descent follows. If pieces of the mesh were split because
    they would cross, the next step starts by dividing these arcs evenly again.
@@ -42,9 +43,18 @@ from dataclasses import dataclass
 import numpy as np
 import shapely
 
-from .._map import Map, view
+from .._map import Map, read_polygons, view
 from .islands import assemble
-from .merge import Contact, find_contacts, index_rings, join_rings, outline_edges, touching_islands, water_between
+from .merge import (
+    Contact,
+    find_contacts,
+    index_rings,
+    join_islands,
+    join_rings,
+    outline_edges,
+    touching_islands,
+    water_between,
+)
 from .mesh import WATER, Mesh, _outlines, build_mesh, coast_share, mesh_from_rings, resample_arcs
 from .obstacles import Obstacles
 from .problem import Outline, Problem
@@ -80,6 +90,7 @@ class EngineResult:
     blocked: tuple = ()
     merges: int = 0  # pairs of parts that were joined
     absorbed: tuple = ()  # (region, polygon) of the islands that merged with the land of their region
+    joined: bool = False  # whether any islands were joined with each other
 
 
 def _outline_segments(mesh: Mesh, areas: np.ndarray) -> Outline:
@@ -327,13 +338,21 @@ def compact(
     statistics of the run.
     """
     original = list(view(map_))
+    targets = np.asarray(targets, float)
+    empty = targets <= 0
+    # for merging: the width of a collapsed arm in every region, and the distance at which its parts touch
+    collapsed = ZIP_WIDTH * release * np.sqrt(np.where(empty, ZERO_TARGET * targets.mean(), targets))
+    widths = collapsed if merge is None else merge.widths(np.where(empty, ZERO_TARGET * targets.mean(), targets))
+    # Islands that are close to each other are joined once, on the input outlines; the mesh is that of the result.
+    bridged = None if merge is None else join_islands(original, widths, empty, obstacles)
+    input_map = map_
+    if bridged is not None:
+        original, map_ = bridged, read_polygons(bridged)
     first = build_mesh(
         map_, obstacles=obstacles
     )  # the mesh of the input; the original outline and the islands come from it
     # A region with target zero shrinks as far as its borders allow: its area target is tiny but positive, which the
     # solver needs, and its islands, which keep their size, are dropped.
-    targets = np.asarray(targets, float)
-    empty = targets <= 0
     targets = np.where(empty, ZERO_TARGET * targets.mean(), targets)
     first.islands = [(r, polygon) for r, polygon in first.islands if not empty[r]]
     # anchor: the position each vertex is pulled back to; coast: the vertices pulled to the original outline
@@ -344,11 +363,8 @@ def compact(
     protected: set = set()  # keys of borders that may not be released any more
     history: set = set()
     # coast floor: region i keeps a coast of at least coast_floor * f_i * (perimeter of a disk of its target area)
-    floor = coast_floor * coast_share(map_) * 2 * np.sqrt(np.pi * np.asarray(targets)) if coast_floor else None
+    floor = coast_floor * coast_share(input_map) * 2 * np.sqrt(np.pi * np.asarray(targets)) if coast_floor else None
 
-    # for merging: the width of a collapsed arm in every region, and the distance at which its parts touch
-    collapsed = ZIP_WIDTH * release * np.sqrt(targets)
-    widths = collapsed if merge is None else merge.widths(targets)
     merges = 0
     absorbed: list = []
 
@@ -476,5 +492,16 @@ def compact(
     islands: list = []
     output = assemble(mesh, mesh.X, anchor, original, moved=islands, obstacles=obstacles)
     return EngineResult(
-        output, anchor, mesh.X, mesh.rings, islands, rounds, iterations, finished, blocked, merges, tuple(absorbed)
+        output,
+        anchor,
+        mesh.X,
+        mesh.rings,
+        islands,
+        rounds,
+        iterations,
+        finished,
+        blocked,
+        merges,
+        tuple(absorbed),
+        bridged is not None,
     )

@@ -115,9 +115,9 @@ def _join_maps(maps: list[tuple[Map, NDArray, NDArray]], n_regions: int) -> Map:
 
 def _join_touching(map_: Map, label: NDArray, small: NDArray, widths: NDArray, ellipsoid: str) -> NDArray:
     """The labels of :func:`_landmasses`, with those made one that hold parts of one region which touch: closer than
-    the contact width ``widths`` of the region, measured in an equal-area projection centered on the region. Two
-    polygons marked ``small``, which are left as they are on their own, are not a reason: as in the plane, a small
-    detached part merges only with other land."""
+    the contact width ``widths`` of the region, measured in an equal-area projection centered on the region. Polygons
+    marked ``small``, which are left as they are on their own, are made one only where a chain of such contacts reaches
+    other land."""
     region = map_.polygon_region
     ring_points = np.split(map_.ring_vertices, map_.ring_offsets[1:-1])
     ring_region = region[map_.ring_polygon]
@@ -143,17 +143,16 @@ def _join_touching(map_: Map, label: NDArray, small: NDArray, widths: NDArray, e
             alone += [bool(small[polygon])] * len(found)
         parts = np.array(polygons, dtype=object)
         i, j = shapely.STRtree(parts).query(parts, predicate="dwithin", distance=widths[row])
-        links += [
-            (names[a], names[b])
-            for a, b in zip(i, j, strict=True)
-            if names[a] != names[b] and not (alone[a] and alone[b])
-        ]
+        links += [(names[a], names[b]) for a, b in zip(i, j, strict=True) if names[a] != names[b]]
     if not links:
         return label
     n = int(label.max()) + 1
     i, j = np.array(links).T
     joined = connected_components(coo_matrix((np.ones(len(i)), (i, j)), shape=(n, n)), directed=False)[1]
-    return np.unique(joined[label], return_inverse=True)[1].ravel()
+    # small detached parts alone stay as they are: a group of them needs other land to be compacted with
+    land = np.zeros(n, bool)
+    land[joined[label[~small]]] = True
+    return np.unique(np.where(land[joined[label]], joined[label], n + label), return_inverse=True)[1].ravel()
 
 
 class _Land:

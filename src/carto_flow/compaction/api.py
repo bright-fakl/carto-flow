@@ -147,6 +147,7 @@ def compact_coverage(
     allow_split: bool = False,
     *,
     target_areas: str | ArrayLike | None = None,
+    merge_parts: bool = False,
     landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     projection: Any = "auto",
 ) -> CompactedCoverage:
@@ -233,6 +234,17 @@ def compact_coverage(
         cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
         neighbors. By default every region keeps its input area.
 
+    merge_parts : bool, default=False
+        Whether parts of one region merge when they touch, like two soap bubbles of the same gas. Two parts of a
+        multipolygon touch where their coasts are closer than a thin arm that is cut is wide, ``release / 2 *
+        sqrt(A)`` with ``A`` the target area of the region; parts that are that close in the input merge before the first step.
+        The stretch of coast on each side that touches, and at least 1.5 release lengths of it, is removed and the two
+        parts become one polygon; no other vertex moves at the merge, and compaction then shapes the merged part. A
+        merge is made only if the area that it adds is water and the energy does not rise. A small detached part (see
+        Notes) that touches the land of its region stops being a part of its own: it disappears and its area goes to
+        the meshed parts of the region. Merged parts count as one landmass, and they do not separate again. Parts of
+        different regions never merge, and a part does not merge with itself, so a second place where the same two
+        parts come close remains a narrow inlet. Every region keeps its area.
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points, for example ``{"cities": cities}``, to move along with the map; in the CRS of ``gdf``. The positions in the result
         are approximate: the compaction moves borders only, and a position inside a region is interpolated from them.
@@ -257,6 +269,10 @@ def compact_coverage(
         next to it. The sphere does not support ``landmarks``, a target value of zero or regions collapsed to a point: with ``"auto"`` and with
         ``"sphere"`` such data raises an error. ``"auto"`` chooses the coordinates from the extent and coordinate system
         of the data and warns about its choice where that is not the coordinates as given.
+
+        With ``merge_parts``, the landmasses that hold two parts of one region which touch on the input are compacted
+        together, so that these parts can merge. Parts on separate landmasses that come close only during the
+        compaction do not merge.
 
         When the compaction does not run in the coordinates of the input, ``target_areas`` and ``area_error_pct`` of the
         result refer to areas in the projection (square meters).
@@ -362,7 +378,7 @@ def compact_coverage(
             # projected input is converted first: its two sides of longitude 180 are far apart in the projection
             map_ = read(to_lonlat(gdf) if gdf.crs.is_projected else gdf, SPHERE)
         new_map, wanted, errors, blocked = compact_landmasses(
-            map_, gdf.index, ellipsoid_parameters(gdf.crs), values, parameters
+            map_, gdf.index, ellipsoid_parameters(gdf.crs), values, parameters, merge_parts
         )
         _warn_blocked(gdf.index[blocked].tolist())
         # A projected table draws its edges straight in the projection: points along the shortest paths carry their
@@ -434,6 +450,7 @@ def compact_coverage(
         release,
         allow_split,
         coast_floor,
+        merge_parts=merge_parts,
     )
     _warn_blocked(gdf.index[~point][list(result.blocked)].tolist())
     output = geometries.copy()
@@ -452,6 +469,8 @@ def compact_coverage(
             result.anchor,
             result.vertices,
             0.03 * np.sqrt(areas[~point].mean()),  # size of the triangles, below the vertex spacing of the mesh
+            absorbed=result.absorbed,
+            merged=result.merges > 0,
         )
         output[point] = [shapely.Polygon([xy] * 4) for xy in moved[: len(rows)]]
     carried = None

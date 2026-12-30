@@ -195,9 +195,9 @@ def test_border_cost(monkeypatch):
     costs = []
     real = api.compact
 
-    def spy(*args):
+    def spy(*args, **kwargs):
         costs.append(args[4])
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(api, "compact", spy)
     gdf = frame([box(0, 0, S, S), box(S, 0, 2 * S, S)])

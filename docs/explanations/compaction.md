@@ -62,7 +62,8 @@ Source: [compaction/api.py](https://github.com/bright-fakl/carto-flow/blob/main/
 [compaction/solver.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/solver.py),
 [compaction/surgery.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/surgery.py),
 [compaction/engine.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/engine.py),
-[compaction/islands.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/islands.py)
+[compaction/islands.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/islands.py),
+[compaction/merge.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/merge.py)
 
 ### Terms used on this page
 
@@ -351,10 +352,33 @@ tested again in later rounds. With `coast_weight=0` every collapsed arm is zippe
 An arm whose walls are still apart is not cut, however thin the input draws it: tension has to pull
 the walls together first. A gentle setting therefore keeps the panhandles of the input.
 
+### Merge
+
+With `merge_parts=True`, two parts of one region that touch become one, as two soap bubbles of the
+same gas do. Parts of different regions never merge.
+
+Two parts touch where their coasts are closer than $r\sqrt{A}/2$, the width at which an arm counts
+as collapsed, with nothing between them. A merge is thus the reverse of a zip: it removes water that
+narrow. Parts that close in the input merge before the first step, because the descent can move
+them apart; others merge when rounding brings their coasts together.
+
+The stretch of coast that touches is removed from both parts, at least $1.5\,r\sqrt{A}$ of it where
+the coasts go on that far, and the four ends are joined by two edges. No point moves and none is
+added. The descent that follows shapes the merged part, under the same pulls as any other coast.
+A merge is made only if the added area is water and the energy does not rise.
+
+The merged part counts as one [landmass](#terms-used-on-this-page) for the pull of lost land. Parts
+do not separate again. A part does not merge with itself: where the same two parts come close in a
+second place, a narrow inlet or a lake remains.
+
+A [small detached part](#small-detached-parts) has no mesh of its own to join. When the land of its
+region comes within the same distance, it stops being an island: it is not drawn any more, and the
+meshed parts of the region take its area.
+
 ### Order and rounds
 
 The releases of a round are applied from the shortest border (relative to $l$) to the longest, then
-the zips. A change that touches a vertex that an earlier change of the round has moved waits for the
+the zips and then the merges. A change that touches a vertex that an earlier change of the round has moved waits for the
 next round. After the changes, every arc is divided again into equal pieces, and the next round
 starts with a descent. The rounds end when no change is pending, when no pending change could be
 applied, or after 60 rounds.
@@ -393,7 +417,8 @@ and is smaller than 1 % of the area of its region is an island. Islands are not 
 their shape. After the descent each island moves with the mesh vertex whose original position is
 nearest to it. If it is then closer to other land than it was in the input (or than a small
 fraction of the typical region size, if that is less), it moves to the nearest position that keeps
-that distance. An island that finds no such position stays where the vertex took it.
+that distance. An island that finds no such position stays where the vertex took it. With
+`merge_parts=True`, an island that touches its own region merges with it ([Merge](#merge)).
 
 ## Positions inside regions
 
@@ -417,7 +442,7 @@ the nearest vertex and are then placed just inside the region; their positions a
 
 The positional order is
 `compact_coverage(gdf, strength, coast_weight, adhesion, release, coast_floor, allow_split)`;
-`target_areas` and `landmarks` are keyword-only.
+`target_areas`, `merge_parts` and `landmarks` are keyword-only.
 
 | Parameter | Effect |
 |---|---|
@@ -427,11 +452,16 @@ The positional order is
 | `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm whose walls are closer than $r\sqrt{A}/2$ can be zipped. Larger values cut links sooner. |
 | `coast_floor` ($q$, default 0) | From 0 to 1. Every region with coast in the input keeps a coast of at least $q$ times its input share of coast times the circumference of a disk of its target area. 0 turns it off. A soft target. |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
+| `merge_parts` (default `False`) | Merges parts of one region that touch ([Merge](#merge)). |
 | `landmarks` | Points that move with the map. See [Positions inside regions](#positions-inside-regions). |
 | `target_areas` | Areas proportional to the given values instead of the input areas. For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |
 
 ## Limits
 
+- With `merge_parts=True`, the contact is measured between the coasts of the mesh, which are
+  resampled: a strait that is only a little narrower than the contact distance can be a little wider
+  in the mesh. On the sphere, landmasses with parts that touch in the input are compacted together;
+  parts on other landmasses do not merge.
 - The input should be a clean coverage. Copies of a border that differ by less than the tolerance of the mesh are
   joined, and so is a strait or a gap narrower than it. Copies that differ by more are treated as separate coasts.
 - The method is meant for maps of the size of countries or states. A map with many regions is likely slow to

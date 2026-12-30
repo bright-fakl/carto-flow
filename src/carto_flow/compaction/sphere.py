@@ -21,7 +21,8 @@ from scipy.sparse.csgraph import connected_components
 from .._map import Map, read_polygons, sphere
 from .._map.join import join
 from ..geo_utils.local import _inverse
-from .engine import compact
+from .engine import ZIP_WIDTH, compact
+from .merge import contact_width
 from .obstacles import Obstacles
 
 #: A polygon that touches no other and is smaller than this share of its region is left as it is.
@@ -112,6 +113,49 @@ def _join_maps(maps: list[tuple[Map, NDArray, NDArray]], n_regions: int) -> Map:
     )
 
 
+def _join_touching(map_: Map, label: NDArray, small: NDArray, widths: NDArray, ellipsoid: str) -> NDArray:
+    """The labels of :func:`_landmasses`, with those made one that hold parts of one region which touch: closer than
+    the contact width ``widths`` of the region, measured in an equal-area projection centered on the region. Two
+    polygons marked ``small``, which are left as they are on their own, are not a reason: as in the plane, a small
+    detached part merges only with other land."""
+    region = map_.polygon_region
+    ring_points = np.split(map_.ring_vertices, map_.ring_offsets[1:-1])
+    ring_region = region[map_.ring_polygon]
+    lonlat = sphere.to_lonlat(map_.points)
+    links = []
+    for row in np.unique(region):
+        if len(np.unique(label[region == row])) < 2:
+            continue
+        rings = np.flatnonzero((ring_region == row) & (np.diff(map_.ring_offsets) > 2))
+        if not len(rings):
+            continue
+        center = _center(map_, ring_region == row)
+        projection = pyproj.Proj(f"+proj=laea +lon_0={center[0]!r} +lat_0={center[1]!r} {ellipsoid}")
+        of_polygon: dict[int, list] = {}
+        for r in rings:
+            xy = np.column_stack(projection(*np.resize(lonlat[ring_points[r]], (len(ring_points[r]), 2)).T))
+            of_polygon.setdefault(int(map_.ring_polygon[r]), []).append(xy)
+        polygons, names, alone = [], [], []
+        for polygon, coordinates in of_polygon.items():
+            found = _plane_polygons(coordinates)
+            polygons += found
+            names += [label[polygon]] * len(found)
+            alone += [bool(small[polygon])] * len(found)
+        parts = np.array(polygons, dtype=object)
+        i, j = shapely.STRtree(parts).query(parts, predicate="dwithin", distance=widths[row])
+        links += [
+            (names[a], names[b])
+            for a, b in zip(i, j, strict=True)
+            if names[a] != names[b] and not (alone[a] and alone[b])
+        ]
+    if not links:
+        return label
+    n = int(label.max()) + 1
+    i, j = np.array(links).T
+    joined = connected_components(coo_matrix((np.ones(len(i)), (i, j)), shape=(n, n)), directed=False)[1]
+    return np.unique(joined[label], return_inverse=True)[1].ravel()
+
+
 class _Land:
     """The coasts of one landmass on the sphere, as obstacles for the others."""
 
@@ -152,6 +196,7 @@ def compact_landmasses(
     ellipsoid: str,
     values: NDArray | None,
     parameters: tuple[float, float, float, float, bool, float],
+    merge_parts: bool = False,
 ) -> tuple[Map, NDArray, NDArray, list[int]]:
     """Compact a map of the sphere, landmass by landmass.
 
@@ -167,6 +212,8 @@ def compact_landmasses(
         What the areas are made proportional to; None keeps every area.
     parameters : tuple
         Strength, coast weight, cost of a shared border, release, whether land connections may be split, coast floor.
+    merge_parts : bool, default False
+        Whether parts of one region merge when they touch. Landmasses with such parts are compacted together.
 
     Returns
     -------
@@ -196,6 +243,13 @@ def compact_landmasses(
             "gdf.to_crs(equal_area_crs()), and compact it in that plane."
         )
     lonlat = sphere.to_lonlat(map_.points)
+    if merge_parts:
+        total = np.bincount(region, sizes, minlength=n) * sphere.RADIUS**2
+        goal = total if values is None else values / values.sum() * total.sum()
+        widths = np.array([contact_width(parameters[3], a, ZIP_WIDTH) for a in goal])
+        small = (np.bincount(label)[label] == 1) & (sizes * sphere.RADIUS**2 < _SMALL_PART * total[region])
+        label = _join_touching(map_, label, small, widths, ellipsoid)
+        ring_label = label[map_.ring_polygon]
 
     # the view of every landmass; a piece is what one region has on one landmass
     pieces: list[tuple[int, Any]] = []  # region, geometry
@@ -246,7 +300,13 @@ def compact_landmasses(
         near = [other for j, other in enumerate(land) if j != k and land[k].near(other, _REACH * spacing)]
         polygons = [p for other in near for p in other.seen_in(projection)]
         obstacles = Obstacles(polygons, spacing) if polygons else None
-        compacted = compact(read_polygons(results[group]), targets[group], *parameters, obstacles=obstacles)
+        compacted = compact(
+            read_polygons(results[group]),
+            targets[group],
+            *parameters,
+            obstacles=obstacles,
+            merge_parts=merge_parts,
+        )
         results[group] = compacted.geometries
         blocked.update(int(rows[group[r]]) for r in compacted.blocked)
         land[k] = _Land(projection, results[group])

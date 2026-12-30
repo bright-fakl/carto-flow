@@ -340,14 +340,20 @@ class Problem:
         return (left, right, start, end)
 
     # ---------------------------------------------------------------- energy of a topology change
-    def energy_rise(self, before: list, after: list, X: np.ndarray) -> float:
+    def energy_rise(
+        self, before: list, after: list, X: np.ndarray, land: tuple | None = None, joined: tuple | None = None
+    ) -> float:
         """How much the boundary terms of the energy (tension, coast and lost land) rise when the rings ``before`` are
         replaced by the rings ``after``, with the vertices of both at ``X``.
 
-        The engine asks it for every zip. A zip saves tension and gives up land, and the pull of lost land, which is
-        the squared distance from that land to the coast that remains, says what this costs. No area is adjusted and no
-        vertex moves, so the value is that of the change alone.
+        The engine asks it for every zip and merge. A zip saves tension and gives up land, and the pull of lost land,
+        which is the squared distance from that land to the coast that remains, says what this costs. No area is
+        adjusted and no vertex moves, so the value is that of the change alone. ``land`` holds the landmass of every
+        part and of every point of the outline before the change, and ``joined`` the same after it, where a merge makes
+        two landmasses one; by default they are those of the problem.
         """
+        land = land or (self.mesh.part_land, self.outline.land)
+        joined = joined or land
         old, new = self._boundary(before), self._boundary(after)
         # edges that only one of the two has, or has on the coast in one and on a border in the other
         keys = [edges[:, :2] @ [2 * len(X), 2] + edges[:, 2] for edges in (old, new)]
@@ -356,14 +362,18 @@ class Problem:
         if not self.coast_weight:
             return rise
         # lost land changes only in a landmass whose coast changes
-        changed = np.zeros(len(self.land_start) - 1, bool)
-        for edges in sides:
-            changed[self.mesh.part_land[edges[edges[:, 2] == 1, 3]]] = True
-        if not changed.any():
-            return rise
-        weights = np.where(changed[self.outline.land], self.outline.weights, 0.0)
-        weights = self.coast_weight / self.boundary_length * weights
-        return rise + self._lost_energy(new, X, weights) - self._lost_energy(old, X, weights)
+        for edges, (part_land, point_land), sign, mine, other in (
+            (old, land, -1.0, sides[0], sides[1]),
+            (new, joined, 1.0, sides[1], sides[0]),
+        ):
+            changed = np.zeros(len(self.land_start) - 1, bool)
+            for side in (mine, other):
+                changed[part_land[side[side[:, 2] == 1, 3]]] = True
+            if changed.any():
+                weights = np.where(changed[point_land], self.outline.weights, 0.0)
+                weights = self.coast_weight / self.boundary_length * weights
+                rise += sign * self._lost_energy(edges, X, weights, part_land, point_land)
+        return rise
 
     def _boundary(self, rings: list) -> np.ndarray:
         """One row per ring edge: its two vertices, 1 on the coast and 0 on a border, and its part."""
@@ -394,17 +404,17 @@ class Problem:
         simpson = (square[0] + 4 * square[1] + square[2]) / 6
         return energy + self.coast_weight / self.boundary_length * float(np.sum(length[on] / area * simpson))
 
-    def _lost_energy(self, edges: np.ndarray, X: np.ndarray, weights: np.ndarray) -> float:
+    def _lost_energy(
+        self, edges: np.ndarray, X: np.ndarray, weights: np.ndarray, part_land: np.ndarray, point_land: np.ndarray
+    ) -> float:
         """Pull of lost land of the coast among the edges, rows of :meth:`_boundary`."""
         coast = edges[edges[:, 2] == 1]
-        a, b, land = coast[:, 0], coast[:, 1], self.mesh.part_land[coast[:, 3]]
+        a, b, land = coast[:, 0], coast[:, 1], part_land[coast[:, 3]]
         order = K.chain_order(a, b, len(X))
         order = order[np.argsort(land[order], kind="stable")]
         start = np.searchsorted(land[order], np.arange(len(self.land_start)))
         nearest = np.full(len(weights), -1)
-        energy, _ = K.lost_land_energy(
-            X, a[order], b[order], start, self.outline.points, self.outline.land, weights, nearest
-        )
+        energy, _ = K.lost_land_energy(X, a[order], b[order], start, self.outline.points, point_land, weights, nearest)
         return float(energy)
 
     # ---------------------------------------------------------------- geometry and energy

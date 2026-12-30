@@ -35,12 +35,18 @@ def carry(
     anchor: np.ndarray,
     vertices: np.ndarray,
     h: float,
+    absorbed: Sequence[Any] = (),
+    merged: bool = False,
 ) -> np.ndarray:
     """New positions of ``points`` (n x 2) of a compacted coverage.
 
     ``originals`` and ``outputs`` are the geometries of the regions before and after, ``parts`` and ``islands`` as
     returned by the engine, ``anchor`` and ``vertices`` the mesh vertices before and after and ``h`` the size of the
     triangles of the maps. A point of a region ends inside the output geometry of that region.
+
+    ``absorbed`` are the islands that merged with the land of their region, and ``merged`` whether any parts were
+    joined. A point of such an island moves like the nearest mesh vertex, and a polygon of joined parts is mapped from
+    the outline that the original positions of its vertices describe.
     """
     tree = shapely.STRtree(shapely.points(anchor))
     # default: like the nearest mesh vertex
@@ -57,7 +63,9 @@ def carry(
         inside = points[index]
         # the mesh may have snapped the vertices of an island a little: compare by overlap
         rigid = [(a, b) for r, a, b in islands if r == region and a.intersection(part).area > 0.5 * part.area]
-        if rigid:
+        if any(r == region and a.intersection(part).area > 0.5 * part.area for r, a in absorbed):
+            pass  # like the nearest mesh vertex
+        elif rigid:
             before, after = rigid[0]
             out[index] = inside + (np.array(after.exterior.coords[0]) - np.array(before.exterior.coords[0]))
         else:
@@ -67,12 +75,24 @@ def carry(
                 rings = min(
                     pieces, key=lambda rings: np.median(shapely.distance(shapely.points(rings[0][1]), part.exterior))
                 )
-                moved = through_disk(inside, part, rings, h)
+                source = _joined_source(part, rings, originals[region]) if merged else part
+                moved = None if source is None else through_disk(inside, source, rings, h)
                 if moved is not None:
                     out[index] = moved
         for n in index:
             out[n] = inside_region(out[n], outputs[region])
     return out
+
+
+def _joined_source(part: Any, rings: list, original: Any) -> Any:
+    """The input polygon to map onto the output polygon with the mesh ``rings``: ``part``, or for joined parts the
+    polygon of the original positions of the vertices; None if that is not a valid polygon."""
+    anchors = shapely.Polygon(rings[0][1], [anchor for _, anchor in rings[1:]])
+    shapely.prepare(anchors)
+    others = [p for p in shapely.get_parts(original) if not p.equals(part)]
+    if not any(shapely.contains(anchors, p.representative_point()) for p in others):
+        return part
+    return anchors if anchors.is_valid else None
 
 
 def mesh_parts(rings: list, X: np.ndarray, anchor: np.ndarray) -> list:

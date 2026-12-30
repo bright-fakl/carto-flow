@@ -9,6 +9,12 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Added (compaction: parts of a region can merge)
+
+- `compact_coverage(..., merge_parts=True)` merges two parts of one region when their coasts come closer than half
+  the release length, with water between them. A small detached part that touches its region disappears, and its
+  area goes to the other parts of the region. The option is off by default, and results without it do not change.
+
 ### Fixed (compaction: arms and peninsulas are kept)
 
 - `compact_coverage` also pulls the coast toward the parts of the input outline that no land covers any more. A thin

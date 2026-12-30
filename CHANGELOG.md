@@ -9,6 +9,15 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction: arms and peninsulas are kept)
+
+- `compact_coverage` also pulls the coast toward the parts of the input outline that no land covers any more. A thin
+  arm or a peninsula could be drawn in almost completely, because the new coast across its base is close to the input
+  outline. A filled bay costs nothing. Each landmass is pulled only toward its own lost land. Arms that are cut
+  off because their walls have met are given up.
+- The new pull has the weight `coast_weight`. Results change for every map with a coast: less land is lost, and
+  shapes are a little less round, much less for maps that consist of long narrow land.
+
 ### Fixed (compaction: coasts are held along their whole length)
 
 - `compact_coverage` measures the distance of the coast from the input outline along the whole coast, not only at

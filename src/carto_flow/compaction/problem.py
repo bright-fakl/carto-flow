@@ -5,13 +5,14 @@ can use.
 
 The vertex positions minimize
 
-    (1 - strength) * anchor + strength * tension + coast_weight * coast
+    (1 - strength) * anchor + strength * tension + coast_weight * (coast + lost land)
 
 subject to one area constraint per polygon part. ``anchor`` is the mean squared vertex displacement from the
 original positions, in units of the local target region area. ``coast`` is the squared distance of the coast from the
 original outline, integrated along the coast, in units of the target area of its region, and divided by the length of
 all boundaries at the start of the round. ``tension`` is the boundary length, with shared borders weighted by
-border_cost / 2 in each of their two regions, divided by the total perimeter of disks with the target areas.
+border_cost / 2 in each of their two regions, divided by the total perimeter of disks with the target areas. ``lost land`` is the squared distance from the original outline to the coast,
+integrated along the original outline where no land covers it, divided by the same length.
 
 Terms:
 
@@ -21,6 +22,13 @@ Terms:
   Simpson's rule on every edge; an edge that has grown longer than ``COAST_STRETCH`` spacings is measured in several
   such stretches (:meth:`Problem.refine_coast`). Dividing by the boundary length makes it an average over the
   boundaries, like the position term, so that it does not grow with the size or number of regions.
+- *Lost land*: the coast term measures from the coast to the original outline, and hardly notices an arm that is
+  pulled in: the new coast across its base is close to its walls. The term of lost land measures the other way, from
+  points along the original outline. A point that lies inside land costs nothing, so a filled bay is free; a point
+  in open water costs the squared distance to the coast. Land and coast are those of the landmass of the point
+  (``Mesh.part_land``), so another landmass neither covers lost land nor is pulled toward it. The distance to the land
+  is zero on the coast, so the term and its gradient are continuous where a point changes from covered to lost.
+  Points next to a collapsed arm that is zipped are not measured any more (:meth:`Problem.retire`).
 - *Tension*: the length of all boundaries. Shortening it makes shapes rounder, as in a soap film. Each ring edge is
   counted for the ring it belongs to, so a shared edge is counted twice, once for each region, with weight
   border_cost / 2 each, that is border_cost in all, and a coast edge once with weight 1.
@@ -49,6 +57,8 @@ is 0.05 * sqrt(100) = 0.5, and the barrier of the border starts at 0.5.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
@@ -61,6 +71,10 @@ from .obstacles import Obstacles
 # Weight of the coast floor penalty: the pull on a coast below its floor, relative to the tension of a coast edge.
 FLOOR_WEIGHT = 1.0
 
+# After a zip, thin parts of the original outline within this distance of the cut boundary are no longer held, in
+# square roots of the region area.
+GIVEN_UP = 0.5
+
 
 # The longest stretch of coast, in mesh spacings, that Simpson's rule covers with its three points.
 COAST_STRETCH = 1.5
@@ -68,6 +82,34 @@ COAST_STRETCH = 1.5
 
 # vertices whose pair candidates are searched and held at once
 PAIR_CHUNK = 1024
+
+
+class Outline(NamedTuple):
+    """The original coast of a run.
+
+    Attributes
+    ----------
+    tree : shapely.STRtree
+        Spatial index of the segments.
+    A, B : ndarray, shape (m, 2)
+        Start and end points of the segments.
+    points : ndarray, shape (k, 2)
+        Points along the segments, at which lost land is measured.
+    weights : ndarray
+        Quadrature weight of each point: a length in units of a region area.
+    land : ndarray of int
+        Landmass of each point.
+    thin : ndarray of bool
+        Points where the land behind the outline is narrower than the release length.
+    """
+
+    tree: shapely.STRtree
+    A: np.ndarray
+    B: np.ndarray
+    points: np.ndarray
+    weights: np.ndarray
+    land: np.ndarray
+    thin: np.ndarray
 
 
 class Factorization:
@@ -112,8 +154,8 @@ class Problem:
         Original position of each vertex.
     coast : ndarray of bool
         Vertices that belong to the input coast. An unshared edge between two of them is pulled to the original outline.
-    outline : tuple
-        (STRtree, starts, ends) of the segments of the original outline.
+    outline : Outline
+        The original coast.
     strength, coast_weight : float
         Weights of the energy.
     border_cost : float
@@ -146,6 +188,10 @@ class Problem:
         Area unit at each vertex: the mean target area of the regions that use it.
     coast_a, coast_b : ndarray
         Start and end vertex of every coast edge that is pulled to the original outline.
+    land_a, land_b : ndarray
+        Start and end vertex of every coast edge (every unshared ring edge), ordered by landmass.
+    land_start : ndarray
+        The coast edges of landmass i are those from ``land_start[i]`` to ``land_start[i + 1]``.
     coast_stretches : ndarray
         Per coast edge, the number of stretches in which the coast term measures it.
     boundary_length : float
@@ -162,7 +208,7 @@ class Problem:
         targets: np.ndarray,
         anchor: np.ndarray,
         coast: np.ndarray,
-        outline: tuple,
+        outline: Outline,
         strength: float,
         coast_weight: float,
         border_cost: float,
@@ -222,6 +268,15 @@ class Problem:
         self._samples: tuple = ()
         self._candidates: tuple | None = None
         self.refine_coast(X0)
+        # lost land: the coast edges of each landmass, ordered along the coast
+        a, b = self.ei[~self.shared], self.ej[~self.shared]
+        land = mesh.part_land[self.ep[~self.shared]]
+        order = K.chain_order(a, b, n)
+        order = order[np.argsort(land[order], kind="stable")]
+        self.land_a, self.land_b = a[order], b[order]
+        n_land = int(outline.land.max(initial=-1)) + 1
+        self.land_start = np.searchsorted(land[order], np.arange(n_land + 1))
+        self._nearest = np.full(len(outline.points), -1)  # coast edge nearest to each point at the last evaluation
         self._order: tuple | None = None
 
         # Borders: each arc is either releasable (kind is a tuple) or protected (kind is None). L0 is the arc length
@@ -290,6 +345,36 @@ class Problem:
             return None
         return (left, right, start, end)
 
+    # ---------------------------------------------------------------- lost land
+    def retire(self, X: np.ndarray, removed: set) -> None:
+        """Stop measuring points of the original outline after a zip cut the boundary between the vertices ``removed``.
+
+        The engine calls it for every zip: the land of a collapsed arm is given up on purpose, and a pull back toward it
+        would grow the arm again, to be cut again. Retired are the points of the landmass whose nearest coast edge at X
+        runs between two of these vertices. A long thin part is cut a little at a time, so the points where the input
+        land is thin are retired as well within ``GIVEN_UP`` times the square root of the target area of the arm's
+        region of such an edge. The weights of the points are set to zero in ``outline``, so they stay retired in the
+        problems that follow.
+        """
+        cut = np.isin(self.land_a, list(removed)) & np.isin(self.land_b, list(removed))
+        outline = self.outline
+        region = self.mesh.part_region[self.ep[np.isin(self.ei, list(removed))]]
+        for land in range(len(self.land_start) - 1):
+            first, last = self.land_start[land], self.land_start[land + 1]
+            points = np.flatnonzero((outline.land == land) & (outline.weights > 0))
+            if not (cut[first:last].any() and len(points)):
+                continue
+            ends = np.stack([X[self.land_a[first:last]], X[self.land_b[first:last]]], axis=1)
+            tree = shapely.STRtree(shapely.linestrings(ends))
+            i, edge = tree.query_nearest(shapely.points(outline.points[points]), all_matches=False)
+            thin = points[outline.thin[points]]
+            radius = GIVEN_UP * np.sqrt(self.Tr[region].max())
+            near, _ = shapely.STRtree(shapely.linestrings(ends)[cut[first:last]]).query(
+                shapely.points(outline.points[thin]), predicate="dwithin", distance=radius
+            )
+            outline.weights[points[i[cut[first + edge]]]] = 0.0
+            outline.weights[thin[near]] = 0.0
+
     # ---------------------------------------------------------------- geometry and energy
     def part_area(self, X: np.ndarray) -> np.ndarray:
         """Area of every part with the vertices at X."""
@@ -344,7 +429,7 @@ class Problem:
         candidate segments per sample is cached until a sample has moved by half the spacing, because the nearest
         segment can only change by then.
         """
-        tree, A, B = self.outline
+        tree, A, B = self.outline[:3]
         if len(self.coast_a) == 0:
             return np.empty((0, 2))
         a, b, t = (values[self._first] for values in self._samples[:3])
@@ -395,6 +480,17 @@ class Problem:
             scale = self.coast_weight / self.boundary_length
             Ec, gc = K.coast_energy(X, a, b, t, scale * weight, self.coast_offset(X))
             E, g = E + Ec, g + gc
+            El, gl = K.lost_land_energy(
+                X,
+                self.land_a,
+                self.land_b,
+                self.land_start,
+                self.outline.points,
+                self.outline.land,
+                scale * self.outline.weights,
+                self._nearest,
+            )
+            E, g = E + El, g + gl
         if self.floor is not None and np.isfinite(E):
             Ef, gf, _ = K.floor_energy(
                 X,

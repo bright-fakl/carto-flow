@@ -14,7 +14,8 @@ Releases before 2.0.0 have no changelog entry; see the
 - `compact_coverage` compacts every detached part of at least `(release / 2)^2` times the mean region area (0.0625 %
   of it at the default `release`), one limit for the whole map. Before, a detached part below 1 % of its region's
   area kept its shape. Smaller parts still do. Results change with all options at their defaults for maps with
-  detached parts between the two limits: their shapes are rounded, and the run can take longer.
+  detached parts between the two limits: their shapes are rounded, and the run can take longer. A region with a
+  target value of zero loses its detached parts below this limit; larger ones shrink with the region.
 - A warning says when the detached parts that are compacted outnumber the regions.
 
 ### Added (compaction: small detached parts can be removed)

@@ -184,7 +184,7 @@ def test_compaction_zero_target_leaves_a_small_remainder(z):
 
 def test_compaction_zero_target_drops_islands():
     gdf = squares(2)
-    gdf.loc[0, "geometry"] = shapely.MultiPolygon([gdf.geometry[0], box(-1, 0, -0.95, 0.05)])
+    gdf.loc[0, "geometry"] = shapely.MultiPolygon([gdf.geometry[0], box(-1, 0, -0.98, 0.02)])
     gdf.loc[0, "v"] = 0.0
     out = compact_coverage(gdf, target_areas="v").geometries
     assert out.geometry[0].geom_type == "Polygon" and out.geometry[0].area < 0.05
@@ -222,7 +222,7 @@ def enclaves():
 
 def island_map():
     gdf = squares()
-    gdf.loc[0, "geometry"] = shapely.MultiPolygon([gdf.geometry[0], box(-1, 0, -0.9, 0.1)])
+    gdf.loc[0, "geometry"] = shapely.MultiPolygon([gdf.geometry[0], box(-1, 0, -0.98, 0.02)])
     return gdf
 
 
@@ -249,11 +249,11 @@ def test_compaction_landmarks_in_an_unchanged_map_do_not_move():
 
 def test_compaction_island_landmark_moves_with_its_island():
     gdf = island_map()
-    marks = gpd.GeoDataFrame(geometry=[shapely.Point(-0.975, 0.05)])
+    marks = gpd.GeoDataFrame(geometry=[shapely.Point(-0.995, 0.01)])
     result = compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks={"marks": marks})
     island = min(result.geometries.geometry[0].geoms, key=lambda g: g.area)
     offset = np.array(result.landmarks["marks"].geometry[0].coords[0]) - np.array(island.bounds[:2])
-    np.testing.assert_allclose(offset, (0.025, 0.05), atol=1e-6)
+    np.testing.assert_allclose(offset, (0.005, 0.01), atol=1e-6)
 
 
 def test_compaction_landmarks_must_be_points():

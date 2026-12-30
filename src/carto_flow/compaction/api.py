@@ -245,7 +245,7 @@ def compact_coverage(
     target_areas : str or array-like, optional
         Column name, or one value per row, to which the areas are made proportional; the total area stays that of the
         input. Values are zero or positive, with at least one positive. A region with the value zero shrinks as far as
-        its borders allow, which leaves a small remainder, and loses its detached parts. For adjusting areas that are already close, such as the remaining errors of a flow
+        its borders allow, which leaves a small remainder, and loses its detached parts below the floor (see Notes). For adjusting areas that are already close, such as the remaining errors of a flow
         cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
         neighbors. By default every region keeps its input area.
 

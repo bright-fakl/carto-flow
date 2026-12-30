@@ -354,26 +354,40 @@ the walls together first. A gentle setting therefore keeps the panhandles of the
 
 ### Merge
 
-With `merge_parts=True`, two parts of one region that touch become one, as two soap bubbles of the
-same gas do. Parts of different regions never merge.
+With `merge_parts`, two parts of one region that touch become one, as two soap bubbles of the same
+gas do. Parts of different regions never merge.
 
-Two parts touch where their coasts are closer than $r\sqrt{A}/2$, the width at which an arm counts
-as collapsed, with nothing between them. A merge is thus the reverse of a zip: it removes water that
-narrow. Parts that close in the input merge before the first step, because the descent can move
-them apart; others merge when rounding brings their coasts together.
+Two parts touch where their coasts are closer than the contact distance, with nothing between them:
 
-The stretch of coast that touches is removed from both parts, at least $1.5\,r\sqrt{A}$ of it where
-the coasts go on that far, and the four ends are joined by two edges. No point moves and none is
+| `merge_parts` | Contact distance |
+| --- | --- |
+| `False` (default) | no merging |
+| `True` | $0.025\sqrt{A}$ |
+| a number `c` with $0 < c < 1$ | $c\sqrt{A}$, relative to the region, like `release` |
+| a text such as `"10 km"` or `"500 m"` | that distance, the same for every region |
+
+A distance with a unit needs coordinates with a unit of length, that is a projected coordinate
+system or `projection="sphere"`. The default, $0.025\sqrt{A}$, is the width at which an arm counts
+as collapsed at the default `release`: a merge is then the reverse of a zip. Parts that close in the
+input merge before the first step, because the descent can move them apart; others merge when the
+descent brings their coasts that close.
+
+A stretch of coast at the contact is removed from both parts, at least $1.5\,r\sqrt{A}$ of it where
+the coasts go on that far, whatever the contact distance, and the four ends are joined by two edges. No point moves and none is
 added. The descent that follows shapes the merged part, under the same pulls as any other coast.
-A merge is made only if the added area is water and the energy does not rise.
+A merge is made only if the added area is water and the energy does not rise. The two new edges are
+about as long as the gap is wide, twice, so parts whose gap is larger than the removed stretch
+usually stay apart. A larger contact distance therefore adds few merges between meshed parts.
 
 The merged part counts as one [landmass](#terms-used-on-this-page) for the pull of lost land. Parts
 do not separate again. A part does not merge with itself: where the same two parts come close in a
 second place, a narrow inlet or a lake remains.
 
 A [small detached part](#small-detached-parts) has no mesh of its own to join. When the land of its
-region comes within the same distance, it stops being an island: it is not drawn any more, and the
-meshed parts of the region take its area.
+region is within the contact distance, it stops being an island: it is not drawn any more, and the
+meshed parts of the region take its area. Only the distance counts here: there is no energy test,
+and the island also disappears when wide water or land of other regions lies between it and its
+region.
 
 ### Order and rounds
 
@@ -418,7 +432,7 @@ their shape. After the descent each island moves with the mesh vertex whose orig
 nearest to it. If it is then closer to other land than it was in the input (or than a small
 fraction of the typical region size, if that is less), it moves to the nearest position that keeps
 that distance. An island that finds no such position stays where the vertex took it. With
-`merge_parts=True`, an island that touches its own region merges with it ([Merge](#merge)).
+`merge_parts`, an island that touches its own region merges with it ([Merge](#merge)).
 
 ## Positions inside regions
 
@@ -452,13 +466,15 @@ The positional order is
 | `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm whose walls are closer than $r\sqrt{A}/2$ can be zipped. Larger values cut links sooner. |
 | `coast_floor` ($q$, default 0) | From 0 to 1. Every region with coast in the input keeps a coast of at least $q$ times its input share of coast times the circumference of a disk of its target area. 0 turns it off. A soft target. |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
-| `merge_parts` (default `False`) | Merges parts of one region that touch ([Merge](#merge)). |
+| `merge_parts` (default `False`) | Merges parts of one region that touch: `True`, a fraction of $\sqrt{A}$ or a distance ([Merge](#merge)). |
 | `landmarks` | Points that move with the map. See [Positions inside regions](#positions-inside-regions). |
 | `target_areas` | Areas proportional to the given values instead of the input areas. For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |
 
 ## Limits
 
-- With `merge_parts=True`, the contact is measured between the coasts of the mesh, which are
+- A large contact distance makes compaction with `merge_parts` slower, several times on maps with
+  many islands and inlets, because every pair of coasts within it is tried after every descent.
+- With `merge_parts`, the contact is measured between the coasts of the mesh, which are
   resampled: a strait that is only a little narrower than the contact distance can be a little wider
   in the mesh. On the sphere, landmasses with parts that touch in the input are compacted together;
   parts on other landmasses do not merge.

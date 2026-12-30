@@ -3,12 +3,14 @@
 Problem: a region of several polygons keeps them apart while each one is rounded. Like two soap bubbles of the same
 gas, two parts of one region that touch can become one: the water between them has no border to hold.
 
-Two parts *touch* where their coasts are closer than a collapsed arm is narrow, ``ZIP_WIDTH * release * sqrt(A)`` with
-``A`` the target area of the region: a merge is the reverse of a zip, which removes land that narrow.
+Two parts *touch* where their coasts are closer than the contact distance (:class:`Contact`): a fraction of the square
+root of the target area of the region, or a fixed distance. The default fraction is the width at which the arm of a
+region counts as collapsed at the default release, so that a merge is the reverse of a zip, which removes land that
+narrow. How much coast a merge removes follows ``release``, whatever the contact distance.
 
 A merge removes a stretch of coast from each of the two rings and joins the four ends by two edges, so that the two rings
 become one. The stretches are followed from the closest points to both sides together, so that their ends face each
-other: over the whole contact, where the ends stay closer than the contact width, and over ``NEW_BORDER`` release
+other: over the run where the ends stay closer than a collapsed arm is wide, and over ``NEW_BORDER`` release
 lengths, the length of the border that a neighbor exchange creates, where both coasts go on that far. No vertex moves and none is added, so the positions
 and anchors of the vertices that remain are those they had. The merged part belongs to the landmasses of both parts,
 which become one.
@@ -20,6 +22,11 @@ the meshed parts of the region.
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
+from numbers import Real
+from typing import Any
+
 import numpy as np
 import shapely
 import shapely.affinity
@@ -27,10 +34,49 @@ import shapely.affinity
 from .mesh import Mesh, signed_area
 from .obstacles import Obstacles
 
+# the contact distance of ``merge_parts=True``, as a fraction of the square root of a target area
+DEFAULT_CONTACT = 0.025
+_DISTANCE = re.compile(r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(km|m)\s*")
 
-def contact_width(release: float, target: float, zip_width: float) -> float:
-    """Distance below which two parts of a region with the target area ``target`` touch."""
-    return zip_width * release * float(np.sqrt(target))
+
+@dataclass(frozen=True)
+class Contact:
+    """The distance below which two parts of a region touch: a ``fraction`` of the square root of the target area of the
+    region, or the same ``distance`` for all regions."""
+
+    fraction: float | None = None
+    distance: float | None = None  # in meters as parsed; the engine takes it in the units of its plane
+
+    def widths(self, targets: np.ndarray) -> np.ndarray:
+        """The contact distance of every region."""
+        if self.distance is not None:
+            return np.full(len(targets), self.distance)
+        assert self.fraction is not None  # noqa: S101
+        return self.fraction * np.sqrt(targets)
+
+
+def parse_contact(value: Any) -> Contact | None:
+    """The contact distance that the argument ``merge_parts`` of ``compact_coverage`` asks for; None for no merging."""
+    if isinstance(value, bool | np.bool_):
+        return Contact(fraction=DEFAULT_CONTACT) if value else None
+    if isinstance(value, str):
+        match = _DISTANCE.fullmatch(value)
+        distance = float(match[1]) * (1000 if match[2] == "km" else 1) if match else 0.0
+        if not 0 < distance < np.inf:
+            raise ValueError(
+                f'merge_parts={value!r} is not a distance: give a positive number with the unit "km" or "m", '
+                'such as "10 km"'
+            )
+        return Contact(distance=distance)
+    if not isinstance(value, Real):
+        raise TypeError(f'merge_parts must be True, False, a number or a text such as "10 km", got {value!r}')
+    value = float(value)
+    if not 0 < value < 1:
+        raise ValueError(
+            f"merge_parts={value!r}: a number is a fraction of the square root of a region's target area and must be "
+            'greater than 0 and less than 1; for a distance give it with its unit, such as "10 km"'
+        )
+    return Contact(fraction=float(value))
 
 
 def find_contacts(mesh: Mesh, owner: dict, X: np.ndarray, widths: np.ndarray) -> list:

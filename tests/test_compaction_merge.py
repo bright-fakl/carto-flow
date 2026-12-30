@@ -1,4 +1,4 @@
-"""Tests for compact_coverage(..., merge_parts=True)."""
+"""Tests for compact_coverage(..., merge_parts=...)."""
 
 import geopandas as gpd
 import numpy as np
@@ -9,6 +9,7 @@ from shapely.geometry import MultiPolygon, Point, Polygon, box
 from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
 from carto_flow.compaction.engine import compact
+from carto_flow.compaction.merge import Contact, parse_contact
 
 
 def frame(*geometries, crs="EPSG:3857"):
@@ -83,7 +84,7 @@ def test_an_island_that_touches_gives_its_area_to_the_land():
 def test_merged_parts_are_one_landmass_and_keep_their_anchors():
     geometry = squares(2)
     result = compact(read_polygons([geometry]), np.array([geometry.area]), 0.3, 30.0, 1.0, 0.05, False, 0.0,
-                     merge_parts=True)  # fmt: skip
+                     merge=parse_contact(True))  # fmt: skip
     assert result.merges == 1
     assert len({part for _, part, _ in result.rings}) == 1
     # every anchor still lies on the input outline, or on one of the two edges across the gap
@@ -123,3 +124,81 @@ def test_sphere_keeps_every_part_when_landmasses_are_joined():
     result = compact_coverage(regions, projection="sphere", merge_parts=True)
     assert np.nanmax(np.abs(result.area_error_pct)) < 0.5
     assert [len(shapely.get_parts(g)) for g in result.to_geodataframe().geometry] == [2, 1]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (False, None),
+        (np.False_, None),
+        (True, Contact(fraction=0.025)),
+        (np.True_, Contact(fraction=0.025)),
+        (0.05, Contact(fraction=0.05)),
+        (np.float32(0.5), Contact(fraction=0.5)),
+        ("10 km", Contact(distance=10_000)),
+        (" 1.5km", Contact(distance=1_500)),
+        ("500 m", Contact(distance=500)),
+    ],
+)
+def test_contact_distance(value, expected):
+    assert parse_contact(value) == expected
+
+
+@pytest.mark.parametrize("value", [1, 1.0, 10_000, 0, -0.1, float("nan"), float("inf")])
+def test_contact_distance_out_of_range(value):
+    with pytest.raises(ValueError, match='such as "10 km"'):
+        parse_contact(value)
+
+
+@pytest.mark.parametrize("value", ["10", "10 miles", "km", "0 km", "-1 km", "1e999 km", "10 KM"])
+def test_contact_distance_unreadable(value):
+    with pytest.raises(ValueError, match="merge_parts"):
+        parse_contact(value)
+
+
+def test_a_distance_and_a_fraction_of_the_same_size_give_the_same_result():
+    # squares 6 apart in meters; the region has an area of 20,000
+    geometry = squares(6)
+    fraction = run(geometry, merge=0.05)
+    distance = run(geometry, merge=f"{0.05 * np.sqrt(20_000)} m")
+    assert shapely.equals_exact(fraction[0], distance[0], 0)
+
+
+@pytest.mark.parametrize("merge", ["0.5 m", 0.001])
+def test_parts_farther_apart_than_the_contact_distance_stay(merge):
+    assert len(shapely.get_parts(run(squares(6), merge=merge)[0])) == 2
+    assert len(shapely.get_parts(run(squares(6), merge=0.05)[0])) == 1
+
+
+def test_the_distance_is_converted_to_the_units_of_the_coordinates(monkeypatch):
+    seen = []
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs["merge"])
+        return compact(*args, **kwargs)
+
+    monkeypatch.setattr("carto_flow.compaction.api.compact", spy)
+    # US survey feet
+    compact_coverage(frame(squares(6), crs="EPSG:2227"), merge_parts="3 m", projection=None)
+    assert seen[0].distance == pytest.approx(3 * 3937 / 1200)
+
+
+@pytest.mark.parametrize(("crs", "projection"), [(None, "auto"), ("EPSG:4326", None)])
+def test_a_distance_needs_a_unit_of_length(crs, projection):
+    regions = frame(box(0, 0, 1, 1), crs=crs)
+    with pytest.raises(ValueError, match="unit of length"):
+        compact_coverage(regions, merge_parts="10 km", projection=projection)
+
+
+def test_a_distance_on_the_sphere():
+    regions = frame(MultiPolygon([box(0, 0, 4, 4), box(4.05, 0, 8, 4)]), crs="EPSG:4326")
+    regions = regions.set_geometry(regions.segmentize(0.5))
+    for merge, count in (("10 km", 1), ("1 km", 2)):
+        result = compact_coverage(regions, projection="sphere", merge_parts=merge).to_geodataframe()
+        assert len(shapely.get_parts(result.geometry.iloc[0])) == count
+
+
+@pytest.mark.parametrize("value", [None, [1]])
+def test_contact_distance_of_another_type(value):
+    with pytest.raises(TypeError, match="merge_parts"):
+        parse_contact(value)

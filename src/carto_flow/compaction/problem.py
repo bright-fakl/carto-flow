@@ -341,7 +341,13 @@ class Problem:
 
     # ---------------------------------------------------------------- energy of a topology change
     def energy_rise(
-        self, before: list, after: list, X: np.ndarray, land: tuple | None = None, joined: tuple | None = None
+        self,
+        before: list,
+        after: list,
+        X: np.ndarray,
+        land: tuple | None = None,
+        joined: tuple | None = None,
+        known: dict | None = None,
     ) -> float:
         """How much the boundary terms of the energy (tension, coast and lost land) rise when the rings ``before`` are
         replaced by the rings ``after``, with the vertices of both at ``X``.
@@ -351,10 +357,17 @@ class Problem:
         adjusted and no vertex moves, so the value is that of the change alone. ``land`` holds the landmass of every
         part and of every point of the outline before the change, and ``joined`` the same after it, where a merge makes
         two landmasses one; by default they are those of the problem.
+
+        A rise above 0 may be returned as a lower bound of the value: the pull of lost land of the new coast is never
+        negative, so it is not computed where the change is refused without it. A caller that tries many changes of the
+        same ``before`` and ``X`` passes the same dictionary ``known``, which keeps what depends on those alone.
         """
         land = land or (self.mesh.part_land, self.outline.land)
         joined = joined or land
-        old, new = self._boundary(before), self._boundary(after)
+        known = {} if known is None else known
+        if "edges" not in known:
+            known["edges"] = self._boundary(before)
+        old, new = known["edges"], self._boundary(after)
         # edges that only one of the two has, or has on the coast in one and on a border in the other
         keys = [edges[:, :2] @ [2 * len(X), 2] + edges[:, 2] for edges in (old, new)]
         sides = [old[~np.isin(keys[0], keys[1])], new[~np.isin(keys[1], keys[0])]]
@@ -370,16 +383,27 @@ class Problem:
             for side in (mine, other):
                 changed[part_land[side[side[:, 2] == 1, 3]]] = True
             if changed.any():
-                weights = np.where(changed[point_land], self.outline.weights, 0.0)
-                weights = self.coast_weight / self.boundary_length * weights
-                rise += sign * self._lost_energy(edges, X, weights, part_land, point_land)
+                key = changed.tobytes()
+                lost = known.get(key) if sign < 0 else None
+                if lost is None:
+                    weights = np.where(changed[point_land], self.outline.weights, 0.0)
+                    weights = self.coast_weight / self.boundary_length * weights
+                    lost = self._lost_energy(edges, X, weights, part_land, point_land)
+                    if sign < 0:
+                        known[key] = lost
+                rise += sign * lost
+            if sign < 0 and rise > 0:
+                break
         return rise
 
     def _boundary(self, rings: list) -> np.ndarray:
         """One row per ring edge: its two vertices, 1 on the coast and 0 on a border, and its part."""
         ei = np.concatenate([ids for *_, ids in rings]).astype(np.int64)
-        ej = np.concatenate([np.roll(ids, -1) for *_, ids in rings]).astype(np.int64)
-        ep = np.concatenate([np.full(len(ids), p) for _, p, ids in rings])
+        size = np.array([len(ids) for *_, ids in rings])
+        following = np.arange(1, len(ei) + 1)
+        following[np.cumsum(size) - 1] = np.cumsum(size) - size  # the last vertex of a ring is followed by its first
+        ej = ei[following]
+        ep = np.repeat([p for _, p, _ in rings], size)
         _, inverse, count = np.unique(
             np.minimum(ei, ej) * (max(ei.max(), ej.max()) + 1) + np.maximum(ei, ej),
             return_inverse=True,

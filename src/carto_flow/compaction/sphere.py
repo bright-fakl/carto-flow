@@ -21,8 +21,8 @@ from scipy.sparse.csgraph import connected_components
 from .._map import Map, read_polygons, sphere
 from .._map.join import join
 from ..geo_utils.local import _inverse
-from .engine import ZIP_WIDTH, compact
-from .merge import contact_width
+from .engine import compact
+from .merge import Contact
 from .obstacles import Obstacles
 
 #: A polygon that touches no other and is smaller than this share of its region is left as it is.
@@ -196,7 +196,7 @@ def compact_landmasses(
     ellipsoid: str,
     values: NDArray | None,
     parameters: tuple[float, float, float, float, bool, float],
-    merge_parts: bool = False,
+    merge: Contact | None = None,
 ) -> tuple[Map, NDArray, NDArray, list[int]]:
     """Compact a map of the sphere, landmass by landmass.
 
@@ -212,8 +212,9 @@ def compact_landmasses(
         What the areas are made proportional to; None keeps every area.
     parameters : tuple
         Strength, coast weight, cost of a shared border, release, whether land connections may be split, coast floor.
-    merge_parts : bool, default False
-        Whether parts of one region merge when they touch. Landmasses with such parts are compacted together.
+    merge : Contact, optional
+        The distance in meters at which parts of one region merge; None for no merging. Landmasses with such parts are
+        compacted together.
 
     Returns
     -------
@@ -243,10 +244,10 @@ def compact_landmasses(
             "gdf.to_crs(equal_area_crs()), and compact it in that plane."
         )
     lonlat = sphere.to_lonlat(map_.points)
-    if merge_parts:
+    if merge is not None:
         total = np.bincount(region, sizes, minlength=n) * sphere.RADIUS**2
         goal = total if values is None else values / values.sum() * total.sum()
-        widths = np.array([contact_width(parameters[3], a, ZIP_WIDTH) for a in goal])
+        widths = merge.widths(goal)
         small = (np.bincount(label)[label] == 1) & (sizes * sphere.RADIUS**2 < _SMALL_PART * total[region])
         label = _join_touching(map_, label, small, widths, ellipsoid)
         ring_label = label[map_.ring_polygon]
@@ -305,7 +306,7 @@ def compact_landmasses(
             targets[group],
             *parameters,
             obstacles=obstacles,
-            merge_parts=merge_parts,
+            merge=merge,
         )
         results[group] = compacted.geometries
         blocked.update(int(rows[group[r]]) for r in compacted.blocked)

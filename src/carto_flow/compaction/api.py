@@ -38,6 +38,7 @@ loops).
 from __future__ import annotations
 
 import warnings
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -60,6 +61,7 @@ from ..geo_utils.validity import (
 )
 from ..voronoi_cartogram.result import VoronoiCartogram
 from .engine import compact
+from .merge import parse_contact
 from .points import carry, mesh_parts
 from .result import CompactedCoverage
 from .sphere import compact_landmasses
@@ -147,7 +149,7 @@ def compact_coverage(
     allow_split: bool = False,
     *,
     target_areas: str | ArrayLike | None = None,
-    merge_parts: bool = False,
+    merge_parts: bool | float | str = False,
     landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     projection: Any = "auto",
 ) -> CompactedCoverage:
@@ -234,15 +236,22 @@ def compact_coverage(
         cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
         neighbors. By default every region keeps its input area.
 
-    merge_parts : bool, default=False
-        Whether parts of one region merge when they touch, like two soap bubbles of the same gas. Two parts of a
-        multipolygon touch where their coasts are closer than a thin arm that is cut is wide, ``release / 2 *
-        sqrt(A)`` with ``A`` the target area of the region; parts that are that close in the input merge before the first step.
-        The stretch of coast on each side that touches, and at least 1.5 release lengths of it, is removed and the two
-        parts become one polygon; no other vertex moves at the merge, and compaction then shapes the merged part. A
-        merge is made only if the area that it adds is water and the energy does not rise. A small detached part (see
-        Notes) that touches the land of its region stops being a part of its own: it disappears and its area goes to
-        the meshed parts of the region. Merged parts count as one landmass, and they do not separate again. Parts of
+    merge_parts : bool, float or str, default=False
+        Whether parts of one region merge when they touch, like two soap bubbles of the same gas, and the contact
+        distance at which the parts of a multipolygon touch. False merges nothing. A number, greater than 0 and less
+        than 1, is a fraction of ``sqrt(A)`` with ``A`` the target area of the region, like ``release``; True is 0.025.
+        A text with a unit, such as ``"10 km"`` or ``"500 m"``, is the same distance for every region; it needs
+        coordinates with a unit of length (a projected coordinate system, or the sphere). Parts whose coasts are that
+        close in the input merge before the first step, later contacts after a descent.
+
+        At a merge, a stretch of coast is removed on each side and the two parts become one polygon; no vertex moves,
+        and compaction then shapes the merged part. How much coast is removed follows ``release``, not the contact
+        distance: at least 1.5 release lengths where the coasts go on that far. A merge is made only if the area that
+        it adds is water and the energy does not rise, so parts that are far apart compared with that stretch usually
+        stay apart, because the two new edges would be longer than the coast that they replace. A small detached part
+        (see Notes) within the contact distance of the land of its region stops being a part of its own: it disappears
+        and its area goes to the meshed parts of the region. This depends on the distance alone, also across wide water
+        or land of other regions. Merged parts count as one landmass, and they do not separate again. Parts of
         different regions never merge, and a part does not merge with itself, so a second place where the same two
         parts come close remains a narrow inlet. Every region keeps its area.
     landmarks : dict of str to GeoDataFrame, optional
@@ -287,7 +296,10 @@ def compact_coverage(
     Raises
     ------
     ValueError
-        For empty, invalid or non-polygon geometries, unusable target values, or parameters out of range.
+        For empty, invalid or non-polygon geometries, unusable target values, or parameters out of range. For
+        ``merge_parts``, also for a distance with coordinates that have no unit of length.
+    TypeError
+        If ``merge_parts`` is not a bool, a number or a text.
 
     Warns
     -----
@@ -330,6 +342,7 @@ def compact_coverage(
         raise ValueError(f"release must be between 0.01 and 0.2, got {release}")
     if not 0 <= coast_floor <= 1:
         raise ValueError(f"coast_floor must be between 0 and 1, got {coast_floor}")
+    merge = parse_contact(merge_parts)
     given, map_, computed_in = _input(gdf)
     from_result = given.frame is not gdf
     gdf, computed = given.frame, given.computed
@@ -378,7 +391,7 @@ def compact_coverage(
             # projected input is converted first: its two sides of longitude 180 are far apart in the projection
             map_ = read(to_lonlat(gdf) if gdf.crs.is_projected else gdf, SPHERE)
         new_map, wanted, errors, blocked = compact_landmasses(
-            map_, gdf.index, ellipsoid_parameters(gdf.crs), values, parameters, merge_parts
+            map_, gdf.index, ellipsoid_parameters(gdf.crs), values, parameters, merge
         )
         _warn_blocked(gdf.index[blocked].tolist())
         # A projected table draws its edges straight in the projection: points along the shortest paths carry their
@@ -410,6 +423,14 @@ def compact_coverage(
         gdf = resolution.forward(gdf)
     if landmarks is not None:
         landmarks = {name: resolution.forward(frame) for name, frame in landmarks.items()}
+    if merge is not None and merge.distance is not None:
+        if gdf.crs is None or gdf.crs.is_geographic:
+            raise ValueError(
+                f"merge_parts={merge_parts!r} is a distance, which needs coordinates with a unit of length: the data "
+                "has no coordinate system, or is compacted on longitude and latitude. Set its coordinate system or "
+                "projection, or give merge_parts as a fraction."
+            )
+        merge = replace(merge, distance=merge.distance / gdf.crs.axis_info[0].unit_conversion_factor)
     check_input(gdf, values, coverage=True, zero="ok")
     geometries = shapely.force_2d(np.asarray(gdf.geometry.values, dtype=object))
     if not np.isin(shapely.get_type_id(geometries), (3, 6)).all():
@@ -450,7 +471,7 @@ def compact_coverage(
         release,
         allow_split,
         coast_floor,
-        merge_parts=merge_parts,
+        merge=merge,
     )
     _warn_blocked(gdf.index[~point][list(result.blocked)].tolist())
     output = geometries.copy()

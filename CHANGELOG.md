@@ -11,9 +11,11 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ### Added (compaction: parts of a region can merge)
 
-- `compact_coverage(..., merge_parts=True)` merges two parts of one region when their coasts come closer than half
-  the release length, with water between them. A small detached part that touches its region disappears, and its
-  area goes to the other parts of the region. The option is off by default, and results without it do not change.
+- `compact_coverage(..., merge_parts=...)` merges two parts of one region when their coasts come closer than a
+  contact distance, with water between them: `True` for 0.025 times the square root of the region's target area,
+  another number below 1 for that fraction, or a distance such as `"10 km"` for all regions. A small detached part
+  within that distance of its region disappears, and its area goes to the other parts of the region. The option is
+  off by default, and results without it do not change.
 
 ### Fixed (compaction: arms and peninsulas are kept)
 

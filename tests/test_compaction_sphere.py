@@ -146,8 +146,8 @@ def test_a_tiny_part_on_the_coast_does_not_stop_the_compaction():
     )
     result = compact_coverage(regions, strength=0.8, projection="sphere").to_geodataframe()
     moved = max(shapely.get_parts(result.geometry.iloc[0]), key=lambda p: p.area)
-    # without the triangle the share of the area that moves is 0.093
-    assert moved.symmetric_difference(first).area / first.area > 0.085
+    # without the triangle the share of the area that moves is 0.079
+    assert moved.symmetric_difference(first).area / first.area > 0.075
 
 
 def test_conic_input_around_a_pole_has_no_slivers_at_the_pole():

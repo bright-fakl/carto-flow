@@ -44,6 +44,8 @@ from typing import Any
 
 import numpy as np
 import shapely
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 from .._map import Map, view
 from .._map.join import join
@@ -80,6 +82,9 @@ class Mesh:
         Target distance between neighboring vertices on an arc.
     islands : list
         ``(region, polygon)`` of the detached parts that are kept out of the mesh.
+    part_land : ndarray
+        Landmass of each part: parts that are connected through shared vertices in the input have the same number. A
+        topology change keeps it, so two pieces that a release cuts apart remain one landmass.
     split : ndarray of bool, or None
         Vertices inside the arcs that have pieces that were split because they would cross (:func:`_uncross`), so that
         these arcs are not evenly divided. None if there is none.
@@ -95,6 +100,7 @@ class Mesh:
     spacing: float  # target distance between vertices
     islands: list = field(default_factory=list)  # (region, polygon): small detached parts, not meshed
     split: np.ndarray | None = None  # (n,) vertices inside arcs with pieces split where they would cross
+    part_land: np.ndarray = field(default_factory=lambda: np.empty(0, int))  # landmass of each part
 
 
 def signed_area(P: np.ndarray) -> float:
@@ -177,23 +183,44 @@ def _outline(n: int, rings: list) -> np.ndarray:
     return outline
 
 
+def _landmasses(n_vertices: int, rings: list, n_parts: int) -> np.ndarray:
+    """A number per part: parts that are connected through shared vertices have the same one."""
+    part = np.concatenate([np.full(len(ids), p) for _, p, ids in rings])
+    vertex = np.concatenate([ids for *_, ids in rings])
+    size = n_parts + n_vertices
+    graph = coo_matrix((np.ones(len(part)), (part, n_parts + vertex)), shape=(size, size))
+    return np.unique(connected_components(graph, directed=False)[1][:n_parts], return_inverse=True)[1].ravel()
+
+
 def _assemble(
-    X: np.ndarray, rings: list, n_regions: int, n_parts: int, arcs: list, spacing: float, islands: list
+    X: np.ndarray,
+    rings: list,
+    n_regions: int,
+    n_parts: int,
+    arcs: list,
+    spacing: float,
+    islands: list,
+    part_land: np.ndarray | None = None,
 ) -> Mesh:
-    """Collect the pieces into a :class:`Mesh` and derive ``part_region`` and ``outline``."""
+    """Collect the pieces into a :class:`Mesh` and derive ``part_region`` and ``outline``, and ``part_land`` if it is
+    not given."""
     part_region = np.zeros(n_parts, int)
     for r, p, _ in rings:
         part_region[p] = r
-    return Mesh(X, rings, n_regions, n_parts, part_region, arcs, _outline(len(X), rings), spacing, islands)
+    if part_land is None:
+        part_land = _landmasses(len(X), rings, n_parts)
+    outline = _outline(len(X), rings)
+    return Mesh(X, rings, n_regions, n_parts, part_region, arcs, outline, spacing, islands, part_land=part_land)
 
 
 def mesh_from_rings(
-    X: np.ndarray, rings: list, n_regions: int, spacing: float, islands: list
+    X: np.ndarray, rings: list, n_regions: int, spacing: float, islands: list, part_land: np.ndarray | None = None
 ) -> tuple[Mesh, np.ndarray]:
     """Mesh of rings that refer to the vertices X, without resampling. Unused vertices are dropped.
 
     The engine calls it after a topology change, when the rings have been edited but the vertices are still the ones of
-    the last solution.
+    the last solution. ``part_land`` is the landmass of each part in the numbering of ``rings``; without it, the
+    landmasses are the connected rings.
 
     Returns the mesh and, for each of its vertices, the index of the vertex in X.
     """
@@ -204,7 +231,9 @@ def mesh_from_rings(
     pmap = {p: i for i, p in enumerate(parts)}
     rings = [(r, pmap[p], new[ids]) for r, p, ids in rings]
     arcs, _, _ = _find_arcs(rings)
-    return _assemble(X[used], rings, n_regions, len(parts), arcs, spacing, islands), used
+    return _assemble(
+        X[used], rings, n_regions, len(parts), arcs, spacing, islands, None if part_land is None else part_land[parts]
+    ), used
 
 
 def resample_arcs(
@@ -292,7 +321,7 @@ def resample_arcs(
             out.extend((divided[i] if direction == 1 else divided[i][::-1])[:-1])
             k += len(arcs[i]) - 1
         rings.append((region, part, np.array(out)))
-    new_mesh, used = mesh_from_rings(Y, rings, mesh.n_regions, h, mesh.islands)
+    new_mesh, used = mesh_from_rings(Y, rings, mesh.n_regions, h, mesh.islands, mesh.part_land)
     new_mesh.split = _split_vertices(len(Y), chains, split, used)
     return new_mesh, np.asarray(anchors)[used], np.asarray(marks)[used]
 

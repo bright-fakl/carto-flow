@@ -209,7 +209,7 @@ def test_border_cost(monkeypatch):
     mesh = build_mesh(read_polygons(gdf.geometry))
     targets = gdf.area.values
     for cost in (1.8, 1.0, 0.2):
-        problem = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh), 0.3, 30.0, cost)
+        problem = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh, targets), 0.3, 30.0, cost)
         assert set(problem.tension[problem.shared]) == {cost / 2}
         assert set(problem.tension[~problem.shared]) == {1.0}
 
@@ -259,7 +259,9 @@ def test_coast_floor_gradient():
     targets = gdf.area.values
     rng = np.random.default_rng(0)
     floor = np.ones(len(targets))
-    problem = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh), 1.0, 3.0, 1.0, coast_floor=floor)
+    problem = Problem(
+        mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh, targets), 1.0, 3.0, 1.0, coast_floor=floor
+    )
     X = mesh.X + 0.05 * problem.h * rng.standard_normal(mesh.X.shape)
 
     def penalty(X):
@@ -286,7 +288,7 @@ def test_coast_is_measured_between_the_vertices():
     # a square with a bay; moving the vertices of the bay along the coast to its mouth leaves a straight line across it
     bay = Polygon([(0, 0), (S, 0), (S, S), (0.6 * S, S), (0.5 * S, 0.6 * S), (0.4 * S, S), (0, S)])
     mesh = build_mesh(read_polygons([bay]))
-    args = (np.asarray([bay.area]), mesh.X, mesh.outline, _outline_segments(mesh), 0.3)
+    args = (np.asarray([bay.area]), mesh.X, mesh.outline, _outline_segments(mesh, np.asarray([bay.area])), 0.3)
     problem, free = Problem(mesh, *args, 30.0, 1.0), Problem(mesh, *args, 0.0, 1.0)
     X = mesh.X.copy()
     inside = (X[:, 1] < S - 1e-6) & (np.abs(X[:, 0] - 0.5 * S) < 0.15 * S) & (X[:, 1] > 0.5 * S)
@@ -301,6 +303,105 @@ def test_coast_is_measured_between_the_vertices():
     assert problem.energy(X)[0] - free.energy(X)[0] > 1e-3
 
 
+def arm_and_land(land=None, width=20, length=300):
+    """A disk of diameter 200 with an arm toward +x, and optionally a second region that does not touch it."""
+    disk = Point(0, 0).buffer(100, quad_segs=64)
+    arm = disk.union(box(np.sqrt(100**2 - (width / 2) ** 2) - 1, -width / 2, 100 + length, width / 2))
+    return frame([g.segmentize(3) for g in (arm, land) if g is not None])
+
+
+def arm_loss(result, length=300):
+    """Share of the length of the arm of the first region that is gone."""
+    return (100 + length - result.geometry.iloc[0].bounds[2]) / length
+
+
+def test_a_long_arm_is_kept():
+    result = compact_coverage(arm_and_land(), strength=0.3).geometries
+    assert arm_loss(result) < 0.1
+
+
+@pytest.mark.parametrize("land", [box(150, 12, 400, 60), box(405, -90, 505, 90)], ids=["beside", "beyond"])
+def test_lost_land_pulls_only_the_coast_of_its_own_landmass(land):
+    # were the other land pulled toward the lost arm as well, it would bulge into it, and the arm would lose more
+    result = compact_coverage(arm_and_land(land), strength=0.3).geometries
+    assert arm_loss(result) < 0.08
+
+
+def test_lost_land_energy():
+    # two landmasses, one with a lake: the energy agrees with a direct computation, and so does its gradient
+    geometries = [
+        Polygon([(0, 0), (100, 0), (100, 100), (0, 100)], [[(30, 30), (30, 60), (60, 60), (60, 30)]]),
+        box(100, 0, 200, 100),
+        box(230, 0, 300, 100),
+    ]
+    mesh = build_mesh(read_polygons(geometries))
+    areas = shapely.area(geometries)
+    outline = _outline_segments(mesh, areas)
+    problem = Problem(mesh, areas, mesh.X, mesh.outline, outline, 0.3, 30.0, 1.0)
+    rng = np.random.default_rng(0)
+    # shrink every region toward its middle and roughen the boundary, so that points are covered and uncovered
+    middle = np.where(mesh.X[:, :1] < 215, [100.0, 50.0], [265.0, 50.0])
+    X = middle + 0.9 * (mesh.X - middle) + 0.05 * problem.h * rng.standard_normal(mesh.X.shape)
+
+    def lost(X):
+        return _kernels.lost_land_energy(
+            X,
+            problem.land_a,
+            problem.land_b,
+            problem.land_start,
+            outline.points,
+            outline.land,
+            outline.weights,
+            np.full(len(outline.points), -1),
+        )
+
+    land = defaultdict(list)
+    for _, part, ids in mesh.rings:
+        land[mesh.part_land[part]].append(Polygon(X[ids]))
+    # exterior rings run counterclockwise and holes clockwise
+    land = {
+        k: shapely.union_all([p for p in v if p.exterior.is_ccw]).difference(
+            shapely.union_all([p for p in v if not p.exterior.is_ccw])
+        )
+        for k, v in land.items()
+    }
+    assert len(land) == 2
+    expected = sum(
+        w * shapely.distance(Point(p), land[k]) ** 2
+        for p, w, k in zip(outline.points, outline.weights, outline.land, strict=True)
+    )
+    energy, gradient = lost(X)
+    assert energy == pytest.approx(expected, rel=1e-9)
+    assert energy > 0
+    eps = 1e-5 * problem.h
+    for v in rng.choice(len(X), 80, replace=False):
+        for c in range(2):
+            plus, minus = X.copy(), X.copy()
+            plus[v, c] += eps
+            minus[v, c] -= eps
+            numeric = (lost(plus)[0] - lost(minus)[0]) / (2 * eps)
+            assert numeric == pytest.approx(gradient[v, c], abs=1e-5 * np.abs(gradient).max())
+
+
+def test_lost_land_is_continuous_where_a_point_is_uncovered():
+    # the right side of a square moves past points that lie on it
+    mesh = build_mesh(read_polygons([box(0, 0, S, S)]))
+    problem = Problem(mesh, np.asarray([S * S]), mesh.X, mesh.outline, _outline_segments(mesh, [S * S]), 0.3, 30.0, 1.0)
+    outline = problem.outline
+
+    def energy(shift):
+        X = mesh.X.copy()
+        X[X[:, 0] > S - 1e-6, 0] += shift
+        nearest = np.full(len(outline.points), -1)
+        args = (problem.land_a, problem.land_b, problem.land_start, outline.points, outline.land, outline.weights)
+        return _kernels.lost_land_energy(X, *args, nearest)[0]
+
+    eps = 1e-6 * S
+    assert energy(eps) < 1e-20  # covered, up to rounding
+    assert 0 < energy(-eps) < 1e-8  # grows with the square of the distance
+    assert energy(-2 * eps) == pytest.approx(4 * energy(-eps), rel=1e-3)
+
+
 def test_release_cuts_short_borders():
     # the border between regions 1 and 2 is 0.1 times the square root of their areas long
     gdf = frame(shifted_squares(0.1 * S))
@@ -311,7 +412,8 @@ def test_release_cuts_short_borders():
     assert neighbor_pairs(cut) == neighbor_pairs(kept) - {(1, 2)} | {(0, 3)}
 
 
-def test_collapsed_arm_is_zipped():
+@pytest.mark.parametrize("coast_weight, zipped", [(0.0, True), (30.0, False)])
+def test_collapsed_arm_is_zipped_unless_the_pull_holds_it(coast_weight, zipped):
     # a spike into the water 1 % of the square root of the area wide, narrower than release / 2 of it
     w = 0.01 * S
     spike = Polygon([
@@ -325,9 +427,10 @@ def test_collapsed_arm_is_zipped():
         (0, S),
     ])
     gdf = frame([spike, box(-S, 0, 0, S)])
-    result = compact_coverage(gdf).geometries
+    result = compact_coverage(gdf, coast_weight=coast_weight).geometries
     check_coverage(result, gdf.area.values)
-    assert result.geometry[0].bounds[2] < 1.1 * S
+    reach = result.geometry[0].bounds[2]
+    assert reach < 1.3 * S if zipped else reach > 1.8 * S
 
 
 def test_enclave():
@@ -484,8 +587,8 @@ def test_a_tiny_part_on_the_coast_does_not_stop_the_compaction(speck):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         result = compact_coverage(source, strength=0.8).to_geodataframe()
-    # without the triangle the regions move by 0.094, 0.094 and 0.110
-    assert np.all(np.array(moved_share(result, source)) > 0.085)
+    # without the triangle the regions move by 0.080, 0.080 and 0.088
+    assert np.all(np.array(moved_share(result, source)) > 0.075)
     assert shapely.is_valid(result.geometry.values).all()
 
 
@@ -508,7 +611,7 @@ def test_a_very_short_border_does_not_stall_the_descent(length):
         warnings.simplefilter("ignore", UserWarning)  # the three polygons overlap in the tiny triangle at the border
         result = compact_coverage(source, strength=0.3, projection=None).to_geodataframe()
     changed = shapely.area(shapely.symmetric_difference(source.geometry.values, result.geometry.values))
-    assert changed.sum() / source.area.sum() > 0.02
+    assert changed.sum() / source.area.sum() > 0.01  # a stalled descent leaves the input
 
 
 def test_warns_when_a_very_short_border_stalls_the_descent(monkeypatch):
@@ -615,7 +718,7 @@ def test_only_the_chords_that_cross_are_divided():
 def test_near_pairs_are_the_same_for_every_chunk_size(monkeypatch):
     mesh = build_mesh(read_polygons(irregular_coverage()))
     targets = shapely.area(np.asarray(irregular_coverage(), dtype=object))
-    problem_ = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh), 0.3, 30.0, 1.0)
+    problem_ = Problem(mesh, targets, mesh.X, mesh.outline, _outline_segments(mesh, targets), 0.3, 30.0, 1.0)
     X, radius = mesh.X, 4 * mesh.spacing
     # every vertex against every edge
     a, b = problem_.ua, problem_.ub

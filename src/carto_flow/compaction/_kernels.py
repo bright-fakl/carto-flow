@@ -14,6 +14,9 @@ from numba import njit
 # the smallest step that the line search of ``solver.solve`` tries: features further apart cannot stall it.
 CONTACT = 1e-3
 
+# coast edges in a box, and boxes in a larger box, of the search of ``lost_land_energy``
+BLOCK = 16
+
 
 @njit(cache=True)
 def _dist(px, py, ax, ay, bx, by):
@@ -255,6 +258,163 @@ def coast_energy(X, a, b, t, weight, offset):
             u = dx if d == 0 else dy
             g[i, d] += (1 - t[k]) * pull - along * u
             g[j, d] += t[k] * pull + along * u
+    return E, g
+
+
+@njit(cache=True)
+def _boxes(lower, upper, start):
+    """Bounding boxes of the blocks of ``BLOCK`` consecutive items, the items of each group (``start``) on their own.
+    Returns (lower corners, upper corners, first item of every block followed by the number of items, first block of
+    every group followed by the number of blocks)."""
+    groups = len(start) - 1
+    block_start = np.zeros(groups + 1, np.int64)
+    for i in range(groups):
+        block_start[i + 1] = block_start[i] + (start[i + 1] - start[i] + BLOCK - 1) // BLOCK
+    n = block_start[groups]
+    low, high = np.empty((n, 2)), np.empty((n, 2))
+    first = np.empty(n + 1, np.int64)
+    first[n] = start[groups]
+    for i in range(groups):
+        for b in range(block_start[i], block_start[i + 1]):
+            k0 = start[i] + (b - block_start[i]) * BLOCK
+            k1 = min(k0 + BLOCK, start[i + 1])
+            first[b] = k0
+            for d in range(2):
+                low[b, d] = lower[k0:k1, d].min()
+                high[b, d] = upper[k0:k1, d].max()
+    return low, high, first, block_start
+
+
+@njit(cache=True)
+def _box_square(px, py, low, high, k):
+    """Squared distance of the point p from box k."""
+    dx = max(low[k, 0] - px, px - high[k, 0], 0.0)
+    dy = max(low[k, 1] - py, py - high[k, 1], 0.0)
+    return dx * dx + dy * dy
+
+
+@njit(cache=True)
+def _square_offset(X, i, j, px, py):
+    """Squared distance of the point p from the segment from vertex i to j, and the position of the nearest point."""
+    ux, uy = X[j, 0] - X[i, 0], X[j, 1] - X[i, 1]
+    vx, vy = px - X[i, 0], py - X[i, 1]
+    t = min(max((vx * ux + vy * uy) / max(ux * ux + uy * uy, 1e-300), 0.0), 1.0)
+    return (vx - t * ux) ** 2 + (vy - t * uy) ** 2, t
+
+
+@njit(cache=True)
+def chain_order(a, b, n):
+    """Order of the edges (a[k], b[k]) over n vertices in which each edge is followed by one that starts where it ends,
+    as long as there is one, so that edges that follow each other are close and connected."""
+    first, following = np.full(n, -1), np.full(len(a), -1)  # the edges that start at a vertex
+    for k in range(len(a) - 1, -1, -1):
+        following[k] = first[a[k]]
+        first[a[k]] = k
+    order = np.empty(len(a), np.int64)
+    used = np.zeros(len(a), np.bool_)
+    count = 0
+    for start in range(len(a)):
+        k = start
+        while k >= 0 and not used[k]:
+            order[count] = k
+            used[k] = True
+            count += 1
+            k = first[b[k]]
+            while k >= 0 and used[k]:
+                k = following[k]
+    return order
+
+
+@njit(cache=True)
+def _chains(a, b, first):
+    """Whether the edges of each box (from ``first``) are one connected chain."""
+    out = np.ones(len(first) - 1, np.bool_)
+    for i in range(len(first) - 1):
+        for k in range(first[i], first[i + 1] - 1):
+            if b[k] != a[k + 1]:
+                out[i] = False
+    return out
+
+
+@njit(cache=True)
+def lost_land_energy(X, a, b, start, P, land, weight, nearest):
+    """Pull of the coast toward the points of the original outline that no land covers, and its gradient.
+
+    The coast of landmass i are the edges from vertex a[k] to b[k] with start[i] <= k < start[i + 1]; the land is on
+    their left. Point s of the landmass land[s] is covered if the winding number of these edges around it is not zero,
+    and then counts nothing. Otherwise it adds weight[s] times its squared distance from the nearest of these edges. A
+    point of weight zero and a landmass without edges count nothing.
+
+    The edges are searched through boxes around ``BLOCK`` consecutive edges and around ``BLOCK`` such boxes, built for
+    every call, so the edges of a landmass should be ordered along its coast (:func:`chain_order`). For the winding
+    number, a box whose edges are one chain and lie wholly to the right of the point counts by the ends of the chain. ``nearest`` holds for every point the edge found at the last call (-1 for none), from which the search
+    starts, and is updated in place.
+    """
+    lower, upper = np.empty((len(a), 2)), np.empty((len(a), 2))
+    for k in range(len(a)):
+        for d in range(2):
+            lower[k, d] = min(X[a[k], d], X[b[k], d])
+            upper[k, d] = max(X[a[k], d], X[b[k], d])
+    low, high, first, blocks = _boxes(lower, upper, start)
+    top_low, top_high, top_first, tops = _boxes(low, high, blocks)
+    chain = _chains(a, b, first)
+    top_chain = np.ones(len(top_first) - 1, np.bool_)
+    for top in range(len(top_first) - 1):
+        for box in range(top_first[top], top_first[top + 1]):
+            if not chain[box] or (box > top_first[top] and b[first[box] - 1] != a[first[box]]):
+                top_chain[top] = False
+    E = 0.0
+    g = np.zeros_like(X)
+    for s in range(len(P)):
+        px, py = P[s, 0], P[s, 1]
+        i = land[s]
+        if weight[s] == 0 or start[i] == start[i + 1]:
+            continue
+        # winding number: the edges that a ray from the point toward +x crosses, counted with their direction
+        winding = 0
+        for top in range(tops[i], tops[i + 1]):
+            if not (top_low[top, 1] <= py <= top_high[top, 1] and px < top_high[top, 0]):
+                continue
+            k0, k1 = top_first[top], top_first[top + 1]
+            if px < top_low[top, 0] and top_chain[top]:  # a chain wholly to the right: its two ends decide
+                winding += int(X[b[first[k1] - 1], 1] > py) - int(X[a[first[k0]], 1] > py)
+                continue
+            for box in range(k0, k1):
+                if not (low[box, 1] <= py <= high[box, 1] and px < high[box, 0]):
+                    continue
+                if px < low[box, 0] and chain[box]:
+                    winding += int(X[b[first[box + 1] - 1], 1] > py) - int(X[a[first[box]], 1] > py)
+                    continue
+                for k in range(first[box], first[box + 1]):
+                    ax, ay, bx, by = X[a[k], 0], X[a[k], 1], X[b[k], 0], X[b[k], 1]
+                    if (ay > py) != (by > py) and px < ax + (py - ay) / (by - ay) * (bx - ax):
+                        winding += 1 if by > ay else -1
+        if winding != 0:
+            continue
+        best, t, edge = np.inf, 0.0, -1
+        k = nearest[s]
+        if start[i] <= k < start[i + 1]:
+            best, t = _square_offset(X, a[k], b[k], px, py)
+            edge = k
+        for top in range(tops[i], tops[i + 1]):
+            if _box_square(px, py, top_low, top_high, top) >= best:
+                continue
+            for box in range(top_first[top], top_first[top + 1]):
+                if _box_square(px, py, low, high, box) >= best:
+                    continue
+                for k in range(first[box], first[box + 1]):
+                    square, u = _square_offset(X, a[k], b[k], px, py)
+                    if square < best:
+                        best, t, edge = square, u, k
+        if edge < 0:  # no finite distance
+            continue
+        nearest[s] = edge
+        v, w = a[edge], b[edge]
+        E += weight[s] * best
+        for d in range(2):
+            pull = -2 * weight[s] * (P[s, d] - (1 - t) * X[v, d] - t * X[w, d])
+            g[v, d] += (1 - t) * pull
+            g[w, d] += t * pull
     return E, g
 
 

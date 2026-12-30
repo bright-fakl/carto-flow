@@ -32,7 +32,8 @@ hold a fixed area. The films pull the boundaries shorter. Two counter-forces kee
 recognizable:
 
 - every point of the map is pulled back toward where it was in the input, and
-- the coast is pulled back toward the original outline.
+- the coast is pulled back toward the original outline, and toward the parts of the outline that no land covers any
+  more, such as the tip of an arm that was drawn in.
 
 How strongly the films win over these pulls is set by `strength` and `coast_weight`.
 
@@ -70,6 +71,7 @@ Source: [compaction/api.py](https://github.com/bright-fakl/carto-flow/blob/main/
 | **Coverage** | Polygons that do not overlap and whose neighbors share their borders exactly. |
 | **Border** | A line between two regions. |
 | **Coast** | A line with a region on one side and open water on the other. |
+| **Landmass** | The regions, or parts of regions, that are connected in the input. |
 | **Junction** | A point where three or more regions meet, or where a border meets the coast. |
 | **Arc** | A border or coast that runs from junction to junction. |
 | **Vertex** | A point of the mesh. Several regions can use the same vertex. |
@@ -116,10 +118,10 @@ neighbors that would move an outline to the other side is not made.
 ## The energy
 
 The energy is one number that is low when the regions are round and the map is still close to the
-input. It has three terms:
+input. It has four terms:
 
 $$
-E = (1 - s)\,E_\text{position} + s\,E_\text{tension} + \mu\,E_\text{coast}
+E = (1 - s)\,E_\text{position} + s\,E_\text{tension} + \mu\,(E_\text{coast} + E_\text{lost})
 $$
 
 | Term | Meaning |
@@ -127,6 +129,7 @@ $$
 | $E_\text{tension}$ | Total boundary length, relative to the total circumference of disks with the target areas |
 | $E_\text{position}$ | Average squared distance of the vertices from their original positions |
 | $E_\text{coast}$ | Squared distance of the coast from the original outline, integrated along the coast, relative to the total boundary length |
+| $E_\text{lost}$ | Squared distance of the uncovered parts of the original outline from the coast, integrated along the outline, relative to the total boundary length |
 
 The weight $s$ is `strength` and $\mu$ is `coast_weight`. The squared distances are divided by a target
 area (of the regions at the vertex, or of the region of the coast), so that the weights do not depend on the
@@ -139,6 +142,8 @@ Each term does one job:
 - **Coast** keeps the outline of the map near the input. A point on the coast is pulled to the
   nearest point of the original outline, not to its own original position, so it can slide along
   the outline at no cost.
+- **Lost land** keeps arms, peninsulas and tips. It pulls the coast toward the places of the original outline that
+  are now in open water.
 
 The coast term is the integral of the squared distance along the whole coast:
 
@@ -151,6 +156,29 @@ distances from the original outline at its start, middle and end (Simpson's rule
 all boundaries of the mesh. An edge longer than 1.5 mesh spacings is measured in several such stretches. The lines between the vertices count as much as the vertices themselves. Moving
 vertices along the coast therefore does not lower the term while a long straight line between them stays away
 from the outline, for example across a bay.
+
+The coast term alone hardly notices an arm that is drawn in: the new coast across the base of the arm lies close to
+the walls of the arm in the original outline. The term of lost land measures in the other direction, from the
+original outline to the coast:
+
+$$
+E_\text{lost} = \frac{1}{L} \sum_{\text{original segments } o} \frac{\ell_o}{A_o} \cdot
+\frac{\delta_a^2 + 4 \delta_m^2 + \delta_b^2}{6}
+$$
+
+The segments $o$ are those of the original outline, $\ell_o$ is the length of a segment and $A_o$ the area of its
+region, the larger of the input and the target area. $\delta$ is the distance of a point from the land: zero if land
+covers the point, and else the distance to the nearest coast. It is measured at the start, middle and end of each
+segment.
+
+- A point that lies inside land costs nothing. A bay that compaction fills therefore stays filled.
+- A point of the outline counts only with the land and the coast of its own landmass. The regions of one landmass can
+  trade borders and take over each other's land at no cost, but another landmass neither covers lost land nor is
+  pulled toward it.
+- The distance is zero on the coast, so the term changes continuously when the coast moves past a point.
+- Small detached parts that are not in the mesh ([Small detached parts](#small-detached-parts)) have no points.
+
+`coast_weight` is the weight of both coast terms.
 
 For example, a region with a target area of 10,000 km² has a disk circumference of
 $2\sqrt{\pi \cdot 10000} = 354.5$ km. Three such regions drawn as separate disks have a total
@@ -315,6 +343,11 @@ the two end points, and the sliver of land between the old boundary and the chor
 on that side, or to water. Because the walls have nearly met, the sliver has almost no area. The
 region keeps its area elsewhere, because the areas are constraints.
 
+A zip is made only if it does not raise the energy. It shortens the boundary, which lowers the tension term, and
+it moves the coast back, which raises the two coast terms where the original outline reaches along the arm
+([The energy](#the-energy)). An arm that the pull of the coast holds is therefore kept, as a thin strip, and is
+tested again in later rounds. With `coast_weight=0` every collapsed arm is zipped.
+
 An arm whose walls are still apart is not cut, however thin the input draws it: tension has to pull
 the walls together first. A gentle setting therefore keeps the panhandles of the input.
 
@@ -389,9 +422,9 @@ The positional order is
 | Parameter | Effect |
 |---|---|
 | `strength` ($s$, default 0.3) | Weight of tension against the pull to the original positions. Small values change the map little; at 1 only tension and the coast pull act. |
-| `coast_weight` ($\mu$, default 30) | Pull of the coast toward the original outline. Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. |
+| `coast_weight` ($\mu$, default 30) | Pull of the coast toward the original outline and toward land that was lost. Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. |
 | `adhesion` ($a$, default 0) | From -1 to 1. Cost of a shared border relative to coast, $1 - 0.8\,a$. Negative values part neighbors along the coast, positive values round the map into one lump. Its effect grows with `strength`. |
-| `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm is zipped where its walls are closer than $r\sqrt{A}/2$. Larger values cut links sooner. |
+| `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm whose walls are closer than $r\sqrt{A}/2$ can be zipped. Larger values cut links sooner. |
 | `coast_floor` ($q$, default 0) | From 0 to 1. Every region with coast in the input keeps a coast of at least $q$ times its input share of coast times the circumference of a disk of its target area. 0 turns it off. A soft target. |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
 | `landmarks` | Points that move with the map. See [Positions inside regions](#positions-inside-regions). |

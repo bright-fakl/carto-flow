@@ -154,22 +154,29 @@ def compact_coverage(
 
     Borders and coasts are treated like soap films: they pull themselves shorter, and regions become rounder.
     Two counter-forces keep the result recognizable: every point is pulled toward its original position, and the
-    coast is pulled toward the original outline. Neighbors keep sharing their borders, so no gaps or overlaps open.
+    coast is pulled toward the original outline, also toward the parts of it that no land covers any more. Neighbors keep sharing their borders, so no
+    gaps or overlaps open.
 
     When tension shortens a border until it is very short, the border is released: its two regions part, and the
     two regions at its ends become neighbors. When tension pulls the two walls of a thin arm together, the arm is
-    cut. Compaction changes shapes only; sizing regions by data is the task of a cartogram.
+    cut, unless the pull of the coast holds it. Compaction changes shapes only; sizing regions by data is the task
+    of a cartogram.
 
     The function minimizes the energy
 
-    ``(1 - strength) * E_position + strength * E_tension + coast_weight * E_coast``
+    ``(1 - strength) * E_position + strength * E_tension + coast_weight * (E_coast + E_lost)``
 
     while every region keeps its target area. ``E_tension`` is the total boundary length relative to the total
     circumference of disks with the target areas (a stretch of coast counts once, a shared border counts
     ``1 - 0.8 * adhesion`` times; with ``coast_floor``, the coast that a region lacks below its floor is added). ``E_position`` is the mean squared distance of the boundary vertices from their
     original positions. ``E_coast`` is the squared distance of the coast from the original
     outline, integrated along the whole coast (the lines between the vertices count as well as the vertices), in units
-    of the target area of its region, and divided by the total length of all boundaries.
+    of the target area of its region, and divided by the total length of all boundaries. ``E_lost`` is measured in the
+    other direction: it is the squared distance from the original outline to the coast, integrated along the parts of
+    the outline that no land covers, in units of the area of the region there (the larger of the input and the target
+    area), and divided by the same length. It keeps arms and peninsulas, and costs nothing where a bay is filled. A
+    part of the outline counts only with the land and the coast of its own landmass, the regions that are connected to
+    it in the input.
 
     The requested ``strength`` and ``adhesion`` are applied in five steps from the input: at step ``t`` (0.2, 0.4,
     ..., 1) the strength is ``t * strength`` and a shared border costs ``1 - 0.8 * t * adhesion``. Each step
@@ -189,9 +196,10 @@ def compact_coverage(
         position, which has the weight ``1 - strength``. Small values change the map little. With 1 only tension and
         the coast pull act, and the regions approach soap bubbles.
     coast_weight : float, default=30.0
-        0 or more. Additional pull of the coast toward the original outline. Large values keep coastline detail and
-        limit compaction; 0 lets the coast move as freely as borders. Every point of the coast is pulled to the
-        nearest point of the original outline, so it can slide along the outline.
+        0 or more. Additional pull of the coast toward the original outline, the weight of ``E_coast`` and ``E_lost``.
+        Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. Every
+        point of the coast is pulled to the nearest point of the original outline, so it can slide along the outline,
+        and the coast is pulled to the points of the original outline that lie in open water.
     adhesion : float, default=0.0
         Between -1 and 1. How much a shared border costs compared with a coast: ``1 - 0.8 * adhesion`` stretches of
         coast, which is 1.8 at -1, 1 at 0 and 0.2 at 1. Negative values shorten shared borders and lengthen the
@@ -202,8 +210,9 @@ def compact_coverage(
         Between 0.01 and 0.2. Sets when links between regions are cut, relative to the square root of a target area
         ``A``. A border that may be released is released when tension has shortened it to ``release * sqrt(A)``,
         with ``A`` the target area of the smaller of its two regions; until then the energy holds it at that
-        length. A thin arm is cut where tension has pulled its two walls closer than ``release / 2 * sqrt(A)``,
-        with ``A`` the target area of its region. Larger values cut links sooner.
+        length. A thin arm can be cut where tension has pulled its two walls closer than ``release / 2 * sqrt(A)``,
+        with ``A`` the target area of its region; it is cut only if that does not raise the energy. Larger values cut
+        links sooner.
     coast_floor : float, default=0.0
         Between 0 and 1: the coast that every coastal region keeps. A region whose input perimeter is the share ``f``
         coast keeps a coast of at least ``coast_floor * f`` times the circumference of a disk of its target area; at

@@ -8,7 +8,7 @@ root of the target area of the region, or a fixed distance. The default fraction
 region counts as collapsed at the default release, so that a merge is the reverse of a zip, which removes land that
 narrow. How much coast a merge removes follows ``release``, whatever the contact distance.
 
-Small detached parts are not meshed. Before the compaction, those close to the other land of their region stop being
+Detached parts below the floor (:func:`~.engine.part_floor`) are not meshed. Before the compaction, those close to the other land of their region stop being
 parts, and the remaining ones that are close to each other are joined (:func:`start_islands`); during it, one that comes
 close to the land of its region stops being a part (:func:`touching_islands`). Both need water between the two.
 
@@ -19,7 +19,7 @@ lengths, the length of the border that a neighbor exchange creates, where both c
 and anchors of the vertices that remain are those they had. The merged part belongs to the landmasses of both parts,
 which become one.
 
-A small detached part that is not meshed (an island) has no ring to join. It touches when the land of its region comes
+A detached part that is not meshed (an island) has no ring to join. It touches when the land of its region comes
 that close to where the island would be placed; it is then removed from the islands, and the area that it held goes to
 the meshed parts of the region.
 """
@@ -35,7 +35,7 @@ import numpy as np
 import shapely
 import shapely.affinity
 
-from .mesh import ISLAND_SHARE, Mesh, signed_area
+from .mesh import Mesh, signed_area
 from .obstacles import Obstacles
 
 # the contact distance of ``merge_parts=True``, as a fraction of the square root of a target area
@@ -139,10 +139,11 @@ def start_islands(
     lengths: np.ndarray,
     skip: np.ndarray,
     obstacles: Obstacles | None,
+    floor_area: float,
 ) -> tuple[list | None, list]:
     """What happens to the islands of the input before the compaction, for merging parts.
 
-    The islands are those of :func:`~.mesh.build_mesh`: detached parts below ``ISLAND_SHARE`` of their region's area.
+    The islands are those of :func:`~.mesh.build_mesh`: detached parts below ``floor_area``, never a region's largest.
     First, those within the contact distance ``widths`` of the other parts of their region, with only water between,
     are absorbed. Then the remaining ones of one region within that distance of each other are bridged (:func:`_bridge`,
     at least ``collapsed`` wide), from the nearest pair on and only where the two are not yet connected, so that a chain
@@ -155,10 +156,9 @@ def start_islands(
     """
     polygons, region = shapely.get_parts(np.asarray(geometries, dtype=object), return_index=True)
     area = shapely.area(polygons)
-    total = np.bincount(region, area, minlength=len(geometries))
     largest = np.zeros(len(geometries))
     np.maximum.at(largest, region, area)
-    island = (area < ISLAND_SHARE * total[region]) & (area < largest[region]) & (area > 0)
+    island = (area < floor_area) & (area < largest[region]) & (area > 0)
     tree = shapely.STRtree(polygons)
     i, j = tree.query(polygons, predicate="intersects")
     attached = i[(i != j) & ~(island[j] & (region[i] == region[j]))]  # touches land that is not an island of its own

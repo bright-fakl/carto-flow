@@ -27,7 +27,7 @@ Steps of :func:`build_mesh`:
 
 1. Join the neighbors of the map that touch without sharing points (:func:`joined_rings`,
    :mod:`carto_flow._map.join`).
-2. Separate islands.
+2. Separate islands: detached parts below a given area.
 3. Find the arcs and resample each at an even spacing. A chord that would cross another one is split.
 
 Example: two squares of area 100 side by side (a 20 x 10 map) give three arcs (the shared border and two coast
@@ -55,8 +55,6 @@ from .sweep import Outlines, components
 WATER = -1
 """Phase of the space outside all regions."""
 
-# a detached part below this share of its region's area is an island
-ISLAND_SHARE = 0.01
 # how often a chord that crosses is halved before it takes over the vertices of its stretch
 _HALVINGS = 12
 # a ring keeps about this many vertices: the arcs of a small ring are divided more finely than the spacing
@@ -488,7 +486,7 @@ def build_mesh(
     spacing_rel: float = 1 / 20,
     min_ring_vertices: int = _MIN_RING_VERTICES,
     snap_rel: float = 1e-7,
-    island_rel: float = ISLAND_SHARE,
+    island_area: float = 0.0,
     obstacles: Obstacles | None = None,
 ) -> Mesh:
     """Mesh of the borders of a map in the plane with the arcs resampled to a uniform spacing.
@@ -503,9 +501,9 @@ def build_mesh(
         Small rings are resampled finely enough to keep about this many vertices.
     snap_rel : float
         Vertices closer than this fraction of the map extent are merged.
-    island_rel : float
-        A part that shares no border and is smaller than this fraction of its region's area is an island: it is
-        not meshed. The largest part of a region is always meshed.
+    island_area : float
+        A part that shares no border and is smaller than this area is an island: it is not meshed. The largest part
+        of a region is always meshed. With 0, every part is meshed.
     obstacles : Obstacles, optional
         Fixed land; resampled chords that would cross it are split.
 
@@ -519,7 +517,7 @@ def build_mesh(
     pos, rings = joined_rings(map_, snap_rel)
 
     # 2. Islands: a part is an island if none of its edges is shared with another ring, it is not the largest part of
-    # its region and its area is below island_rel of the region's area.
+    # its region and its area is below island_area.
     use = _edge_counts(rings)
     shares: dict = defaultdict(bool)
     for _, p, ids in rings:
@@ -533,7 +531,7 @@ def build_mesh(
             largest[r] = p
     islands, drop = [], set()
     for p, (r, poly) in enumerate(polygons):
-        if not shares[p] and p != largest[r] and poly.area < island_rel * region_area[r]:
+        if not shares[p] and p != largest[r] and poly.area < island_area:
             islands.append((r, poly))
             drop.add(p)
     keep = sorted({p for _, p, _ in rings} - drop)

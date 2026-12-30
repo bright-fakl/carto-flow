@@ -15,7 +15,7 @@ from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
 from carto_flow.compaction import _kernels, api, islands, solver
 from carto_flow.compaction import problem as problem_module
-from carto_flow.compaction.engine import _outline_segments
+from carto_flow.compaction.engine import _outline_segments, compact
 from carto_flow.compaction.mesh import _edge_counts, build_mesh, coast_share, joined_rings, resample_arcs
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
@@ -442,12 +442,76 @@ def test_enclave():
 
 
 def test_islands_keep_their_shape():
-    island = box(1.2 * S, 0, 1.25 * S, 0.05 * S)
+    # below the floor: the square of a collapsed arm, 25 wide for a region of this size
+    island = box(1.2 * S, 0, 1.22 * S, 0.02 * S)
     gdf = frame([MultiPolygon([box(0, 0, S, S), island]), box(0, S, S, 2 * S)])
     result = compact_coverage(gdf).geometries
     check_coverage(result, gdf.area.values)
     small = min(result.geometry[0].geoms, key=lambda p: p.area)
-    assert small.area == pytest.approx(island.area)
+    moved = shapely.affinity.translate(small, *np.subtract(island.centroid.coords[0], small.centroid.coords[0]))
+    assert shapely.equals_exact(moved.normalize(), island.normalize(), tolerance=1e-6)
+
+
+@pytest.mark.parametrize(("side", "meshed"), [(0.024 * S, 1), (0.026 * S, 2)])
+def test_a_detached_part_is_meshed_from_the_floor_on(side, meshed):
+    # the floor is one area for the whole map: that of a square 0.025 * sqrt(mean region area) wide
+    island = box(1.2 * S, 0, 1.2 * S + side, side)
+    regions = [MultiPolygon([box(0, 0, S, S - side**2 / S), island]), box(0, S, S, 2 * S)]
+    areas = shapely.area(regions)
+    result = compact(read_polygons(regions), areas, 0.3, 30.0, 1.0, 0.05, False, 0.0)
+    assert len({part for _, part, _ in result.rings}) == meshed + 1
+    assert len(result.islands) == 2 - meshed
+
+
+@pytest.mark.parametrize("value", ["500 m2", "0.0005 km2", 0.0005])
+def test_small_parts_are_removed_and_their_area_stays_with_the_region(value):
+    islands_ = [box(1.2 * S, 0, 1.2 * S + 20, 20), box(1.4 * S, 0, 1.4 * S + 40, 40)]
+    gdf = frame([MultiPolygon([box(0, 0, S, S), *islands_]), box(0, S, S, 2 * S)])
+    points = gpd.GeoDataFrame(geometry=[Point(1.2 * S + 10, 10)], crs=gdf.crs)
+    result = compact_coverage(gdf, min_part_area=value, landmarks={"points": points})
+    check_coverage(result.geometries, gdf.area.values)
+    assert len(result.geometries.geometry[0].geoms) == 2  # 400 is below the limit of 500, 1600 is not
+    assert result.landmarks["points"].geometry.intersects(result.geometries.geometry[0]).all()
+
+
+def test_the_largest_part_of_a_region_is_never_removed():
+    gdf = frame([MultiPolygon([box(0, 0, 100, 100), box(200, 0, 250, 50)]), box(400, 0, 500, 100)])
+    result = compact_coverage(gdf, min_part_area="1 km2").geometries
+    check_coverage(result, gdf.area.values)
+    assert [len(shapely.get_parts(g)) for g in result.geometry] == [1, 1]
+
+
+def test_parts_that_share_a_border_are_not_removed():
+    ring = MultiPolygon([box(0, 0, S, S), box(2 * S, 0, 2 * S + 20, 20)])  # the second part borders the other region
+    other = Polygon([(S, 0), (2 * S, 0), (2 * S, 20), (2 * S, S), (S, S)])
+    result = compact_coverage(frame([ring, other]), min_part_area="1000 m2").geometries
+    assert len(result.geometry[0].geoms) == 2
+
+
+def test_a_limit_below_every_part_changes_nothing():
+    gdf = frame([MultiPolygon([box(0, 0, S, S), box(1.2 * S, 0, 1.3 * S, 0.1 * S)]), box(0, S, S, 2 * S)])
+    with_limit = compact_coverage(gdf, min_part_area="1 m2").geometries
+    assert shapely.equals_exact(with_limit.geometry.values, compact_coverage(gdf).geometries.geometry.values, 0).all()
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [("100", ValueError), ("10 km", ValueError), (1.0, ValueError), (0, ValueError), (True, TypeError)],
+)
+def test_min_part_area_is_checked(value, error):
+    with pytest.raises(error, match="min_part_area"):
+        compact_coverage(frame([box(0, 0, S, S)]), min_part_area=value)
+
+
+def test_an_area_needs_a_unit_of_length():
+    with pytest.raises(ValueError, match="unit of length"):
+        compact_coverage(gpd.GeoDataFrame(geometry=[box(0, 0, S, S)]), min_part_area="100 m2")
+
+
+def test_warns_when_detached_parts_outnumber_the_regions():
+    parts = [box(0, 0, S, S), box(2 * S, 0, 2.1 * S, 0.1 * S), box(3 * S, 0, 3.1 * S, 0.1 * S)]
+    with pytest.warns(UserWarning, match="min_part_area"):
+        compact_coverage(frame([MultiPolygon(parts)]))
 
 
 def test_crowded_islands_do_not_overlap_or_enclose_water():

@@ -73,7 +73,8 @@ def test_without_a_merge_the_result_is_the_same(geometries):
 
 
 def test_an_island_that_touches_gives_its_area_to_the_land():
-    geometry = MultiPolygon([box(0, 0, 100, 100), box(101, 40, 108, 48), box(160, 40, 167, 48)])
+    # specks below the floor, which is the square of the width 25
+    geometry = MultiPolygon([box(0, 0, 1000, 1000), box(1001, 40, 1008, 48), box(1100, 40, 1107, 48)])
     result = run(geometry)
     check(result, [geometry])
     parts = shapely.get_parts(result[0])
@@ -265,7 +266,9 @@ def test_a_curved_string_of_islands_is_joined_along_itself():
     area = geometries[0].area
     collapsed = 0.025 * np.sqrt(area)
     widths, lengths = np.array([70.0]), np.array([3 * collapsed])
-    bridged, absorbed = start_islands(geometries, widths, np.array([collapsed]), lengths, np.array([False]), None)
+    bridged, absorbed = start_islands(
+        geometries, widths, np.array([collapsed]), lengths, np.array([False]), None, collapsed**2
+    )
     assert not absorbed
     chain = min(shapely.get_parts(bridged[0]), key=lambda p: p.area)
     assert len(shapely.get_parts(bridged[0])) == 2
@@ -282,3 +285,31 @@ def test_islands_on_the_sphere():
     assert result.geometry.is_valid.all()
     # the first island is absorbed; the two others, 22 km and more from the mainland, join each other
     assert len(shapely.get_parts(result.geometry.iloc[0])) == 2
+
+
+def test_small_parts_are_removed_after_they_have_merged_and_joined():
+    # three specks of 400 join to a shape above the limit, which stays; the lone speck is removed
+    geometries = mainland_and_islands((1500, 0), (1530, 0), (1560, 0), (1500, 500))
+    merged = run(*geometries, merge="40 m", min_part_area="1000 m2")
+    check(merged, geometries)
+    assert len(shapely.get_parts(merged[0])) == 2
+    removed = run(*geometries, merge=False, min_part_area="1000 m2")
+    check(removed, geometries)
+    assert len(shapely.get_parts(removed[0])) == 1
+
+
+def test_parts_that_have_merged_count_with_their_joint_area():
+    geometry = MultiPolygon([box(0, 0, 1000, 1000), box(1500, 0, 1100 + 500, 100), box(1602, 0, 1702, 100)])
+    two = run(geometry, merge=True, min_part_area="15000 m2")
+    check(two, [geometry])
+    assert len(shapely.get_parts(two[0])) == 2
+    assert len(shapely.get_parts(run(geometry, merge=False, min_part_area="15000 m2")[0])) == 1
+
+
+def test_small_parts_are_removed_on_the_sphere():
+    islands = [box(5, 0, 5.02, 0.02), box(6, 0, 6.5, 0.5)]
+    regions = frame(MultiPolygon([box(0, 0, 4, 4), *islands]), box(0, 4, 4, 8), crs="EPSG:4326")
+    regions = regions.set_geometry(regions.segmentize(0.1))
+    result = compact_coverage(regions, projection="sphere", min_part_area="100 km2")
+    assert np.nanmax(np.abs(result.area_error_pct)) < 0.5
+    assert [len(shapely.get_parts(g)) for g in result.to_geodataframe().geometry] == [2, 1]

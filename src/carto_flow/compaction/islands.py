@@ -1,7 +1,7 @@
 """Polygons of a mesh, with the islands placed back.
 
-Problem: the mesh holds the main parts of the regions. Small detached parts (islands) are not in it: they would need
-their own fine rings and tension would shrink them. They are added back after the minimization, with their shape
+Problem: detached parts below the floor (:func:`~.engine.part_floor`), the islands, are not in the mesh: they would
+need their own fine rings. They are added back after the minimization, with their shape
 unchanged, near where the mesh moved the land they belong to.
 
 Steps of :func:`assemble`:

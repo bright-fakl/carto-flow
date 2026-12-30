@@ -6,7 +6,9 @@ topology change is decided on a shape close to equilibrium.
 
 Steps of :func:`compact`:
 
-1. Build the mesh from the map of the input (``mesh.build_mesh``).
+1. Build the mesh from the map of the input (``mesh.build_mesh``). Detached parts below the floor (:func:`part_floor`)
+   are not in it. With ``min_areas``, detached parts below these limits are removed (``removal.small_parts``), after
+   the merges of the start, and the mesh is built again without them.
 2. Continuation: for t = 0.2, 0.4, ..., 1 (``STEPS`` steps) run rounds at strength ``t * strength`` and border cost
    ``1 + t * (cost - 1)``, starting from the result of the step before.
 3. Round: build a :class:`~carto_flow.compaction.problem.Problem` for the current mesh and solve it to convergence.
@@ -59,6 +61,7 @@ from .merge import (
 from .mesh import WATER, Mesh, _outlines, build_mesh, coast_share, mesh_from_rings, resample_arcs
 from .obstacles import Obstacles
 from .problem import Outline, Problem
+from .removal import small_parts, without
 from .solver import solve
 from .surgery import exchange, find_thin_arms, retract, retraction_parts, rings_valid
 from .sweep import Outlines, components, winding
@@ -92,6 +95,8 @@ class EngineResult:
     merges: int = 0  # pairs of parts that were joined
     absorbed: tuple = ()  # (region, polygon) of the islands that merged with the land of their region
     joined: bool = False  # whether any islands were joined with each other
+    removed: tuple = ()  # (region, polygon) of the detached parts below the limit, which are gone
+    extra_parts: int = 0  # meshed parts beyond one per region
 
 
 def _outline_segments(mesh: Mesh, areas: np.ndarray) -> Outline:
@@ -321,6 +326,12 @@ def _regions_at(mesh: Mesh, vertices: tuple) -> tuple:
     return tuple(sorted({int(r) for r, _, ids in mesh.rings if np.isin(ids, vertices).any()}))
 
 
+def part_floor(release: float, targets: np.ndarray) -> float:
+    """The area below which a detached part is not meshed: that of a square of the width of a collapsed arm in a region
+    of the mean target area. One value for the whole map."""
+    return float((ZIP_WIDTH * release) ** 2 * np.mean(targets))
+
+
 def compact(
     map_: Map,
     targets: np.ndarray,
@@ -332,6 +343,8 @@ def compact(
     coast_floor: float,
     obstacles: Obstacles | None = None,
     merge: Contact | None = None,
+    floor_area: float | None = None,
+    min_areas: np.ndarray | None = None,
 ) -> EngineResult:
     """Compact a coverage so that region i has area targets[i].
 
@@ -345,65 +358,80 @@ def compact(
     original = list(view(map_))
     targets = np.asarray(targets, float)
     empty = targets <= 0
+    if floor_area is None:
+        floor_area = part_floor(release, targets)
     # for merging: the width of a collapsed arm in every region, and the distance at which its parts touch
     collapsed = ZIP_WIDTH * release * np.sqrt(np.where(empty, ZERO_TARGET * targets.mean(), targets))
     widths = collapsed if merge is None else merge.widths(np.where(empty, ZERO_TARGET * targets.mean(), targets))
+    # A region with target zero shrinks as far as its borders allow: its area target is tiny but positive, which the
+    # solver needs, and its islands, which keep their size, are dropped.
+    targets = np.where(empty, ZERO_TARGET * targets.mean(), targets)
+    protected: set = set()  # keys of borders that may not be released any more
+    history: set = set()
+    input_map = map_
+    # coast floor: region i keeps a coast of at least coast_floor * f_i * (perimeter of a disk of its target area)
+    floor = coast_floor * coast_share(input_map) * 2 * np.sqrt(np.pi * np.asarray(targets)) if coast_floor else None
+
+    def start(map_: Map, original: list, at_start: list) -> tuple:
+        """The mesh of the input after the merges of the start, with what belongs to it. ``at_start`` are the islands
+        that have been absorbed."""
+        # the mesh of the input; the original outline and the islands come from it
+        first = build_mesh(map_, island_area=floor_area, obstacles=obstacles)
+        first.islands = [(r, polygon) for r, polygon in first.islands if not empty[r]]
+        # anchor: the position each vertex is pulled back to; coast: the vertices pulled to the original outline
+        mesh, anchor, coast = first, first.X.copy(), first.outline.copy()
+        # measured in the larger of the input and the target area: the input coast of a region that shrinks to little
+        # keeps its length, and a tiny unit would make it pull without bound
+        outline = _outline_segments(first, np.maximum(targets, shapely.area(original)))
+        merges, absorbed = 0, []
+        # Large parts that touch in the input merge before the first descent, which may move them apart, from the
+        # nearest contact on and until there is none left to merge. The energy that decides is the requested one.
+        if merge is not None:
+            if at_start:
+                tree = shapely.STRtree([polygon for _, polygon in at_start])
+                kept = []
+                for region, polygon in mesh.islands:
+                    hit = tree.query(polygon.representative_point(), predicate="intersects")
+                    if any(at_start[k][0] == region for k in hit):
+                        absorbed.append((region, polygon))
+                    else:
+                        kept.append((region, polygon))
+                first.islands = mesh.islands = kept
+            applied = True
+            while applied:
+                problem = Problem(
+                    mesh, targets, anchor, coast, outline, strength, coast_weight, border_cost, allow_split,
+                    protected, release, floor, obstacles,
+                )  # fmt: skip
+                contacts: list = find_contacts(mesh, problem.owner, mesh.X, widths)
+                rings, positions, anchors, applied, part_land, point_land, joined = _apply(
+                    problem, mesh.X, anchor, [], [], history, protected, contacts, collapsed
+                )
+                merges += joined
+                if applied:
+                    mesh.part_land, outline = part_land, outline._replace(land=point_land)
+                    mesh, anchor, coast = _rebuild(mesh, rings, positions, anchors, coast, first.islands, obstacles)
+        return first, mesh, anchor, coast, outline, merges, absorbed
+
     # For merging, on the input outlines: the islands that are close to their land, to be absorbed, and then those close
     # to each other, to be joined. The mesh is that of the joined outlines.
     bridged, at_start = None, list[tuple]()
     if merge is not None:
         lengths_removed = NEW_BORDER * collapsed / ZIP_WIDTH
-        bridged, at_start = start_islands(original, widths, collapsed, lengths_removed, empty, obstacles)
-    input_map = map_
+        bridged, at_start = start_islands(original, widths, collapsed, lengths_removed, empty, obstacles, floor_area)
     if bridged is not None:
         original, map_ = bridged, read_polygons(bridged)
-    first = build_mesh(
-        map_, obstacles=obstacles
-    )  # the mesh of the input; the original outline and the islands come from it
-    # A region with target zero shrinks as far as its borders allow: its area target is tiny but positive, which the
-    # solver needs, and its islands, which keep their size, are dropped.
-    targets = np.where(empty, ZERO_TARGET * targets.mean(), targets)
-    first.islands = [(r, polygon) for r, polygon in first.islands if not empty[r]]
-    # anchor: the position each vertex is pulled back to; coast: the vertices pulled to the original outline
-    mesh, anchor, coast = first, first.X.copy(), first.outline.copy()
-    # measured in the larger of the input and the target area: the input coast of a region that shrinks to little keeps
-    # its length, and a tiny unit would make it pull without bound
-    outline = _outline_segments(first, np.maximum(targets, shapely.area(original)))
-    protected: set = set()  # keys of borders that may not be released any more
-    history: set = set()
-    # coast floor: region i keeps a coast of at least coast_floor * f_i * (perimeter of a disk of its target area)
-    floor = coast_floor * coast_share(input_map) * 2 * np.sqrt(np.pi * np.asarray(targets)) if coast_floor else None
-
-    merges = 0
-    absorbed: list = []
-
-    # Large parts that touch in the input merge before the first descent, which may move them apart, from the nearest
-    # contact on and until there is none left to merge. The energy that decides is the requested one.
-    if merge is not None:
-        if at_start:
-            tree = shapely.STRtree([polygon for _, polygon in at_start])
-            kept = []
-            for region, polygon in mesh.islands:
-                hit = tree.query(polygon.representative_point(), predicate="intersects")
-                if any(at_start[k][0] == region for k in hit):
-                    absorbed.append((region, polygon))
-                else:
-                    kept.append((region, polygon))
-            first.islands = mesh.islands = kept
-        applied = True
-        while applied:
-            problem = Problem(
-                mesh, targets, anchor, coast, outline, strength, coast_weight, border_cost, allow_split, protected,
-                release, floor, obstacles,
-            )  # fmt: skip
-            contacts: list = find_contacts(mesh, problem.owner, mesh.X, widths)
-            rings, positions, anchors, applied, part_land, point_land, joined = _apply(
-                problem, mesh.X, anchor, [], [], history, protected, contacts, collapsed
-            )
-            merges += joined
-            if applied:
-                mesh.part_land, outline = part_land, outline._replace(land=point_land)
-                mesh, anchor, coast = _rebuild(mesh, rings, positions, anchors, coast, first.islands, obstacles)
+    first, mesh, anchor, coast, outline, merges, absorbed = start(map_, original, at_start)
+    # The small detached parts are removed from what the merges have left, and the start is made again without them.
+    removed: list = []
+    if min_areas is not None:
+        removed = small_parts(mesh, anchor, without(original, absorbed), min_areas)
+    if removed:
+        original = without(original, absorbed + removed)
+        protected.clear()
+        history.clear()
+        first, mesh, anchor, coast, outline, merges, _ = start(read_polygons(original), original, [])
+    extra_parts = mesh.n_parts - len(np.unique(mesh.part_region))
 
     iterations = rounds = 0
     finished = False
@@ -523,4 +551,6 @@ def compact(
         merges,
         tuple(absorbed),
         bridged is not None,
+        tuple(removed),
+        extra_parts,
     )

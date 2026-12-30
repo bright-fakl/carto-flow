@@ -24,14 +24,14 @@ Steps
    ``solver.solve``, which moves the vertices to the target areas and then lowers the energy of ``problem.Problem``
    with the areas held, and (b) ``surgery``, which changes the neighbor relations where a border has become as short
    as its release length or the walls of a thin arm have met.
-4. ``islands.assemble``: build the output polygons and place the small detached parts (islands) back in the water.
+4. ``islands.assemble``: build the output polygons and place the parts that are not meshed (islands) back in the water.
 5. Compare the areas of the result with the targets and warn if a region is more than 1 % off.
 
 Modules
 -------
 ``mesh`` (shared-border mesh), ``problem`` (energy, constraints, which borders may be released), ``solver``
 (minimization), ``surgery`` (neighbor exchanges, zips of collapsed arms), ``engine`` (continuation and rounds),
-``islands`` (output polygons), ``points`` (positions of regions collapsed to a point), ``_kernels`` (compiled inner
+``islands`` (output polygons), ``merge`` (parts that touch), ``removal`` (small parts to remove), ``points`` (positions of regions collapsed to a point), ``_kernels`` (compiled inner
 loops).
 """
 
@@ -63,6 +63,7 @@ from ..voronoi_cartogram.result import VoronoiCartogram
 from .engine import compact
 from .merge import parse_contact
 from .points import carry, mesh_parts
+from .removal import parse_part_limit
 from .result import CompactedCoverage
 from .sphere import compact_landmasses
 
@@ -86,6 +87,17 @@ def _warn_missed_areas(errors: np.ndarray, index: Any) -> None:
         warnings.warn(
             f"{int((errors > _AREA_TOLERANCE).sum())} of {len(errors)} regions miss their area by more than "
             f"{_AREA_TOLERANCE:.0%} (worst: row {index[worst]!r}, {errors[worst]:.1%}).",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def _warn_many_parts(extra: int, regions: int) -> None:
+    if extra > regions:
+        warnings.warn(
+            f"{extra} detached parts besides one per region are shaped, more than there are regions ({regions}); the "
+            "run time and memory grow with their number. min_part_area removes small ones, for example "
+            'min_part_area="100 km2".',
             UserWarning,
             stacklevel=3,
         )
@@ -150,6 +162,7 @@ def compact_coverage(
     *,
     target_areas: str | ArrayLike | None = None,
     merge_parts: bool | float | str = False,
+    min_part_area: float | str | None = None,
     landmarks: dict[str, gpd.GeoDataFrame] | None = None,
     projection: Any = "auto",
 ) -> CompactedCoverage:
@@ -255,11 +268,18 @@ def compact_coverage(
         contact distance of a meshed part of its region, with only water between, is absorbed: it disappears and its
         area goes to the meshed parts. Then the remaining ones of a region that are within that distance of each other
         are joined, from the nearest pair on, along their facing coasts, by bridges at least ``release / 2 * sqrt(A)``
-        wide that touch no other land; the shape is meshed if it reaches 1 % of the region's area, and otherwise keeps
+        wide that touch no other land; the shape is meshed if it reaches the floor, and otherwise keeps
         the water of the bridges as its own area. An island that comes close to its land later is absorbed under the
         same condition. Merged parts count as one landmass, and they do not separate again. Parts of
         different regions never merge, and a part does not merge with itself, so a second place where the same two
         parts come close remains a narrow inlet. Every region keeps its area.
+    min_part_area : float or str, optional
+        Detached parts below this area are removed, once, before the compaction; None removes nothing. A number,
+        greater than 0 and less than 1, is a fraction of the target area of the region. A text with a unit, such as
+        ``"100 km2"`` or ``"500 m2"``, is the same area for every region; it needs coordinates with a unit of length (a
+        projected coordinate system, or the sphere). With ``merge_parts``, parts merge and join first and count with
+        their joint area. The region keeps its area, which its other parts take, and its largest part is never
+        removed. The limit is independent of the floor below which a part is not meshed (see Notes).
     landmarks : dict of str to GeoDataFrame, optional
         Named sets of points, for example ``{"cities": cities}``, to move along with the map; in the CRS of ``gdf``. The positions in the result
         are approximate: the compaction moves borders only, and a position inside a region is interpolated from them.
@@ -277,7 +297,9 @@ def compact_coverage(
         180 and at the poles, and points where straight edges would cross although the shortest paths do not; for
         input in a projected coordinate system it also has a point at least every 25 km. A region with parts
         on several landmasses has each part compacted with its landmass; with ``target_areas`` all its parts change by
-        the same factor. A polygon that touches no other and is smaller than 1 % of its region is left as it is.
+        the same factor. A polygon that touches no other, is not the largest of its region and is below the floor is
+        left as it is. With ``min_part_area``, a region keeps its largest part on each group of landmasses that are
+        compacted together.
         The landmasses are compacted one after the other, the largest first, and the coasts of the others are fixed
         obstacles, so that two separated by a narrow strait do not move onto each other. The result therefore depends
         on the order, a coast can end up touching another, and a polygon that is left as it is holds back the landmasses
@@ -303,9 +325,9 @@ def compact_coverage(
     ------
     ValueError
         For empty, invalid or non-polygon geometries, unusable target values, or parameters out of range. For
-        ``merge_parts``, also for a distance with coordinates that have no unit of length.
+        ``merge_parts`` and ``min_part_area``, also for a value with a unit and coordinates that have no unit of length.
     TypeError
-        If ``merge_parts`` is not a bool, a number or a text.
+        If ``merge_parts`` is not a bool, a number or a text, or ``min_part_area`` is not None, a number or a text.
 
     Warns
     -----
@@ -313,7 +335,8 @@ def compact_coverage(
         If the input is not a clean coverage or is in geographic coordinates, if ``target_areas`` changes the area of
         a region by more than a factor of 1.5, or if a region misses its target area by more than 1 %. Regions with the
         value zero are left out of the last two checks. Also if the compaction stops early because a very short
-        border, or boundaries that lie very close together, block further steps.
+        border, or boundaries that lie very close together, block further steps, and if the detached parts that are
+        meshed besides one per region outnumber the regions.
 
     Notes
     -----
@@ -323,8 +346,9 @@ def compact_coverage(
     depends on the length of the boundaries and not on the input vertex count.
 
     Small detached parts keep their shape: a part that shares no border with another region, is not the largest
-    part of its region and is smaller than 1 % of its region is not meshed. It moves with the nearest mesh vertex
-    and is placed in open water at the nearest position that keeps a gap from other land.
+    part of its region and is smaller than the floor, ``(release / 2)**2`` times the mean target area of the regions,
+    is not meshed. It moves with the nearest mesh vertex and is placed in open water at the nearest position that
+    keeps a gap from other land. Larger detached parts are compacted like any other land.
 
     Thin parts that the input already has stay as long as tension leaves their walls apart. Points closer than a
     ten-millionth of the map extent are one vertex; a region smaller than that is returned with an empty geometry, with
@@ -349,6 +373,7 @@ def compact_coverage(
     if not 0 <= coast_floor <= 1:
         raise ValueError(f"coast_floor must be between 0 and 1, got {coast_floor}")
     merge = parse_contact(merge_parts)
+    limit = parse_part_limit(min_part_area)
     given, map_, computed_in = _input(gdf)
     from_result = given.frame is not gdf
     gdf, computed = given.frame, given.computed
@@ -396,9 +421,10 @@ def compact_coverage(
         if map_ is None:
             # projected input is converted first: its two sides of longitude 180 are far apart in the projection
             map_ = read(to_lonlat(gdf) if gdf.crs.is_projected else gdf, SPHERE)
-        new_map, wanted, errors, blocked = compact_landmasses(
-            map_, gdf.index, ellipsoid_parameters(gdf.crs), values, parameters, merge
+        new_map, wanted, errors, blocked, extra = compact_landmasses(
+            map_, gdf.index, ellipsoid_parameters(gdf.crs), values, parameters, merge, limit
         )
+        _warn_many_parts(extra, len(gdf))
         _warn_blocked(gdf.index[blocked].tolist())
         # A projected table draws its edges straight in the projection: points along the shortest paths carry their
         # shape over. A table in longitude and latitude has the points of the map and of the cuts.
@@ -437,6 +463,14 @@ def compact_coverage(
                 "projection, or give merge_parts as a fraction."
             )
         merge = replace(merge, distance=merge.distance / gdf.crs.axis_info[0].unit_conversion_factor)
+    if limit is not None and limit.area is not None:
+        if gdf.crs is None or gdf.crs.is_geographic:
+            raise ValueError(
+                f"min_part_area={min_part_area!r} is an area, which needs coordinates with a unit of length: the data "
+                "has no coordinate system, or is compacted on longitude and latitude. Set its coordinate system or "
+                "projection, or give min_part_area as a fraction."
+            )
+        limit = replace(limit, area=limit.area / gdf.crs.axis_info[0].unit_conversion_factor ** 2)
     check_input(gdf, values, coverage=True, zero="ok")
     geometries = shapely.force_2d(np.asarray(gdf.geometry.values, dtype=object))
     if not np.isin(shapely.get_type_id(geometries), (3, 6)).all():
@@ -478,7 +512,9 @@ def compact_coverage(
         allow_split,
         coast_floor,
         merge=merge,
+        min_areas=None if limit is None else limit.areas(targets[~point]),
     )
+    _warn_many_parts(result.extra_parts, int((~point).sum()))
     _warn_blocked(gdf.index[~point][list(result.blocked)].tolist())
     output = geometries.copy()
     output[~point] = np.asarray(result.geometries, dtype=object)
@@ -496,7 +532,7 @@ def compact_coverage(
             result.anchor,
             result.vertices,
             0.03 * np.sqrt(areas[~point].mean()),  # size of the triangles, below the vertex spacing of the mesh
-            absorbed=result.absorbed,
+            absorbed=result.absorbed + result.removed,
             merged=result.merges > 0 or result.joined,
         )
         output[point] = [shapely.Polygon([xy] * 4) for xy in moved[: len(rows)]]

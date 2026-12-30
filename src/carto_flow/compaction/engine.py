@@ -76,34 +76,13 @@ class EngineResult:
     blocked: tuple = ()
 
 
-def _thin(A: np.ndarray, B: np.ndarray, width: np.ndarray) -> np.ndarray:
-    """Mask of the segments of a coast, with the land on their left, behind which the land is narrower than ``width``.
-
-    A ray from the middle of a segment into the land, of that length, must meet a segment that faces the other way: one
-    whose own side toward the land differs in direction by more than 120 degrees. The two sides of a corner do not.
-    """
-    d = B - A
-    inward = np.column_stack([-d[:, 1], d[:, 0]]) / np.maximum(np.linalg.norm(d, axis=1), 1e-300)[:, None]
-    middle = (A + B) / 2
-    rays = shapely.linestrings(np.stack([middle, middle + width[:, None] * inward], axis=1))
-    tree = shapely.STRtree(shapely.linestrings(np.stack([A, B], axis=1)))
-    i, j = tree.query(rays, predicate="intersects")
-    facing = np.sum(inward[i] * inward[j], axis=1) < -0.5
-    thin = np.zeros(len(A), bool)
-    thin[i[facing]] = True
-    return thin
-
-
-def _outline_segments(mesh: Mesh, areas: np.ndarray, release: float = 0.05) -> Outline:
+def _outline_segments(mesh: Mesh, areas: np.ndarray) -> Outline:
     """The original coast: the ring edges of the input mesh that only one ring uses.
 
     The coast pull of the energy measures the distance to these segments throughout the run, and the pull of lost land
     measures the distance from points along them to the coast of their landmass. These points and their weights are
     those of Simpson's rule on every segment, in units of ``areas``, the area of each region. A vertex that two
     segments share is one point with the sum of their weights.
-
-    A point is ``thin`` where the land behind its segment is narrower than the release length, ``release`` times the
-    square root of the area: compaction zips arms of that width (see :meth:`~.problem.Problem.retire`).
     """
     use: dict = defaultdict(int)
     owner: dict = {}  # ring edge -> its part and its two vertices in the direction of the ring
@@ -120,9 +99,6 @@ def _outline_segments(mesh: Mesh, areas: np.ndarray, release: float = 0.05) -> O
     area = np.asarray(areas, float)[mesh.part_region[part]]
     sixth = np.linalg.norm(B - A, axis=1) / area / 6
     vertices, inverse = np.unique(edges, return_inverse=True)
-    thin = _thin(A, B, release * np.sqrt(area))
-    thin_vertex = np.zeros(len(vertices), bool)
-    np.logical_or.at(thin_vertex, inverse.ravel(), np.repeat(thin, 2))
     land = mesh.part_land[part]
     vertex_land = np.zeros(len(vertices), np.int64)
     vertex_land[inverse.ravel()] = np.repeat(land, 2)
@@ -133,7 +109,6 @@ def _outline_segments(mesh: Mesh, areas: np.ndarray, release: float = 0.05) -> O
         points=np.vstack([mesh.X[vertices], (A + B) / 2]),
         weights=np.concatenate([np.bincount(inverse.ravel(), np.repeat(sixth, 2)), 4 * sixth]),
         land=np.concatenate([vertex_land, land]),
-        thin=np.concatenate([thin_vertex, thin]),
     )
 
 
@@ -228,11 +203,14 @@ def _apply(
                 rings_valid(trial[0], np.asarray(trial[1]), parts) and _keeps_clear(trial, parts, problem, X, outlines)
             ):
                 changed = None
+            # a zip that is possible but would raise the energy is not made: the pull of the coast holds the arm
+            elif changed is not None and problem.energy_rise(rings, trial[0], np.asarray(trial[1])) > 0:
+                changed = None
+                break
             n_forward = (n_forward + 1) // 2 if n_forward > 2 else 1
             n_backward = (n_backward + 1) // 2 if n_backward > 2 else 1
         if changed is None:
             continue
-        problem.retire(X, changed)
         rings, positions, anchors = trial
         touched |= changed
         applied = True
@@ -279,7 +257,7 @@ def compact(
     mesh, anchor, coast = first, first.X.copy(), first.outline.copy()
     # measured in the larger of the input and the target area: the input coast of a region that shrinks to little keeps
     # its length, and a tiny unit would make it pull without bound
-    outline = _outline_segments(first, np.maximum(targets, shapely.area(original)), release)
+    outline = _outline_segments(first, np.maximum(targets, shapely.area(original)))
     protected: set = set()  # keys of borders that may not be released any more
     history: set = set()
     # coast floor: region i keeps a coast of at least coast_floor * f_i * (perimeter of a disk of its target area)

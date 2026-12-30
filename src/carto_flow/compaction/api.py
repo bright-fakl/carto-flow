@@ -154,11 +154,13 @@ def compact_coverage(
 
     Borders and coasts are treated like soap films: they pull themselves shorter, and regions become rounder.
     Two counter-forces keep the result recognizable: every point is pulled toward its original position, and the
-    coast is pulled toward the original outline, also toward the parts of it that no land covers any more. Neighbors keep sharing their borders, so no gaps or overlaps open.
+    coast is pulled toward the original outline, also toward the parts of it that no land covers any more. Neighbors keep sharing their borders, so no
+    gaps or overlaps open.
 
     When tension shortens a border until it is very short, the border is released: its two regions part, and the
     two regions at its ends become neighbors. When tension pulls the two walls of a thin arm together, the arm is
-    cut. Compaction changes shapes only; sizing regions by data is the task of a cartogram.
+    cut, unless the pull of the coast holds it. Compaction changes shapes only; sizing regions by data is the task
+    of a cartogram.
 
     The function minimizes the energy
 
@@ -174,7 +176,7 @@ def compact_coverage(
     the outline that no land covers, in units of the area of the region there (the larger of the input and the target
     area), and divided by the same length. It keeps arms and peninsulas, and costs nothing where a bay is filled. A
     part of the outline counts only with the land and the coast of its own landmass, the regions that are connected to
-    it in the input. Where an arm is cut off (below), the outline next to it is not held any more.
+    it in the input.
 
     The requested ``strength`` and ``adhesion`` are applied in five steps from the input: at step ``t`` (0.2, 0.4,
     ..., 1) the strength is ``t * strength`` and a shared border costs ``1 - 0.8 * t * adhesion``. Each step
@@ -208,8 +210,9 @@ def compact_coverage(
         Between 0.01 and 0.2. Sets when links between regions are cut, relative to the square root of a target area
         ``A``. A border that may be released is released when tension has shortened it to ``release * sqrt(A)``,
         with ``A`` the target area of the smaller of its two regions; until then the energy holds it at that
-        length. A thin arm is cut where tension has pulled its two walls closer than ``release / 2 * sqrt(A)``,
-        with ``A`` the target area of its region. Larger values cut links sooner.
+        length. A thin arm can be cut where tension has pulled its two walls closer than ``release / 2 * sqrt(A)``,
+        with ``A`` the target area of its region; it is cut only if that does not raise the energy. Larger values cut
+        links sooner.
     coast_floor : float, default=0.0
         Between 0 and 1: the coast that every coastal region keeps. A region whose input perimeter is the share ``f``
         coast keeps a coast of at least ``coast_floor * f`` times the circumference of a disk of its target area; at

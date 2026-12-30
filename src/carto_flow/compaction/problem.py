@@ -28,7 +28,7 @@ Terms:
   in open water costs the squared distance to the coast. Land and coast are those of the landmass of the point
   (``Mesh.part_land``), so another landmass neither covers lost land nor is pulled toward it. The distance to the land
   is zero on the coast, so the term and its gradient are continuous where a point changes from covered to lost.
-  Points next to a collapsed arm that is zipped are not measured any more (:meth:`Problem.retire`).
+  A collapsed arm is zipped only if that does not raise the energy (:meth:`Problem.energy_rise`).
 - *Tension*: the length of all boundaries. Shortening it makes shapes rounder, as in a soap film. Each ring edge is
   counted for the ring it belongs to, so a shared edge is counted twice, once for each region, with weight
   border_cost / 2 each, that is border_cost in all, and a coast edge once with weight 1.
@@ -71,10 +71,6 @@ from .obstacles import Obstacles
 # Weight of the coast floor penalty: the pull on a coast below its floor, relative to the tension of a coast edge.
 FLOOR_WEIGHT = 1.0
 
-# After a zip, thin parts of the original outline within this distance of the cut boundary are no longer held, in
-# square roots of the region area.
-GIVEN_UP = 0.5
-
 
 # The longest stretch of coast, in mesh spacings, that Simpson's rule covers with its three points.
 COAST_STRETCH = 1.5
@@ -99,8 +95,6 @@ class Outline(NamedTuple):
         Quadrature weight of each point: a length in units of a region area.
     land : ndarray of int
         Landmass of each point.
-    thin : ndarray of bool
-        Points where the land behind the outline is narrower than the release length.
     """
 
     tree: shapely.STRtree
@@ -109,7 +103,6 @@ class Outline(NamedTuple):
     points: np.ndarray
     weights: np.ndarray
     land: np.ndarray
-    thin: np.ndarray
 
 
 class Factorization:
@@ -237,6 +230,7 @@ class Problem:
         self.shared = count[inverse.ravel()] == 2  # per directed ring edge
         # tension weight of a ring edge: 1 on the coast, border_cost / 2 on a shared edge, of which there are two
         self.tension = np.where(self.shared, border_cost / 2, 1.0)
+        self.border_cost = float(border_cost)
 
         # Target area of each part (Tp). A region's target Tr is shared between its parts: islands keep the area they
         # have and the meshed parts share the rest in proportion to their current areas. Example: a target of 100 with
@@ -345,35 +339,73 @@ class Problem:
             return None
         return (left, right, start, end)
 
-    # ---------------------------------------------------------------- lost land
-    def retire(self, X: np.ndarray, removed: set) -> None:
-        """Stop measuring points of the original outline after a zip cut the boundary between the vertices ``removed``.
+    # ---------------------------------------------------------------- energy of a topology change
+    def energy_rise(self, before: list, after: list, X: np.ndarray) -> float:
+        """How much the boundary terms of the energy (tension, coast and lost land) rise when the rings ``before`` are
+        replaced by the rings ``after``, with the vertices of both at ``X``.
 
-        The engine calls it for every zip: the land of a collapsed arm is given up on purpose, and a pull back toward it
-        would grow the arm again, to be cut again. Retired are the points of the landmass whose nearest coast edge at X
-        runs between two of these vertices. A long thin part is cut a little at a time, so the points where the input
-        land is thin are retired as well within ``GIVEN_UP`` times the square root of the target area of the arm's
-        region of such an edge. The weights of the points are set to zero in ``outline``, so they stay retired in the
-        problems that follow.
+        The engine asks it for every zip. A zip saves tension and gives up land, and the pull of lost land, which is
+        the squared distance from that land to the coast that remains, says what this costs. No area is adjusted and no
+        vertex moves, so the value is that of the change alone.
         """
-        cut = np.isin(self.land_a, list(removed)) & np.isin(self.land_b, list(removed))
-        outline = self.outline
-        region = self.mesh.part_region[self.ep[np.isin(self.ei, list(removed))]]
-        for land in range(len(self.land_start) - 1):
-            first, last = self.land_start[land], self.land_start[land + 1]
-            points = np.flatnonzero((outline.land == land) & (outline.weights > 0))
-            if not (cut[first:last].any() and len(points)):
-                continue
-            ends = np.stack([X[self.land_a[first:last]], X[self.land_b[first:last]]], axis=1)
-            tree = shapely.STRtree(shapely.linestrings(ends))
-            i, edge = tree.query_nearest(shapely.points(outline.points[points]), all_matches=False)
-            thin = points[outline.thin[points]]
-            radius = GIVEN_UP * np.sqrt(self.Tr[region].max())
-            near, _ = shapely.STRtree(shapely.linestrings(ends)[cut[first:last]]).query(
-                shapely.points(outline.points[thin]), predicate="dwithin", distance=radius
-            )
-            outline.weights[points[i[cut[first + edge]]]] = 0.0
-            outline.weights[thin[near]] = 0.0
+        old, new = self._boundary(before), self._boundary(after)
+        # edges that only one of the two has, or has on the coast in one and on a border in the other
+        keys = [edges[:, :2] @ [2 * len(X), 2] + edges[:, 2] for edges in (old, new)]
+        sides = [old[~np.isin(keys[0], keys[1])], new[~np.isin(keys[1], keys[0])]]
+        rise = self._edge_energy(sides[1], X) - self._edge_energy(sides[0], X)
+        if not self.coast_weight:
+            return rise
+        # lost land changes only in a landmass whose coast changes
+        changed = np.zeros(len(self.land_start) - 1, bool)
+        for edges in sides:
+            changed[self.mesh.part_land[edges[edges[:, 2] == 1, 3]]] = True
+        if not changed.any():
+            return rise
+        weights = np.where(changed[self.outline.land], self.outline.weights, 0.0)
+        weights = self.coast_weight / self.boundary_length * weights
+        return rise + self._lost_energy(new, X, weights) - self._lost_energy(old, X, weights)
+
+    def _boundary(self, rings: list) -> np.ndarray:
+        """One row per ring edge: its two vertices, 1 on the coast and 0 on a border, and its part."""
+        ei = np.concatenate([ids for *_, ids in rings]).astype(np.int64)
+        ej = np.concatenate([np.roll(ids, -1) for *_, ids in rings]).astype(np.int64)
+        ep = np.concatenate([np.full(len(ids), p) for _, p, ids in rings])
+        _, inverse, count = np.unique(
+            np.minimum(ei, ej) * (max(ei.max(), ej.max()) + 1) + np.maximum(ei, ej),
+            return_inverse=True,
+            return_counts=True,
+        )
+        return np.column_stack([ei, ej, count[inverse.ravel()] == 1, ep])
+
+    def _edge_energy(self, edges: np.ndarray, X: np.ndarray) -> float:
+        """Tension and coast pull of the edges, rows of :meth:`_boundary`."""
+        a, b, coast, part = edges.T
+        length = np.linalg.norm(X[b] - X[a], axis=1)
+        energy = self.strength / self.norm * float(np.sum(np.where(coast == 1, 1.0, self.border_cost / 2) * length))
+        on = coast == 1
+        if not (self.coast_weight and on.any()):
+            return energy
+        a, b = a[on], b[on]
+        # Simpson's rule at the ends and the middle of every edge
+        samples = np.vstack([X[a], (X[a] + X[b]) / 2, X[b]])
+        _, distance = self.outline.tree.query_nearest(shapely.points(samples), all_matches=False, return_distance=True)
+        square = (distance**2).reshape(3, -1)
+        area = self.Tr[self.mesh.part_region[part[on]]]
+        simpson = (square[0] + 4 * square[1] + square[2]) / 6
+        return energy + self.coast_weight / self.boundary_length * float(np.sum(length[on] / area * simpson))
+
+    def _lost_energy(self, edges: np.ndarray, X: np.ndarray, weights: np.ndarray) -> float:
+        """Pull of lost land of the coast among the edges, rows of :meth:`_boundary`."""
+        coast = edges[edges[:, 2] == 1]
+        a, b, land = coast[:, 0], coast[:, 1], self.mesh.part_land[coast[:, 3]]
+        order = K.chain_order(a, b, len(X))
+        order = order[np.argsort(land[order], kind="stable")]
+        start = np.searchsorted(land[order], np.arange(len(self.land_start)))
+        nearest = np.full(len(weights), -1)
+        energy, _ = K.lost_land_energy(
+            X, a[order], b[order], start, self.outline.points, self.outline.land, weights, nearest
+        )
+        return float(energy)
 
     # ---------------------------------------------------------------- geometry and energy
     def part_area(self, X: np.ndarray) -> np.ndarray:

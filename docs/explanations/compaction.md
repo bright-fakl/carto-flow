@@ -176,7 +176,6 @@ segment.
   trade borders and take over each other's land at no cost, but another landmass neither covers lost land nor is
   pulled toward it.
 - The distance is zero on the coast, so the term changes continuously when the coast moves past a point.
-- When an arm is zipped ([Zip](#zip)), some points of the outline are not measured any more.
 - Small detached parts that are not in the mesh ([Small detached parts](#small-detached-parts)) have no points.
 
 `coast_weight` is the weight of both coast terms.
@@ -344,13 +343,10 @@ the two end points, and the sliver of land between the old boundary and the chor
 on that side, or to water. Because the walls have nearly met, the sliver has almost no area. The
 region keeps its area elsewhere, because the areas are constraints.
 
-The land that a zip cuts off is given up on purpose, so the pull of lost land does not ask for it back
-([The energy](#the-energy)). After a zip, two groups of points of the original outline no longer count:
-
-- the points whose nearest coast is the boundary that is cut off, and
-- the points where the input land is narrower than $r\sqrt{A}$, within $0.5\sqrt{A}$ of that boundary.
-
-The second group covers long narrow land such as a barrier island, which is cut a little at a time.
+A zip is made only if it does not raise the energy. It shortens the boundary, which lowers the tension term, and
+it moves the coast back, which raises the two coast terms where the original outline reaches along the arm
+([The energy](#the-energy)). An arm that the pull of the coast holds is therefore kept, as a thin strip, and is
+tested again in later rounds. With `coast_weight=0` every collapsed arm is zipped.
 
 An arm whose walls are still apart is not cut, however thin the input draws it: tension has to pull
 the walls together first. A gentle setting therefore keeps the panhandles of the input.
@@ -428,7 +424,7 @@ The positional order is
 | `strength` ($s$, default 0.3) | Weight of tension against the pull to the original positions. Small values change the map little; at 1 only tension and the coast pull act. |
 | `coast_weight` ($\mu$, default 30) | Pull of the coast toward the original outline and toward land that was lost. Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. |
 | `adhesion` ($a$, default 0) | From -1 to 1. Cost of a shared border relative to coast, $1 - 0.8\,a$. Negative values part neighbors along the coast, positive values round the map into one lump. Its effect grows with `strength`. |
-| `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm is zipped where its walls are closer than $r\sqrt{A}/2$. Larger values cut links sooner. |
+| `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm whose walls are closer than $r\sqrt{A}/2$ can be zipped. Larger values cut links sooner. |
 | `coast_floor` ($q$, default 0) | From 0 to 1. Every region with coast in the input keeps a coast of at least $q$ times its input share of coast times the circumference of a disk of its target area. 0 turns it off. A soft target. |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
 | `landmarks` | Points that move with the map. See [Positions inside regions](#positions-inside-regions). |

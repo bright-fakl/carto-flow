@@ -412,7 +412,8 @@ def test_release_cuts_short_borders():
     assert neighbor_pairs(cut) == neighbor_pairs(kept) - {(1, 2)} | {(0, 3)}
 
 
-def test_collapsed_arm_is_zipped():
+@pytest.mark.parametrize("coast_weight, zipped", [(0.0, True), (30.0, False)])
+def test_collapsed_arm_is_zipped_unless_the_pull_holds_it(coast_weight, zipped):
     # a spike into the water 1 % of the square root of the area wide, narrower than release / 2 of it
     w = 0.01 * S
     spike = Polygon([
@@ -426,9 +427,10 @@ def test_collapsed_arm_is_zipped():
         (0, S),
     ])
     gdf = frame([spike, box(-S, 0, 0, S)])
-    result = compact_coverage(gdf).geometries
+    result = compact_coverage(gdf, coast_weight=coast_weight).geometries
     check_coverage(result, gdf.area.values)
-    assert result.geometry[0].bounds[2] < 1.1 * S
+    reach = result.geometry[0].bounds[2]
+    assert reach < 1.3 * S if zipped else reach > 1.8 * S
 
 
 def test_enclave():

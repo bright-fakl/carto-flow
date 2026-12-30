@@ -9,7 +9,7 @@ from shapely.geometry import MultiPolygon, Point, Polygon, box
 from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
 from carto_flow.compaction.engine import compact
-from carto_flow.compaction.merge import Contact, parse_contact
+from carto_flow.compaction.merge import Contact, parse_contact, start_islands
 
 
 def frame(*geometries, crs="EPSG:3857"):
@@ -234,8 +234,51 @@ def test_islands_are_not_joined_across_other_land():
     assert len(shapely.get_parts(result[0])) == 3
 
 
-def test_a_joined_island_near_the_land_is_absorbed():
+def test_an_absorbed_island_does_not_lead_to_farther_ones():
+    # the first island is within the distance of the mainland, the second within the distance of the first only
     geometries = mainland_and_islands((1030, 0), (1080, 0))
     result = run(*geometries, merge="40 m")
     check(result, geometries)
-    assert len(shapely.get_parts(result[0])) == 1
+    assert len(shapely.get_parts(result[0])) == 2
+
+
+def test_an_island_behind_other_land_is_not_absorbed():
+    wall = box(1010, -200, 1020, 200)
+    geometries = mainland_and_islands((1030, 0), other=[wall])
+    result = run(*geometries, merge="40 m")
+    check(result, geometries)
+    assert len(shapely.get_parts(result[0])) == 2
+
+
+def test_a_bridge_is_as_wide_as_a_collapsed_arm():
+    # specks of 2 by 2, a gap of 30: the collapsed width is 25
+    geometries = mainland_and_islands((1500, 0), (1532, 0), size=2)
+    result = run(*geometries, merge="40 m")
+    check(result, geometries)
+    island = min(shapely.get_parts(result[0]), key=lambda p: p.area)
+    assert island.area > 25 * 30
+
+
+def test_a_curved_string_of_islands_is_joined_along_itself():
+    angles = np.linspace(0, np.pi, 9)
+    geometries = mainland_and_islands(*[(1800 + 200 * np.cos(a), 200 * np.sin(a)) for a in angles])
+    area = geometries[0].area
+    collapsed = 0.025 * np.sqrt(area)
+    widths, lengths = np.array([70.0]), np.array([3 * collapsed])
+    bridged, absorbed = start_islands(geometries, widths, np.array([collapsed]), lengths, np.array([False]), None)
+    assert not absorbed
+    chain = min(shapely.get_parts(bridged[0]), key=lambda p: p.area)
+    assert len(shapely.get_parts(bridged[0])) == 2
+    assert chain.area < 0.3 * chain.convex_hull.area
+    check(run(*geometries, merge="70 m"), geometries)
+
+
+def test_islands_on_the_sphere():
+    # islands 6 km apart from each other, the first 6 km from the mainland
+    islands = [box(4.05, 0, 4.15, 0.1), box(4.2, 0, 4.3, 0.1), box(4.35, 0, 4.45, 0.1)]
+    regions = frame(MultiPolygon([box(0, 0, 4, 4), *islands]), crs="EPSG:4326")
+    regions = regions.set_geometry(regions.segmentize(0.02))
+    result = compact_coverage(regions, projection="sphere", merge_parts="10 km").to_geodataframe()
+    assert result.geometry.is_valid.all()
+    # the first island is absorbed; the two others, 22 km and more from the mainland, join each other
+    assert len(shapely.get_parts(result.geometry.iloc[0])) == 2

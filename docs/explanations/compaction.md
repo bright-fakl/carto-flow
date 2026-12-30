@@ -375,7 +375,8 @@ descent brings their coasts that close.
 A stretch of coast at the contact is removed from both parts, at least $1.5\,r\sqrt{A}$ of it where
 the coasts go on that far, whatever the contact distance, and the four ends are joined by two edges. No point moves and none is
 added. The descent that follows shapes the merged part, under the same pulls as any other coast.
-A merge is made only if the added area is water and the energy does not rise. The two new edges are
+A merge is made only if the added area is water, the neck that it leaves is at least $r\sqrt{A}/2$
+wide (narrower, it would count as a collapsed arm) and the energy does not rise. The two new edges are
 about as long as the gap is wide, twice, so parts whose gap is larger than the removed stretch
 usually stay apart. A larger contact distance therefore adds few merges between meshed parts.
 
@@ -383,23 +384,28 @@ The merged part counts as one [landmass](#terms-used-on-this-page) for the pull 
 do not separate again. A part does not merge with itself: where the same two parts come close in a
 second place, a narrow inlet or a lake remains.
 
-A [small detached part](#small-detached-parts), or island, has no mesh of its own to join. Islands
-are handled twice, both times on the distance:
+A [small detached part](#small-detached-parts), or island, has no mesh of its own to join. At the
+start, the order is:
 
-1. **Islands with each other, once, before the compaction.** Two islands of one region within the
-   contact distance are bridged by the convex hull of the two, if that hull meets no other region, no
-   large part of their own region and no bridge of another region. The pairs are taken from the
-   nearest on, and only where the two are not yet connected, so a chain of islands stays a chain.
-   What the bridges connect becomes one shape, which is then treated by its size like any part:
-   meshed from 1% of the region's area, otherwise one island. The bridges add to the shape, not to
-   the region's area. A bridge between very small islands is very narrow.
-2. **Islands with their land.** When the meshed land of its region is within the contact distance of
-   an island, it stops being an island: it is not drawn any more, and the meshed parts of the region
-   take its area. Only the distance counts here: there is no energy test, and the island also
-   disappears when wide water or land of other regions lies between it and its region.
+1. **Large parts that touch merge**, from the nearest contact on, until there is none left to merge.
+2. **Islands near their land are absorbed.** An island within the contact distance of a meshed part
+   of its region, with only water on the shortest line between them, stops being an island: it is
+   not drawn any more, and the meshed parts take its area. It does not lead to farther islands.
+3. **The remaining islands of a region join each other**, from the nearest pair on, and only where
+   two are not yet connected, so a chain stays a chain. As for large parts, the facing stretches of
+   the two coasts are taken and their ends connected. A band along the shortest line makes the
+   bridge at least $r\sqrt{A}/2$ wide. A bridge that would touch other land is not made. What the
+   bridges connect becomes one shape, which is treated by its size like any part: meshed from 1% of
+   the region's area, otherwise one island.
 
-On the sphere, islands are joined where they are compacted together. A chain of islands that reaches
-larger land is; islands that are close only to each other stay separate.
+The region keeps its area. A joined group below 1% of it is an island of the size of the joined
+shape, so it keeps the water that the bridges added, and the meshed parts give up that much. The
+width is relative to the region, so specks of a large region become much wider than they were.
+
+An island that comes close to its land during the compaction is absorbed under the same condition.
+There is no energy test for islands, and no limit on the absorption but the contact distance. On the
+sphere, islands are joined where they are compacted together: a chain of islands that reaches larger
+land is; islands that are close only to each other stay separate.
 
 ### Order and rounds
 

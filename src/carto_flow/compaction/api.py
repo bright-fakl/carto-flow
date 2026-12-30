@@ -247,15 +247,17 @@ def compact_coverage(
         At a merge, a stretch of coast is removed on each side and the two parts become one polygon; no vertex moves,
         and compaction then shapes the merged part. How much coast is removed follows ``release``, not the contact
         distance: at least 1.5 release lengths where the coasts go on that far. A merge is made only if the area that
-        it adds is water and the energy does not rise, so parts that are far apart compared with that stretch usually
+        it adds is water, its neck is at least
+        ``release / 2 * sqrt(A)`` wide and the energy does not rise, so parts that are far apart compared with that stretch usually
         stay apart, because the two new edges would be longer than the coast that they replace.
 
-        Small detached parts (see Notes) are not meshed. Once, before the first step, those of one region within the
-        contact distance of each other are joined into one shape by bridges over water (the convex hull of each
-        pair, where it meets nothing else); the shape is meshed if it reaches 1 % of the region's area. Then a small
-        part within the contact distance of the meshed land of its region stops being a part of its own: it
-        disappears and its area goes to the meshed parts of the region. This depends on the distance alone, also
-        across wide water or land of other regions. Merged parts count as one landmass, and they do not separate again. Parts of
+        Small detached parts (see Notes) are not meshed. At the start, after the merges of large parts, one within the
+        contact distance of a meshed part of its region, with only water between, is absorbed: it disappears and its
+        area goes to the meshed parts. Then the remaining ones of a region that are within that distance of each other
+        are joined, from the nearest pair on, along their facing coasts, by bridges at least ``release / 2 * sqrt(A)``
+        wide that touch no other land; the shape is meshed if it reaches 1 % of the region's area, and otherwise keeps
+        the water of the bridges as its own area. An island that comes close to its land later is absorbed under the
+        same condition. Merged parts count as one landmass, and they do not separate again. Parts of
         different regions never merge, and a part does not merge with itself, so a second place where the same two
         parts come close remains a narrow inlet. Every region keeps its area.
     landmarks : dict of str to GeoDataFrame, optional

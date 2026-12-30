@@ -8,9 +8,9 @@ root of the target area of the region, or a fixed distance. The default fraction
 region counts as collapsed at the default release, so that a merge is the reverse of a zip, which removes land that
 narrow. How much coast a merge removes follows ``release``, whatever the contact distance.
 
-Small detached parts are not meshed. Those that are close to each other are joined on the input, once
-(:func:`join_islands`); one that is close to the meshed land of its region stops being a part
-(:func:`touching_islands`).
+Small detached parts are not meshed. Before the compaction, those close to the other land of their region stop being
+parts, and the remaining ones that are close to each other are joined (:func:`start_islands`); during it, one that comes
+close to the land of its region stops being a part (:func:`touching_islands`). Both need water between the two.
 
 A merge removes a stretch of coast from each of the two rings and joins the four ends by two edges, so that the two rings
 become one. The stretches are followed from the closest points to both sides together, so that their ends face each
@@ -83,16 +83,75 @@ def parse_contact(value: Any) -> Contact | None:
     return Contact(fraction=float(value))
 
 
-def join_islands(geometries: list, widths: np.ndarray, skip: np.ndarray, obstacles: Obstacles | None) -> list | None:
-    """The input geometries with the islands of each region that are close to each other joined into one polygon, or
-    None if there are none to join. The regions marked ``skip`` are left as they are.
+def _over_water(islands: np.ndarray, land: np.ndarray, others: tuple, width: float) -> np.ndarray:
+    """Whether each island is within ``width`` of one of the polygons ``land`` with only water between them: the shortest
+    line between the two runs over none of the other land ``others``, its polygons and a spatial index of them."""
+    out = np.zeros(len(islands), bool)
+    if not len(islands) or not len(land):
+        return out
+    i, j = shapely.STRtree(land).query(islands, predicate="dwithin", distance=width)
+    lines = shapely.shortest_line(islands[i], land[j])
+    polygons, tree = others
+    line, other = tree.query(lines, predicate="intersects")
+    over = shapely.length(shapely.intersection(lines[line], polygons[other])) > 0  # not where it only touches
+    clear = np.ones(len(i), bool)
+    clear[line[over]] = False
+    out[i[clear]] = True
+    return out
+
+
+def _bridge(first: Any, second: Any, width: float, length: float) -> list:
+    """The bridges to try between two islands, the widest first.
+
+    Each holds a band of the width ``width`` along the shortest line between the two. The first also fills what a merge
+    of large parts would add: a stretch of at least ``length`` is taken from each coast, along the run where the two face
+    each other, and the four ends are joined (:func:`join_rings`).
+    """
+    band = shapely.buffer(shapely.shortest_line(first, second), width / 2)
+    outlines = shapely.segmentize(shapely.get_exterior_ring(shapely.orient_polygons([first, second])), width)
+    points = [shapely.get_coordinates(ring)[:-1] for ring in outlines]
+    n = len(points[0])
+    X = np.vstack(points)
+    rings = [(0, 0, list(range(n))), (0, 1, list(range(n, len(X))))]
+    # the contact: the nearest vertex of one outline to an edge of the other
+    nearest = []
+    for own, other in ((0, 1), (1, 0)):
+        ids = rings[other][2]
+        edges = list(zip(ids, ids[1:] + ids[:1], strict=True))
+        lines = shapely.linestrings(X[np.array(edges)])
+        i, j = shapely.STRtree(lines).query_nearest(shapely.points(points[own]), all_matches=False)
+        distance = shapely.distance(shapely.points(points[own][i]), lines[j])
+        k = int(np.argmin(distance))
+        nearest.append((float(distance[k]), rings[own][2][int(i[k])], edges[int(j[k])]))
+    _, vertex, edge = min(nearest)
+    joined = join_rings(rings, index_rings(rings), X, vertex, edge, width, length, True)
+    if joined is None:
+        return [band]
+    stretches = shapely.make_valid(shapely.Polygon(X[joined[3][0] + joined[3][1]]))
+    filled = shapely.union_all([band, *[p for p in shapely.get_parts(stretches) if p.geom_type == "Polygon"]])
+    return [filled, band]
+
+
+def start_islands(
+    geometries: list,
+    widths: np.ndarray,
+    collapsed: np.ndarray,
+    lengths: np.ndarray,
+    skip: np.ndarray,
+    obstacles: Obstacles | None,
+) -> tuple[list | None, list]:
+    """What happens to the islands of the input before the compaction, for merging parts.
 
     The islands are those of :func:`~.mesh.build_mesh`: detached parts below ``ISLAND_SHARE`` of their region's area.
-    Two of one region whose distance is at most the contact distance ``widths`` of the region are bridged by the convex
-    hull of the two, if that hull meets nothing else: no other part that is not an island of the region, no bridge of
-    another region and no obstacle. The pairs are taken from the nearest on, and only where the two are not yet
-    connected, so that a chain of islands stays a chain. What the bridges connect becomes one polygon, which the mesh
-    then treats by its size like any part.
+    First, those within the contact distance ``widths`` of the other parts of their region, with only water between,
+    are absorbed. Then the remaining ones of one region within that distance of each other are bridged (:func:`_bridge`,
+    at least ``collapsed`` wide), from the nearest pair on and only where the two are not yet connected, so that a chain
+    of islands stays a chain. A bridge is made only if it meets no other land: no other region, no other part of its own
+    region that is not being joined (an absorbed island included), no bridge of another region and no obstacle. The
+    regions marked ``skip`` are left as they are.
+
+    Returns (geometries with the bridged islands as one polygon each, or None if there is no bridge, and the absorbed
+    islands as ``(region, polygon)``).
     """
     polygons, region = shapely.get_parts(np.asarray(geometries, dtype=object), return_index=True)
     area = shapely.area(polygons)
@@ -106,37 +165,52 @@ def join_islands(geometries: list, widths: np.ndarray, skip: np.ndarray, obstacl
     island[attached] = False
     island &= ~skip[region]
     fixed = [] if obstacles is None else list(obstacles.polygons)
-    bridges: list = []  # (region, hull)
+    everything = np.array([*polygons, *fixed], dtype=object)
+    owner = np.concatenate([region, np.full(len(fixed), -1)])
+    absorbed: list = []
+    bridges: list = []  # (region, polygon)
     out = list(geometries)
-    changed = False
     for r in np.unique(region[island]):
         own = np.flatnonzero(island & (region == r))
-        if len(own) < 2:
+        others = everything[owner != r]
+        near = _over_water(
+            polygons[own], polygons[(region == r) & ~island], (others, shapely.STRtree(others)), widths[r]
+        )
+        absorbed += [(int(r), p) for p in polygons[own[near]]]
+        parts = polygons[own[~near]]
+        if len(parts) < 2:
             continue
-        parts = polygons[own]
         a, b = shapely.STRtree(parts).query(parts, predicate="dwithin", distance=widths[r])
         a, b = a[a < b], b[a < b]
-        blocking = shapely.STRtree([*polygons[~(island & (region == r))], *fixed, *(h for _, h in bridges)])
-        group = np.arange(len(own))
-        hulls = []
+        rest = [*polygons[(region == r) & ~island], *polygons[own[near]], *others, *(p for _, p in bridges)]
+        blocking = shapely.STRtree(rest)
+        group = np.arange(len(parts))
+        made = []
         for k in np.lexsort((b, a, shapely.distance(parts[a], parts[b]))):
             if group[a[k]] == group[b[k]]:
                 continue
-            hull = shapely.convex_hull(shapely.geometrycollections([parts[a[k]], parts[b[k]]]))
-            if len(blocking.query(hull, predicate="intersects")):
-                continue
-            group[group == group[b[k]]] = group[a[k]]
-            hulls.append(hull)
-        if not hulls:
+            for bridge in _bridge(parts[a[k]], parts[b[k]], collapsed[r], lengths[r]):
+                if not len(blocking.query(bridge, predicate="intersects")):
+                    group[group == group[b[k]]] = group[a[k]]
+                    made.append(bridge)
+                    break
+        if not made:
             continue
-        bridges += [(r, hull) for hull in hulls]
+        bridges += [(r, p) for p in made]
         # an island that a bridge passes over is part of what it connects
-        under = np.unique(shapely.STRtree(parts).query(np.array(hulls, dtype=object), predicate="intersects")[1])
-        joined = shapely.union_all([*parts[under], *hulls])
-        kept = [*polygons[(region == r) & ~island], *np.delete(parts, under), *shapely.get_parts(joined)]
+        under = np.unique(shapely.STRtree(parts).query(np.array(made, dtype=object), predicate="intersects")[1])
+        joined = shapely.union_all([*parts[under], *made])
+        kept = [*polygons[(region == r) & ~island], *polygons[own[near]], *np.delete(parts, under)]
+        kept += list(shapely.get_parts(joined))
         out[r] = shapely.MultiPolygon(kept) if len(kept) > 1 else kept[0]
-        changed = True
-    return out if changed else None
+    return (out if bridges else None), absorbed
+
+
+def wide_enough(X: np.ndarray, removed: tuple, width: float) -> bool:
+    """Whether the two new edges of a merge stay at least ``width`` apart: a narrower neck would be a collapsed arm."""
+    a, b = removed
+    first, second = shapely.linestrings(np.array([[X[a[0]], X[b[-1]]], [X[b[0]], X[a[-1]]]]))
+    return bool(shapely.distance(first, second) >= width * (1 - 1e-9))
 
 
 def find_contacts(mesh: Mesh, owner: dict, X: np.ndarray, widths: np.ndarray) -> list:
@@ -332,34 +406,41 @@ def water_between(outlines: tuple, X: np.ndarray, removed: tuple, obstacles: Obs
     return not shapely.contains_xy(filled, points[:, 0], points[:, 1]).any()
 
 
-def touching_islands(mesh: Mesh, X: np.ndarray, anchor: np.ndarray, widths: np.ndarray) -> tuple[list, list]:
-    """Split the islands of the mesh into those that touch the land of their region and the others.
+def touching_islands(
+    mesh: Mesh, X: np.ndarray, anchor: np.ndarray, widths: np.ndarray, obstacles: Obstacles | None
+) -> tuple[list, list]:
+    """Split the islands of the mesh into those that touch the land of their region, with only water between, and the
+    others.
 
     An island is taken where it would be placed: moved like the mesh vertex whose original position is nearest to it.
     Returns (touching, others), both lists of ``(region, polygon)``.
     """
+    if not mesh.islands:
+        return [], []
     loops: dict = {}
-    wanted = {r for r, _ in mesh.islands}
     for region, part, ids in mesh.rings:
-        if region in wanted:
-            loops.setdefault(region, {}).setdefault(part, []).append(X[ids])
-    land = {
-        region: shapely.multipolygons([
-            shapely.Polygon(outer, [c for c in rings if signed_area(c) <= 0])
-            for rings in parts.values()
-            for outer in rings
-            if signed_area(outer) > 0
-        ])
-        for region, parts in loops.items()
-    }
-    for geometry in land.values():
-        shapely.prepare(geometry)
-    touching: list = []
-    others: list = []
-    for region, polygon in mesh.islands:
+        loops.setdefault((region, part), []).append(X[ids])
+    land = [
+        (region, shapely.Polygon(outer, [c for c in rings if signed_area(c) <= 0]))
+        for (region, _), rings in loops.items()
+        for outer in rings
+        if signed_area(outer) > 0
+    ]
+    placed = []
+    for _, polygon in mesh.islands:
         c = np.asarray(polygon.representative_point().coords)[0]
         v = int(np.argmin(np.sum((anchor - c) ** 2, axis=1)))
-        placed = shapely.affinity.translate(polygon, *(X[v] - anchor[v]))
-        near = region in land and shapely.dwithin(land[region], placed, widths[region])
-        (touching if near else others).append((region, polygon))
-    return touching, others
+        placed.append(shapely.affinity.translate(polygon, *(X[v] - anchor[v])))
+    fixed = [] if obstacles is None else list(obstacles.polygons)
+    everything = np.array([*(p for _, p in land), *placed, *fixed], dtype=object)
+    owner = np.array([*(r for r, _ in land), *(r for r, _ in mesh.islands), *([-1] * len(fixed))])
+    islands = np.array(placed, dtype=object)
+    of_island = owner[len(land) : len(land) + len(placed)]
+    near = np.zeros(len(islands), bool)
+    for r in np.unique(of_island):
+        index = np.flatnonzero(of_island == r)
+        others = everything[owner != r]
+        own = everything[: len(land)][owner[: len(land)] == r]
+        near[index] = _over_water(islands[index], own, (others, shapely.STRtree(others)), widths[r])
+    touching = [island for island, n in zip(mesh.islands, near, strict=True) if n]
+    return touching, [island for island, n in zip(mesh.islands, near, strict=True) if not n]

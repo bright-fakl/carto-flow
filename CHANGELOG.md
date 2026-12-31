@@ -47,9 +47,6 @@ Releases before 2.0.0 have no changelog entry; see the
   moved to its target afterwards.
 - Regions with a target value of zero no longer decide when the step that reaches the areas ends. Before, one that
   could not shrink further could end it for every region, and many regions missed their areas.
-- The borders and arms of a region with a target value of zero are released and cut at the lengths of a region of mean
-  size. Before, the lengths came from its own target, a few meters, and its threads were never cut. Runs with such
-  targets take longer.
 - Maps with zero values can still take much longer than others, miss some areas by less than 1 %, or fail when the
   targets are far from the input areas.
 

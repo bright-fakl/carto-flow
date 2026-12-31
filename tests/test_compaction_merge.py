@@ -10,7 +10,6 @@ from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
 from carto_flow.compaction.engine import compact
 from carto_flow.compaction.merge import Contact, parse_contact, start_islands
-from carto_flow.compaction.mesh import build_mesh, resample_arcs
 
 
 def frame(*geometries, crs="EPSG:3857"):
@@ -323,11 +322,3 @@ def test_a_small_part_keeps_its_vertices_after_a_topology_change():
     small = min(shapely.get_parts(result[0]), key=lambda p: p.area)
     assert len(small.exterior.coords) - 1 >= 24
     assert small.area == pytest.approx(1600, rel=0.02)
-
-
-def test_a_region_that_shrinks_away_does_not_refine_its_arcs():
-    mesh = build_mesh(read_polygons([box(0, 0, 1000, 1000), box(1000, 0, 1040, 40)]))
-    kept, *_ = resample_arcs(mesh, mesh.X, mesh.outline)
-    shrinking, *_ = resample_arcs(mesh, mesh.X, mesh.outline, vanishing=np.array([False, True]))
-    size = lambda m: next(len(ids) for region, _, ids in m.rings if region == 1)
-    assert size(kept) >= 24 > size(shrinking)

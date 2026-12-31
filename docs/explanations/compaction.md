@@ -107,7 +107,7 @@ The mesh is built in four steps:
 The length of a piece, the *mesh spacing*, is 1/20 of the square root of the mean region area. For a
 mean area of 10,000 km² the square root is 100 km, the spacing is 5 km, and a border of 60 km gets
 13 vertices. The vertex count of the output therefore depends on the length of the boundaries, not on the input: detailed coastlines get fewer vertices, coarse straight borders get more. Detail finer than the spacing is lost. Small rings get a finer spacing, so that each has about 24 vertices or more, here and whenever the arcs are divided again. A piece
-that would cross another one, as at the two sides of a narrow inlet, is split into shorter ones; the other pieces
+that would cross another one, as at the two sides of a narrow inlet, or turn a small ring inside out, is split into shorter ones; the other pieces
 keep the spacing. The split pieces serve the input outline: after the first step of the continuation has smoothed it,
 these arcs are divided evenly again.
 
@@ -274,7 +274,8 @@ The solver works in two phases.
 1. **Reach the areas.** Resampling changes the areas a little, and with `target_areas` the targets
    differ from the input on purpose. The solver first moves every polygon to its target in small
    steps. A polygon that cannot reach its target, for example because a neighbor blocks it, keeps
-   the area it reached and holds that.
+   the area it reached and holds that. Regions with a target value of zero cannot reach their target,
+   so the steps go on and end by the errors of the other regions.
 2. **Descend.** The solver repeats the following until the energy stops falling:
     1. Compute the gradient of the energy: for every vertex, the direction in which the energy rises
        fastest.

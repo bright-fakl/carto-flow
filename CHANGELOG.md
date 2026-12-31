@@ -40,6 +40,16 @@ Releases before 2.0.0 have no changelog entry; see the
   or 4 vertices, as a triangle much smaller than its target. Results change for maps where that happened, and such a
   run can take longer.
 
+### Fixed (compaction: maps with target values of zero)
+
+- `compact_coverage` no longer turns a small ring inside out when it divides the borders again: where equal pieces
+  would reverse a ring or leave it without area, its borders keep more vertices. Before, no part of the map could be
+  moved to its target afterwards.
+- Regions with a target value of zero no longer decide when the step that reaches the areas ends. Before, one that
+  could not shrink further could end it for every region, and many regions missed their areas.
+- Maps with zero values can still take much longer than others, miss some areas by less than 1 %, or fail when the
+  targets are far from the input areas.
+
 ### Fixed (compaction: arms and peninsulas are kept)
 
 - `compact_coverage` also pulls the coast toward the parts of the input outline that no land covers any more. A thin

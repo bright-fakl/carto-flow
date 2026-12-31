@@ -163,6 +163,8 @@ class Problem:
         Coast length F that each region should keep (0 for none); see the coast floor in the module docstring.
     obstacles : Obstacles, optional
         Fixed land that the mesh must not cross.
+    vanishing : ndarray of bool, optional
+        Regions whose target is zero. ``solver.solve`` does not wait for their parts to reach their area.
 
     Attributes
     ----------
@@ -210,6 +212,7 @@ class Problem:
         release_rel: float = 0.05,
         coast_floor: np.ndarray | None = None,
         obstacles: Obstacles | None = None,
+        vanishing: np.ndarray | None = None,
     ):
         # Ring edges, as parallel arrays over all rings: edge k runs from vertex ei[k] to ej[k], eprev[k] is the vertex
         # before ei[k] in its ring and ep[k] the part that owns the edge.
@@ -245,8 +248,8 @@ class Problem:
         # (a region whose islands exceed its target keeps a small meshed share)
         meshed = np.maximum(self.Tr - island_areas, np.minimum(0.05 * self.Tr, region_areas))
         self.Tp = meshed[mesh.part_region] * areas / region_areas[mesh.part_region]
-        # (a part of a region that shrinks away can collapse to no area; it takes the region's tiny target)
-        self.Tp = np.where(self.Tp > 0, self.Tp, self.Tr[mesh.part_region])
+        # parts of a region that is to shrink away: their target is not one that they can be expected to reach
+        self.vanishing = np.zeros(mesh.n_parts, bool) if vanishing is None else vanishing[mesh.part_region]
         # Av: the target area of the regions at each vertex, the mean over the rings through it. It is the area unit of
         # the position term.
         total, count_v = np.zeros(n), np.zeros(n)

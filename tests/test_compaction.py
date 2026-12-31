@@ -19,6 +19,7 @@ from carto_flow.compaction.engine import _outline_segments, compact
 from carto_flow.compaction.mesh import (
     _crossing_segments,
     _edge_counts,
+    _turned_over,
     build_mesh,
     coast_share,
     joined_rings,
@@ -26,6 +27,7 @@ from carto_flow.compaction.mesh import (
 )
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
+from carto_flow.data import load_us_census
 
 S = 1000.0
 
@@ -831,3 +833,23 @@ def test_crossing_segments_are_those_of_the_predicate():
     expected = shapely.STRtree(segments).query(segments, predicate="crosses")
     found = _crossing_segments(A, B)
     assert set(zip(*map(np.ndarray.tolist, found), strict=True)) == set(zip(*expected.tolist(), strict=True))
+
+
+def test_chords_that_turn_a_ring_over_are_found():
+    # a sliver: three chords at equal distances run the other way around, two of them can also meet in one point
+    X = np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 2.0], [10.0, 1.0]])
+    arcs, rings = [np.array([0, 1, 2, 3, 0])], [[(0, True)]]
+    for chain in ([0, 0], [0, 3], [2, 1], [0, 0]), ([0, 0], [20, 2], [20, 2], [0, 0]):
+        assert _turned_over(X, arcs, [np.array(chain, float)], rings) == {0}
+    assert _turned_over(X, arcs, [X[arcs[0]]], rings) == set()
+
+
+@pytest.mark.parametrize("zeros", [("Rhode Island", "Massachusetts", "New York", "Washington")])
+def test_regions_with_target_zero_do_not_end_the_area_solve(zeros):
+    states = load_us_census(level="state", contiguous_only=True)
+    empty = states["State Name"].isin(zeros).to_numpy()
+    values = np.where(empty, 0.0, states.geometry.area)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = compact_coverage(states, target_areas=values)
+    assert np.abs(result.area_error_pct[~empty]).max() < 0.1

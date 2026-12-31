@@ -308,7 +308,6 @@ def _rebuild(
     coast: np.ndarray,
     islands: list,
     obstacles: Obstacles | None,
-    empty: np.ndarray,
 ) -> tuple[Mesh, np.ndarray, np.ndarray]:
     """The mesh of the rings after a topology change, with its anchors and coast marks."""
     # new mesh from the edited rings; ``used`` maps its vertices to the old numbering, for anchor and coast
@@ -317,7 +316,7 @@ def _rebuild(
     anchor = np.asarray(anchors)[used]
     coast = np.concatenate([coast, np.zeros(len(positions) - len(coast), bool)])[used]
     # the new borders have uneven spacing: divide every arc into equal pieces again
-    return resample_arcs(mesh, anchor, coast, obstacles, vanishing=empty)
+    return resample_arcs(mesh, anchor, coast, obstacles)
 
 
 def _regions_at(mesh: Mesh, vertices: tuple) -> tuple:
@@ -377,7 +376,7 @@ def compact(
         """The mesh of the input after the merges of the start, with what belongs to it. ``at_start`` are the islands
         that have been absorbed."""
         # the mesh of the input; the original outline and the islands come from it
-        first = build_mesh(map_, island_area=floor_area, obstacles=obstacles, vanishing=empty)
+        first = build_mesh(map_, island_area=floor_area, obstacles=obstacles)
         first.islands = [(r, polygon) for r, polygon in first.islands if not empty[r]]
         # anchor: the position each vertex is pulled back to; coast: the vertices pulled to the original outline
         mesh, anchor, coast = first, first.X.copy(), first.outline.copy()
@@ -403,6 +402,7 @@ def compact(
                 problem = Problem(
                     mesh, targets, anchor, coast, outline, strength, coast_weight, border_cost, allow_split,
                     protected, release, floor, obstacles,
+                    empty,
                 )  # fmt: skip
                 contacts: list = find_contacts(mesh, problem.owner, mesh.X, widths)
                 rings, positions, anchors, applied, part_land, point_land, joined = _apply(
@@ -411,9 +411,7 @@ def compact(
                 merges += joined
                 if applied:
                     mesh.part_land, outline = part_land, outline._replace(land=point_land)
-                    mesh, anchor, coast = _rebuild(
-                        mesh, rings, positions, anchors, coast, first.islands, obstacles, empty
-                    )
+                    mesh, anchor, coast = _rebuild(mesh, rings, positions, anchors, coast, first.islands, obstacles)
         return first, mesh, anchor, coast, outline, merges, absorbed
 
     # For merging, on the input outlines: the islands that are close to their land, to be absorbed, and then those close
@@ -447,7 +445,7 @@ def compact(
         # Split pieces (see ``mesh._uncross``) are needed for the outline that they were made for. The descent of the
         # last step has smoothed it, and uneven pieces stay crumpled, so divide these arcs evenly again.
         if mesh.split is not None and t > 1 / STEPS:
-            mesh, anchor, coast = resample_arcs(mesh, anchor, coast, obstacles, only=mesh.split, vanishing=empty)
+            mesh, anchor, coast = resample_arcs(mesh, anchor, coast, obstacles, only=mesh.split)
         # a round: descent, then changes of neighbors; ends when nothing changes any more
         while step_rounds < MAX_ROUNDS:
             step_rounds += 1
@@ -466,6 +464,7 @@ def compact(
                 release,
                 floor,
                 obstacles,
+                empty,
             )
             lengths = problem.arc_lengths(mesh.X)
             short = np.where(problem.releasable & (lengths < problem.release_length))[0]
@@ -517,7 +516,7 @@ def compact(
                     finished = True
                     break
                 continue
-            mesh, anchor, coast = _rebuild(mesh, rings, positions, anchors, coast, first.islands, obstacles, empty)
+            mesh, anchor, coast = _rebuild(mesh, rings, positions, anchors, coast, first.islands, obstacles)
         if not finished:  # the round limit ended the step right after a topology change: relax once more
             problem = Problem(
                 mesh,
@@ -533,6 +532,7 @@ def compact(
                 release,
                 floor,
                 obstacles,
+                empty,
             )
             solution = solve(problem, MAX_ITERATIONS)
             iterations += solution.iterations

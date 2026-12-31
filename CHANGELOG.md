@@ -33,6 +33,13 @@ Releases before 2.0.0 have no changelog entry; see the
   other parts of the region. Then small detached parts that are that close to each other are joined into one shape,
   which is treated by its size like any part. The option is off by default.
 
+### Fixed (compaction: small parts keep their shape after arms are cut or parts merge)
+
+- `compact_coverage` keeps at least about 24 vertices on every ring of a small part or region. Before, every border
+  was divided at the common spacing again after an arm was cut or borders changed, and a small part could end with 3
+  or 4 vertices, as a triangle much smaller than its target. Results change for maps where that happened, and such a
+  run can take longer.
+
 ### Fixed (compaction: arms and peninsulas are kept)
 
 - `compact_coverage` also pulls the coast toward the parts of the input outline that no land covers any more. A thin

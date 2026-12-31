@@ -10,6 +10,7 @@ from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
 from carto_flow.compaction.engine import compact
 from carto_flow.compaction.merge import Contact, parse_contact, start_islands
+from carto_flow.compaction.mesh import build_mesh, resample_arcs
 
 
 def frame(*geometries, crs="EPSG:3857"):
@@ -313,3 +314,20 @@ def test_small_parts_are_removed_on_the_sphere():
     result = compact_coverage(regions, projection="sphere", min_part_area="100 km2")
     assert np.nanmax(np.abs(result.area_error_pct)) < 0.5
     assert [len(shapely.get_parts(g)) for g in result.to_geodataframe().geometry] == [2, 1]
+
+
+def test_a_small_part_keeps_its_vertices_after_a_topology_change():
+    # the two squares merge, after which every arc is divided again; the small far square is meshed
+    geometry = MultiPolygon([box(0, 0, 1000, 1000), box(1002, 0, 2002, 1000), box(3000, 0, 3040, 40)])
+    result = run(geometry)
+    small = min(shapely.get_parts(result[0]), key=lambda p: p.area)
+    assert len(small.exterior.coords) - 1 >= 24
+    assert small.area == pytest.approx(1600, rel=0.02)
+
+
+def test_a_region_that_shrinks_away_does_not_refine_its_arcs():
+    mesh = build_mesh(read_polygons([box(0, 0, 1000, 1000), box(1000, 0, 1040, 40)]))
+    kept, *_ = resample_arcs(mesh, mesh.X, mesh.outline)
+    shrinking, *_ = resample_arcs(mesh, mesh.X, mesh.outline, vanishing=np.array([False, True]))
+    size = lambda m: next(len(ids) for region, _, ids in m.rings if region == 1)
+    assert size(kept) >= 24 > size(shrinking)

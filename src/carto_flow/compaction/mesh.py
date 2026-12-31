@@ -236,19 +236,40 @@ def mesh_from_rings(
     ), used
 
 
+def _arc_spacing(
+    X: np.ndarray, rings: list, arcs: list, spacing: float, min_ring_vertices: int, vanishing: np.ndarray | None
+) -> np.ndarray:
+    """The spacing at which every arc is divided: ``spacing``, finer on the arcs of small rings so that a ring keeps
+    about ``min_ring_vertices`` vertices. ``rings`` are ``(region, part, vertex ids)`` and ``arcs`` chains of the
+    vertices ``X``. The regions marked in ``vanishing`` are to shrink away: they have no shape to keep, and their rings
+    do not refine an arc."""
+    edge = {(min(a, b), max(a, b)): i for i, ids in enumerate(arcs) for a, b in pairwise(map(int, ids))}
+    out = np.full(len(arcs), float(spacing))
+    for region, _, ids in rings:
+        if vanishing is not None and vanishing[region]:
+            continue
+        ring, following = np.asarray(ids), np.roll(ids, -1)
+        perimeter = np.linalg.norm(X[following] - X[ring], axis=1).sum()
+        for a, b in zip(ring.tolist(), following.tolist(), strict=True):
+            i = edge[(min(a, b), max(a, b))]
+            out[i] = min(out[i], perimeter / min_ring_vertices)
+    return out
+
+
 def resample_arcs(
     mesh: Mesh,
     anchor: np.ndarray,
     coast: np.ndarray,
     obstacles: Obstacles | None = None,
     only: np.ndarray | None = None,
+    vanishing: np.ndarray | None = None,
 ) -> tuple[Mesh, np.ndarray, np.ndarray]:
-    """The mesh with every arc divided into equal pieces of about the mesh spacing; junctions stay.
+    """The mesh with every arc divided into equal pieces of about the mesh spacing, finer on the arcs of small rings as
+    in :func:`build_mesh`, so that a ring keeps its shape; junctions stay. ``vanishing`` is as in :func:`build_mesh`.
 
     The engine calls it after a topology change, which leaves short and long edges near the changed arcs. It also calls
     it between two continuation steps with ``only=mesh.split``: then only the arcs with such an inner vertex are divided
-    again, the others keep their vertices, and the arcs of small rings are divided as finely as in :func:`build_mesh`,
-    so that a ring keeps its shape. Each arc of
+    again, the others keep their vertices. Each arc of
     length L gets ``ceil(L / spacing)`` pieces (at least 2, at least 3 for a closed loop); the new vertices are placed
     at equal distances along the old polyline. Their anchors are interpolated along the anchors of the old vertices
     at the same parameters, and a new vertex is on the coast if an inner vertex of the old arc was (for an arc
@@ -270,21 +291,14 @@ def resample_arcs(
     lengths = [np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(X[ids], axis=0), axis=1))]) for ids in arcs]
     places: list = []  # positions of the inner vertices along every arc
     inner: list = []  # and the points there
-    spacing = np.full(len(arcs), h)
-    if only is not None:
-        edge = {(min(a, b), max(a, b)): i for i, ids in enumerate(arcs) for a, b in pairwise(ids.tolist())}
-        for *_, ids in mesh.rings:
-            perimeter = np.linalg.norm(X[np.roll(ids, -1)] - X[ids], axis=1).sum()
-            for a, b in zip(ids.tolist(), np.roll(ids, -1).tolist(), strict=True):
-                i = edge[(min(a, b), max(a, b))]
-                spacing[i] = min(spacing[i], perimeter / _MIN_RING_VERTICES)
+    spacing = _arc_spacing(X, mesh.rings, arcs, h, _MIN_RING_VERTICES, vanishing)
     for i, ids in enumerate(arcs):
         s = lengths[i]
         if only is not None and not only[ids[1:-1]].any():
             places.append(s[1:-1])
             inner.append(X[ids[1:-1]])
             continue
-        pieces = max(int(np.ceil(s[-1] / spacing[i])), 3 if ids[0] == ids[-1] else 2)
+        pieces = max(int(np.ceil(s[-1] / max(spacing[i], 1e-12 * h))), 3 if ids[0] == ids[-1] else 2)
         t = np.linspace(0, s[-1], pieces + 1)[1:-1]
         if outlines.several:
             t = outlines.refine(X[ids], s, t, label[ids[0]])
@@ -361,7 +375,15 @@ def _split_vertices(n: int, chains: list, split: set, used: np.ndarray | None = 
 def _crossing_segments(A: np.ndarray, B: np.ndarray) -> tuple:
     """The pairs (i, j) of segments, from A[i] to B[i], that cross; each pair in both orders."""
     segments = shapely.linestrings(np.stack([A, B], axis=1))
-    return tuple(shapely.STRtree(segments).query(segments, predicate="crosses"))
+    # Segments that share an end cannot cross, and most segments with overlapping boxes are neighbors along an arc:
+    # leaving these out before the test is much faster than a query with the predicate.
+    i, j = shapely.STRtree(segments).query(segments)
+    i, j = i[i < j], j[i < j]
+    apart = ~np.logical_or.reduce([(P[i] == Q[j]).all(axis=1) for P in (A, B) for Q in (A, B)])
+    i, j = i[apart], j[apart]
+    cross = shapely.crosses(segments[i], segments[j])
+    i, j = i[cross], j[cross]
+    return np.concatenate([i, j]), np.concatenate([j, i])
 
 
 def _crossing_arcs(X: np.ndarray, arcs: list) -> set:
@@ -488,6 +510,7 @@ def build_mesh(
     snap_rel: float = 1e-7,
     island_area: float = 0.0,
     obstacles: Obstacles | None = None,
+    vanishing: np.ndarray | None = None,
 ) -> Mesh:
     """Mesh of the borders of a map in the plane with the arcs resampled to a uniform spacing.
 
@@ -506,6 +529,8 @@ def build_mesh(
         of a region is always meshed. With 0, every part is meshed.
     obstacles : Obstacles, optional
         Fixed land; resampled chords that would cross it are split.
+    vanishing : ndarray of bool, optional
+        Regions that are to shrink away. They have no shape to keep: their rings do not refine an arc.
 
     A chord that would pass over an outline not connected to its arc is divided further (:mod:`.sweep`), and so is one
     that would cross another chord or an obstacle (:func:`_uncross`), so that the mesh keeps them on the side that they
@@ -546,10 +571,8 @@ def build_mesh(
         lookup[(a[0], a[1])] = (i, True)
         lookup[(a[-1], a[-2])] = (i, False)
 
-    # Spacing per arc: the global one, finer on the arcs of small rings so that a ring keeps about
-    # min_ring_vertices vertices.
     spacing = spacing_rel * np.sqrt(region_area.sum() / len(geometries))
-    arc_spacing = np.full(len(arcs), spacing)
+    arc_spacing = _arc_spacing(pos, rings, arcs, spacing, min_ring_vertices, vanishing)
     ring_arcs = []
     for r, p, ids in rings:
         seq = list(ids)
@@ -562,9 +585,6 @@ def build_mesh(
             ai, forward = lookup[(seq[i], seq[i + 1])]
             steps.append((ai, forward))
             i += len(arcs[ai]) - 1
-        perimeter = np.sum(np.linalg.norm(np.diff(pos[seq], axis=0), axis=1))
-        for ai, _ in steps:
-            arc_spacing[ai] = min(arc_spacing[ai], perimeter / min_ring_vertices)
         ring_arcs.append((r, p, steps))
 
     # Resample each arc to its spacing: n equal pieces along the arc (at least 2, and 8 for a closed loop). If the

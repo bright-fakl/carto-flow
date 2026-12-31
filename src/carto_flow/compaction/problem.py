@@ -245,6 +245,8 @@ class Problem:
         # (a region whose islands exceed its target keeps a small meshed share)
         meshed = np.maximum(self.Tr - island_areas, np.minimum(0.05 * self.Tr, region_areas))
         self.Tp = meshed[mesh.part_region] * areas / region_areas[mesh.part_region]
+        # (a part of a region that shrinks away can collapse to no area; it takes the region's tiny target)
+        self.Tp = np.where(self.Tp > 0, self.Tp, self.Tr[mesh.part_region])
         # Av: the target area of the regions at each vertex, the mean over the rings through it. It is the area unit of
         # the position term.
         total, count_v = np.zeros(n), np.zeros(n)

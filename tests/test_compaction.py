@@ -16,7 +16,14 @@ from carto_flow._map import read_polygons
 from carto_flow.compaction import _kernels, api, islands, solver
 from carto_flow.compaction import problem as problem_module
 from carto_flow.compaction.engine import _outline_segments, compact
-from carto_flow.compaction.mesh import _edge_counts, build_mesh, coast_share, joined_rings, resample_arcs
+from carto_flow.compaction.mesh import (
+    _crossing_segments,
+    _edge_counts,
+    build_mesh,
+    coast_share,
+    joined_rings,
+    resample_arcs,
+)
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
 
@@ -814,3 +821,13 @@ def test_only_the_arcs_with_split_pieces_are_divided_again():
     again, _, _ = resample_arcs(mesh, mesh.X.copy(), mesh.outline.copy(), only=mesh.split)
     # the coast of the square has no split piece and keeps its vertices
     np.testing.assert_array_equal(again.X[again.rings[1][2]], mesh.X[mesh.rings[1][2]])
+
+
+def test_crossing_segments_are_those_of_the_predicate():
+    # random segments on a coarse grid, so that many share ends, touch or overlap
+    A, B = np.random.default_rng(0).integers(0, 8, (2, 400, 2)).astype(float)
+    B[(A == B).all(axis=1)] += 1
+    segments = shapely.linestrings(np.stack([A, B], axis=1))
+    expected = shapely.STRtree(segments).query(segments, predicate="crosses")
+    found = _crossing_segments(A, B)
+    assert set(zip(*map(np.ndarray.tolist, found), strict=True)) == set(zip(*expected.tolist(), strict=True))

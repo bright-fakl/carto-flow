@@ -857,6 +857,20 @@ def test_regions_with_target_zero_do_not_end_the_area_solve(zeros):
     assert np.abs(result.area_error_pct[~empty]).max() < 0.1
 
 
+def test_a_vanishing_region_refines_no_arc_of_the_first_mesh():
+    big, small = box(0, 0, 100 * S, 100 * S), box(100 * S, 0, 101 * S, S)
+    map_ = read_polygons([big, small])
+
+    def vertices(mesh):
+        return next(len(ids) for region, _, ids in mesh.rings if region == 1)
+
+    kept = build_mesh(map_, vanishing=np.array([False, True]))
+    assert vertices(kept) < vertices(build_mesh(map_))
+    # dividing again gives every ring its vertices, so that a ring that has become small keeps an area
+    again, _, _ = resample_arcs(kept, kept.X.copy(), kept.outline.copy())
+    assert vertices(again) >= 24
+
+
 def test_compaction_after_a_flow_cartogram_with_zero_values():
     states = load_us_census(level="state", contiguous_only=True, population=True)
     empty = states["State Name"].isin(("Rhode Island", "Massachusetts", "New York", "Washington")).to_numpy()

@@ -265,7 +265,7 @@ own area, and its meshed parts share the rest in proportion to their areas.
 
 A target value of zero is allowed. The region then gets a target of a millionth of the mean target
 and loses its [islands](#small-detached-parts). It shrinks as far as its borders allow and keeps a small remainder, usually a
-few percent of the mean region area or less. A region much larger than its neighbors may stay much
+few percent of the mean region area or less. Its outline in the input adds no vertices to the mesh. A region much larger than its neighbors may stay much
 larger and make other regions miss their areas, which the area warning reports.
 
 

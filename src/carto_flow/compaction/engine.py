@@ -376,7 +376,7 @@ def compact(
         """The mesh of the input after the merges of the start, with what belongs to it. ``at_start`` are the islands
         that have been absorbed."""
         # the mesh of the input; the original outline and the islands come from it
-        first = build_mesh(map_, island_area=floor_area, obstacles=obstacles)
+        first = build_mesh(map_, island_area=floor_area, obstacles=obstacles, vanishing=empty)
         first.islands = [(r, polygon) for r, polygon in first.islands if not empty[r]]
         # anchor: the position each vertex is pulled back to; coast: the vertices pulled to the original outline
         mesh, anchor, coast = first, first.X.copy(), first.outline.copy()

@@ -228,7 +228,7 @@ def compact_coverage(
         with ``A`` the target area of the smaller of its two regions; until then the energy holds it at that
         length. A thin arm can be cut where tension has pulled its two walls closer than ``release / 2 * sqrt(A)``,
         with ``A`` the target area of its region; it is cut only if that does not raise the energy. Larger values cut
-        links sooner.
+        links sooner. For a region with a target of zero, ``A`` is the mean target.
     coast_floor : float, default=0.0
         Between 0 and 1: the coast that every coastal region keeps. A region whose input perimeter is the share ``f``
         coast keeps a coast of at least ``coast_floor * f`` times the circumference of a disk of its target area; at

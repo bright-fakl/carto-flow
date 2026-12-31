@@ -18,7 +18,8 @@ Steps of :func:`compact`:
    a penalty on the coast that each region has below its floor.
 4. Plan the topology changes on the converged shape: release the borders shorter than ``RELEASE_SLACK * l``, in the
    order of their length relative to ``l``, and zip the collapsed arms that ``surgery.find_thin_arms`` reports (walls
-   closer than ``l_w / 2``, with ``l_w = release * sqrt(target area)`` of the region).
+   closer than ``l_w / 2``, with ``l_w = release * sqrt(target area)`` of the region; for a region with target zero,
+   in ``l`` and ``l_w``, the mean target).
 5. Apply the changes that do not touch each other, check that every changed polygon is still valid, build a new mesh
    and resample its arcs (``mesh.resample_arcs``). The original positions (anchors) and the coast marks carry over;
    new vertices are anchored where they are created.
@@ -363,6 +364,10 @@ def compact(
     # for merging: the width of a collapsed arm in every region, and the distance at which its parts touch
     collapsed = ZIP_WIDTH * release * np.sqrt(np.where(empty, ZERO_TARGET * targets.mean(), targets))
     widths = collapsed if merge is None else merge.widths(np.where(empty, ZERO_TARGET * targets.mean(), targets))
+    # The lengths below which a border of a region is released and an arm of it is cut grow with the square root of an
+    # area: the target, or the mean target for a region with target zero. Such a region has no shape that lengths from
+    # its own target could keep, and they would be far below what the mesh resolves.
+    limit_areas = np.where(targets <= 0, targets.mean(), targets)
     # A region with target zero shrinks as far as its borders allow: its area target is tiny but positive, which the
     # solver needs, and its islands, which keep their size, are dropped.
     targets = np.where(empty, ZERO_TARGET * targets.mean(), targets)
@@ -402,7 +407,7 @@ def compact(
                 problem = Problem(
                     mesh, targets, anchor, coast, outline, strength, coast_weight, border_cost, allow_split,
                     protected, release, floor, obstacles,
-                    empty,
+                    empty, limit_areas,
                 )  # fmt: skip
                 contacts: list = find_contacts(mesh, problem.owner, mesh.X, widths)
                 rings, positions, anchors, applied, part_land, point_land, joined = _apply(
@@ -465,6 +470,7 @@ def compact(
                 floor,
                 obstacles,
                 empty,
+                limit_areas,
             )
             lengths = problem.arc_lengths(mesh.X)
             short = np.where(problem.releasable & (lengths < problem.release_length))[0]
@@ -533,6 +539,7 @@ def compact(
                 floor,
                 obstacles,
                 empty,
+                limit_areas,
             )
             solution = solve(problem, MAX_ITERATIONS)
             iterations += solution.iterations

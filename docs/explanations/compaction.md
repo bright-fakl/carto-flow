@@ -268,6 +268,12 @@ and loses its [islands](#small-detached-parts). It shrinks as far as its borders
 few percent of the mean region area or less. A region much larger than its neighbors may stay much
 larger and make other regions miss their areas, which the area warning reports.
 
+The lengths below which borders are released and arms are cut grow with the square root of a
+region's area ([changes of neighbors](#changes-of-neighbors)). For a region with a target of zero they
+take the mean target instead: lengths from its own target would be far below the mesh spacing, and
+nothing would be released or cut. Thin threads of such a region can still remain. A very small target
+that is not zero keeps its own lengths, so little is released or cut around it.
+
 
 The solver works in two phases.
 

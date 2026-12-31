@@ -186,7 +186,8 @@ def retraction_parts(problem: Problem, part: int, forward: list, backward: list)
 
 
 def find_thin_arms(problem: Problem, X: np.ndarray, width_rel: float, walk_rel: float = 0.25) -> list:
-    """Collapsed arms: stretches of boundary whose two walls are closer than ``w = width_rel * sqrt(target area)``.
+    """Collapsed arms: stretches of boundary whose two walls are closer than ``w = width_rel * sqrt(area)``, with the area
+    ``problem.limit_area`` of the region.
 
     Only exterior rings with at least 8 vertices are examined. For every vertex of a ring, the edges of the same ring
     within distance w are candidates; an edge counts if it lies at least ``max(4 d, h)`` away along the ring (d the
@@ -199,7 +200,7 @@ def find_thin_arms(problem: Problem, X: np.ndarray, width_rel: float, walk_rel: 
     than ``2 w + h / 2`` (the run folds back on itself). The tip is the vertex of the run farthest from the middle
     of its two ends; if the run contains junctions, the junction farthest from it. A tip where more than three phases
     meet is skipped. From the tip the walks follow the ring in both directions to the ends of the run, stopping before
-    a junction and after ``walk_rel * sqrt(target area)``, and the longer walk is cut to the length of the shorter.
+    a junction and after ``walk_rel * sqrt(area)``, and the longer walk is cut to the length of the shorter.
 
     Returns (ring index, tip vertex, forward walk, backward walk) per arm; each walk starts at the tip.
     """
@@ -214,7 +215,7 @@ def find_thin_arms(problem: Problem, X: np.ndarray, width_rel: float, walk_rel: 
             continue
         n = len(ids)
         # s: distance along the ring to each vertex (s[k] to s[k+1] is edge k)
-        width = width_rel * np.sqrt(problem.Tr[region])
+        width = width_rel * np.sqrt(problem.limit_area[region])
         seg = np.linalg.norm(np.roll(P, -1, axis=0) - P, axis=1)
         s = np.concatenate([[0], np.cumsum(seg)])
         perimeter = s[-1]
@@ -266,7 +267,7 @@ def find_thin_arms(problem: Problem, X: np.ndarray, width_rel: float, walk_rel: 
             tip = max(junctions or ks, key=lambda k: np.linalg.norm(P[k] - base))
             if degree.get(int(ids[tip]), 2) > 3:
                 continue
-            cap = walk_rel * np.sqrt(problem.Tr[region])
+            cap = walk_rel * np.sqrt(problem.limit_area[region])
             walks = []
             # follow the ring from the tip to each end of the run; stop at a junction or when the walk is too long
             for direction, end in ((1, b), (-1, a)):

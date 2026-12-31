@@ -165,6 +165,9 @@ class Problem:
         Fixed land that the mesh must not cross.
     vanishing : ndarray of bool, optional
         Regions whose target is zero. ``solver.solve`` does not wait for their parts to reach their area.
+    limit_areas : ndarray, optional
+        Area of each region that its release length and the width and reach of its collapsed arms grow with; default
+        ``targets``.
 
     Attributes
     ----------
@@ -213,6 +216,7 @@ class Problem:
         coast_floor: np.ndarray | None = None,
         obstacles: Obstacles | None = None,
         vanishing: np.ndarray | None = None,
+        limit_areas: np.ndarray | None = None,
     ):
         # Ring edges, as parallel arrays over all rings: edge k runs from vertex ei[k] to ej[k], eprev[k] is the vertex
         # before ei[k] in its ring and ep[k] the part that owns the edge.
@@ -291,7 +295,10 @@ class Problem:
         # A border is short when it is below release_rel * sqrt(smaller adjacent target area). No arc may shrink below
         # arc_min (the energy has a barrier for this, see ``_kernels.energy``): a releasable border half its release
         # length, any other arc half of the smaller of its length and a tenth of the area scale.
-        smaller = [min((self.Tr[mesh.part_region[p]] for p in sd if p != WATER), default=1.0) for sd in self.sides]
+        self.limit_area = self.Tr if limit_areas is None else np.asarray(limit_areas, float)
+        smaller = [
+            min((self.limit_area[mesh.part_region[p]] for p in sd if p != WATER), default=1.0) for sd in self.sides
+        ]
         self.release_length = release_rel * np.sqrt(smaller)
         self.arc_min = np.where(self.releasable, 0.5 * self.release_length, 0.5 * np.minimum(self.L0, 0.1 * scale))
         # the segments of all arcs as parallel arrays (segment k runs from vertex arc_a[k] to arc_b[k] of arc arc_row[k]),

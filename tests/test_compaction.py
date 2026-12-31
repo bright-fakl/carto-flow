@@ -853,3 +853,19 @@ def test_regions_with_target_zero_do_not_end_the_area_solve(zeros):
         warnings.simplefilter("ignore")
         result = compact_coverage(states, target_areas=values)
     assert np.abs(result.area_error_pct[~empty]).max() < 0.1
+
+
+def test_a_region_with_target_zero_is_cut_at_the_lengths_of_a_mean_region(monkeypatch):
+    seen = []
+    init = Problem.__init__
+
+    def record(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        seen.append((self.Tr, self.limit_area))
+
+    monkeypatch.setattr(Problem, "__init__", record)
+    squares = gpd.GeoDataFrame({"v": [0.0, 1.0, 1.0]}, geometry=[box(S * i, 0, S * (i + 1), S) for i in range(3)])
+    compact_coverage(squares, target_areas="v")
+    targets, limits = seen[0]
+    assert limits[0] == pytest.approx(S * S, rel=1e-4)  # the mean target, not the region's own
+    assert limits[1:] == pytest.approx(targets[1:])

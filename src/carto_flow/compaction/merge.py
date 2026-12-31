@@ -432,7 +432,8 @@ def touching_islands(
         v = int(np.argmin(np.sum((anchor - c) ** 2, axis=1)))
         placed.append(shapely.affinity.translate(polygon, *(X[v] - anchor[v])))
     fixed = [] if obstacles is None else list(obstacles.polygons)
-    everything = np.array([*(p for _, p in land), *placed, *fixed], dtype=object)
+    # a small ring of a part can have turned inside out, which leaves a polygon that GEOS cannot intersect
+    everything = shapely.make_valid(np.array([*(p for _, p in land), *placed, *fixed], dtype=object))
     owner = np.array([*(r for r, _ in land), *(r for r, _ in mesh.islands), *([-1] * len(fixed))])
     islands = np.array(placed, dtype=object)
     of_island = owner[len(land) : len(land) + len(placed)]

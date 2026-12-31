@@ -47,6 +47,9 @@ Releases before 2.0.0 have no changelog entry; see the
   moved to its target afterwards.
 - Regions with a target value of zero no longer decide when the step that reaches the areas ends. Before, one that
   could not shrink further could end it for every region, and many regions missed their areas.
+- Where the steps toward the areas stop making progress, regions with a target value of zero are first left at the area
+  they have, and the steps continue for the others. Compacting the result of a flow cartogram with zero values could
+  otherwise leave several regions far from their areas.
 - Maps with zero values can still take much longer than others, miss some areas by less than 1 %, or fail when the
   targets are far from the input areas.
 

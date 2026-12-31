@@ -275,7 +275,8 @@ The solver works in two phases.
    differ from the input on purpose. The solver first moves every polygon to its target in small
    steps. A polygon that cannot reach its target, for example because a neighbor blocks it, keeps
    the area it reached and holds that. Regions with a target value of zero cannot reach their target,
-   so the steps go on and end by the errors of the other regions.
+   so the steps go on and end by the errors of the other regions. If those stop falling, the regions
+   with target zero are no longer asked to shrink, and the steps continue for the others.
 2. **Descend.** The solver repeats the following until the energy stops falling:
     1. Compute the gradient of the energy: for every vertex, the direction in which the energy rises
        fastest.

@@ -28,6 +28,8 @@ from carto_flow.compaction.mesh import (
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
 from carto_flow.data import load_us_census
+from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
+from carto_flow.geo_utils import repair_polygons
 
 S = 1000.0
 
@@ -853,3 +855,19 @@ def test_regions_with_target_zero_do_not_end_the_area_solve(zeros):
         warnings.simplefilter("ignore")
         result = compact_coverage(states, target_areas=values)
     assert np.abs(result.area_error_pct[~empty]).max() < 0.1
+
+
+def test_compaction_after_a_flow_cartogram_with_zero_values():
+    states = load_us_census(level="state", contiguous_only=True, population=True)
+    empty = states["State Name"].isin(("Rhode Island", "Massachusetts", "New York", "Washington")).to_numpy()
+    states["value"] = np.where(empty, 0.0, states["Population"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        flow = create_flow_cartogram(states, "value", options=MorphOptions(show_progress=False)).to_geodataframe()
+        # the regions with value zero are left as contorted slivers, and some are not valid polygons
+        flow = flow.set_geometry(repair_polygons(flow.geometry.values), crs=states.crs)
+        result = compact_coverage(flow, target_areas=states["value"].to_numpy())
+        # merging the parts of the slivers, with the default targets
+        merged = compact_coverage(flow, merge_parts=True)
+    assert np.abs(result.area_error_pct[~empty]).max() < 0.1
+    assert np.abs(merged.area_error_pct).max() < 0.1

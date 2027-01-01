@@ -163,6 +163,8 @@ class Problem:
         Coast length F that each region should keep (0 for none); see the coast floor in the module docstring.
     obstacles : Obstacles, optional
         Fixed land that the mesh must not cross.
+    vanishing : ndarray of bool, optional
+        Regions whose target is zero. ``solver.solve`` does not wait for their parts to reach their area.
 
     Attributes
     ----------
@@ -210,6 +212,7 @@ class Problem:
         release_rel: float = 0.05,
         coast_floor: np.ndarray | None = None,
         obstacles: Obstacles | None = None,
+        vanishing: np.ndarray | None = None,
     ):
         # Ring edges, as parallel arrays over all rings: edge k runs from vertex ei[k] to ej[k], eprev[k] is the vertex
         # before ei[k] in its ring and ep[k] the part that owns the edge.
@@ -245,6 +248,8 @@ class Problem:
         # (a region whose islands exceed its target keeps a small meshed share)
         meshed = np.maximum(self.Tr - island_areas, np.minimum(0.05 * self.Tr, region_areas))
         self.Tp = meshed[mesh.part_region] * areas / region_areas[mesh.part_region]
+        # parts of a region that is to shrink away: their target is not one that they can be expected to reach
+        self.vanishing = np.zeros(mesh.n_parts, bool) if vanishing is None else vanishing[mesh.part_region]
         # Av: the target area of the regions at each vertex, the mean over the rings through it. It is the area unit of
         # the position term.
         total, count_v = np.zeros(n), np.zeros(n)
@@ -340,15 +345,34 @@ class Problem:
         return (left, right, start, end)
 
     # ---------------------------------------------------------------- energy of a topology change
-    def energy_rise(self, before: list, after: list, X: np.ndarray) -> float:
+    def energy_rise(
+        self,
+        before: list,
+        after: list,
+        X: np.ndarray,
+        land: tuple | None = None,
+        joined: tuple | None = None,
+        known: dict | None = None,
+    ) -> float:
         """How much the boundary terms of the energy (tension, coast and lost land) rise when the rings ``before`` are
         replaced by the rings ``after``, with the vertices of both at ``X``.
 
-        The engine asks it for every zip. A zip saves tension and gives up land, and the pull of lost land, which is
-        the squared distance from that land to the coast that remains, says what this costs. No area is adjusted and no
-        vertex moves, so the value is that of the change alone.
+        The engine asks it for every zip and merge. A zip saves tension and gives up land, and the pull of lost land,
+        which is the squared distance from that land to the coast that remains, says what this costs. No area is
+        adjusted and no vertex moves, so the value is that of the change alone. ``land`` holds the landmass of every
+        part and of every point of the outline before the change, and ``joined`` the same after it, where a merge makes
+        two landmasses one; by default they are those of the problem.
+
+        A rise above 0 may be returned as a lower bound of the value: the pull of lost land of the new coast is never
+        negative, so it is not computed where the change is refused without it. A caller that tries many changes of the
+        same ``before`` and ``X`` passes the same dictionary ``known``, which keeps what depends on those alone.
         """
-        old, new = self._boundary(before), self._boundary(after)
+        land = land or (self.mesh.part_land, self.outline.land)
+        joined = joined or land
+        known = {} if known is None else known
+        if "edges" not in known:
+            known["edges"] = self._boundary(before)
+        old, new = known["edges"], self._boundary(after)
         # edges that only one of the two has, or has on the coast in one and on a border in the other
         keys = [edges[:, :2] @ [2 * len(X), 2] + edges[:, 2] for edges in (old, new)]
         sides = [old[~np.isin(keys[0], keys[1])], new[~np.isin(keys[1], keys[0])]]
@@ -356,20 +380,35 @@ class Problem:
         if not self.coast_weight:
             return rise
         # lost land changes only in a landmass whose coast changes
-        changed = np.zeros(len(self.land_start) - 1, bool)
-        for edges in sides:
-            changed[self.mesh.part_land[edges[edges[:, 2] == 1, 3]]] = True
-        if not changed.any():
-            return rise
-        weights = np.where(changed[self.outline.land], self.outline.weights, 0.0)
-        weights = self.coast_weight / self.boundary_length * weights
-        return rise + self._lost_energy(new, X, weights) - self._lost_energy(old, X, weights)
+        for edges, (part_land, point_land), sign, mine, other in (
+            (old, land, -1.0, sides[0], sides[1]),
+            (new, joined, 1.0, sides[1], sides[0]),
+        ):
+            changed = np.zeros(len(self.land_start) - 1, bool)
+            for side in (mine, other):
+                changed[part_land[side[side[:, 2] == 1, 3]]] = True
+            if changed.any():
+                key = changed.tobytes()
+                lost = known.get(key) if sign < 0 else None
+                if lost is None:
+                    weights = np.where(changed[point_land], self.outline.weights, 0.0)
+                    weights = self.coast_weight / self.boundary_length * weights
+                    lost = self._lost_energy(edges, X, weights, part_land, point_land)
+                    if sign < 0:
+                        known[key] = lost
+                rise += sign * lost
+            if sign < 0 and rise > 0:
+                break
+        return rise
 
     def _boundary(self, rings: list) -> np.ndarray:
         """One row per ring edge: its two vertices, 1 on the coast and 0 on a border, and its part."""
         ei = np.concatenate([ids for *_, ids in rings]).astype(np.int64)
-        ej = np.concatenate([np.roll(ids, -1) for *_, ids in rings]).astype(np.int64)
-        ep = np.concatenate([np.full(len(ids), p) for _, p, ids in rings])
+        size = np.array([len(ids) for *_, ids in rings])
+        following = np.arange(1, len(ei) + 1)
+        following[np.cumsum(size) - 1] = np.cumsum(size) - size  # the last vertex of a ring is followed by its first
+        ej = ei[following]
+        ep = np.repeat([p for _, p, _ in rings], size)
         _, inverse, count = np.unique(
             np.minimum(ei, ej) * (max(ei.max(), ej.max()) + 1) + np.maximum(ei, ej),
             return_inverse=True,
@@ -394,17 +433,17 @@ class Problem:
         simpson = (square[0] + 4 * square[1] + square[2]) / 6
         return energy + self.coast_weight / self.boundary_length * float(np.sum(length[on] / area * simpson))
 
-    def _lost_energy(self, edges: np.ndarray, X: np.ndarray, weights: np.ndarray) -> float:
+    def _lost_energy(
+        self, edges: np.ndarray, X: np.ndarray, weights: np.ndarray, part_land: np.ndarray, point_land: np.ndarray
+    ) -> float:
         """Pull of lost land of the coast among the edges, rows of :meth:`_boundary`."""
         coast = edges[edges[:, 2] == 1]
-        a, b, land = coast[:, 0], coast[:, 1], self.mesh.part_land[coast[:, 3]]
+        a, b, land = coast[:, 0], coast[:, 1], part_land[coast[:, 3]]
         order = K.chain_order(a, b, len(X))
         order = order[np.argsort(land[order], kind="stable")]
         start = np.searchsorted(land[order], np.arange(len(self.land_start)))
         nearest = np.full(len(weights), -1)
-        energy, _ = K.lost_land_energy(
-            X, a[order], b[order], start, self.outline.points, self.outline.land, weights, nearest
-        )
+        energy, _ = K.lost_land_energy(X, a[order], b[order], start, self.outline.points, point_land, weights, nearest)
         return float(energy)
 
     # ---------------------------------------------------------------- geometry and energy

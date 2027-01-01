@@ -15,10 +15,21 @@ from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
 from carto_flow.compaction import _kernels, api, islands, solver
 from carto_flow.compaction import problem as problem_module
-from carto_flow.compaction.engine import _outline_segments
-from carto_flow.compaction.mesh import _edge_counts, build_mesh, coast_share, joined_rings, resample_arcs
+from carto_flow.compaction.engine import _outline_segments, compact
+from carto_flow.compaction.mesh import (
+    _crossing_segments,
+    _edge_counts,
+    _turned_over,
+    build_mesh,
+    coast_share,
+    joined_rings,
+    resample_arcs,
+)
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
+from carto_flow.data import load_us_census
+from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
+from carto_flow.geo_utils import repair_polygons
 
 S = 1000.0
 
@@ -195,9 +206,9 @@ def test_border_cost(monkeypatch):
     costs = []
     real = api.compact
 
-    def spy(*args):
+    def spy(*args, **kwargs):
         costs.append(args[4])
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(api, "compact", spy)
     gdf = frame([box(0, 0, S, S), box(S, 0, 2 * S, S)])
@@ -442,12 +453,76 @@ def test_enclave():
 
 
 def test_islands_keep_their_shape():
-    island = box(1.2 * S, 0, 1.25 * S, 0.05 * S)
+    # below the floor: the square of a collapsed arm, 25 wide for a region of this size
+    island = box(1.2 * S, 0, 1.22 * S, 0.02 * S)
     gdf = frame([MultiPolygon([box(0, 0, S, S), island]), box(0, S, S, 2 * S)])
     result = compact_coverage(gdf).geometries
     check_coverage(result, gdf.area.values)
     small = min(result.geometry[0].geoms, key=lambda p: p.area)
-    assert small.area == pytest.approx(island.area)
+    moved = shapely.affinity.translate(small, *np.subtract(island.centroid.coords[0], small.centroid.coords[0]))
+    assert shapely.equals_exact(moved.normalize(), island.normalize(), tolerance=1e-6)
+
+
+@pytest.mark.parametrize(("side", "meshed"), [(0.024 * S, 1), (0.026 * S, 2)])
+def test_a_detached_part_is_meshed_from_the_floor_on(side, meshed):
+    # the floor is one area for the whole map: that of a square 0.025 * sqrt(mean region area) wide
+    island = box(1.2 * S, 0, 1.2 * S + side, side)
+    regions = [MultiPolygon([box(0, 0, S, S - side**2 / S), island]), box(0, S, S, 2 * S)]
+    areas = shapely.area(regions)
+    result = compact(read_polygons(regions), areas, 0.3, 30.0, 1.0, 0.05, False, 0.0)
+    assert len({part for _, part, _ in result.rings}) == meshed + 1
+    assert len(result.islands) == 2 - meshed
+
+
+@pytest.mark.parametrize("value", ["500 m2", "0.0005 km2", 0.0005])
+def test_small_parts_are_removed_and_their_area_stays_with_the_region(value):
+    islands_ = [box(1.2 * S, 0, 1.2 * S + 20, 20), box(1.4 * S, 0, 1.4 * S + 40, 40)]
+    gdf = frame([MultiPolygon([box(0, 0, S, S), *islands_]), box(0, S, S, 2 * S)])
+    points = gpd.GeoDataFrame(geometry=[Point(1.2 * S + 10, 10)], crs=gdf.crs)
+    result = compact_coverage(gdf, min_part_area=value, landmarks={"points": points})
+    check_coverage(result.geometries, gdf.area.values)
+    assert len(result.geometries.geometry[0].geoms) == 2  # 400 is below the limit of 500, 1600 is not
+    assert result.landmarks["points"].geometry.intersects(result.geometries.geometry[0]).all()
+
+
+def test_the_largest_part_of_a_region_is_never_removed():
+    gdf = frame([MultiPolygon([box(0, 0, 100, 100), box(200, 0, 250, 50)]), box(400, 0, 500, 100)])
+    result = compact_coverage(gdf, min_part_area="1 km2").geometries
+    check_coverage(result, gdf.area.values)
+    assert [len(shapely.get_parts(g)) for g in result.geometry] == [1, 1]
+
+
+def test_parts_that_share_a_border_are_not_removed():
+    ring = MultiPolygon([box(0, 0, S, S), box(2 * S, 0, 2 * S + 20, 20)])  # the second part borders the other region
+    other = Polygon([(S, 0), (2 * S, 0), (2 * S, 20), (2 * S, S), (S, S)])
+    result = compact_coverage(frame([ring, other]), min_part_area="1000 m2").geometries
+    assert len(result.geometry[0].geoms) == 2
+
+
+def test_a_limit_below_every_part_changes_nothing():
+    gdf = frame([MultiPolygon([box(0, 0, S, S), box(1.2 * S, 0, 1.3 * S, 0.1 * S)]), box(0, S, S, 2 * S)])
+    with_limit = compact_coverage(gdf, min_part_area="1 m2").geometries
+    assert shapely.equals_exact(with_limit.geometry.values, compact_coverage(gdf).geometries.geometry.values, 0).all()
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [("100", ValueError), ("10 km", ValueError), (1.0, ValueError), (0, ValueError), (True, TypeError)],
+)
+def test_min_part_area_is_checked(value, error):
+    with pytest.raises(error, match="min_part_area"):
+        compact_coverage(frame([box(0, 0, S, S)]), min_part_area=value)
+
+
+def test_an_area_needs_a_unit_of_length():
+    with pytest.raises(ValueError, match="unit of length"):
+        compact_coverage(gpd.GeoDataFrame(geometry=[box(0, 0, S, S)]), min_part_area="100 m2")
+
+
+def test_warns_when_detached_parts_outnumber_the_regions():
+    parts = [box(0, 0, S, S), box(2 * S, 0, 2.1 * S, 0.1 * S), box(3 * S, 0, 3.1 * S, 0.1 * S)]
+    with pytest.warns(UserWarning, match="min_part_area"):
+        compact_coverage(frame([MultiPolygon(parts)]))
 
 
 def test_crowded_islands_do_not_overlap_or_enclose_water():
@@ -750,3 +825,63 @@ def test_only_the_arcs_with_split_pieces_are_divided_again():
     again, _, _ = resample_arcs(mesh, mesh.X.copy(), mesh.outline.copy(), only=mesh.split)
     # the coast of the square has no split piece and keeps its vertices
     np.testing.assert_array_equal(again.X[again.rings[1][2]], mesh.X[mesh.rings[1][2]])
+
+
+def test_crossing_segments_are_those_of_the_predicate():
+    # random segments on a coarse grid, so that many share ends, touch or overlap
+    A, B = np.random.default_rng(0).integers(0, 8, (2, 400, 2)).astype(float)
+    B[(A == B).all(axis=1)] += 1
+    segments = shapely.linestrings(np.stack([A, B], axis=1))
+    expected = shapely.STRtree(segments).query(segments, predicate="crosses")
+    found = _crossing_segments(A, B)
+    assert set(zip(*map(np.ndarray.tolist, found), strict=True)) == set(zip(*expected.tolist(), strict=True))
+
+
+def test_chords_that_turn_a_ring_over_are_found():
+    # a sliver: three chords at equal distances run the other way around, two of them can also meet in one point
+    X = np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 2.0], [10.0, 1.0]])
+    arcs, rings = [np.array([0, 1, 2, 3, 0])], [[(0, True)]]
+    for chain in ([0, 0], [0, 3], [2, 1], [0, 0]), ([0, 0], [20, 2], [20, 2], [0, 0]):
+        assert _turned_over(X, arcs, [np.array(chain, float)], rings) == {0}
+    assert _turned_over(X, arcs, [X[arcs[0]]], rings) == set()
+
+
+@pytest.mark.parametrize("zeros", [("Rhode Island", "Massachusetts", "New York", "Washington")])
+def test_regions_with_target_zero_do_not_end_the_area_solve(zeros):
+    states = load_us_census(level="state", contiguous_only=True)
+    empty = states["State Name"].isin(zeros).to_numpy()
+    values = np.where(empty, 0.0, states.geometry.area)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = compact_coverage(states, target_areas=values)
+    assert np.abs(result.area_error_pct[~empty]).max() < 0.1
+
+
+def test_a_vanishing_region_refines_no_arc_of_the_first_mesh():
+    big, small = box(0, 0, 100 * S, 100 * S), box(100 * S, 0, 101 * S, S)
+    map_ = read_polygons([big, small])
+
+    def vertices(mesh):
+        return next(len(ids) for region, _, ids in mesh.rings if region == 1)
+
+    kept = build_mesh(map_, vanishing=np.array([False, True]))
+    assert vertices(kept) < vertices(build_mesh(map_))
+    # dividing again gives every ring its vertices, so that a ring that has become small keeps an area
+    again, _, _ = resample_arcs(kept, kept.X.copy(), kept.outline.copy())
+    assert vertices(again) >= 24
+
+
+def test_compaction_after_a_flow_cartogram_with_zero_values():
+    states = load_us_census(level="state", contiguous_only=True, population=True)
+    empty = states["State Name"].isin(("Rhode Island", "Massachusetts", "New York", "Washington")).to_numpy()
+    states["value"] = np.where(empty, 0.0, states["Population"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        flow = create_flow_cartogram(states, "value", options=MorphOptions(show_progress=False)).to_geodataframe()
+        # the regions with value zero are left as contorted slivers, and some are not valid polygons
+        flow = flow.set_geometry(repair_polygons(flow.geometry.values), crs=states.crs)
+        result = compact_coverage(flow, target_areas=states["value"].to_numpy())
+        # merging the parts of the slivers, with the default targets
+        merged = compact_coverage(flow, merge_parts=True)
+    assert np.abs(result.area_error_pct[~empty]).max() < 0.1
+    assert np.abs(merged.area_error_pct).max() < 0.1

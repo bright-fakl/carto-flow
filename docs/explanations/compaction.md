@@ -62,7 +62,9 @@ Source: [compaction/api.py](https://github.com/bright-fakl/carto-flow/blob/main/
 [compaction/solver.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/solver.py),
 [compaction/surgery.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/surgery.py),
 [compaction/engine.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/engine.py),
-[compaction/islands.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/islands.py)
+[compaction/islands.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/islands.py),
+[compaction/merge.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/merge.py),
+[compaction/removal.py](https://github.com/bright-fakl/carto-flow/blob/main/src/carto_flow/compaction/removal.py)
 
 ### Terms used on this page
 
@@ -104,8 +106,8 @@ The mesh is built in four steps:
 
 The length of a piece, the *mesh spacing*, is 1/20 of the square root of the mean region area. For a
 mean area of 10,000 km² the square root is 100 km, the spacing is 5 km, and a border of 60 km gets
-13 vertices. The vertex count of the output therefore depends on the length of the boundaries, not on the input: detailed coastlines get fewer vertices, coarse straight borders get more. Detail finer than the spacing is lost. Very small rings get a finer spacing. A piece
-that would cross another one, as at the two sides of a narrow inlet, is split into shorter ones; the other pieces
+13 vertices. The vertex count of the output therefore depends on the length of the boundaries, not on the input: detailed coastlines get fewer vertices, coarse straight borders get more. Detail finer than the spacing is lost. Small rings get a finer spacing, so that each has about 24 vertices or more, here and whenever the arcs are divided again. A piece
+that would cross another one, as at the two sides of a narrow inlet, or turn a small ring inside out, is split into shorter ones; the other pieces
 keep the spacing. The split pieces serve the input outline: after the first step of the continuation has smoothed it,
 these arcs are divided evenly again.
 
@@ -262,8 +264,8 @@ are proportional to the given values and the total area is unchanged: for areas 
 own area, and its meshed parts share the rest in proportion to their areas.
 
 A target value of zero is allowed. The region then gets a target of a millionth of the mean target
-and loses its islands. It shrinks as far as its borders allow and keeps a small remainder, usually a
-few percent of the mean region area or less. A region much larger than its neighbors may stay much
+and loses its [islands](#small-detached-parts). It shrinks as far as its borders allow and keeps a small remainder, usually a
+few percent of the mean region area or less. Its outline in the input adds no vertices to the mesh. A region much larger than its neighbors may stay much
 larger and make other regions miss their areas, which the area warning reports.
 
 
@@ -272,7 +274,9 @@ The solver works in two phases.
 1. **Reach the areas.** Resampling changes the areas a little, and with `target_areas` the targets
    differ from the input on purpose. The solver first moves every polygon to its target in small
    steps. A polygon that cannot reach its target, for example because a neighbor blocks it, keeps
-   the area it reached and holds that.
+   the area it reached and holds that. Regions with a target value of zero cannot reach their target,
+   so the steps go on and end by the errors of the other regions. If those stop falling, the regions
+   with target zero are no longer asked to shrink, and the steps continue for the others.
 2. **Descend.** The solver repeats the following until the energy stops falling:
     1. Compute the gradient of the energy: for every vertex, the direction in which the energy rises
        fastest.
@@ -351,10 +355,70 @@ tested again in later rounds. With `coast_weight=0` every collapsed arm is zippe
 An arm whose walls are still apart is not cut, however thin the input draws it: tension has to pull
 the walls together first. A gentle setting therefore keeps the panhandles of the input.
 
+### Merge
+
+With `merge_parts`, two parts of one region that touch become one, as two soap bubbles of the same
+gas do. Parts of different regions never merge.
+
+Two parts touch where their coasts are closer than the contact distance, with nothing between them:
+
+| `merge_parts` | Contact distance |
+| --- | --- |
+| `False` (default) | no merging |
+| `True` | $0.025\sqrt{A}$ |
+| a number `c` with $0 < c < 1$ | $c\sqrt{A}$, relative to the region, like `release` |
+| a text such as `"10 km"` or `"500 m"` | that distance, the same for every region |
+
+A distance with a unit needs coordinates with a unit of length, that is a projected coordinate
+system or `projection="sphere"`. The default, $0.025\sqrt{A}$, is the width at which an arm counts
+as collapsed at the default `release`: a merge is then the reverse of a zip. Parts that close in the
+input merge before the first step, because the descent can move them apart; others merge when the
+descent brings their coasts that close.
+
+A stretch of coast at the contact is removed from both parts, at least $1.5\,r\sqrt{A}$ of it where
+the coasts go on that far, whatever the contact distance, and the four ends are joined by two edges. No point moves and none is
+added. The descent that follows shapes the merged part, under the same pulls as any other coast.
+A merge is made only if the added area is water, the neck that it leaves is at least $r\sqrt{A}/2$
+wide (narrower, it would count as a collapsed arm) and the energy does not rise. The two new edges are
+about as long as the gap is wide, twice, so parts whose gap is larger than the removed stretch
+usually stay apart. A larger contact distance therefore adds few merges between meshed parts.
+
+The merged part counts as one [landmass](#terms-used-on-this-page) for the pull of lost land. Parts
+do not separate again. A part does not merge with itself: where the same two parts come close in a
+second place, a narrow inlet or a lake remains.
+
+A part below the [floor](#small-detached-parts), or island, has no mesh of its own to join. Parts
+at or above the floor merge on the mesh as described above; islands are handled on the input outlines. At the
+start, the order is:
+
+1. **Large parts that touch merge**, from the nearest contact on, until there is none left to merge.
+2. **Islands near their land are absorbed.** An island within the contact distance of a meshed part
+   of its region, with only water on the shortest line between them, stops being an island: it is
+   not drawn any more, and the meshed parts take its area. It does not lead to farther islands.
+3. **The remaining islands of a region join each other**, from the nearest pair on, and only where
+   two are not yet connected, so a chain stays a chain. As for large parts, the facing stretches of
+   the two coasts are taken and their ends connected. A band along the shortest line makes the
+   bridge at least $r\sqrt{A}/2$ wide. A bridge that would touch other land is not made. What the
+   bridges connect becomes one shape, which is treated by its size like any part: meshed from the floor
+   on, otherwise one island.
+
+The neck of a merge on the mesh needs a width of $r\sqrt{A}/2$, with $A$ the area of the region, while
+the floor uses the mean region area. In a region much larger than the mean, parts just above the floor
+can be too narrow to merge.
+
+The region keeps its area. A joined group below the floor is an island of the size of the joined
+shape, so it keeps the water that the bridges added, and the meshed parts give up that much. The
+width is relative to the region, so specks of a large region become much wider than they were.
+
+An island that comes close to its land during the compaction is absorbed under the same condition.
+There is no energy test for islands, and no limit on the absorption but the contact distance. On the
+sphere, islands are joined where they are compacted together: a chain of islands that reaches larger
+land is; islands that are close only to each other stay separate.
+
 ### Order and rounds
 
 The releases of a round are applied from the shortest border (relative to $l$) to the longest, then
-the zips. A change that touches a vertex that an earlier change of the round has moved waits for the
+the zips and then the merges. A change that touches a vertex that an earlier change of the round has moved waits for the
 next round. After the changes, every arc is divided again into equal pieces, and the next round
 starts with a descent. The rounds end when no change is pending, when no pending change could be
 applied, or after 60 rounds.
@@ -388,12 +452,45 @@ so over all steps.
 
 ## Small detached parts
 
-A part of a region that shares no border with another region, is not the largest part of its region,
-and is smaller than 1 % of the area of its region is an island. Islands are not in the mesh and keep
-their shape. After the descent each island moves with the mesh vertex whose original position is
-nearest to it. If it is then closer to other land than it was in the input (or than a small
-fraction of the typical region size, if that is less), it moves to the nearest position that keeps
-that distance. An island that finds no such position stays where the vertex took it.
+A part of a region is detached if it shares no border with another region. The largest part of a region and
+parts that share a border are always meshed. A detached part is meshed, and compacted like any other land,
+if its area is at least the floor
+
+$$
+\left(\frac{r}{2}\right)^2 \bar{A},
+$$
+
+with $r$ the `release` and $\bar{A}$ the mean target area of the regions: the area of a square as wide as
+a collapsed arm in a region of mean size, 0.0625% of it at the default `release`. The floor is one value
+for the whole map.
+
+A detached part below the floor is an island. Islands are not in the mesh and keep their shape. After the
+descent each island moves with the mesh vertex whose original position is nearest to it. If it is then
+closer to other land than it was in the input (or than a small fraction of the typical region size, if that
+is less), it moves to the nearest position that keeps that distance. An island that finds no such position
+stays where the vertex took it. With `merge_parts`, an island that touches its own region merges with it
+([Merge](#merge)).
+
+A meshed part keeps at least about 24 vertices per ring, so a small one is rounded and loses its detail.
+The run time and memory grow with the number of meshed parts; a warning says when the detached parts
+besides one per region outnumber the regions.
+
+### Removing small parts
+
+`min_part_area` removes detached parts below a limit, once, before the first descent. With `merge_parts`,
+parts merge and islands join first, and what they form counts with its whole area. The region keeps its
+area, which the remaining parts take, and the largest part of a region is never removed.
+
+| `min_part_area` | Limit |
+| --- | --- |
+| `None` (default) | nothing is removed |
+| a number `c` with $0 < c < 1$ | $cA$, relative to the target area of the region |
+| a text such as `"100 km2"` or `"500 m2"` | that area, the same for every region |
+
+The limit is independent of the floor: parts below a limit that is smaller than the floor are removed too,
+and parts between the floor and a larger limit are removed instead of meshed. An area with a unit needs
+coordinates with a unit of length. On the sphere, a region keeps its largest part on each group of
+landmasses that are compacted together.
 
 ## Positions inside regions
 
@@ -409,7 +506,7 @@ value weights and a convex boundary, so they do not fold (Floater 2003) and a po
 stays inside it. A part with holes, such as a country around an enclave, is first cut from each hole
 to its outer border.
 
-Points on an island move with the island. A point outside all regions moves like the nearest mesh
+Points on an island move with the island, and points of a removed part like the nearest vertex. A point outside all regions moves like the nearest mesh
 vertex. Where large area changes leave a region too distorted for the maps, its points also move like
 the nearest vertex and are then placed just inside the region; their positions are rough there.
 
@@ -417,7 +514,7 @@ the nearest vertex and are then placed just inside the region; their positions a
 
 The positional order is
 `compact_coverage(gdf, strength, coast_weight, adhesion, release, coast_floor, allow_split)`;
-`target_areas` and `landmarks` are keyword-only.
+`target_areas`, `merge_parts`, `min_part_area` and `landmarks` are keyword-only.
 
 | Parameter | Effect |
 |---|---|
@@ -427,11 +524,19 @@ The positional order is
 | `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm whose walls are closer than $r\sqrt{A}/2$ can be zipped. Larger values cut links sooner. |
 | `coast_floor` ($q$, default 0) | From 0 to 1. Every region with coast in the input keeps a coast of at least $q$ times its input share of coast times the circumference of a disk of its target area. 0 turns it off. A soft target. |
 | `allow_split` (default `False`) | Allows the last land connection between two regions to be released. |
+| `merge_parts` (default `False`) | Merges parts of one region that touch: `True`, a fraction of $\sqrt{A}$ or a distance ([Merge](#merge)). |
+| `min_part_area` (default `None`) | Removes detached parts below a limit: a fraction of the region's area or an area ([Removing small parts](#removing-small-parts)). |
 | `landmarks` | Points that move with the map. See [Positions inside regions](#positions-inside-regions). |
 | `target_areas` | Areas proportional to the given values instead of the input areas. For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |
 
 ## Limits
 
+- A large contact distance makes compaction with `merge_parts` slower, several times on maps with
+  many islands and inlets, because every pair of coasts within it is tried after every descent.
+- With `merge_parts`, the contact is measured between the coasts of the mesh, which are
+  resampled: a strait that is only a little narrower than the contact distance can be a little wider
+  in the mesh. On the sphere, landmasses with parts that touch in the input are compacted together;
+  parts on other landmasses do not merge.
 - The input should be a clean coverage. Copies of a border that differ by less than the tolerance of the mesh are
   joined, and so is a strait or a gap narrower than it. Copies that differ by more are treated as separate coasts.
 - The method is meant for maps of the size of countries or states. A map with many regions is likely slow to

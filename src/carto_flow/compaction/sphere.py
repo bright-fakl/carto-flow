@@ -21,11 +21,11 @@ from scipy.sparse.csgraph import connected_components
 from .._map import Map, read_polygons, sphere
 from .._map.join import join
 from ..geo_utils.local import _inverse
-from .engine import compact
+from .engine import compact, part_floor
+from .merge import Contact
 from .obstacles import Obstacles
+from .removal import PartLimit
 
-#: A polygon that touches no other and is smaller than this share of its region is left as it is.
-_SMALL_PART = 0.01
 # Landmasses closer than this many mesh spacings are obstacles for each other. A compaction moves land inward, so a
 # landmass that starts farther away is not reached.
 _REACH = 5.0
@@ -112,6 +112,48 @@ def _join_maps(maps: list[tuple[Map, NDArray, NDArray]], n_regions: int) -> Map:
     )
 
 
+def _join_touching(map_: Map, label: NDArray, small: NDArray, widths: NDArray, ellipsoid: str) -> NDArray:
+    """The labels of :func:`_landmasses`, with those made one that hold parts of one region which touch: closer than
+    the contact width ``widths`` of the region, measured in an equal-area projection centered on the region. Polygons
+    marked ``small``, which are left as they are on their own, are made one only where a chain of such contacts reaches
+    other land."""
+    region = map_.polygon_region
+    ring_points = np.split(map_.ring_vertices, map_.ring_offsets[1:-1])
+    ring_region = region[map_.ring_polygon]
+    lonlat = sphere.to_lonlat(map_.points)
+    links = []
+    for row in np.unique(region):
+        if len(np.unique(label[region == row])) < 2:
+            continue
+        rings = np.flatnonzero((ring_region == row) & (np.diff(map_.ring_offsets) > 2))
+        if not len(rings):
+            continue
+        center = _center(map_, ring_region == row)
+        projection = pyproj.Proj(f"+proj=laea +lon_0={center[0]!r} +lat_0={center[1]!r} {ellipsoid}")
+        of_polygon: dict[int, list] = {}
+        for r in rings:
+            xy = np.column_stack(projection(*np.resize(lonlat[ring_points[r]], (len(ring_points[r]), 2)).T))
+            of_polygon.setdefault(int(map_.ring_polygon[r]), []).append(xy)
+        polygons, names, alone = [], [], []
+        for polygon, coordinates in of_polygon.items():
+            found = _plane_polygons(coordinates)
+            polygons += found
+            names += [label[polygon]] * len(found)
+            alone += [bool(small[polygon])] * len(found)
+        parts = np.array(polygons, dtype=object)
+        i, j = shapely.STRtree(parts).query(parts, predicate="dwithin", distance=widths[row])
+        links += [(names[a], names[b]) for a, b in zip(i, j, strict=True) if names[a] != names[b]]
+    if not links:
+        return label
+    n = int(label.max()) + 1
+    i, j = np.array(links).T
+    joined = connected_components(coo_matrix((np.ones(len(i)), (i, j)), shape=(n, n)), directed=False)[1]
+    # small detached parts alone stay as they are: a group of them needs other land to be compacted with
+    land = np.zeros(n, bool)
+    land[joined[label[~small]]] = True
+    return np.unique(np.where(land[joined[label]], joined[label], n + label), return_inverse=True)[1].ravel()
+
+
 class _Land:
     """The coasts of one landmass on the sphere, as obstacles for the others."""
 
@@ -152,7 +194,9 @@ def compact_landmasses(
     ellipsoid: str,
     values: NDArray | None,
     parameters: tuple[float, float, float, float, bool, float],
-) -> tuple[Map, NDArray, NDArray, list[int]]:
+    merge: Contact | None = None,
+    limit: PartLimit | None = None,
+) -> tuple[Map, NDArray, NDArray, list[int], int]:
     """Compact a map of the sphere, landmass by landmass.
 
     Parameters
@@ -167,6 +211,12 @@ def compact_landmasses(
         What the areas are made proportional to; None keeps every area.
     parameters : tuple
         Strength, coast weight, cost of a shared border, release, whether land connections may be split, coast floor.
+    merge : Contact, optional
+        The distance in meters at which parts of one region merge; None for no merging. Landmasses with such parts are
+        compacted together.
+    limit : PartLimit, optional
+        The area in square meters below which a detached part is removed; None for removing nothing. On the
+        landmasses that are compacted together, each region keeps its largest part there.
 
     Returns
     -------
@@ -178,6 +228,8 @@ def compact_landmasses(
         Relative deviation of every region from its target area.
     blocked : list of int
         Regions at the boundaries that lie so close together that they stopped the compaction of their landmass.
+    extra_parts : int
+        Meshed parts beyond one per region and landmass group.
     """
     map_ = join(map_, _JOIN / sphere.RADIUS)
     n = map_.n_regions
@@ -196,6 +248,18 @@ def compact_landmasses(
             "gdf.to_crs(equal_area_crs()), and compact it in that plane."
         )
     lonlat = sphere.to_lonlat(map_.points)
+    square_meters = sizes * sphere.RADIUS**2
+    total = np.bincount(region, square_meters, minlength=n)
+    goal = total if values is None else values / values.sum() * total.sum()
+    floor_area = part_floor(parameters[3], goal)
+    min_areas = None if limit is None else limit.areas(goal)
+    largest = np.zeros(n)  # area of the largest polygon of every region
+    np.maximum.at(largest, region, square_meters)
+    if merge is not None:
+        widths = merge.widths(goal)
+        small = (np.bincount(label)[label] == 1) & (square_meters < floor_area) & (square_meters < largest[region])
+        label = _join_touching(map_, label, small, widths, ellipsoid)
+        ring_label = label[map_.ring_polygon]
 
     # the view of every landmass; a piece is what one region has on one landmass
     pieces: list[tuple[int, Any]] = []  # region, geometry
@@ -230,23 +294,49 @@ def compact_landmasses(
     rows = np.array([piece[0] for piece in pieces])
     of_region = np.bincount(rows, weights=areas, minlength=n)
     wanted = of_region if values is None else values / values.sum() * of_region.sum()
-    targets = areas * wanted[rows] / of_region[rows]
-
+    # a polygon that is a landmass of its own, and not the largest of its region, is removed if it is below the limit,
+    # and left as it is if it is below the floor
     results = np.array([piece[1] for piece in pieces], dtype=object)
+    greatest = np.zeros(n)
+    for row, geometry in pieces:
+        greatest[row] = max(greatest[row], shapely.area(shapely.get_parts(geometry)).max())
+    lone = np.zeros(len(pieces), bool)
+    for _, group in groups:
+        first = pieces[group[0]][1]
+        lone[group[0]] = len(group) == 1 and first.geom_type == "Polygon" and first.area < greatest[rows[group[0]]]
+    gone = lone & (areas < min_areas[rows]) if min_areas is not None else np.zeros(len(pieces), bool)
+    fixed = lone & ~gone & (areas < floor_area) if values is None else np.zeros(len(pieces), bool)
+    results[gone] = shapely.Polygon()
+    groups = [(projection, group) for projection, group in groups if not gone[group[0]]]
+    # the area that a region loses goes to its other pieces that are compacted
+    taken = np.bincount(rows[fixed], areas[fixed], minlength=n)
+    movable = np.bincount(rows[~gone & ~fixed], areas[~gone & ~fixed], minlength=n)
+    targets = areas * ((wanted - taken) / np.where(movable > 0, movable, 1.0))[rows]
+    if min_areas is None:
+        targets = areas * wanted[rows] / of_region[rows]
+
     # the landmasses one after the other, the largest first; each sees the coasts of the others where they are then
     land = [_Land(projection, results[group]) for projection, group in groups]
     blocked: set[int] = set()
+    extra_parts = 0
     for k in np.argsort([-areas[group].sum() for _, group in groups], kind="stable"):
         projection, group = groups[k]
-        first = pieces[group[0]][1]
-        alone = len(group) == 1 and first.geom_type == "Polygon"
-        if alone and values is None and first.area < _SMALL_PART * of_region[rows[group[0]]]:
+        if fixed[group[0]]:
             continue
         spacing = np.sqrt(of_region[np.unique(rows[group])].mean()) / 20
         near = [other for j, other in enumerate(land) if j != k and land[k].near(other, _REACH * spacing)]
         polygons = [p for other in near for p in other.seen_in(projection)]
         obstacles = Obstacles(polygons, spacing) if polygons else None
-        compacted = compact(read_polygons(results[group]), targets[group], *parameters, obstacles=obstacles)
+        compacted = compact(
+            read_polygons(results[group]),
+            targets[group],
+            *parameters,
+            obstacles=obstacles,
+            merge=merge,
+            floor_area=floor_area,
+            min_areas=None if min_areas is None else min_areas[rows[group]],
+        )
+        extra_parts += compacted.extra_parts
         results[group] = compacted.geometries
         blocked.update(int(rows[group[r]]) for r in compacted.blocked)
         land[k] = _Land(projection, results[group])
@@ -257,4 +347,4 @@ def compact_landmasses(
         view_map = read_polygons(results[group])
         unit = sphere.from_lonlat(_inverse(projection)(view_map.points))
         maps.append((view_map, unit, rows[group][view_map.polygon_region]))
-    return _join_maps(maps, n), wanted, errors, sorted(blocked)
+    return _join_maps(maps, n), wanted, errors, sorted(blocked), extra_parts

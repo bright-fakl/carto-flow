@@ -9,6 +9,51 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (breaking, 3.0.0: compaction meshes small detached parts)
+
+- `compact_coverage` compacts every detached part of at least `(release / 2)^2` times the mean region area (0.0625 %
+  of it at the default `release`), one limit for the whole map. Before, a detached part below 1 % of its region's
+  area kept its shape. Smaller parts still do. Results change with all options at their defaults for maps with
+  detached parts between the two limits: their shapes are rounded, and the run can take longer. A region with a
+  target value of zero loses its detached parts below this limit; larger ones shrink with the region.
+- A warning says when the detached parts that are compacted outnumber the regions.
+
+### Added (compaction: small detached parts can be removed)
+
+- `compact_coverage(..., min_part_area=...)` removes detached parts below a limit, after merging and before
+  compaction: a number below 1 for a fraction of the region's area, or an area such as `"100 km2"` or `"500 m2"`.
+  The region keeps its area, and its largest part is never removed. Off by default.
+
+### Added (compaction: parts of a region can merge)
+
+- `compact_coverage(..., merge_parts=...)` merges two parts of one region when their coasts come closer than a
+  contact distance, with water between them: `True` for 0.025 times the square root of the region's target area,
+  another number below 1 for that fraction, or a distance such as `"10 km"` for all regions. A small detached part
+  within that distance of the other land of its region, with water between, disappears, and its area goes to the
+  other parts of the region. Then small detached parts that are that close to each other are joined into one shape,
+  which is treated by its size like any part. The option is off by default.
+
+### Fixed (compaction: small parts keep their shape after arms are cut or parts merge)
+
+- `compact_coverage` keeps at least about 24 vertices on every ring of a small part or region. Before, every border
+  was divided at the common spacing again after an arm was cut or borders changed, and a small part could end with 3
+  or 4 vertices, as a triangle much smaller than its target. Results change for maps where that happened, and such a
+  run can take longer.
+
+### Fixed (compaction: maps with target values of zero)
+
+- `compact_coverage` no longer turns a small ring inside out when it divides the borders again: where equal pieces
+  would reverse a ring or leave it without area, its borders keep more vertices. Before, no part of the map could be
+  moved to its target afterwards.
+- Regions with a target value of zero no longer decide when the step that reaches the areas ends. Before, one that
+  could not shrink further could end it for every region, and many regions missed their areas.
+- Where the steps toward the areas stop making progress, regions with a target value of zero are first left at the area
+  they have, and the steps continue for the others. The input outlines of such regions add no vertices to the first
+  mesh. Compacting the result of a flow cartogram with zero values could otherwise leave several regions far from their
+  areas.
+- Maps with zero values can still take much longer than others, miss some areas by less than 1 %, or fail when the
+  targets are far from the input areas.
+
 ### Fixed (compaction: arms and peninsulas are kept)
 
 - `compact_coverage` also pulls the coast toward the parts of the input outline that no land covers any more. A thin

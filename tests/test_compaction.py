@@ -23,6 +23,7 @@ from carto_flow.compaction.mesh import (
     build_mesh,
     coast_share,
     joined_rings,
+    mesh_from_rings,
     resample_arcs,
 )
 from carto_flow.compaction.problem import Problem
@@ -857,18 +858,29 @@ def test_regions_with_target_zero_do_not_end_the_area_solve(zeros):
     assert np.abs(result.area_error_pct[~empty]).max() < 0.1
 
 
-def test_a_vanishing_region_refines_no_arc_of_the_first_mesh():
-    big, small = box(0, 0, 100 * S, 100 * S), box(100 * S, 0, 101 * S, S)
-    map_ = read_polygons([big, small])
+def test_regions_with_target_zero_miss_no_area_where_a_step_ends_on_a_new_mesh():
+    # with these regions at zero, releases fail after a topology change, so a step ends without a descent of its own
+    states = load_us_census(level="state", contiguous_only=True).to_crs(5070)
+    empty = states["State Name"].isin(("Michigan", "Virginia", "Washington")).to_numpy()
+    values = np.where(empty, 0.0, states.geometry.area)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = compact_coverage(states, target_areas=values)
+    assert np.abs(result.area_error_pct[~empty]).max() < 0.1
 
-    def vertices(mesh):
-        return next(len(ids) for region, _, ids in mesh.rings if region == 1)
 
-    kept = build_mesh(map_, vanishing=np.array([False, True]))
-    assert vertices(kept) < vertices(build_mesh(map_))
-    # dividing again gives every ring its vertices, so that a ring that has become small keeps an area
-    again, _, _ = resample_arcs(kept, kept.X.copy(), kept.outline.copy())
-    assert vertices(again) >= 24
+def test_a_part_without_area_does_not_end_the_solve():
+    square = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]])
+    flat = np.array([[20.0, 0.0], [22.0, 2.0], [22.0, 0.0], [20.0, 2.0]])  # its two loops enclose areas that cancel
+    rings = [(0, 0, np.arange(4)), (1, 1, np.arange(4, 8)), (1, 2, np.arange(8, 12))]
+    mesh, _ = mesh_from_rings(np.vstack([square, flat, 0.1 * square + [30.0, 0.0]]), rings, 2, 1.0, [])
+    targets = np.array([100.0, 1.0])
+    outline = _outline_segments(mesh, targets)
+    vanishing = np.array([False, True])
+    problem = Problem(mesh, targets, mesh.X.copy(), mesh.outline, outline, 0.3, 30.0, 1.0, vanishing=vanishing)
+    assert (problem.Tp > 0).all()
+    X = solver.solve(problem).X
+    assert problem.part_area(X)[0] == pytest.approx(100.0, rel=1e-6)
 
 
 def test_compaction_after_a_flow_cartogram_with_zero_values():

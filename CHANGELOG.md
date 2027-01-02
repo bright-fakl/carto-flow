@@ -9,6 +9,16 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction: missed areas, crashes and long runs with target values of zero)
+
+- `compact_coverage` moves the areas to their targets once more when one of its steps ends after the borders have
+  changed. Before, such a step could leave regions off their target area, by up to 0.7 % on the contiguous US
+  states with three states at zero. Results change only where that happened.
+- A part of a region that has no area no longer ends the run with a `ZeroDivisionError`.
+- The outlines of regions with a target value of zero are divided like all others in the first mesh. This avoids
+  runs several times longer for some maps (Michigan at zero: about 130 s before, 30 s now). Results of maps with a
+  zero value change.
+
 ### Changed (breaking, 3.0.0: compaction meshes small detached parts)
 
 - `compact_coverage` compacts every detached part of at least `(release / 2)^2` times the mean region area (0.0625 %

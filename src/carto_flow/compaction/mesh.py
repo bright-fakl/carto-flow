@@ -242,16 +242,13 @@ def _arc_spacing(
     arcs: list,
     spacing: float,
     min_ring_vertices: int,
-    vanishing: np.ndarray | None = None,
 ) -> np.ndarray:
     """The spacing at which every arc is divided: ``spacing``, finer on the arcs of small rings so that a ring keeps
     about ``min_ring_vertices`` vertices. ``rings`` are ``(region, part, vertex ids)`` and ``arcs`` chains of the
-    vertices ``X``. The rings of the regions marked in ``vanishing`` do not refine an arc."""
+    vertices ``X``."""
     edge = {(min(a, b), max(a, b)): i for i, ids in enumerate(arcs) for a, b in pairwise(map(int, ids))}
     out = np.full(len(arcs), float(spacing))
-    for region, _, ids in rings:
-        if vanishing is not None and vanishing[region]:
-            continue
+    for _, _, ids in rings:
         ring, following = np.asarray(ids), np.roll(ids, -1)
         perimeter = np.linalg.norm(X[following] - X[ring], axis=1).sum()
         for a, b in zip(ring.tolist(), following.tolist(), strict=True):
@@ -546,7 +543,6 @@ def build_mesh(
     snap_rel: float = 1e-7,
     island_area: float = 0.0,
     obstacles: Obstacles | None = None,
-    vanishing: np.ndarray | None = None,
 ) -> Mesh:
     """Mesh of the borders of a map in the plane with the arcs resampled to a uniform spacing.
 
@@ -565,10 +561,6 @@ def build_mesh(
         of a region is always meshed. With 0, every part is meshed.
     obstacles : Obstacles, optional
         Fixed land; resampled chords that would cross it are split.
-    vanishing : ndarray of bool, optional
-        Regions that are to shrink away. Their input outline is no shape to keep: their rings do not refine an arc here.
-        :func:`resample_arcs` refines them like any other ring, so that a ring that has become small keeps enough
-        vertices to have an area.
 
     A chord that would pass over an outline not connected to its arc is divided further (:mod:`.sweep`), and so is one
     that would cross another chord or an obstacle (:func:`_uncross`), so that the mesh keeps them on the side that they
@@ -610,7 +602,7 @@ def build_mesh(
         lookup[(a[-1], a[-2])] = (i, False)
 
     spacing = spacing_rel * np.sqrt(region_area.sum() / len(geometries))
-    arc_spacing = _arc_spacing(pos, rings, arcs, spacing, min_ring_vertices, vanishing)
+    arc_spacing = _arc_spacing(pos, rings, arcs, spacing, min_ring_vertices)
     ring_arcs = []
     for r, p, ids in rings:
         seq = list(ids)

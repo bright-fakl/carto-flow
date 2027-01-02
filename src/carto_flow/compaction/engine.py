@@ -27,8 +27,8 @@ Steps of :func:`compact`:
    round the plan also has the pairs of parts of one region that touch, which are joined after the releases and zips
    (``merge``), and the islands that touch their region, which stop being islands.
 6. A step ends when no change is pending, after the second round of the step in which no change could be applied, or
-   after ``MAX_ROUNDS`` rounds; in the last case one more descent follows. If pieces of the mesh were split because
-   they would cross, the next step starts by dividing these arcs evenly again.
+   after ``MAX_ROUNDS`` rounds. If the mesh has changed since its last descent, one more descent follows. If pieces
+   of the mesh were split because they would cross, the next step starts by dividing these arcs evenly again.
 7. Build the output polygons (``islands.assemble``).
 
 Safeguards against loops: a release that would undo an earlier one (the same two regions would meet again) is refused
@@ -376,7 +376,7 @@ def compact(
         """The mesh of the input after the merges of the start, with what belongs to it. ``at_start`` are the islands
         that have been absorbed."""
         # the mesh of the input; the original outline and the islands come from it
-        first = build_mesh(map_, island_area=floor_area, obstacles=obstacles, vanishing=empty)
+        first = build_mesh(map_, island_area=floor_area, obstacles=obstacles)
         first.islands = [(r, polygon) for r, polygon in first.islands if not empty[r]]
         # anchor: the position each vertex is pulled back to; coast: the vertices pulled to the original outline
         mesh, anchor, coast = first, first.X.copy(), first.outline.copy()
@@ -437,6 +437,7 @@ def compact(
     iterations = rounds = 0
     finished = False
     blocked: tuple = ()  # of the last descent
+    relaxed = True  # whether the mesh has had a descent since its last change of vertices
     # continuation: strength and border cost grow from the input values (strength 0, cost 1) to the requested ones
     for t in np.arange(1, STEPS + 1) / STEPS:
         step_strength, step_cost = strength * t, 1 + (border_cost - 1) * t
@@ -446,6 +447,7 @@ def compact(
         # last step has smoothed it, and uneven pieces stay crumpled, so divide these arcs evenly again.
         if mesh.split is not None and t > 1 / STEPS:
             mesh, anchor, coast = resample_arcs(mesh, anchor, coast, obstacles, only=mesh.split)
+            relaxed = False
         # a round: descent, then changes of neighbors; ends when nothing changes any more
         while step_rounds < MAX_ROUNDS:
             step_rounds += 1
@@ -480,6 +482,7 @@ def compact(
                 iterations += solution.iterations
                 blocked = _regions_at(mesh, solution.blocked)
                 X = solution.X
+                relaxed = True
                 # borders that tension has shortened to about their release length, and collapsed arms
                 lengths = problem.arc_lengths(X)
                 waiting = np.where(problem.releasable & (lengths < RELEASE_SLACK * problem.release_length))[0]
@@ -517,7 +520,10 @@ def compact(
                     break
                 continue
             mesh, anchor, coast = _rebuild(mesh, rings, positions, anchors, coast, first.islands, obstacles)
-        if not finished:  # the round limit ended the step right after a topology change: relax once more
+            relaxed = False
+        # The step can end on a changed mesh: at the round limit, or when releases of borders that are already short
+        # could not be applied. Its areas are those of the resampled borders, so descend once more.
+        if not relaxed:
             problem = Problem(
                 mesh,
                 targets,
@@ -538,6 +544,7 @@ def compact(
             iterations += solution.iterations
             blocked = _regions_at(mesh, solution.blocked)
             mesh.X = solution.X
+            relaxed = True
         rounds += step_rounds
     islands: list = []
     output = assemble(mesh, mesh.X, anchor, original, moved=islands, obstacles=obstacles)

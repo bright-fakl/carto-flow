@@ -164,7 +164,8 @@ class Problem:
     obstacles : Obstacles, optional
         Fixed land that the mesh must not cross.
     vanishing : ndarray of bool, optional
-        Regions whose target is zero. ``solver.solve`` does not wait for their parts to reach their area.
+        Regions whose target is zero (``targets`` then holds the area that they are asked to shrink to).
+        ``solver.solve`` does not wait for their parts to reach it.
 
     Attributes
     ----------
@@ -247,7 +248,9 @@ class Problem:
         self.norm = float(np.sum(2 * np.sqrt(np.pi * self.Tr)))
         # (a region whose islands exceed its target keeps a small meshed share)
         meshed = np.maximum(self.Tr - island_areas, np.minimum(0.05 * self.Tr, region_areas))
-        self.Tp = meshed[mesh.part_region] * areas / region_areas[mesh.part_region]
+        share = meshed[mesh.part_region] * areas / np.maximum(region_areas[mesh.part_region], 1e-300)
+        # a part without area (a ring collapsed to a line) keeps a target, which the equations of the areas divide by
+        self.Tp = np.where(share > 0, share, 1e-9 * meshed[mesh.part_region])
         # parts of a region that is to shrink away: their target is not one that they can be expected to reach
         self.vanishing = np.zeros(mesh.n_parts, bool) if vanishing is None else vanishing[mesh.part_region]
         # Av: the target area of the regions at each vertex, the mean over the rings through it. It is the area unit of

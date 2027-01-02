@@ -174,11 +174,10 @@ def _reach_areas(problem: Problem, safety: _Safety, X: np.ndarray, ramp: int = 2
     accepted step and halving after a rejected one. A part that cannot reach its target, for example because a
     neighbor blocks it, gets its target set to the area it reached, so the later minimization holds that area.
 
-    The parts of a region whose target is zero are moved toward their area with the others, but the steps go on and
-    end by the errors of the other parts alone. Such a part cannot reach its target: it stops shrinking where its
-    borders allow, and its relative error, thousands of times that of any other part, would end the steps of all.
-    Asking it to shrink further can also make every step fail. Before the steps give up, the targets of these parts are
-    therefore set to the areas they have, and the steps continue for the others.
+    The parts of a region whose target is zero (``Problem.vanishing``) have no area to reach: their target only says to
+    shrink. They are moved toward it with the others, but the steps end by the errors of the other parts alone, and
+    before the steps give up, the vanishing parts are held at the areas they have and the steps continue for the
+    others. A part without area keeps its target, as the system of equations needs a positive one.
     """
     h = problem.h
     fraction = 1.0 / ramp  # share of the remaining area change that one step asks for
@@ -217,10 +216,11 @@ def _reach_areas(problem: Problem, safety: _Safety, X: np.ndarray, ramp: int = 2
             if held:
                 break
             # first stop asking the parts that are to shrink away, which may be what holds up the steps
-            problem.Tp = np.where(problem.vanishing, problem.part_area(X), problem.Tp)
+            areas = problem.part_area(X)
+            problem.Tp = np.where(problem.vanishing & (areas > 0), areas, problem.Tp)
             held, fraction, errors = True, 1.0 / ramp, [errors[-1]]
     areas = problem.part_area(X)
-    problem.Tp = np.where(np.abs(areas / problem.Tp - 1) > 1e-5, areas, problem.Tp)
+    problem.Tp = np.where((areas > 0) & (np.abs(areas / problem.Tp - 1) > 1e-5), areas, problem.Tp)
     return X
 
 

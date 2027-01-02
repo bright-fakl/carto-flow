@@ -9,6 +9,18 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (breaking, 3.0.0: compaction takes `coast_pull` and the areas that a flow cartogram aims at)
+
+- `compact_coverage(..., coast_pull=0.6)` replaces `coast_weight` (0 or more, default 30). `coast_pull` is at least 0
+  and less than 1, about the share of a
+  coastal bulge half as wide as the region that survives at `strength=1`, and sets the weight
+  `2 * pi**2 * coast_pull / (1 - coast_pull)`. A weight `w` is `w / (w + 2 * pi**2)`. The default is the weight 29.6,
+  so results at the default differ a little.
+- All parameters of `compact_coverage` after `strength` are keyword-only.
+- A flow cartogram result, or a `CartogramWorkflow` whose last result is one, is compacted to areas proportional to
+  the values of its value column when `target_areas` is not given, instead of keeping the areas that the flow
+  cartogram reached. Pass `result.to_geodataframe()` to keep those.
+
 ### Fixed (compaction: missed areas, crashes and long runs with target values of zero)
 
 - `compact_coverage` moves the areas to their targets once more when one of its steps ends after the borders have
@@ -69,9 +81,9 @@ Releases before 2.0.0 have no changelog entry; see the
 - `compact_coverage` also pulls the coast toward the parts of the input outline that no land covers any more. A thin
   arm or a peninsula could be drawn in almost completely, because the new coast across its base is close to the input
   outline. A filled bay costs nothing. Each landmass is pulled only toward its own lost land. A thin arm
-  whose walls have met is cut only if that does not raise the energy, so with `coast_weight > 0` narrow arms can
+  whose walls have met is cut only if that does not raise the energy, so with `coast_pull > 0` narrow arms can
   stay as thin strips.
-- The new pull has the weight `coast_weight`. Results change for every map with a coast: less land is lost, and
+- The new pull has the weight of the coast pull (`coast_pull`). Results change for every map with a coast: less land is lost, and
   shapes are a little less round, much less for maps that consist of long narrow land.
 
 ### Fixed (compaction: coasts are held along their whole length)
@@ -79,8 +91,8 @@ Releases before 2.0.0 have no changelog entry; see the
 - `compact_coverage` measures the distance of the coast from the input outline along the whole coast, not only at
   the vertices. Vertices could slide away from a bay or headland and leave a long straight line across it that was
   not measured, and a longer descent made this worse.
-- Results change for every map with a coast. The same `coast_weight` holds the coast more firmly, most visibly at
-  high `strength` and with `target_areas`; its default stays 30.
+- Results change for every map with a coast. The same weight of the coast pull (`coast_pull`) holds the coast more
+  firmly, most visibly at high `strength` and with `target_areas`.
 
 ### Fixed (compaction of detailed coastlines)
 
@@ -367,7 +379,7 @@ class or argument raises an error that names the replacement.
 ### Fixed (compaction, borders that cross or almost touch)
 
 - `compact_coverage` could return two neighbors that overlap, such as New Jersey and Delaware at `strength=1,
-  coast_weight=0`: when the borders were divided again after a change of neighbors, borders that share an outline were
+  coast_pull=0`: when the borders were divided again after a change of neighbors, borders that share an outline were
   not tested against each other.
 - Boundaries that almost touch, such as two coasts a fraction of a meter apart on a map of the world, or the ends of a
   very short border, no longer stall the descent. Before, the compaction could end early without a warning, and the map
@@ -918,13 +930,12 @@ The breaking changes below make the next release 3.0.0. The
 - **Warning for a projection that is not equal-area.** `validate_geometries`, and the cartogram functions that call it,
   warn when the ratio of true area to planar area differs by more than 2 % between the regions.
 - **`compact_coverage` makes the regions of a polygon coverage rounder while they keep their areas.** Borders and coasts
-  move as if under surface tension; `strength` and `coast_weight` set how far, and `adhesion` (between -1 and 1,
+  move as if under surface tension; `strength` and `coast_pull` set how far, and `adhesion` (between -1 and 1,
   default 0) the cost of a shared border: `1 - 0.8 * adhesion` stretches of coast, so neighbors part along the coast
   at -1 and the map rounds into one lump at 1. `coast_floor` (between 0 and 1, default 0, off) keeps a minimum coast
   for every coastal region: `coast_floor` times its input share of coast times the circumference of a disk of its
   target area. Coast below the floor is penalized as much as coast tension rewards shortening it, so the floor holds
-  with a small shortfall. The positional order is `gdf, strength, coast_weight, adhesion, release, coast_floor,
-  allow_split`; `target_areas` is keyword-only. The requested parameters are reached in five continuation steps. A border that tension shortens to `release` times the square root of the smaller area (default 0.05) is
+  with a small shortfall. All parameters after `strength` are keyword-only. The requested parameters are reached in five continuation steps. A border that tension shortens to `release` times the square root of the smaller area (default 0.05) is
   released, and an arm whose walls tension pulls closer than half that is cut, so some neighbors change; the last land
   connection between two regions is kept unless `allow_split=True`. The keyword `target_areas` adjusts areas that are
   already close, for example after a flow cartogram. The module is `carto_flow.compaction`.

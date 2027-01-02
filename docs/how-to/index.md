@@ -71,7 +71,7 @@ Make a cartogram of groups, such as states, move their members along, and fill e
 ## Compaction
 
 ### [Compact the Regions of a Map](compact-regions.ipynb)
-Make regions rounder at unchanged areas: the effect of `strength`, `coast_weight`, `adhesion` and `release`, which neighbors change, and compacting a flow cartogram.
+Make regions rounder at unchanged areas: the effect of `strength`, `coast_pull`, `adhesion` and `release`, which neighbors change, and compacting a flow cartogram.
 
 ## Voronoi Cartogram
 

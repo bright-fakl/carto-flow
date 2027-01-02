@@ -95,6 +95,18 @@ def test_a_result_is_passed_on():
     assert second.to_geodataframe().geometry.is_valid.all()
 
 
+def test_a_flow_result_on_the_sphere_takes_its_values():
+    regions = _regions().assign(v=[1.0, 1.2, 1.0, 1.0])
+    flow = create_flow_cartogram(regions, "v", projection="sphere")
+    wanted = compact_coverage(flow).target_areas
+    np.testing.assert_allclose(wanted / wanted.sum(), regions.v / regions.v.sum(), rtol=1e-9)
+    # a value of zero has no target on the sphere
+    flow._source_gdf = flow._source_gdf.assign(v=[0.0, 1.2, 1.0, 1.0])
+    with pytest.warns(UserWarning, match="target value of zero"):
+        kept = compact_coverage(flow)
+    np.testing.assert_allclose(kept.target_areas, compact_coverage(flow.to_geodataframe()).target_areas, rtol=5e-3)
+
+
 def test_points_of_the_export():
     """A table in longitude and latitude has the points of the map; a projected one also has points along the edges."""
     regions = _regions()

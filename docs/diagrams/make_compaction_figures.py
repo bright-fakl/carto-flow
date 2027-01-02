@@ -55,17 +55,17 @@ def generate(out=OUT):
         "compaction_strength.png",
         three,
         [
-            ("strength=0.05\ncoast_weight=0", {"strength": 0.05, "coast_weight": 0.0}),
-            ("strength=0.3\ncoast_weight=0", {"strength": 0.3, "coast_weight": 0.0}),
-            ("strength=1\ncoast_weight=0", {"strength": 1.0, "coast_weight": 0.0}),
-            ("strength=0.3\ncoast_weight=300", {"coast_weight": 300.0}),
+            ("strength=0.05\ncoast_pull=0", {"strength": 0.05, "coast_pull": 0.0}),
+            ("strength=0.3\ncoast_pull=0", {"strength": 0.3, "coast_pull": 0.0}),
+            ("strength=1\ncoast_pull=0", {"strength": 1.0, "coast_pull": 0.0}),
+            ("strength=0.3\ncoast_pull=0.95", {"coast_pull": 0.95}),
         ],
         Path(out),
     )
     _panels(
         "compaction_adhesion.png",
         [box(0, 0, 1000, 1000), box(1000, 0, 2000, 1000)],
-        [(f"adhesion={a:g}", {"strength": 1.0, "coast_weight": 0.0, "adhesion": a}) for a in (-1.0, 0.0, 1.0)],
+        [(f"adhesion={a:g}", {"strength": 1.0, "coast_pull": 0.0, "adhesion": a}) for a in (-1.0, 0.0, 1.0)],
         Path(out),
     )
 

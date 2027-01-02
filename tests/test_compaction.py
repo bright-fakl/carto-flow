@@ -992,3 +992,14 @@ def test_compaction_after_a_flow_cartogram_with_zero_values():
         merged = compact_coverage(flow, merge_parts=True)
     assert np.abs(result.area_error_pct[~empty]).max() < 0.1
     assert np.abs(merged.area_error_pct).max() < 0.1
+
+
+def test_island_keeps_the_gap_it_had_to_another_region():
+    # the island is closer to the other region than the usual water gap, 0.02 * sqrt(mean area)
+    island = box(1.2 * S, 0, 1.22 * S, 0.02 * S)
+    other = box(1.22 * S + 5, 0, 2.22 * S, S)
+    gdf = frame([MultiPolygon([box(0, 0, S, S), island]), other])
+    parts, neighbor = compact_coverage(gdf, strength=0.01).to_geodataframe().geometry
+    small = min(parts.geoms, key=lambda p: p.area)
+    assert small.distance(neighbor) >= 5 * (1 - 1e-6)
+    assert small.distance(neighbor) < 0.02 * S

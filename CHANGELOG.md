@@ -13,7 +13,7 @@ Releases before 2.0.0 have no changelog entry; see the
 
 - `compact_coverage` spreads a requested change of area over its five steps, as it does `strength` and `adhesion`.
   Before, the whole change was asked for from the first step. Results of every call with `target_areas` that changes
-  an area change.
+  an area change. Regions with a target value of zero are asked to shrink from the first step on, as before.
 - A polygon that cannot reach its target area no longer ends the area correction for the other polygons. Only the
   stuck polygons keep the area they have.
 

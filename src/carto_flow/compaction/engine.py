@@ -11,7 +11,7 @@ Steps of :func:`compact`:
    the merges of the start, and the mesh is built again without them.
 2. Continuation: for t = 0.2, 0.4, ..., 1 (``STEPS`` steps) run rounds at strength ``t * strength``, border cost
    ``1 + t * (cost - 1)`` and area targets ``A + t * (T - A)`` (input area ``A``, requested area ``T``), starting from
-   the result of the step before.
+   the result of the step before. A region with target zero has its small target from the first step on.
 3. Round: build a :class:`~carto_flow.compaction.problem.Problem` for the current mesh and solve it to convergence.
    Every border that may be released has a barrier at its release length ``l``, so the descent holds it at about
    ``l`` instead of shortening it to nothing. If a releasable border is already shorter than ``l`` at the start of the
@@ -442,7 +442,8 @@ def compact(
     relaxed = True  # whether the mesh has had a descent since its last change of vertices
     start_areas = targets if start_areas is None else np.asarray(start_areas, float)
     # a difference within rounding is no change: interpolating would perturb the run
-    start_areas = np.where(np.isclose(start_areas, targets, rtol=1e-9, atol=0), targets, start_areas)
+    # A region with target zero has no area to move toward: its target only says to shrink, from the first step on.
+    start_areas = np.where(empty | np.isclose(start_areas, targets, rtol=1e-9, atol=0), targets, start_areas)
     # continuation: strength, border cost and area targets go from the input values (strength 0, cost 1, input areas)
     # to the requested ones
     for t in np.arange(1, STEPS + 1) / STEPS:

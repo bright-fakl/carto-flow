@@ -443,7 +443,8 @@ The requested parameters are not applied at once. The run passes through five st
 0.4, 0.6, 0.8 and 1. Step $t$ uses the strength $t \cdot s$ and the border cost
 $1 - 0.8\,t\,a$, with $s$ the requested `strength` and $a$ the requested `adhesion`. With
 `target_areas` the area target of a region is $A + t\,(T - A)$, with $A$ its input area and $T$ its
-requested area, so a large change of area is spread over the five steps. Each step runs
+requested area, so a large change of area is spread over the five steps. A region with a target value
+of zero is asked to shrink from the first step on. Each step runs
 rounds of descent and changes of neighbors until no change is pending, and the next step starts
 from its result. `coast_weight`, `release` and `coast_floor` are the same in every step.
 

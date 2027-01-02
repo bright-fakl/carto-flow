@@ -258,7 +258,7 @@ def test_a_flow_result_far_from_its_targets_warns_about_the_flow_run(stopped_flo
         compact_coverage(bare, target_areas=[1.0, 5.0, 1.0])
 
 
-def test_a_diverging_area_projection_returns_nan():
+def test_a_diverging_area_projection_is_refused():
     mesh = build_mesh(read_polygons([box(0, 0, S, S)]))
     areas = np.asarray([S * S])
     problem = Problem(mesh, areas, mesh.X, mesh.outline, _outline_segments(mesh, areas), 0.3, 30.0, 1.0)
@@ -267,7 +267,14 @@ def test_a_diverging_area_projection_returns_nan():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         near = problem.project(mesh.X, 1.01 * areas, prepared)
+        # the first correction overshoots to a larger error than at the start
         far = problem.project(mesh.X, 100 * areas, prepared)
+        # later corrections that fail are dropped, so the result is never further from the target than the start
+        for factor in (1e-6, 2.0, 4.0, 10.0, 1e4):
+            result = problem.project(mesh.X, factor * areas, prepared)
+            assert np.isnan(result).all() or abs(problem.part_area(result)[0] / (factor * S * S) - 1) < abs(
+                1 / factor - 1
+            )
     np.testing.assert_allclose(problem.part_area(near), 1.01 * areas, rtol=1e-6)
     assert np.isnan(far).all()
 

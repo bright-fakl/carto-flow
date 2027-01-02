@@ -23,8 +23,8 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ### Fixed (compaction: overflow warnings with target values of zero)
 
-- `compact_coverage` drops a correction of the areas that diverges, as soon as it moves a vertex further than the map
-  is wide, and tries a smaller change. Before, the correction ran until it overflowed, with
+- `compact_coverage` ends a correction of the areas at the first iteration that does not reduce the largest area error, and
+  tries a smaller change if the first one does not. Before, a diverging correction ran until it overflowed, with
   `RuntimeWarning: overflow encountered in multiply`, or its result, shortened to a fraction of the mesh spacing, was
   taken as a step. Borders change for maps where that happened, which includes maps with target values of zero.
 - The warning about large area changes names the flow cartogram when the areas come from its result, and points to

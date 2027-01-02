@@ -658,17 +658,25 @@ class Problem:
         Each iteration solves the linearized problem "change the areas by the remaining error with the least
         smoothing-metric displacement" with the factorization of the start, until the relative area error is below 1e-7
         or ``iterations`` iterations have run.
+
+        The factorization is that of the start, so far from it the iteration can diverge, with an error that grows
+        quadratically. A correction that moves a vertex further than the mesh is wide shows that it has: the result is
+        then not a position, and an array of NaN is returned, which the callers refuse as a step.
         """
         lu, free, columns, act, rowscale, _ = prepared
         n = len(columns)
         rhs = np.zeros(n + len(act))
+        width = np.ptp(self.mesh.X, axis=0).max()
         for _ in range(iterations):
             c = self.part_area(X) - targets
             if np.max(np.abs(c) / targets) < 1e-7:
                 break
             rhs[n:] = -rowscale * c[act] / self.Tp[act]
+            correction = lu.solve(rhs)[:n].reshape(-1, 2)
+            if not np.max(np.abs(correction), initial=0.0) <= width:
+                return np.full_like(X, np.nan)
             X = X.copy()
-            X[free] += lu.solve(rhs)[:n].reshape(-1, 2)
+            X[free] += correction
         return X
 
     def tangent(self, gradient: np.ndarray, prepared: tuple) -> np.ndarray:

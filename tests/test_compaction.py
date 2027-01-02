@@ -247,6 +247,31 @@ def test_a_flow_result_with_a_zero_value(stopped_flow):
     assert result.target_areas[0] == pytest.approx(result.target_areas[2])
 
 
+def test_a_flow_result_far_from_its_targets_warns_about_the_flow_run(stopped_flow):
+    source = stopped_flow.last._source_gdf.assign(v=[1.0, 5.0, 1.0])
+    bare = dataclasses.replace(stopped_flow.last, _source_gdf=source)
+    with pytest.warns(UserWarning, match="flow cartogram left 3 of 3 regions") as caught:
+        compact_coverage(bare)
+    assert not any("target_areas" in str(w.message) for w in caught)
+    # values that are passed are named as such, also for a result
+    with pytest.warns(UserWarning, match="target_areas changes the area"):
+        compact_coverage(bare, target_areas=[1.0, 5.0, 1.0])
+
+
+def test_a_diverging_area_projection_returns_nan():
+    mesh = build_mesh(read_polygons([box(0, 0, S, S)]))
+    areas = np.asarray([S * S])
+    problem = Problem(mesh, areas, mesh.X, mesh.outline, _outline_segments(mesh, areas), 0.3, 30.0, 1.0)
+    none = np.zeros(0, np.int64)
+    prepared = problem.prepare(mesh.X, np.full(len(mesh.X), np.inf), (none, none, none, np.zeros(0)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        near = problem.project(mesh.X, 1.01 * areas, prepared)
+        far = problem.project(mesh.X, 100 * areas, prepared)
+    np.testing.assert_allclose(problem.part_area(near), 1.01 * areas, rtol=1e-6)
+    assert np.isnan(far).all()
+
+
 def test_soap_bubbles_meet_at_120_degrees():
     # without the pulls toward the input, three walls meet at 120 degrees as in a cluster of soap bubbles
     gdf = frame(brick_wall())

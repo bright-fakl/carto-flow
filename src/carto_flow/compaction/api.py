@@ -422,8 +422,10 @@ def compact_coverage(
         values = np.asarray(target_areas)
         if values.shape != (len(gdf),):
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
+    flow_targets = False
     if target_areas is None:
         target_areas = values = _flow_values(data)
+        flow_targets = values is not None
         sphere_asked = isinstance(projection, str) and projection == "sphere"
         sphere_result = isinstance(computed_in, str) and isinstance(projection, str) and projection == "auto"
         if values is not None and (sphere_asked or sphere_result) and (values == 0).any():
@@ -539,11 +541,24 @@ def compact_coverage(
         change = np.maximum(targets[sized] / areas[sized], areas[sized] / targets[sized])
         if change.max() > _MAX_AREA_CHANGE:
             worst = int(sized[np.argmax(change)])
+            count = int((change > _MAX_AREA_CHANGE).sum())
+            most = (
+                f"(most: row {gdf.index[worst]!r}, whose target is {targets[worst] / areas[worst]:.2f} times its area)"
+            )
+            if flow_targets:
+                cause = (
+                    f"The flow cartogram left {count} of {len(gdf)} regions further than a factor of "
+                    f"{_MAX_AREA_CHANGE} from their target areas {most}. Expect distorted shapes and changed "
+                    "neighbors; check the status and the area errors of the flow run."
+                )
+            else:
+                cause = (
+                    f"target_areas changes the area of {count} of {len(gdf)} regions by more than a factor of "
+                    f"{_MAX_AREA_CHANGE} {most}. Expect distorted shapes and changed neighbors; compact_coverage is "
+                    "meant for areas that are already close, for example after a flow cartogram."
+                )
             warnings.warn(
-                f"target_areas changes the area of {int((change > _MAX_AREA_CHANGE).sum())} of {len(gdf)} regions by "
-                f"more than a factor of {_MAX_AREA_CHANGE} (most: row {gdf.index[worst]!r}, "
-                f"{targets[worst] / areas[worst]:.2f} times its area). Expect distorted shapes and changed neighbors; "
-                "compact_coverage is meant for areas that are already close, for example after a flow cartogram.",
+                cause,
                 UserWarning,
                 stacklevel=2,
             )

@@ -21,6 +21,15 @@ Releases before 2.0.0 have no changelog entry; see the
   the values of its value column when `target_areas` is not given, instead of keeping the areas that the flow
   cartogram reached. Pass `result.to_geodataframe()` to keep those.
 
+### Fixed (compaction: overflow warnings with target values of zero)
+
+- `compact_coverage` ends a correction of the areas at the first iteration that does not reduce the largest area error, and
+  tries a smaller change if the first one does not. Before, a diverging correction ran until it overflowed, with
+  `RuntimeWarning: overflow encountered in multiply`, or its result, shortened to a fraction of the mesh spacing, was
+  taken as a step. Borders change for maps where that happened, which includes maps with target values of zero.
+- The warning about large area changes names the flow cartogram when the areas come from its result, and points to
+  the status and area errors of the flow run. Before, it named `target_areas`, which had not been passed.
+
 ### Fixed (compaction: missed areas, crashes and long runs with target values of zero)
 
 - `compact_coverage` moves the areas to their targets once more when one of its steps ends after the borders have

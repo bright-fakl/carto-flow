@@ -656,18 +656,31 @@ class Problem:
         """Move X until the part areas match targets (simplified Newton iteration).
 
         Each iteration solves the linearized problem "change the areas by the remaining error with the least
-        smoothing-metric displacement" with the factorization of the start, until the relative area error is below 1e-7
-        or ``iterations`` iterations have run.
+        smoothing-metric displacement" with the factorization of the start, until the largest relative area error is
+        below 1e-7 or ``iterations`` iterations have run. Both tests look at the parts that have a constraint row; a
+        part without a free vertex has none, and its area cannot change.
+
+        The factorization is that of the start, so far from it the iteration can diverge or stall. A correction that
+        does not reduce the largest area error is dropped and ends the iteration. If it was the first one, no progress
+        was made: the result is then an array of NaN, which the callers refuse as a step. This test takes the absolute
+        error, because the relative error of a part that is to shrink away is large however small the part is.
         """
         lu, free, columns, act, rowscale, _ = prepared
         n = len(columns)
         rhs = np.zeros(n + len(act))
-        for _ in range(iterations):
-            c = self.part_area(X) - targets
-            if np.max(np.abs(c) / targets) < 1e-7:
+        previous, last = np.inf, X
+        for i in range(iterations + 1):
+            c = (self.part_area(X) - targets)[act]
+            if np.max(np.abs(c) / targets[act], initial=0.0) < 1e-7:
                 break
-            rhs[n:] = -rowscale * c[act] / self.Tp[act]
-            X = X.copy()
+            error = np.max(np.abs(c), initial=0.0)
+            if not error < previous:
+                return last if i > 1 else np.full_like(X, np.nan)
+            if i == iterations:
+                break
+            previous = error
+            rhs[n:] = -rowscale * c / self.Tp[act]
+            last, X = X, X.copy()
             X[free] += lu.solve(rhs)[:n].reshape(-1, 2)
         return X
 

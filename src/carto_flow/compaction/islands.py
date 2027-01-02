@@ -117,10 +117,9 @@ def _place_islands(
     3. If the moved island is closer than that to any land, it is shifted to the nearest of a set of offsets (see
        :func:`_search_offsets`) at which the gap holds. If no offset works, it stays where step 1 put it.
     """
-    # ``others[r]``: all land of the input except region r, to measure the gap an island had in the input
+    # the input regions, indexed to measure the gap an island had to the other ones
     originals = np.asarray(list(original), dtype=object)
-    everything = shapely.union_all(originals)
-    others = {r: everything.difference(originals[r].buffer(0)) for r in {r for r, _ in mesh.islands}}
+    nearby = shapely.STRtree(originals)
     gap = gap_rel * np.sqrt(sum(p.area for g in regions for p in g) / mesh.n_regions)
     floor = 0.05 * gap
     offsets = _search_offsets(0.5 * gap)  # candidate shifts: steps of half a gap, up to 30 gaps away
@@ -139,9 +138,10 @@ def _place_islands(
         c = np.asarray(polygon.representative_point().coords)[0]
         v = int(np.argmin(np.sum((anchor - c) ** 2, axis=1)))
         start = shapely.affinity.translate(polygon, *(X[v] - anchor[v]))
-        distance = shapely.distance(polygon, others[region])
+        close = nearby.query(polygon, predicate="dwithin", distance=gap)
+        distance = shapely.distance(polygon, originals[close[close != region]]).min(initial=gap)
         # distance to keep from other regions: the full gap, or less if the island was closer to them in the input
-        wanted = max(floor, min(gap, float(distance)) if np.isfinite(distance) else gap)
+        wanted = max(floor, float(distance))
 
         # everything the island could meet within the search distance, with the gap it has to keep from it
         x0, y0, x1, y1 = start.bounds

@@ -9,6 +9,11 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Changed (compaction: faster placement of islands)
+
+- `compact_coverage` places islands with a spatial index of the regions instead of a union of all of them. The output
+  is the same.
+
 ### Changed (breaking, 3.0.0: compaction takes `coast_pull` and the areas that a flow cartogram aims at)
 
 - `compact_coverage(..., coast_pull=0.6)` replaces `coast_weight` (0 or more, default 30). `coast_pull` is at least 0

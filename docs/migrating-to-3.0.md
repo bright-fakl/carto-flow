@@ -428,6 +428,20 @@ compacted = compact_coverage(flow)
 
 See [Continue from a result](how-to/global-data.md#continue-from-a-result).
 
+`compact_coverage` takes the target areas of a flow cartogram result from its value column, not the areas that the
+flow cartogram reached. Pass `flow.to_geodataframe()` to keep those, or `target_areas` to set others.
+
+## Compaction parameters
+
+Changes since the 2.x releases of `compact_coverage` on the main branch:
+
+| before | 3.0 |
+|---|---|
+| `coast_weight`, 0 or more, default 30 | `coast_pull`, at least 0 and less than 1, default 0.6 |
+| `compact_coverage(gdf, strength, coast_weight, ...)` | all parameters after `strength` are keyword-only |
+
+A `coast_weight` of `w` is `coast_pull = w / (w + 2 * pi**2)`: 0 stays 0, 30 is 0.60 and 300 is 0.94.
+
 ## Saved flow cartograms
 
 Files written with `Cartogram.save` by 2.x load with `Cartogram.load`. Workflows that 2.x saved with `save_workflow`

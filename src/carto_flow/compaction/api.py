@@ -42,11 +42,13 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pandas as pd
 import shapely
 
 from .._map import SPHERE, Map, read, read_polygons, sphere, view
 from .._result_input import CartogramInput, read_input, sphere_map, uncrossed
 from ..flow_cartogram.cartogram import Cartogram
+from ..flow_cartogram.options import MorphStatus
 from ..flow_cartogram.workflow import CartogramWorkflow
 from ..geo_utils.landmark_sets import check_sets, join_geometries, split_geometries
 from ..geo_utils.plane import to_plane
@@ -79,6 +81,30 @@ _MAX_AREA_CHANGE = 1.5  # larger requested changes of a region's area distort th
 # a border costs as much as the two coasts it would turn into, and regions would part along the coast without limit;
 # at 0 regions would merge into one lump without resistance.
 _ADHESION_COST = 0.8
+
+
+def _coast_weight(pull: float) -> float:
+    """The weight of the coast terms in the energy for ``coast_pull``. At the weight ``w`` and ``strength=1``, ``n``
+    waves around the outline of a round region keep at least about the share ``1 / (1 + pi * (n**2 - 1) / (2 * w))`` of
+    their height. With ``w = 2 * pi**2 * pull / (1 - pull)`` the share is close to ``pull`` at ``n = 4``, where a bulge
+    is about 0.4 times as wide as the region.
+    """
+    return 2 * np.pi**2 * pull / (1 - pull)
+
+
+def _flow_values(data: Any) -> np.ndarray | None:
+    """The values of a flow cartogram result, which are proportional to the areas that it aims at. None for other
+    input, for a flow result that was not morphed and for one without a usable value column.
+    """
+    result = data.last if isinstance(data, CartogramWorkflow) else data
+    if not isinstance(result, Cartogram) or result.status == MorphStatus.ORIGINAL:
+        return None
+    frame, column = result._source_gdf, result._value_column
+    if frame is None or column not in frame.columns:
+        return None
+    values = np.asarray(pd.to_numeric(frame[column], errors="coerce"), dtype=float)
+    usable = np.isfinite(values).all() and (values >= 0).all() and values.sum() > 0
+    return values if usable else None
 
 
 def _warn_missed_areas(errors: np.ndarray, index: Any) -> None:
@@ -154,12 +180,12 @@ def _warn_empty(geometries: np.ndarray, index: Any) -> None:
 def compact_coverage(
     gdf: gpd.GeoDataFrame | Cartogram | CartogramWorkflow | VoronoiCartogram | CompactedCoverage,
     strength: float = 0.3,
-    coast_weight: float = 30.0,
+    *,
+    coast_pull: float = 0.6,
     adhesion: float = 0.0,
     release: float = 0.05,
     coast_floor: float = 0.0,
     allow_split: bool = False,
-    *,
     target_areas: str | ArrayLike | None = None,
     merge_parts: bool | float | str = False,
     min_part_area: float | str | None = None,
@@ -180,9 +206,9 @@ def compact_coverage(
 
     The function minimizes the energy
 
-    ``(1 - strength) * E_position + strength * E_tension + coast_weight * (E_coast + E_lost)``
+    ``(1 - strength) * E_position + strength * E_tension + w * (E_coast + E_lost)``
 
-    while every region keeps its target area. ``E_tension`` is the total boundary length relative to the total
+    with ``w = 2 * pi**2 * coast_pull / (1 - coast_pull)``, while every region keeps its target area. ``E_tension`` is the total boundary length relative to the total
     circumference of disks with the target areas (a stretch of coast counts once, a shared border counts
     ``1 - 0.8 * adhesion`` times; with ``coast_floor``, the coast that a region lacks below its floor is added). ``E_position`` is the mean squared distance of the boundary vertices from their
     original positions. ``E_coast`` is the squared distance of the coast from the original
@@ -211,11 +237,12 @@ def compact_coverage(
         Greater than 0 and at most 1. Weight of boundary tension against the pull of every point toward its original
         position, which has the weight ``1 - strength``. Small values change the map little. With 1 only tension and
         the coast pull act, and the regions approach soap bubbles.
-    coast_weight : float, default=30.0
-        0 or more. Additional pull of the coast toward the original outline, the weight of ``E_coast`` and ``E_lost``.
-        Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. Every
-        point of the coast is pulled to the nearest point of the original outline, so it can slide along the outline,
-        and the coast is pulled to the points of the original outline that lie in open water.
+    coast_pull : float, default=0.6
+        At least 0 and less than 1. Additional pull of the coast toward the original outline and toward land that was
+        lost. It is about the share of a broad coastal bulge, about half as wide as the region, that survives at
+        ``strength=1``: 0 lets the coast move as freely as borders, and values near 1 keep the outline. Broader
+        features survive more and narrower ones less. At a lower ``strength`` more survives. Every point of the coast is pulled to the nearest
+        point of the original outline, so it can slide along the outline.
     adhesion : float, default=0.0
         Between -1 and 1. How much a shared border costs compared with a coast: ``1 - 0.8 * adhesion`` stretches of
         coast, which is 1.8 at -1, 1 at 0 and 0.2 at 1. Negative values shorten shared borders and lengthen the
@@ -234,7 +261,7 @@ def compact_coverage(
         coast keeps a coast of at least ``coast_floor * f`` times the circumference of a disk of its target area; at
         1 it keeps, relative to a round shape of its size, the share of coast it had in the input. 0 turns the floor
         off. Regions without coast in the input get no floor, and the floor has no effect while a region has more
-        coast than that. It matters at high ``strength`` and low ``coast_weight``, where the other regions can close
+        coast than that. It matters at high ``strength`` and low ``coast_pull``, where the other regions can close
         around a coastal one. The floor is a penalty in the energy, not a hard constraint: each unit of coast below
         the floor costs as much as a unit of coast saves in the tension, so a coast below its floor is pulled outward
         with the force with which tension pulls it in. Regions end at their floor or within a few percent of it, and
@@ -247,7 +274,12 @@ def compact_coverage(
         input. Values are zero or positive, with at least one positive. A region with the value zero shrinks as far as
         its borders allow, which leaves a small remainder, and loses its detached parts below the floor (see Notes). For adjusting areas that are already close, such as the remaining errors of a flow
         cartogram. It does not replace a cartogram algorithm: large changes distort the shapes and change
-        neighbors. By default every region keeps its input area.
+        neighbors. By default every region keeps its input area, except for a flow cartogram result (or a
+        ``CartogramWorkflow`` whose last result is one): then the areas are made proportional to the values of its
+        value column, which are the areas that the flow cartogram aims at rather than those that it reached. Pass
+        ``result.to_geodataframe()`` to keep the areas that it reached. They are also kept for a result that was not
+        morphed, for one without a value column of finite, non-negative numbers, and, with a warning, on the sphere
+        if a value is zero.
 
     merge_parts : bool, float or str, default=False
         Whether parts of one region merge when they touch, like two soap bubbles of the same gas, and the contact
@@ -364,14 +396,16 @@ def compact_coverage(
     """
     if not 0 < strength <= 1:
         raise ValueError(f"strength must be greater than 0 and at most 1, got {strength}")
-    if not coast_weight >= 0:
-        raise ValueError(f"coast_weight must be 0 or more, got {coast_weight}")
+    if not 0 <= coast_pull < 1:
+        raise ValueError(f"coast_pull must be at least 0 and less than 1, got {coast_pull}")
+    coast_weight = _coast_weight(coast_pull)
     if not -1 <= adhesion <= 1:
         raise ValueError(f"adhesion must be between -1 and 1, got {adhesion}")
     if not 0.01 <= release <= 0.2:
         raise ValueError(f"release must be between 0.01 and 0.2, got {release}")
     if not 0 <= coast_floor <= 1:
         raise ValueError(f"coast_floor must be between 0 and 1, got {coast_floor}")
+    data = gdf
     merge = parse_contact(merge_parts)
     limit = parse_part_limit(min_part_area)
     given, map_, computed_in = _input(gdf)
@@ -388,6 +422,18 @@ def compact_coverage(
         values = np.asarray(target_areas)
         if values.shape != (len(gdf),):
             raise ValueError(f"target_areas needs one value per row: got {values.shape} for {len(gdf)} rows")
+    if target_areas is None:
+        target_areas = values = _flow_values(data)
+        sphere_asked = isinstance(projection, str) and projection == "sphere"
+        sphere_result = isinstance(computed_in, str) and isinstance(projection, str) and projection == "auto"
+        if values is not None and (sphere_asked or sphere_result) and (values == 0).any():
+            warnings.warn(
+                "The sphere does not support a target value of zero: every region keeps the area that the flow "
+                "cartogram reached.",
+                UserWarning,
+                stacklevel=2,
+            )
+            target_areas = values = None
     landmarks = check_sets(landmarks)
     gdf = collections_to_polygons(gdf)
     source = gdf

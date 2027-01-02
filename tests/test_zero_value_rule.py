@@ -163,7 +163,7 @@ def test_compaction_point_follows_the_deformation(target_areas):
         [gdf, gpd.GeoDataFrame({"v": [0.0, 0.0]}, geometry=[Polygon([(0, 0)] * 4), Polygon([(1.5, 1.5)] * 4)])],
         ignore_index=True,
     )
-    out = compact_coverage(gdf, strength=0.8, coast_weight=0, target_areas=target_areas).geometries
+    out = compact_coverage(gdf, strength=0.8, coast_pull=0, target_areas=target_areas).geometries
     assert all(is_point(g) for g in out.geometry.iloc[9:])
     corner = np.array(out.geometry.iloc[9].exterior.coords[0])
     assert 0.05 < np.linalg.norm(corner) < 0.7  # the corner rounds inward
@@ -226,7 +226,7 @@ def island_map():
     return gdf
 
 
-@pytest.mark.parametrize("options", [{}, {"strength": 0.8, "coast_weight": 0.0}])
+@pytest.mark.parametrize("options", [{}, {"strength": 0.8, "coast_pull": 0.0}])
 @pytest.mark.parametrize("make", [squares, enclaves, island_map])
 def test_compaction_landmarks_stay_in_their_region(make, options):
     gdf = make()
@@ -250,7 +250,7 @@ def test_compaction_landmarks_in_an_unchanged_map_do_not_move():
 def test_compaction_island_landmark_moves_with_its_island():
     gdf = island_map()
     marks = gpd.GeoDataFrame(geometry=[shapely.Point(-0.995, 0.01)])
-    result = compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks={"marks": marks})
+    result = compact_coverage(gdf, strength=0.8, coast_pull=0.0, landmarks={"marks": marks})
     island = min(result.geometries.geometry[0].geoms, key=lambda g: g.area)
     offset = np.array(result.landmarks["marks"].geometry[0].coords[0]) - np.array(island.bounds[:2])
     np.testing.assert_allclose(offset, (0.005, 0.01), atol=1e-6)
@@ -274,7 +274,7 @@ def test_compaction_landmarks_go_through_the_disk_maps(make, monkeypatch):
     real = points.through_disk
     monkeypatch.setattr(points, "through_disk", lambda *args: moved.append(real(*args)) or moved[-1])
     gdf = make()
-    compact_coverage(gdf, strength=0.8, coast_weight=0.0, landmarks={"marks": points_in(gdf)[0]})
+    compact_coverage(gdf, strength=0.8, coast_pull=0.0, landmarks={"marks": points_in(gdf)[0]})
     assert moved and all(m is not None for m in moved)
 
 

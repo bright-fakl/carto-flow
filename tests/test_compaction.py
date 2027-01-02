@@ -1,5 +1,6 @@
 """Tests for compact_coverage."""
 
+import dataclasses
 import warnings
 from collections import defaultdict
 from itertools import pairwise
@@ -29,7 +30,7 @@ from carto_flow.compaction.mesh import (
 from carto_flow.compaction.problem import Problem
 from carto_flow.compaction.solver import percentile95
 from carto_flow.data import load_us_census
-from carto_flow.flow_cartogram import MorphOptions, create_flow_cartogram
+from carto_flow.flow_cartogram import CartogramWorkflow, MorphOptions, create_flow_cartogram
 from carto_flow.geo_utils import repair_polygons
 
 S = 1000.0
@@ -126,7 +127,7 @@ def inner_junction_angles(geometries, reach=0.04 * S):
 
 def test_square_becomes_round():
     gdf = frame([box(0, 0, S, S)])
-    result = compact_coverage(gdf, strength=1.0, coast_weight=0.0).geometries
+    result = compact_coverage(gdf, strength=1.0, coast_pull=0.0).geometries
     check_coverage(result, [S * S])
     assert compactness(result.geometry)[0] > 0.99
 
@@ -167,26 +168,89 @@ def test_is_deterministic():
 def test_strength_controls_compaction():
     gdf = frame([box(0, 0, 3 * S, S)])
     values = [
-        compactness(compact_coverage(gdf, strength=s, coast_weight=0.0).geometries.geometry)[0]
-        for s in (0.05, 0.3, 0.95)
+        compactness(compact_coverage(gdf, strength=s, coast_pull=0.0).geometries.geometry)[0] for s in (0.05, 0.3, 0.95)
     ]
     assert values[0] < values[1] < values[2]
 
 
-def test_coast_weight_keeps_outline():
+def test_coast_pull_keeps_outline():
     gdf = frame([box(0, 0, 3 * S, S)])
 
-    def moved(weight):
-        result = compact_coverage(gdf, coast_weight=weight).geometries
+    def moved(pull):
+        result = compact_coverage(gdf, coast_pull=pull).geometries
         return result.geometry[0].symmetric_difference(gdf.geometry[0]).area
 
-    assert moved(300.0) < moved(30.0) < moved(0.0)
+    assert moved(0.95) < moved(0.6) < moved(0.0)
+
+
+@pytest.mark.parametrize("pull", [0.3, 0.6, 0.85])
+def test_coast_pull_is_about_the_share_of_a_broad_bulge_that_survives(pull):
+    t = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+    radius = S * (1 + 0.05 * np.cos(4 * t))
+    gdf = frame([Polygon(np.column_stack([radius * np.cos(t), radius * np.sin(t)]))])
+    ring = shapely.get_coordinates(compact_coverage(gdf, strength=1.0, coast_pull=pull).geometries.geometry[0])[:-1]
+    # the amplitude of the four waves around the center, from the boundary
+    xy = shapely.get_coordinates(shapely.segmentize(shapely.LinearRing(ring), S / 100))[:-1]
+    xy = xy - np.array(shapely.Polygon(ring).centroid.coords[0])
+    angle = np.arctan2(xy[:, 1], xy[:, 0])
+    design = np.column_stack([np.ones(len(xy)), np.cos(4 * angle), np.sin(4 * angle)])
+    weights = np.abs(np.angle(np.exp(1j * (np.roll(angle, -1) - np.roll(angle, 1))))) / 2
+    fit = np.linalg.lstsq(design * weights[:, None] ** 0.5, np.hypot(*xy.T) * weights**0.5, rcond=None)[0]
+    assert np.hypot(*fit[1:]) / (0.05 * S) == pytest.approx(pull, abs=0.07)
+
+
+def test_coast_weight_is_not_accepted():
+    with pytest.raises(TypeError, match="coast_weight"):
+        compact_coverage(frame([box(0, 0, S, S)]), coast_weight=30.0)
+    with pytest.raises(TypeError, match="positional"):
+        compact_coverage(frame([box(0, 0, S, S)]), 0.3, 30.0)
+
+
+@pytest.fixture(scope="module")
+def stopped_flow():
+    """A workflow whose flow cartogram stops long before it reaches its areas."""
+    gdf = frame([box(i * S, 0, (i + 1) * S, S) for i in range(3)], v=[1.0, 1.4, 1.0])
+    workflow = CartogramWorkflow(gdf, "v", options=MorphOptions(n_iter=3, show_progress=False))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        workflow.morph()
+    return workflow
+
+
+def test_a_flow_result_is_compacted_to_the_areas_it_aims_at(stopped_flow):
+    flow = stopped_flow.last
+    reached = flow.to_geodataframe().area.values
+    aimed = flow.to_geodataframe().v.values / 3.4 * reached.sum()
+    assert np.abs(reached / aimed - 1).max() > 0.02
+    for given in (flow, stopped_flow):
+        np.testing.assert_allclose(compact_coverage(given).target_areas, aimed)
+    np.testing.assert_allclose(compact_coverage(flow).geometries.area, aimed, rtol=1e-4)
+    # given values replace them, and the table of the result keeps the areas that were reached
+    np.testing.assert_allclose(compact_coverage(flow, target_areas=[1, 1, 1]).target_areas, reached.sum() / 3)
+    np.testing.assert_allclose(compact_coverage(flow.to_geodataframe()).target_areas, reached)
+
+
+def test_a_flow_result_without_values_keeps_its_areas(stopped_flow):
+    unmorphed = stopped_flow[0]
+    np.testing.assert_allclose(compact_coverage(unmorphed).target_areas, unmorphed.to_geodataframe().area)
+    flow = stopped_flow.last
+    for column in (None, "gone"):
+        bare = dataclasses.replace(flow, _value_column=column)
+        np.testing.assert_allclose(compact_coverage(bare).target_areas, flow.to_geodataframe().area)
+
+
+def test_a_flow_result_with_a_zero_value(stopped_flow):
+    source = stopped_flow.last._source_gdf.assign(v=[1.0, 0.0, 1.0])
+    bare = dataclasses.replace(stopped_flow.last, _source_gdf=source)
+    result = compact_coverage(bare)
+    assert result.target_areas[1] == 0
+    assert result.target_areas[0] == pytest.approx(result.target_areas[2])
 
 
 def test_soap_bubbles_meet_at_120_degrees():
     # without the pulls toward the input, three walls meet at 120 degrees as in a cluster of soap bubbles
     gdf = frame(brick_wall())
-    result = compact_coverage(gdf, strength=1.0, coast_weight=0.0).geometries
+    result = compact_coverage(gdf, strength=1.0, coast_pull=0.0).geometries
     check_coverage(result, gdf.area.values)
     angles = inner_junction_angles(result.geometry)
     assert len(angles) == 6
@@ -196,7 +260,7 @@ def test_soap_bubbles_meet_at_120_degrees():
 def test_adhesion_lengthens_shared_borders():
     gdf = frame(brick_wall())
     lengths = [
-        border_length(compact_coverage(gdf, strength=1.0, coast_weight=0.0, adhesion=a).geometries)
+        border_length(compact_coverage(gdf, strength=1.0, coast_pull=0.0, adhesion=a).geometries)
         for a in (-1, -0.5, 0, 0.5, 1)
     ]
     assert all(a < b for a, b in pairwise(lengths))
@@ -233,8 +297,7 @@ def test_coast_floor_keeps_coast():
     disk = 2 * np.sqrt(np.pi * areas)
     share = coast_share(read_polygons(gdf.geometry))
     results = {
-        q: compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=q).geometries
-        for q in (0.0, 0.25, 0.5, 1.0)
+        q: compact_coverage(gdf, strength=1.0, coast_pull=0.0, coast_floor=q).geometries for q in (0.0, 0.25, 0.5, 1.0)
     }
     coast = {q: coast_length(r.geometry) for q, r in results.items()}
     assert coast[0.0][-1] < 0.5 * share[-1] * disk[-1]  # without the floor, the coast ends below the floor of q = 0.5
@@ -249,17 +312,15 @@ def test_coast_floor_keeps_coast():
 def test_inactive_coast_floor_changes_nothing():
     # at q = 0.25 every region keeps more coast than its floor, so the floor never acts
     gdf = frame(sawtooth_coast())
-    off = compact_coverage(gdf, strength=1.0, coast_weight=0.0).geometries
+    off = compact_coverage(gdf, strength=1.0, coast_pull=0.0).geometries
     for q in (0.0, 0.25):
-        result = compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=q).geometries
+        result = compact_coverage(gdf, strength=1.0, coast_pull=0.0, coast_floor=q).geometries
         assert shapely.equals_exact(off.geometry.values, result.geometry.values, tolerance=0).all()
 
 
 def test_coast_floor_is_deterministic():
     gdf = frame(sawtooth_coast())
-    first, second = (
-        compact_coverage(gdf, strength=1.0, coast_weight=0.0, coast_floor=0.75).geometries for _ in range(2)
-    )
+    first, second = (compact_coverage(gdf, strength=1.0, coast_pull=0.0, coast_floor=0.75).geometries for _ in range(2))
     assert shapely.equals_exact(first.geometry.values, second.geometry.values, tolerance=0).all()
 
 
@@ -424,8 +485,8 @@ def test_release_cuts_short_borders():
     assert neighbor_pairs(cut) == neighbor_pairs(kept) - {(1, 2)} | {(0, 3)}
 
 
-@pytest.mark.parametrize("coast_weight, zipped", [(0.0, True), (30.0, False)])
-def test_collapsed_arm_is_zipped_unless_the_pull_holds_it(coast_weight, zipped):
+@pytest.mark.parametrize("coast_pull, zipped", [(0.0, True), (0.6, False)])
+def test_collapsed_arm_is_zipped_unless_the_pull_holds_it(coast_pull, zipped):
     # a spike into the water 1 % of the square root of the area wide, narrower than release / 2 of it
     w = 0.01 * S
     spike = Polygon([
@@ -439,7 +500,7 @@ def test_collapsed_arm_is_zipped_unless_the_pull_holds_it(coast_weight, zipped):
         (0, S),
     ])
     gdf = frame([spike, box(-S, 0, 0, S)])
-    result = compact_coverage(gdf, coast_weight=coast_weight).geometries
+    result = compact_coverage(gdf, coast_pull=coast_pull).geometries
     check_coverage(result, gdf.area.values)
     reach = result.geometry[0].bounds[2]
     assert reach < 1.3 * S if zipped else reach > 1.8 * S
@@ -575,7 +636,9 @@ def test_overlapping_input_warns():
     [
         ({"strength": 0.0}, "strength"),
         ({"strength": 1.5}, "strength"),
-        ({"coast_weight": -1.0}, "coast_weight"),
+        ({"coast_pull": -0.1}, "coast_pull"),
+        ({"coast_pull": 1.0}, "coast_pull"),
+        ({"coast_pull": float("nan")}, "coast_pull"),
         ({"adhesion": 1.5}, "adhesion"),
         ({"adhesion": -1.5}, "adhesion"),
         ({"release": 0.005}, "release"),

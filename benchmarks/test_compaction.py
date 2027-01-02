@@ -27,8 +27,8 @@ _WARMUP_ROUNDS = 1
 
 _SETTINGS = {
     "default": {},
-    "strength1_coast0": {"strength": 1.0, "coast_weight": 0.0},
-    "strength1_coast30": {"strength": 1.0, "coast_weight": 30.0},
+    "strength1_coast0": {"strength": 1.0, "coast_pull": 0.0},
+    "strength1_coast06": {"strength": 1.0, "coast_pull": 0.6},
 }
 
 

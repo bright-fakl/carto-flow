@@ -35,7 +35,7 @@ recognizable:
 - the coast is pulled back toward the original outline, and toward the parts of the outline that no land covers any
   more, such as the tip of an arm that was drawn in.
 
-How strongly the films win over these pulls is set by `strength` and `coast_weight`.
+How strongly the films win over these pulls is set by `strength` and `coast_pull`.
 
 Soap films also behave in a way that a map cannot follow directly. When a wall between two bubbles
 shrinks to nothing, the bubbles on both sides of it separate and two other bubbles touch. A map has
@@ -133,7 +133,17 @@ $$
 | $E_\text{coast}$ | Squared distance of the coast from the original outline, integrated along the coast, relative to the total boundary length |
 | $E_\text{lost}$ | Squared distance of the uncovered parts of the original outline from the coast, integrated along the outline, relative to the total boundary length |
 
-The weight $s$ is `strength` and $\mu$ is `coast_weight`. The squared distances are divided by a target
+The weight $s$ is `strength`. The weight $\mu$ of the coast follows from `coast_pull`, $c$, between 0 and 1:
+
+$$
+\mu = 2 \pi^2 \, \frac{c}{1 - c}
+$$
+
+With this weight, $c$ is about the share of a broad coastal bulge, about half as wide as the region, that survives at
+`strength=1`. The share depends on the width of the feature: on a round region with $n$ waves around its outline it
+is at least about $1 / (1 + \pi (n^2 - 1) / (2 \mu))$, so broader features survive more and narrower ones less. At a
+lower `strength` more survives.
+ The squared distances are divided by a target
 area (of the regions at the vertex, or of the region of the coast), so that the weights do not depend on the
 units of the map.
 
@@ -180,17 +190,17 @@ segment.
 - The distance is zero on the coast, so the term changes continuously when the coast moves past a point.
 - Small detached parts that are not in the mesh ([Small detached parts](#small-detached-parts)) have no points.
 
-`coast_weight` is the weight of both coast terms.
+$\mu$ is the weight of both coast terms.
 
 For example, a region with a target area of 10,000 km² has a disk circumference of
 $2\sqrt{\pi \cdot 10000} = 354.5$ km. Three such regions drawn as separate disks have a total
 boundary of 1063.5 km, which gives $E_\text{tension} = 1$.
 
-With `strength=1` and `coast_weight=0` only tension acts, and the regions behave like soap bubbles in
+With `strength=1` and `coast_pull=0` only tension acts, and the regions behave like soap bubbles in
 a plane. With the default values the pull toward the original positions bends the walls away from
 arcs, and the pull on the coast keeps the outline recognizable.
 
-![Three squares without compaction, with increasing strength, and with a large coast weight](../generated/diagrams/compaction_strength.png)
+![Three squares without compaction, with increasing strength, and with a strong coast pull](../generated/diagrams/compaction_strength.png)
 
 ### Adhesion
 
@@ -220,7 +230,7 @@ Adhesion changes only the tension term, so its effect grows with `strength`.
 
 ### Coast floor
 
-At high `strength` and low `coast_weight` a coastal region can lose almost all of its coast: tension pulls
+At high `strength` and low `coast_pull` a coastal region can lose almost all of its coast: tension pulls
 the map into a round cluster of cells, and a region that borders many others can end in its middle with only
 a short stretch of coast. `coast_floor` $q$, between 0 and 1, keeps a minimum coast for every region that has
 coast in the input. The default 0 turns it off.
@@ -350,7 +360,7 @@ region keeps its area elsewhere, because the areas are constraints.
 A zip is made only if it does not raise the energy. It shortens the boundary, which lowers the tension term, and
 it moves the coast back, which raises the two coast terms where the original outline reaches along the arm
 ([The energy](#the-energy)). An arm that the pull of the coast holds is therefore kept, as a thin strip, and is
-tested again in later rounds. With `coast_weight=0` every collapsed arm is zipped.
+tested again in later rounds. With `coast_pull=0` every collapsed arm is zipped.
 
 An arm whose walls are still apart is not cut, however thin the input draws it: tension has to pull
 the walls together first. A gentle setting therefore keeps the panhandles of the input.
@@ -443,7 +453,7 @@ The requested parameters are not applied at once. The run passes through five st
 0.4, 0.6, 0.8 and 1. Step $t$ uses the strength $t \cdot s$ and the border cost
 $1 - 0.8\,t\,a$, with $s$ the requested `strength` and $a$ the requested `adhesion`. Each step runs
 rounds of descent and changes of neighbors until no change is pending, and the next step starts
-from its result. `coast_weight`, `release`, `coast_floor` and the target areas are the same in every step.
+from its result. `coast_pull`, `release`, `coast_floor` and the target areas are the same in every step.
 
 The shape therefore moves toward the result in small steps, and each release or zip is decided on a
 shape that is close to the balance of its step. Releases happen in the order in which tension
@@ -512,14 +522,13 @@ the nearest vertex and are then placed just inside the region; their positions a
 
 ## Parameters
 
-The positional order is
-`compact_coverage(gdf, strength, coast_weight, adhesion, release, coast_floor, allow_split)`;
-`target_areas`, `merge_parts`, `min_part_area` and `landmarks` are keyword-only.
+All parameters after `strength` are keyword-only:
+`compact_coverage(gdf, strength, *, coast_pull, ...)`.
 
 | Parameter | Effect |
 |---|---|
 | `strength` ($s$, default 0.3) | Weight of tension against the pull to the original positions. Small values change the map little; at 1 only tension and the coast pull act. |
-| `coast_weight` ($\mu$, default 30) | Pull of the coast toward the original outline and toward land that was lost. Large values keep coastline detail and limit compaction; 0 lets the coast move as freely as borders. |
+| `coast_pull` ($c$, default 0.6) | At least 0 and less than 1. Pull of the coast toward the original outline and toward land that was lost: about the share of a coastal bulge half as wide as the region that survives at `strength=1`. 0 lets the coast move as freely as borders. |
 | `adhesion` ($a$, default 0) | From -1 to 1. Cost of a shared border relative to coast, $1 - 0.8\,a$. Negative values part neighbors along the coast, positive values round the map into one lump. Its effect grows with `strength`. |
 | `release` ($r$, default 0.05) | From 0.01 to 0.2. A border is released when tension has shortened it to $r\sqrt{A}$, and a thin arm whose walls are closer than $r\sqrt{A}/2$ can be zipped. Larger values cut links sooner. |
 | `coast_floor` ($q$, default 0) | From 0 to 1. Every region with coast in the input keeps a coast of at least $q$ times its input share of coast times the circumference of a disk of its target area. 0 turns it off. A soft target. |
@@ -527,7 +536,18 @@ The positional order is
 | `merge_parts` (default `False`) | Merges parts of one region that touch: `True`, a fraction of $\sqrt{A}$ or a distance ([Merge](#merge)). |
 | `min_part_area` (default `None`) | Removes detached parts below a limit: a fraction of the region's area or an area ([Removing small parts](#removing-small-parts)). |
 | `landmarks` | Points that move with the map. See [Positions inside regions](#positions-inside-regions). |
-| `target_areas` | Areas proportional to the given values instead of the input areas. For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |
+| `target_areas` | Areas proportional to the given values instead of the input areas, or, for a flow cartogram result, instead of the values of its value column ([Flow cartogram results](#flow-cartogram-results)). For areas that are already close, such as the remaining errors of a flow cartogram. Larger differences distort the shapes and change neighbors, because compaction has no mechanism that distributes area change over the whole map as a cartogram does. A change of more than a factor of 1.5 for a region gives a warning. |
+
+## Flow cartogram results
+
+A flow cartogram matches its target areas within a tolerance. When its result, or a `CartogramWorkflow` whose last
+result it is, is passed to `compact_coverage` without `target_areas`, the areas are made proportional to the values
+of its value column, so the compaction also removes what is left of the area errors. The total area is that of the
+result. `target_areas` replaces these values. To keep the areas that the flow cartogram reached, pass
+`result.to_geodataframe()`.
+
+The reached areas are also kept for a workflow that was not morphed, for a result without a value column of finite,
+non-negative numbers, and, with a warning, for a result on the sphere that has a value of zero.
 
 ## Limits
 
@@ -542,7 +562,7 @@ The positional order is
 - The method is meant for maps of the size of countries or states. A map with many regions is likely slow to
   compute, because the run time grows faster than linearly with the number of regions (see
   [Compaction performance](../performance/compaction.ipynb)).
-- At `strength=1` with a low `coast_weight` the regions rearrange like a foam: several arrangements
+- At `strength=1` with a low `coast_pull` the regions rearrange like a foam: several arrangements
   have nearly the same energy, and small differences in the input or the parameters can select
   another one. A region in the middle of the input can end without coast; `coast_floor` keeps coast for regions that
   have coast in the input.

@@ -273,8 +273,8 @@ The solver works in two phases.
 
 1. **Reach the areas.** Resampling changes the areas a little, and with `target_areas` the targets
    differ from the input on purpose. The solver first moves every polygon to its target in small
-   steps. A polygon that cannot reach its target, for example because a neighbor blocks it, keeps
-   the area it reached and holds that. Regions with a target value of zero cannot reach their target,
+   steps. A polygon that cannot reach its target, for example because a neighbor blocks it, is
+   stuck: it keeps the area it has reached, and the steps continue for the others. Regions with a target value of zero cannot reach their target,
    so the steps go on and end by the errors of the other regions. If those stop falling, the regions
    with target zero are no longer asked to shrink, and the steps continue for the others.
 2. **Descend.** The solver repeats the following until the energy stops falling:
@@ -441,9 +441,11 @@ rejected.
 
 The requested parameters are not applied at once. The run passes through five steps, $t$ = 0.2,
 0.4, 0.6, 0.8 and 1. Step $t$ uses the strength $t \cdot s$ and the border cost
-$1 - 0.8\,t\,a$, with $s$ the requested `strength` and $a$ the requested `adhesion`. Each step runs
+$1 - 0.8\,t\,a$, with $s$ the requested `strength` and $a$ the requested `adhesion`. With
+`target_areas` the area target of a region is $A + t\,(T - A)$, with $A$ its input area and $T$ its
+requested area, so a large change of area is spread over the five steps. Each step runs
 rounds of descent and changes of neighbors until no change is pending, and the next step starts
-from its result. `coast_weight`, `release`, `coast_floor` and the target areas are the same in every step.
+from its result. `coast_weight`, `release` and `coast_floor` are the same in every step.
 
 The shape therefore moves toward the result in small steps, and each release or zip is decided on a
 shape that is close to the balance of its step. Releases happen in the order in which tension

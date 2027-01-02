@@ -9,6 +9,14 @@ Releases before 2.0.0 have no changelog entry; see the
 
 ## [Unreleased]
 
+### Fixed (compaction: missed areas with `target_areas` far from the input areas)
+
+- `compact_coverage` spreads a requested change of area over its five steps, as it does `strength` and `adhesion`.
+  Before, the whole change was asked for from the first step. Results of every call with `target_areas` that changes
+  an area change.
+- A polygon that cannot reach its target area no longer ends the area correction for the other polygons. Only the
+  stuck polygons keep the area they have.
+
 ### Fixed (compaction: missed areas, crashes and long runs with target values of zero)
 
 - `compact_coverage` moves the areas to their targets once more when one of its steps ends after the borders have

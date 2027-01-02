@@ -20,7 +20,7 @@ Steps
    This module does only this and the final area check; the work is in the modules below.
 2. ``mesh.build_mesh``: turn the borders into a mesh of vertices that are shared between neighboring regions. Moving
    a vertex then moves every border through it, so neighbors cannot separate or overlap.
-3. ``engine.compact``: approach the requested parameters in five steps; in each, repeat rounds of (a)
+3. ``engine.compact``: approach the requested parameters and areas in five steps; in each, repeat rounds of (a)
    ``solver.solve``, which moves the vertices to the target areas and then lowers the energy of ``problem.Problem``
    with the areas held, and (b) ``surgery``, which changes the neighbor relations where a border has become as short
    as its release length or the walls of a thin arm have met.
@@ -513,6 +513,7 @@ def compact_coverage(
         coast_floor,
         merge=merge,
         min_areas=None if limit is None else limit.areas(targets[~point]),
+        start_areas=None if target_areas is None else areas[~point],
     )
     _warn_many_parts(result.extra_parts, int((~point).sum()))
     _warn_blocked(gdf.index[~point][list(result.blocked)].tolist())

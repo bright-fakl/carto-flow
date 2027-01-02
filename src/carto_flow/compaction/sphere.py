@@ -335,6 +335,7 @@ def compact_landmasses(
             merge=merge,
             floor_area=floor_area,
             min_areas=None if min_areas is None else min_areas[rows[group]],
+            start_areas=None if values is None else areas[group],
         )
         extra_parts += compacted.extra_parts
         results[group] = compacted.geometries

@@ -31,6 +31,7 @@ that the direction of the descent moves them together and the step length stays 
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -171,22 +172,27 @@ def _reach_areas(problem: Problem, safety: _Safety, X: np.ndarray, ramp: int = 2
     Parts that cannot reach their target keep the area they have reached.
 
     Each step asks for a fraction of the remaining area change: 1/20 at first (``ramp``), growing by 1.5 after an
-    accepted step and halving after a rejected one. A part that cannot reach its target, for example because a
-    neighbor blocks it, gets its target set to the area it reached, so the later minimization holds that area.
+    accepted step and halving after a rejected one. The steps stall when the largest error has fallen by less than
+    2 % over the last 40 steps, or the fraction has become tiny. The stuck parts are then those whose area has moved,
+    over these steps, by less than 2 % of the change that they still need, for example because a neighbor blocks them;
+    if there are none, the part with the largest error. The target of a stuck part is set to the area it has, and the
+    steps continue for the other parts. A part that has not reached its target at the end gets its target set to the
+    area it reached, so the later minimization holds that area.
 
     The parts of a region whose target is zero (``Problem.vanishing``) have no area to reach: their target only says to
     shrink. They are moved toward it with the others, but the steps end by the errors of the other parts alone, and
-    before the steps give up, the vanishing parts are held at the areas they have and the steps continue for the
-    others. A part without area keeps its target, as the system of equations needs a positive one.
+    before a part is held as stuck, the vanishing parts are held at the areas they have and the steps continue for
+    the others. A part without area keeps its target, as the system of equations needs a positive one.
     """
     h = problem.h
     fraction = 1.0 / ramp  # share of the remaining area change that one step asks for
-    kept = ~problem.vanishing
+    free = ~problem.vanishing  # parts whose error decides when the steps end: not vanishing and not stuck
 
     def error(X: np.ndarray) -> float:
-        return float(np.max(np.abs(problem.part_area(X) / problem.Tp - 1)[kept], initial=0.0))
+        return float(np.max(np.abs(problem.part_area(X) / problem.Tp - 1)[free], initial=0.0))
 
     errors = [error(X)]
+    areas_before: deque = deque([problem.part_area(X)], maxlen=40)  # of the last steps, to find the stuck parts
     held = not problem.vanishing.any()
     while errors[-1] > 1e-6 and len(errors) < 50 * ramp:
         # aim at a fraction of the remaining change of every part area, using the linearized area conditions
@@ -211,14 +217,24 @@ def _reach_areas(problem: Problem, safety: _Safety, X: np.ndarray, ramp: int = 2
         else:
             fraction *= 0.5
         errors.append(error(X))
-        # give up if the steps have become tiny or the error has stopped falling
+        areas_before.append(problem.part_area(X))
+        # stalled: the steps have become tiny or the error has stopped falling
         if fraction < 1e-4 or (len(errors) > 40 and errors[-1] > 0.98 * errors[-40]):
-            if held:
-                break
-            # first stop asking the parts that are to shrink away, which may be what holds up the steps
             areas = problem.part_area(X)
-            problem.Tp = np.where(problem.vanishing & (areas > 0), areas, problem.Tp)
-            held, fraction, errors = True, 1.0 / ramp, [errors[-1]]
+            if not held:  # first stop asking the parts that are to shrink away, which may be what holds up the steps
+                problem.Tp = np.where(problem.vanishing & (areas > 0), areas, problem.Tp)
+                held = True
+            else:  # hold the stuck parts; each part once, so the steps end
+                off = np.abs(areas / problem.Tp - 1)
+                moved = np.abs(areas - areas_before[0])
+                stuck = free & (off > 1e-6) & (moved < 0.02 * np.abs(problem.Tp - areas))
+                if not stuck.any():
+                    stuck[np.argmax(np.where(free, off, -1.0))] = True
+                free &= ~stuck
+                problem.Tp = np.where(stuck & (areas > 0), areas, problem.Tp)
+            fraction, errors = 1.0 / ramp, [error(X)]
+            areas_before.clear()
+            areas_before.append(areas)
     areas = problem.part_area(X)
     problem.Tp = np.where((areas > 0) & (np.abs(areas / problem.Tp - 1) > 1e-5), areas, problem.Tp)
     return X

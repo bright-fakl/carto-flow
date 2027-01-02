@@ -13,7 +13,7 @@ from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 
 from carto_flow import compact_coverage
 from carto_flow._map import read_polygons
-from carto_flow.compaction import _kernels, api, islands, solver
+from carto_flow.compaction import _kernels, api, engine, islands, solver
 from carto_flow.compaction import problem as problem_module
 from carto_flow.compaction.engine import _outline_segments, compact
 from carto_flow.compaction.mesh import (
@@ -897,3 +897,60 @@ def test_compaction_after_a_flow_cartogram_with_zero_values():
         merged = compact_coverage(flow, merge_parts=True)
     assert np.abs(result.area_error_pct[~empty]).max() < 0.1
     assert np.abs(merged.area_error_pct).max() < 0.1
+
+
+def test_target_areas_change_over_the_steps(monkeypatch):
+    seen: list = []
+    solve = engine.solve
+
+    def recording(problem, *args, **kwargs):
+        seen.append((problem.strength, problem.Tr.copy()))
+        return solve(problem, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "solve", recording)
+    gdf = frame([box(0, 0, S, S), box(S, 0, 2 * S, S)])
+    result = compact_coverage(gdf, strength=0.5, target_areas=[2.0, 3.0])
+    check_coverage(result.geometries, [0.8 * S**2, 1.2 * S**2])
+    # the step of strength t * 0.5 has the area targets A + t * (T - A)
+    for strength, targets in seen:
+        t = strength / 0.5
+        np.testing.assert_allclose(targets, [(1 - 0.2 * t) * S**2, (1 + 0.2 * t) * S**2])
+    assert len({round(strength, 6) for strength, _ in seen}) == 5
+
+
+def test_stuck_part_does_not_end_the_area_steps():
+    class Parts:
+        """Three parts; the area of a part is the first coordinate of its vertex, and the second part cannot move."""
+
+        h = 1.0
+        vanishing = np.zeros(3, bool)
+        Tp = np.array([200.0, 10.0, 200.0])
+
+        def part_area(self, X):
+            return X[:, 0].copy()
+
+        def prepare(self, X, clearance, near):
+            return None
+
+        def project(self, X, areas, prepared):
+            new = X.copy()
+            new[[0, 2], 0] = areas[[0, 2]]
+            return new
+
+        def arcs_ok(self, X):
+            return True
+
+    class Safe:
+        def clearance(self, X):
+            return None
+
+        def near(self):
+            return None
+
+        def check(self, step):
+            return 0, None
+
+    parts = Parts()
+    X = solver._reach_areas(parts, Safe(), np.array([[100.0, 0.0], [1.0, 0.0], [100.0, 0.0]]))
+    np.testing.assert_allclose(X[:, 0], [200.0, 1.0, 200.0], rtol=1e-5)
+    np.testing.assert_allclose(parts.Tp, [200.0, 1.0, 200.0])

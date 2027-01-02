@@ -9,8 +9,9 @@ Steps of :func:`compact`:
 1. Build the mesh from the map of the input (``mesh.build_mesh``). Detached parts below the floor (:func:`part_floor`)
    are not in it. With ``min_areas``, detached parts below these limits are removed (``removal.small_parts``), after
    the merges of the start, and the mesh is built again without them.
-2. Continuation: for t = 0.2, 0.4, ..., 1 (``STEPS`` steps) run rounds at strength ``t * strength`` and border cost
-   ``1 + t * (cost - 1)``, starting from the result of the step before.
+2. Continuation: for t = 0.2, 0.4, ..., 1 (``STEPS`` steps) run rounds at strength ``t * strength``, border cost
+   ``1 + t * (cost - 1)`` and area targets ``A + t * (T - A)`` (input area ``A``, requested area ``T``), starting from
+   the result of the step before.
 3. Round: build a :class:`~carto_flow.compaction.problem.Problem` for the current mesh and solve it to convergence.
    Every border that may be released has a barrier at its release length ``l``, so the descent holds it at about
    ``l`` instead of shortening it to nothing. If a releasable border is already shorter than ``l`` at the start of the
@@ -345,6 +346,7 @@ def compact(
     merge: Contact | None = None,
     floor_area: float | None = None,
     min_areas: np.ndarray | None = None,
+    start_areas: np.ndarray | None = None,
 ) -> EngineResult:
     """Compact a coverage so that region i has area targets[i].
 
@@ -352,8 +354,8 @@ def compact(
     border in stretches of coast (from ``adhesion``); ``map_`` is the map of the input in the plane, read from
     polygons, ``targets`` the target areas of its regions, zero or positive, and ``obstacles`` fixed land in the same
     plane that the regions must not cross. ``merge`` is the contact distance in the units of the plane, or None for no
-    merging. Returns the output polygons with the
-    statistics of the run.
+    merging. ``start_areas`` are the areas of the regions before a change of area: the targets of the steps go from
+    them to ``targets``. None if no change is requested. Returns the output polygons with the statistics of the run.
     """
     original = list(view(map_))
     targets = np.asarray(targets, float)
@@ -438,9 +440,14 @@ def compact(
     finished = False
     blocked: tuple = ()  # of the last descent
     relaxed = True  # whether the mesh has had a descent since its last change of vertices
-    # continuation: strength and border cost grow from the input values (strength 0, cost 1) to the requested ones
+    start_areas = targets if start_areas is None else np.asarray(start_areas, float)
+    # a difference within rounding is no change: interpolating would perturb the run
+    start_areas = np.where(np.isclose(start_areas, targets, rtol=1e-9, atol=0), targets, start_areas)
+    # continuation: strength, border cost and area targets go from the input values (strength 0, cost 1, input areas)
+    # to the requested ones
     for t in np.arange(1, STEPS + 1) / STEPS:
         step_strength, step_cost = strength * t, 1 + (border_cost - 1) * t
+        step_targets = np.where(start_areas == targets, targets, (1 - t) * start_areas + t * targets)
         step_rounds = idle = 0
         finished = False
         # Split pieces (see ``mesh._uncross``) are needed for the outline that they were made for. The descent of the
@@ -454,7 +461,7 @@ def compact(
             # the energy, constraints and releasable borders of the current mesh; rebuilt because the mesh changes
             problem = Problem(
                 mesh,
-                targets,
+                step_targets,
                 anchor,
                 coast,
                 outline,
@@ -526,7 +533,7 @@ def compact(
         if not relaxed:
             problem = Problem(
                 mesh,
-                targets,
+                step_targets,
                 anchor,
                 coast,
                 outline,
